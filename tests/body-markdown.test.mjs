@@ -75,6 +75,9 @@ test("a signature starts at a standalone mail delimiter and ends before the quot
   expect(elements(document, "h2").map(textOf)).toEqual(["Next"]);
   const [signature] = elements(document, "signature");
   expect(textOf(signature)).toContain("--");
+  expect(renderMailBody(document, { format: "text" })).toContain(
+    "Confirmed.\n\n-- \nArchive desk <archive@example.test>\n\n> Before."
+  );
   expect(elements(signature, "a")[0].attributes.href).toBe(
     "mailto:archive@example.test"
   );

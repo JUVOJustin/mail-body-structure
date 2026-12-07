@@ -321,7 +321,7 @@ const plain = {
 
       case "signature": {
         const signature = this.children(children).replace(
-          /^(?:(?:[ \t]*\n)*--[ \t]*(?:\n|$))+/u,
+          /^(?:(?:[ \t]*\n)*--[ \t]*(?:\n|$))+\n?/u,
           ""
         );
 
