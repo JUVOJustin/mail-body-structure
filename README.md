@@ -60,8 +60,10 @@ renderMailBody(quote, { flavor: "apple" });
 | Outlook | Reply and forward dividers, signatures, @mentions | `microsoft` | `<blockquote>` | `id="Signature"` |
 | Apple Mail (Mac, iPhone) | Cited replies and their attribution lines, iPhone signature marker | `apple` | `<blockquote type="cite">` | `id="AppleMailSignature"` (observed on iPhone) |
 | iCloud Mail (web) | Standard HTML quotes and recognizable text signatures | `portable` | `<blockquote>` | `class="moz-signature"` |
-| Thunderbird | Cited replies and signatures | `portable` | `<blockquote>` | `class="moz-signature"` |
+| Thunderbird (desktop) | Cited replies, HTML and plain-text signatures in HTML mail | `portable` | `<blockquote>` | `class="moz-signature"` |
 | Zammad | User mentions in ticket messages | `portable` | `<blockquote>` | `class="moz-signature"` |
+
+Thunderbird itself adds `type="cite"` to reply quotes. Our portable output uses a regular blockquote. Proton Mail and Yahoo Mail also use their own wrappers. [Tested cases for Thunderbird, Proton, Yahoo and Fastmail](docs/reference.md#tested-client-cases)
 
 Apple Mail and iCloud.com are different composers. Apple documents a plain-text signature setting for iCloud.com. Use portable HTML for webmail. An `@icloud.com` address alone doesn't identify the app that wrote the message. [Apple conventions and sources](docs/reference.md#apple-mail-and-icloudcom)
 
