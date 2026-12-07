@@ -6,6 +6,8 @@ import {
   sourceLines,
   signatureDelimiter,
 } from "./conventions.ts";
+import { mentionsInText } from "./mentions.ts";
+import type { MailMention } from "./mentions.ts";
 import {
   comparable,
   extendsEarlierLine,
@@ -44,6 +46,7 @@ export interface MailSection {
 export interface MailDocument {
   type: "document";
   children: MailSection[];
+  mentions?: MailMention[];
 }
 
 export interface ParseOptions {
@@ -441,6 +444,22 @@ export const parseEmailBody = (
     prose.fill(codePlaceholder, start, end);
   }
 
+  const mentions = /<mailto:/iu.test(source)
+    ? prose.flatMap((line, i) =>
+        mentionsInText(line).map((mention) => ({
+          ...mention,
+          end: offsets[i] + mention.end,
+          start: offsets[i] + mention.start,
+        }))
+      )
+    : [];
+
+  const document: MailDocument = { children: [], type: "document" };
+
+  if (mentions.length) {
+    document.mentions = mentions;
+  }
+
   const kinds = lines.map((): SectionKind => "message");
 
   if (source.includes(">")) {
@@ -465,15 +484,17 @@ export const parseEmailBody = (
     kinds.some((kind) => kind !== "message") &&
     !options.canSplit(lines, kinds)
   ) {
-    return {
-      children: [
-        { end: source.length, start: 0, type: "message", value: source },
-      ],
-      type: "document",
-    };
+    document.children.push({
+      end: source.length,
+      start: 0,
+      type: "message",
+      value: source,
+    });
+
+    return document;
   }
 
-  const children: MailSection[] = [];
+  const { children } = document;
   let first = 0;
 
   for (let i = 1; i <= lines.length; i += 1) {
@@ -490,5 +511,5 @@ export const parseEmailBody = (
     }
   }
 
-  return { children, type: "document" };
+  return document;
 };

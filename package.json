@@ -1,6 +1,6 @@
 {
   "name": "mail-body-structure",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "description": "Segment decoded email bodies into source-addressable messages, quotations and signatures.",
   "license": "MIT",
   "repository": {
@@ -16,6 +16,10 @@
     ".": {
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
+    },
+    "./mentions": {
+      "types": "./dist/mentions.d.ts",
+      "import": "./dist/mentions.js"
     },
     "./html": {
       "types": "./dist/html.d.ts",

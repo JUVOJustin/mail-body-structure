@@ -163,11 +163,11 @@ export const startsWithHistory = (text: string) => {
 };
 
 /** Gmail writes the separator before its signature container, which carries its own. */
+export const duplicateSignatureSeparator =
+  /(?<=^|[\r\n])\\?-\\?-[ \t]*(?:\r\n|[\r\n])[ \t\r\n]*(?<=[\r\n])(?=\\?-\\?-[ \t]*[\r\n])/gu;
+
 export const singleSignatureSeparator = (text: string) =>
-  text.replaceAll(
-    /(?<=^|[\r\n])\\?-\\?-[ \t]*(?:\r\n|[\r\n])[ \t\r\n]*(?<=[\r\n])(?=\\?-\\?-[ \t]*[\r\n])/gu,
-    ""
-  );
+  text.replaceAll(duplicateSignatureSeparator, "");
 
 /** Inserts the signature separator a client marked only in its HTML alternative. */
 export const markTextSignature = (text: string, signature: string) => {

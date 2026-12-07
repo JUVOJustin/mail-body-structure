@@ -1,12 +1,14 @@
 import { parseFragment } from "parse5";
 import type { DefaultTreeAdapterTypes } from "parse5";
 
+import { duplicateSignatureSeparator } from "./conventions.ts";
 import {
   parseEmailBody,
   markTextSignature,
-  singleSignatureSeparator,
   startsWithHistory,
 } from "./index.ts";
+import { mentionFromLink } from "./mentions.ts";
+import type { MailMention } from "./mentions.ts";
 
 /**
  * The containers mail clients put their signature in: Gmail, Thunderbird, Outlook on the web and
@@ -34,6 +36,7 @@ export const isTrailingSignature = (followingText: string) =>
 interface Segment {
   kind: "text" | "quote" | "signature";
   text: string;
+  mentions: MailMention[];
 }
 
 type HtmlNode = DefaultTreeAdapterTypes.ChildNode;
@@ -62,11 +65,68 @@ const blocks = new Set([
   "blockquote",
 ]);
 
-const clean = (text: string) =>
-  text
-    .replaceAll(/[ \t]+\n/gu, "\n")
-    .replaceAll(/\n{3,}/gu, "\n\n")
-    .trim();
+// Project a normalization edit onto sorted ranges. Mention labels are single-line;
+// edits wholly before a label shift it, edits removing a label discard it.
+const replaceText = (part: Segment, pattern: RegExp, replacement: string) => {
+  const { text, mentions } = part;
+
+  if (!mentions.length) {
+    part.text = text.replace(pattern, replacement);
+
+    return;
+  }
+
+  let next = 0;
+  let delta = 0;
+  const shifted: MailMention[] = [];
+
+  const retainBefore = (end: number) => {
+    while (next < mentions.length && mentions[next].end <= end) {
+      const mention = mentions[next];
+      next += 1;
+      shifted.push({
+        ...mention,
+        end: mention.end + delta,
+        start: mention.start + delta,
+      });
+    }
+  };
+
+  part.text = text.replace(pattern, (match: string, offset: number) => {
+    retainBefore(offset);
+
+    while (
+      next < mentions.length &&
+      mentions[next].start < offset + match.length
+    ) {
+      next += 1;
+    }
+
+    delta += replacement.length - match.length;
+
+    return replacement;
+  });
+  retainBefore(text.length);
+  part.mentions = shifted;
+};
+
+const normalize = (part: Segment) => {
+  replaceText(part, /[ \t]+(?=\n)/gu, "");
+  replaceText(part, /\n{3,}/gu, "\n\n");
+
+  if (part.mentions.length) {
+    const leading = part.text.length - part.text.trimStart().length;
+
+    for (const mention of part.mentions) {
+      mention.start -= leading;
+      mention.end -= leading;
+    }
+  }
+
+  part.text = part.text.trim();
+
+  return part;
+};
 
 const openBoundary = (
   node: DefaultTreeAdapterTypes.Element,
@@ -96,11 +156,67 @@ const openBoundary = (
   }
 };
 
-// Traverse the parsed HTML once. Boundaries share one decoded text buffer.
-const project = (html: string, structured: boolean) => {
+interface AnchorRange {
+  opaqueContent: boolean;
+  allowOuterPrefix: boolean;
+  href: string;
+  zammadUserId?: string;
+  start: number;
+  end: number;
+}
+
+const collectMentions = (text: string, anchors: AnchorRange[]) => {
+  const mentions: MailMention[] = [];
+
+  for (const anchor of anchors) {
+    if (anchor.opaqueContent) {
+      continue;
+    }
+
+    const raw = text.slice(anchor.start, anchor.end);
+    let label = raw.trim();
+    let start = anchor.start + raw.length - raw.trimStart().length;
+
+    // Some HTML places the activator immediately outside the link. An adjacent
+    // word or email local part prevents interpreting it as a mention prefix.
+    if (
+      anchor.allowOuterPrefix &&
+      start === anchor.start &&
+      start > 0 &&
+      !/^[@+]/u.test(label) &&
+      (text[start - 1] === "@" || text[start - 1] === "+") &&
+      (start === 1 || /[\s([{“‘„]/u.test(text[start - 2])) &&
+      /^mailto:/iu.test(anchor.href)
+    ) {
+      start -= 1;
+      label = text[start] + label;
+    }
+
+    const target = mentionFromLink(label, anchor.href, anchor);
+
+    if (target) {
+      mentions.push({ end: start + label.length, label, start, target });
+    }
+  }
+
+  return mentions;
+};
+
+const opaqueElement = (node: DefaultTreeAdapterTypes.Element) =>
+  node.tagName === "pre" ||
+  node.tagName === "code" ||
+  node.attrs.some(
+    ({ name, value }) =>
+      name === "hidden" ||
+      (name === "aria-hidden" && value.toLowerCase() === "true")
+  );
+
+// Traverse the parsed HTML once. Boundaries and links share one decoded text buffer.
+const project = (html: string, structured: boolean, readMentions: boolean) => {
   const fragment = parseFragment(html);
   const chunks: string[] = [];
   const boundaries: Boundary[] = [];
+  const anchors: AnchorRange[] = [];
   let length = 0;
   let quotes = 0;
 
@@ -112,48 +228,47 @@ const project = (html: string, structured: boolean) => {
   interface CloseElement {
     block: boolean;
     boundary?: Boundary;
+    anchor?: AnchorRange;
+    literal: boolean;
   }
 
+  let literalDepth = 0;
+  let previousOpaqueEnd = -1;
+  let activeAnchor: AnchorRange | undefined;
   const pending: (HtmlNode | CloseElement)[] = fragment.childNodes.toReversed();
 
-  while (pending.length) {
-    const node = pending.pop();
-
-    if (!node) {
-      continue;
+  const closeElement = (node: CloseElement) => {
+    if (node.anchor) {
+      node.anchor.end = length;
+      activeAnchor = undefined;
     }
 
-    if ("block" in node) {
-      if (node.block) {
-        append("\n");
-      }
-
-      const { boundary } = node;
-
-      if (boundary) {
-        boundary.end =
-          boundary.gmailWrapper && quotes > boundary.nestedQuotes
-            ? boundary.start
-            : length;
-      }
-
-      continue;
+    if (node.literal) {
+      literalDepth -= 1;
+      previousOpaqueEnd = length;
     }
 
-    if ("value" in node && node.nodeName === "#text") {
-      append(node.value.replaceAll("\u00A0", " "));
-      continue;
+    if (node.block) {
+      append("\n");
     }
 
-    if (!("tagName" in node) || ignored.has(node.tagName)) {
-      continue;
-    }
+    const { boundary } = node;
 
+    if (boundary) {
+      boundary.end =
+        boundary.gmailWrapper && quotes > boundary.nestedQuotes
+          ? boundary.start
+          : length;
+    }
+  };
+
+  const openElement = (node: DefaultTreeAdapterTypes.Element) => {
     const tag = node.tagName;
 
     if (tag === "br") {
       append("\n");
-      continue;
+
+      return;
     }
 
     if (tag === "blockquote") {
@@ -168,81 +283,185 @@ const project = (html: string, structured: boolean) => {
 
     const block = blocks.has(tag);
 
-    if (block || marker) {
-      pending.push({ block, boundary: marker });
+    const literal = readMentions && opaqueElement(node);
+
+    if (literal) {
+      literalDepth += 1;
+
+      if (activeAnchor) {
+        activeAnchor.opaqueContent = true;
+      }
     }
+
+    let anchor: AnchorRange | undefined;
+
+    if (
+      readMentions &&
+      !literalDepth &&
+      tag === "a" &&
+      node.namespaceURI === "http://www.w3.org/1999/xhtml"
+    ) {
+      anchor = {
+        allowOuterPrefix: previousOpaqueEnd !== length,
+        end: length,
+        href: node.attrs.find(({ name }) => name === "href")?.value ?? "",
+        opaqueContent: false,
+        start: length,
+        zammadUserId: node.attrs.find(
+          ({ name }) => name === "data-mention-user-id"
+        )?.value,
+      };
+      anchors.push(anchor);
+      activeAnchor = anchor;
+    }
+
+    if (block || marker || anchor || literal) {
+      pending.push({ anchor, block, boundary: marker, literal });
+    }
+  };
+
+  while (pending.length) {
+    const node = pending.pop();
+
+    if (!node) {
+      continue;
+    }
+
+    if ("block" in node) {
+      closeElement(node);
+      continue;
+    }
+
+    if ("value" in node && node.nodeName === "#text") {
+      append(node.value.replaceAll("\u00A0", " "));
+      continue;
+    }
+
+    if (!("tagName" in node) || ignored.has(node.tagName)) {
+      continue;
+    }
+
+    openElement(node);
 
     for (let i = node.childNodes.length - 1; i >= 0; i -= 1) {
       pending.push(node.childNodes[i]);
     }
   }
 
-  return { boundaries, text: chunks.join("") };
+  const text = chunks.join("");
+  const mentions = collectMentions(text, anchors);
+
+  return { boundaries, mentions, text };
 };
 
-export const htmlToText = (html: string) => clean(project(html, false).text);
+export const htmlToText = (html: string) =>
+  normalize({ ...project(html, false, false), kind: "text" }).text;
 
 const structureHint =
   /<blockquote\b|gmail_quote|moz-signature|gmail_signature|data-smartmail|AppleMailSignature|id=["']?Signature\b/iu;
 
 const structured = (html: string) => structureHint.test(html);
 
-const htmlSegments = (html: string): Segment[] => {
-  const { text, boundaries } = project(html, true);
+const htmlSegments = (projection: ReturnType<typeof project>) => {
+  const { text, boundaries, mentions } = projection;
   const segments: Segment[] = [];
   let offset = 0;
+  let next = 0;
+
+  const append = (kind: Segment["kind"], start: number, end: number) => {
+    const part: Segment = { kind, mentions: [], text: text.slice(start, end) };
+
+    while (next < mentions.length && mentions[next].start < end) {
+      const mention = mentions[next];
+      next += 1;
+
+      if (mention.start >= start && mention.end <= end) {
+        part.mentions.push({
+          ...mention,
+          end: mention.end - start,
+          start: mention.start - start,
+        });
+      }
+    }
+
+    normalize(part);
+
+    if (!part.text) {
+      return;
+    }
+
+    if (kind === "signature") {
+      replaceText(part, /^--[ \t]*\n/u, "");
+    }
+
+    segments.push(part);
+  };
 
   for (const { start, end, kind } of boundaries) {
-    if (start < offset || start === end) {
+    if (
+      start < offset ||
+      start === end ||
+      (kind === "signature" && !isTrailingSignature(text.slice(end)))
+    ) {
       continue;
     }
 
-    if (kind === "signature" && !isTrailingSignature(text.slice(end))) {
-      continue;
-    }
-
-    const before = clean(text.slice(offset, start));
-    const part = clean(text.slice(start, end));
-
-    if (before) {
-      segments.push({ kind: "text", text: before });
-    }
-
-    if (part) {
-      segments.push({
-        kind,
-        text: kind === "signature" ? part.replace(/^--[ \t]*\n/u, "") : part,
-      });
-    }
-
+    append("text", offset, start);
+    append(kind, start, end);
     offset = end;
   }
 
-  const last = clean(text.slice(offset));
-
-  if (last) {
-    segments.push({ kind: "text", text: last });
-  }
+  append("text", offset, text.length);
 
   return segments;
 };
 
-const segmentText = (segment: Segment) => {
-  if (segment.kind === "quote") {
-    return segment.text
-      .split("\n")
-      .map((line) => `> ${line}`)
-      .join("\n");
+const renderBody = (html: string, readMentions: boolean) => {
+  const hasBoundaries = structured(html);
+  const projection = project(html, hasBoundaries, readMentions);
+
+  if (!hasBoundaries) {
+    const { text, mentions } = normalize({ ...projection, kind: "text" });
+
+    return { mentions, text };
   }
 
-  return segment.kind === "signature" ? `-- \n${segment.text}` : segment.text;
+  const mentions: MailMention[] = [];
+  const chunks: string[] = [];
+  let length = 0;
+
+  for (const section of htmlSegments(projection)) {
+    if (section.kind === "quote") {
+      replaceText(section, /(?:^|(?<=\n))/gu, "> ");
+    }
+
+    if (section.kind === "signature") {
+      replaceText(section, /^/u, "-- \n");
+    }
+
+    for (const mention of section.mentions) {
+      mentions.push({
+        ...mention,
+        end: mention.end + length,
+        start: mention.start + length,
+      });
+    }
+
+    chunks.push(section.text);
+    length += section.text.length + 2;
+  }
+
+  const part: Segment = { kind: "text", mentions, text: chunks.join("\n\n") };
+  replaceText(part, duplicateSignatureSeparator, "");
+
+  return { mentions: part.mentions, text: part.text };
 };
 
 /** Preserve quote and signature boundaries when a MIME message has no plain alternative. */
-export const htmlMailText = (html: string) =>
-  structured(html)
-    ? singleSignatureSeparator(htmlSegments(html).map(segmentText).join("\n\n"))
-    : htmlToText(html);
+export const htmlMailText = (html: string) => renderBody(html, false).text;
+
+/** Return link-backed mentions with offsets in the normalized visible text. */
+export const htmlMailBody = (html: string) => renderBody(html, true);
 
 /**
  * The plain alternative usually reads better than converted HTML, but only the HTML says where a
@@ -255,7 +474,7 @@ export const plainMailText = (text: string, html: string | undefined) => {
     return text;
   }
 
-  const signature = htmlSegments(html).findLast(
+  const signature = htmlSegments(project(html, true, false)).findLast(
     (segment) => segment.kind === "signature"
   );
 
@@ -264,7 +483,16 @@ export const plainMailText = (text: string, html: string | undefined) => {
 
 /** Offsets in this document refer to the normalized text returned alongside it. */
 export const parseHtmlEmailBody = (html: string) => {
-  const text = htmlMailText(html);
+  const { text, mentions } = htmlMailBody(html);
+  const document = parseEmailBody(text);
 
-  return { document: parseEmailBody(text), text };
+  // In HTML the original links supply identity. Angle-bracket notation in a
+  // text node can be an example and has no corresponding HTML link.
+  if (mentions.length) {
+    document.mentions = mentions;
+  } else {
+    delete document.mentions;
+  }
+
+  return { document, mentions, text };
 };
