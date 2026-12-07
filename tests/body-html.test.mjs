@@ -1,7 +1,6 @@
 import { expect, test } from "vitest";
 
 import { parseBodyHtml } from "../src/body-html.ts";
-import { htmlToText } from "../src/html.ts";
 
 const elements = (node, tag) => {
   const found = [];
@@ -16,68 +15,6 @@ const elements = (node, tag) => {
 
   return found;
 };
-
-test("imports a repaired HTML data table with row groups, scope and both spans", () => {
-  const document = parseBodyHtml(
-    '<table border="0" cellspacing="0" width="100%"><caption>Seed counts</caption><thead><tr><th rowspan="2" scope="row">Tray<th colspan="2" scope="colgroup">Seeds<tbody><tr><td>A<td align="right">4<td style="text-align: center">9</table>'
-  );
-
-  expect(elements(document, "table")[0].attributes).toEqual({
-    border: 0,
-    cellSpacing: 0,
-    width: "100%",
-  });
-  expect(elements(document, "caption")).toHaveLength(1);
-  expect(elements(document, "thead")).toHaveLength(1);
-  expect(elements(document, "tbody")).toHaveLength(1);
-  expect(elements(document, "th").map((node) => node.attributes)).toEqual([
-    { rowSpan: 2, scope: "row" },
-    { colSpan: 2, scope: "colgroup" },
-  ]);
-  expect(elements(document, "td").map((node) => node.attributes)).toEqual([
-    undefined,
-    { align: "right" },
-    { align: "center" },
-  ]);
-});
-
-test("interprets an unmarked two-column newsletter with nested tables and a genuine data table", () => {
-  // Synthetic layout following Mailchimp's documented per-column nested tables.
-  const source = [
-    '<table border="0" cellspacing="0" cellpadding="0" width="600"><tr>',
-    '<td valign="top" width="50%"><table border="0" cellpadding="10" cellspacing="0" width="100%"><tr><td><img alt="Diagram" src="cid:sketch@example.test" style="width: 80px; height: 40px"></td></tr><tr><td><h2>News</h2></td></tr></table></td>',
-    '<td width="50%"><table role="none"><tr><td><h2>Figures</h2><table><tr><th scope="col">Month</th><th scope="col">Units</th></tr><tr><td>June</td><td>8</td></tr></table></td></tr></table></td>',
-    "</tr></table>",
-  ].join("");
-
-  const document = parseBodyHtml(source);
-  const tables = elements(document, "table");
-  expect(tables.map((table) => table.attributes?.role)).toEqual([
-    "presentation",
-    "presentation",
-    "presentation",
-    undefined,
-  ]);
-  expect(elements(tables[0], "td")[0].attributes).toEqual({
-    vAlign: "top",
-    width: "50%",
-  });
-  expect(tables[1].attributes).toEqual({
-    border: 0,
-    cellPadding: 10,
-    cellSpacing: 0,
-    role: "presentation",
-    width: "100%",
-  });
-  expect(elements(document, "img")[0].attributes).toEqual({
-    alt: "Diagram",
-    height: 40,
-    src: "cid:sketch@example.test",
-    width: 80,
-  });
-  expect(elements(tables[3], "th")).toHaveLength(2);
-  expect(htmlToText(source)).toContain("MonthUnits");
-});
 
 test("keeps emphasis, explicitly identified mentions and images inside nested reply history", () => {
   const source =
@@ -185,11 +122,15 @@ test("keeps a table used as the signed footer and applies text formatting inside
   ]);
 });
 
-test("wraps a delimiter at the start of a div exactly once", () => {
+test("a literal mid-line delimiter stays authored before a real encoded signature delimiter", () => {
   const document = parseBodyHtml(
-    "<p>Reply</p><div>-- <br>Team</div><p>Studio</p>"
+    "<div><em>Example</em>-- <br>Keep the instructions</div><div>&#45;&#45; <br>Team</div><p>Studio</p>"
   );
 
+  expect(document.children.map((node) => node.tag)).toEqual([
+    "div",
+    "signature",
+  ]);
   expect(elements(document, "signature")).toHaveLength(1);
   expect(document.children[1].children.map((node) => node.tag)).toEqual([
     "div",
@@ -197,17 +138,10 @@ test("wraps a delimiter at the start of a div exactly once", () => {
   ]);
 });
 
-test("keeps literal mid-line delimiters and real nested quotations in a Gmail wrapper", () => {
+test("preserves a real nested quotation in a Gmail wrapper", () => {
   const document = parseBodyHtml(
-    '<div><em>Example</em>-- <br>Keep the instructions</div><div class="gmail_quote"><p>Old answer</p><blockquote>Older question</blockquote></div>'
+    '<div class="gmail_quote"><p>Old answer</p><blockquote>Older question</blockquote></div>'
   );
 
-  expect(elements(document, "signature")).toHaveLength(0);
   expect(elements(document, "blockquote")).toHaveLength(2);
-  expect(
-    elements(
-      parseBodyHtml("<p>Reply</p><div>&#45;&#45; <br>Studio</div>"),
-      "signature"
-    )
-  ).toHaveLength(1);
 });

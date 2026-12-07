@@ -1,4 +1,4 @@
-import { assertRenderableDocument } from "./body-document.ts";
+import { assertBodyDepth, assertRenderableDocument } from "./body-document.ts";
 import type { BodyNode, MailBodyDocument } from "./body-document.ts";
 
 interface QuoteOptions {
@@ -13,7 +13,7 @@ export const quoteMailBody = (
 ): MailBodyDocument => {
   assertRenderableDocument(document);
 
-  const select = (nodes: BodyNode[]) => {
+  const select = (nodes: BodyNode[], depth: number) => {
     const children: BodyNode[] = [];
 
     for (const node of nodes) {
@@ -29,12 +29,13 @@ export const quoteMailBody = (
         continue;
       }
 
-      const selected = select(node.children);
+      const selected = select(node.children, depth + 1);
 
       if (node.children.length && !selected.length) {
         continue;
       }
 
+      assertBodyDepth(depth);
       const copy = { ...node, children: selected };
 
       if (node.attributes) {
@@ -51,9 +52,10 @@ export const quoteMailBody = (
     return children;
   };
 
-  const children = select(document.children);
+  // The new reply quotation occupies the first level.
+  const children = select(document.children, 2);
 
-  const quoted: MailBodyDocument = {
+  return {
     children: children.some((node) => node.type !== "text" || node.value.trim())
       ? [
           {
@@ -66,8 +68,4 @@ export const quoteMailBody = (
       : [],
     type: "document",
   };
-
-  assertRenderableDocument(quoted);
-
-  return quoted;
 };

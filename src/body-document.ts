@@ -86,13 +86,15 @@ const percent = /^(?<amount>\d+(?:\.\d+)?)%$/u;
 const pixels = /^\d+(?:px)?$/iu;
 
 const validWebAddress = (value: string) => {
-  if (!webUrl.test(value) || !URL.canParse(value)) {
+  if (!webUrl.test(value)) {
     return false;
   }
 
-  const url = new URL(value);
+  const url = URL.parse(value);
 
-  return Boolean(url.hostname) && !url.username && !url.password;
+  return (
+    url !== null && Boolean(url.hostname) && !url.username && !url.password
+  );
 };
 
 // Callers may deserialize an AST from JSON. Check primitive strings before URL coercion.
@@ -129,6 +131,10 @@ export const safeImage = (value: string) => {
 export const safeDimension = (
   value: string | number | undefined
 ): number | `${number}%` | undefined => {
+  if (value === undefined) {
+    return;
+  }
+
   const raw = String(value).trim();
   const percentage = percent.exec(raw);
 
@@ -145,11 +151,14 @@ export const safeDimension = (
   }
 };
 
+export const assertBodyDepth = (depth: number) => {
+  if (depth > 256) {
+    throw new RangeError("Mail body nesting limit exceeded");
+  }
+};
+
 /** Enforce the traversal contract before walking caller-constructed or deserialized trees. */
-export const assertRenderableDocument = (
-  document: MailBodyDocument,
-  maxDepth = 256
-) => {
+export const assertRenderableDocument = (document: MailBodyDocument) => {
   if (document?.type !== "document" || !Array.isArray(document.children)) {
     throw new TypeError("Expected a mail body document with children");
   }
@@ -166,10 +175,7 @@ export const assertRenderableDocument = (
           throw new TypeError("Expected a mail body element with children");
         }
 
-        if (depth > maxDepth) {
-          throw new RangeError("Mail body nesting limit exceeded");
-        }
-
+        assertBodyDepth(depth);
         visit(node.children, depth + 1);
       }
     }

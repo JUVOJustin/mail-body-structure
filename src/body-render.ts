@@ -22,10 +22,12 @@ export type RenderMailOptions =
 type HtmlFlavor = "portable" | "gmail" | "microsoft";
 
 const escapeText = (value: string) =>
-  value
-    .replaceAll("&", "&amp;")
-    .replaceAll("<", "&lt;")
-    .replaceAll(">", "&gt;");
+  /[&<>]/u.test(value)
+    ? value
+        .replaceAll("&", "&amp;")
+        .replaceAll("<", "&lt;")
+        .replaceAll(">", "&gt;")
+    : value;
 
 const attribute = (name: string, value: string | number | undefined) =>
   value === undefined
@@ -78,7 +80,11 @@ const alignments = new Set(["left", "center", "right"]);
 
 const verticalAlignments = new Set(["top", "middle", "bottom", "baseline"]);
 
-const htmlAttributes = (tag: BodyTag, attrs: BodyAttributes) => {
+const htmlAttributes = (tag: BodyTag, attrs?: BodyAttributes) => {
+  if (!attrs) {
+    return "";
+  }
+
   let result = "";
 
   if (tag === "img" || tableTags.has(tag)) {
@@ -182,9 +188,12 @@ const renderHtml = (
   const signature =
     tag === "signature" ? signatureStart(context, quoted) : undefined;
 
-  const content = children
-    .map((child) => renderHtml(child, context, quoted || tag === "blockquote"))
-    .join("");
+  let content = "";
+  const childQuoted = quoted || tag === "blockquote";
+
+  for (const child of children) {
+    content += renderHtml(child, context, childQuoted);
+  }
 
   if (tag === "pre" && content.startsWith("\n")) {
     // HTML parsers consume one line feed immediately after a pre start tag.
@@ -212,7 +221,7 @@ const renderHtml = (
     return `<blockquote${gmail}${cite}>${content}</blockquote>`;
   }
 
-  return `<${tag}${htmlAttributes(tag, attributes)}>${content}</${tag}>`;
+  return `<${tag}${htmlAttributes(tag, node.attributes)}>${content}</${tag}>`;
 };
 
 const blocks = new Set<BodyTag>([
@@ -269,6 +278,10 @@ const plain = {
   // Group adjacent inline nodes before inserting block separators. Preformatted content
   // and explicit breaks stay intact; indentation between structural elements disappears.
   children(children: BodyNode[], separator = "\n\n"): string {
+    if (children.length === 1 && children[0].type === "text") {
+      return children[0].value;
+    }
+
     const parts: string[] = [];
     let inline = "";
     let hasBlock = false;

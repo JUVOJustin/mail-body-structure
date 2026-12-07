@@ -163,7 +163,7 @@ pnpm run test:changed origin/main
 pnpm run build
 ```
 
-Ultracite checks formatting and lint rules, and TypeScript checks the source types. The pre-push hook uses Vitest's Git comparison against the previous remote commit. For a new branch or an unavailable comparison it runs the full suite. CI and releases always run the full suite.
+Ultracite checks formatting and lint rules, and TypeScript checks the source types. PR CI checks the proposed merge against the PR base commit. Push CI compares against the previous tip of `main`. Vitest runs changed test files and suites that import changed code. Documentation-only changes can select zero tests. Shared test configuration, dependency changes, deleted source files and unavailable comparison history trigger the full suite in CI. A manual CI run and release verification also run the full suite. The pre-push hook compares against the previous remote commit when available.
 
 ## npm releases
 

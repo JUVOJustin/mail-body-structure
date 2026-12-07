@@ -74,7 +74,7 @@ const aliases = new Map<string, BodyTag>([
   ["address", "div"],
 ]);
 
-const asciiWhitespace = /[\t\n\f\r ]+/gu;
+export const asciiWhitespace = /[\t\n\f\r ]+/gu;
 const activator = /(?:^|[\s([{“‘„])(?<prefix>[@+])$/u;
 const integer = /^-?\d+$/u;
 
@@ -87,23 +87,27 @@ const element = (tag: BodyTag): BodyElement => ({
   type: "element",
 });
 
+const emptyCss: ReadonlyMap<string, string> = new Map();
+
 const cssDeclarations = (style: string | undefined) => {
+  if (!style) {
+    return emptyCss;
+  }
+
   const values = new Map<string, string>();
 
-  if (style) {
-    for (const declaration of style.split(";")) {
-      const separator = declaration.indexOf(":");
+  for (const declaration of style.split(";")) {
+    const separator = declaration.indexOf(":");
 
-      if (separator > 0) {
-        values.set(
-          declaration.slice(0, separator).trim().toLowerCase(),
-          declaration
-            .slice(separator + 1)
-            .replace(/\s*!important\s*$/iu, "")
-            .trim()
-            .toLowerCase()
-        );
-      }
+    if (separator > 0) {
+      values.set(
+        declaration.slice(0, separator).trim().toLowerCase(),
+        declaration
+          .slice(separator + 1)
+          .replace(/\s*!important\s*$/iu, "")
+          .trim()
+          .toLowerCase()
+      );
     }
   }
 
@@ -123,7 +127,7 @@ const numeric = (value: string | undefined, min: number, max: number) => {
 const readDimensions = (
   result: BodyAttributes,
   node: HtmlElement,
-  css: Map<string, string>
+  css: ReadonlyMap<string, string>
 ) => {
   const width =
     safeDimension(css.get("width")) ?? safeDimension(attr(node, "width"));
@@ -206,7 +210,7 @@ const readAlignment = (
   result: BodyAttributes,
   node: HtmlElement,
   tag: BodyTag,
-  css: Map<string, string>
+  css: ReadonlyMap<string, string>
 ) => {
   if (["td", "th", "p", "table", "div"].includes(tag)) {
     const align = css.get("text-align") ?? attr(node, "align")?.toLowerCase();
@@ -220,7 +224,7 @@ const readAlignment = (
 const describeAttributes = (
   node: HtmlElement,
   tag: BodyTag,
-  css: Map<string, string>
+  css: ReadonlyMap<string, string>
 ) => {
   const result: BodyAttributes = {};
 
@@ -341,12 +345,14 @@ const semanticTag = (node: HtmlElement) => {
     return "div";
   }
 
-  if (isSignatureElement((name) => attr(node, name))) {
-    return "signature";
-  }
+  if (node.attrs.length) {
+    if (isSignatureElement((name) => attr(node, name))) {
+      return "signature";
+    }
 
-  if (attr(node, "class")?.split(/\s+/u).includes("gmail_quote")) {
-    return "blockquote";
+    if (attr(node, "class")?.split(/\s+/u).includes("gmail_quote")) {
+      return "blockquote";
+    }
   }
 
   return (
@@ -357,7 +363,7 @@ const semanticTag = (node: HtmlElement) => {
   );
 };
 
-const inlineStyles = (css: Map<string, string>, tag?: BodyTag) => {
+const inlineStyles = (css: ReadonlyMap<string, string>, tag?: BodyTag) => {
   const result: BodyTag[] = [];
 
   if (
@@ -496,7 +502,7 @@ interface ImportState {
   pending: (Visit | Close)[];
 }
 
-const isHidden = (node: HtmlElement, css: Map<string, string>) =>
+const isHidden = (node: HtmlElement, css: ReadonlyMap<string, string>) =>
   attr(node, "hidden") !== undefined ||
   attr(node, "aria-hidden")?.toLowerCase() === "true" ||
   css.get("display") === "none" ||
@@ -506,7 +512,7 @@ const isHidden = (node: HtmlElement, css: Map<string, string>) =>
 const appendMarkup = (
   node: HtmlElement,
   tag: BodyTag | undefined,
-  css: Map<string, string>,
+  css: ReadonlyMap<string, string>,
   destination: BodyNode[]
 ) => {
   let output = destination;
@@ -528,14 +534,17 @@ const appendMarkup = (
     }
 
     result = element(sectionTable ? "table" : tag);
-    const attributes = describeAttributes(node, result.tag, css);
 
-    if (result.tag === "table" && layoutTable(node)) {
-      attributes.role = "presentation";
-    }
+    if (node.attrs.length) {
+      const attributes = describeAttributes(node, result.tag, css);
 
-    if (Object.keys(attributes).length) {
-      result.attributes = attributes;
+      if (result.tag === "table" && layoutTable(node)) {
+        attributes.role = "presentation";
+      }
+
+      if (Object.keys(attributes).length) {
+        result.attributes = attributes;
+      }
     }
 
     output.push(result);
@@ -547,7 +556,7 @@ const appendMarkup = (
 
 const inheritedMarks = (
   marks: BodyTag[] | undefined,
-  css: Map<string, string>,
+  css: ReadonlyMap<string, string>,
   tag?: BodyTag
 ) => {
   const inherited = marks?.filter((mark) => mark !== tag);
@@ -581,7 +590,7 @@ const endsWord = (tag?: BodyTag) =>
 const importElement = (node: HtmlElement, entry: Visit, state: ImportState) => {
   const css = cssDeclarations(attr(node, "style"));
 
-  if (isHidden(node, css)) {
+  if (node.attrs.length && isHidden(node, css)) {
     if (entry.anchor) {
       entry.anchor.opaque = true;
     }

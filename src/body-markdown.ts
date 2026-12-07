@@ -1,6 +1,8 @@
 import { Marked } from "marked";
+import type { Token } from "marked";
 
-import { parseBodyHtml } from "./body-html.ts";
+import type { MailBodyDocument } from "./body-document.ts";
+import { asciiWhitespace, parseBodyHtml } from "./body-html.ts";
 
 const delimiter = "mailSignatureDelimiter";
 
@@ -36,13 +38,54 @@ const markdown = new Marked({
   },
 });
 
+// Marked has already identified these paragraphs as ordinary prose. Preserve the HTML
+// importer's inter-block whitespace and defer character references and mail delimiters to it.
+const proseDocument = (tokens: Token[]): MailBodyDocument | undefined => {
+  const document: MailBodyDocument = { children: [], type: "document" };
+
+  for (const token of tokens) {
+    if (token.type === "space") {
+      continue;
+    }
+
+    if (token.type !== "paragraph" || token.tokens?.length !== 1) {
+      return;
+    }
+
+    const [inline] = token.tokens;
+
+    if (inline.type !== "text" || inline.escaped || inline.tokens) {
+      return;
+    }
+
+    const text: string = inline.text;
+
+    if (text.includes("&") || text.includes("\0") || text.startsWith("--")) {
+      return;
+    }
+
+    document.children.push(
+      {
+        children: [
+          { type: "text", value: text.replaceAll(asciiWhitespace, " ") },
+        ],
+        tag: "p",
+        type: "element",
+      },
+      { type: "text", value: " " }
+    );
+  }
+
+  return document;
+};
+
 export const parseBodyMarkdown = (value: string) => {
   // Lex once so reference definitions remain available across the signature and the quoted reply.
   const tokens = markdown.lexer(value);
   const start = tokens.findIndex((token) => token.type === delimiter);
 
   if (start === -1) {
-    return parseBodyHtml(markdown.parser(tokens));
+    return proseDocument(tokens) ?? parseBodyHtml(markdown.parser(tokens));
   }
 
   const nextQuote = tokens.findIndex(

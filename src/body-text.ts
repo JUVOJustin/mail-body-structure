@@ -3,55 +3,71 @@ import type {
   BodyNode,
   MailBodyDocument,
 } from "./body-document.ts";
+import { sourceLines } from "./conventions.ts";
 import { parseEmailBody } from "./index.ts";
-import { mentionsInText } from "./mentions.ts";
-
-const newline = /\r\n|\r|\n/u;
+import type { MailMention } from "./mentions.ts";
 
 // Deeper prefixes stay visible as text instead of creating an unbounded tree.
 const prefix = /^ {0,3}(?:> ?){1,64}/u;
 const brackets = /<mailto:[^<>\s]+>/iuy;
 
-const inlineText = (value: string) => {
-  const children: BodyNode[] = [];
-  let from = 0;
+// Sections and mentions share UTF-16 offsets in the original decoded body.
+const textWriter = (source: string, mentions: MailMention[] = []) => {
+  let index = 0;
 
-  for (const mention of mentionsInText(value)) {
-    brackets.lastIndex = mention.end;
-    const suffix = brackets.exec(value);
+  return (children: BodyNode[], value: string, offset: number) => {
+    let from = 0;
+    let mention = mentions[index];
 
-    if (!suffix || mention.target.kind !== "mailbox") {
-      continue;
+    while (mention && mention.start < offset + value.length) {
+      index += 1;
+      brackets.lastIndex = mention.end;
+      const suffix = brackets.exec(source);
+
+      if (suffix && mention.target.kind === "mailbox") {
+        const start = mention.start - offset;
+
+        if (start > from) {
+          children.push({ type: "text", value: value.slice(from, start) });
+        }
+
+        children.push({
+          attributes: { href: suffix[0].slice(1, -1), mention: mention.target },
+          children: [{ type: "text", value: mention.label }],
+          tag: "a",
+          type: "element",
+        });
+        from = brackets.lastIndex - offset;
+      }
+
+      mention = mentions[index];
     }
 
-    if (mention.start > from) {
-      children.push({ type: "text", value: value.slice(from, mention.start) });
+    if (from < value.length) {
+      children.push({ type: "text", value: from ? value.slice(from) : value });
     }
-
-    children.push({
-      attributes: { href: suffix[0].slice(1, -1), mention: mention.target },
-      children: [{ type: "text", value: mention.label }],
-      tag: "a",
-      type: "element",
-    });
-    from = brackets.lastIndex;
-  }
-
-  if (from < value.length) {
-    children.push({ type: "text", value: value.slice(from) });
-  }
-
-  return children;
+  };
 };
 
-const sectionNodes = (value: string, history: boolean) => {
+const sectionNodes = (
+  value: string,
+  history: boolean,
+  start: number,
+  appendText: ReturnType<typeof textWriter>
+) => {
   const children: BodyNode[] = [];
   const levels = [children];
   let paragraph: BodyElement | undefined;
 
-  for (const line of value.split(newline)) {
+  const { lines, offsets } = sourceLines(value);
+
+  for (const [index, line] of lines.entries()) {
     const marker = prefix.exec(line)?.[0] ?? "";
-    const depth = Math.max(history ? 1 : 0, marker.split(">").length - 1);
+
+    const depth = Math.max(
+      history ? 1 : 0,
+      marker ? marker.split(">").length - 1 : 0
+    );
 
     if (levels.length !== depth + 1) {
       paragraph = undefined;
@@ -89,9 +105,11 @@ const sectionNodes = (value: string, history: boolean) => {
       levels[depth].push(paragraph);
     }
 
-    for (const node of inlineText(content)) {
-      paragraph.children.push(node);
-    }
+    appendText(
+      paragraph.children,
+      content,
+      start + offsets[index] + marker.length
+    );
   }
 
   return children;
@@ -100,8 +118,16 @@ const sectionNodes = (value: string, history: boolean) => {
 export const parseBodyText = (value: string): MailBodyDocument => {
   const children: BodyNode[] = [];
 
-  for (const section of parseEmailBody(value).children) {
-    const nodes = sectionNodes(section.value, section.type === "quote");
+  const document = parseEmailBody(value);
+  const appendText = textWriter(value, document.mentions);
+
+  for (const section of document.children) {
+    const nodes = sectionNodes(
+      section.value,
+      section.type === "quote",
+      section.start,
+      appendText
+    );
 
     if (section.type === "signature") {
       children.push({ children: nodes, tag: "signature", type: "element" });

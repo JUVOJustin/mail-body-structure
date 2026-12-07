@@ -57,77 +57,56 @@ test("email HTML emits the selected signature wrapper and plain preserves one de
   expect(asText(message)).toBe("Sample received.\n\n-- \nOrchard workshop");
 });
 
-test("captions, grouped headers, row labels and merged cells survive structured table rendering", () => {
-  const grid = document(
-    el("table", [
-      el("caption", [text("Kiln readings")]),
-      el("thead", [
-        el("tr", [
-          el("th", [text("Day")], { rowSpan: 2, scope: "col" }),
-          el("th", [text("Heat")], { colSpan: 2, scope: "colgroup" }),
-        ]),
-        el("tr", [el("th", [text("Min")]), el("th", [text("Max")])]),
-      ]),
-      el("tbody", [
-        el("tr", [
-          el("th", [text("Friday")], { scope: "row" }),
-          el("td", [text("42")]),
-          el("td", [text("57")]),
-        ]),
-      ]),
-    ])
+test("malformed table markup retains its caption, header groups, spans and alignment in both alternatives", () => {
+  const grid = parseBodyHtml(
+    [
+      '<table border="0" cellspacing="0" width="100%"><caption>Kiln readings</caption>',
+      '<thead><tr><th rowspan="2" scope="col">Day<th colspan="2" scope="colgroup">Heat',
+      "<tr><th>Min<th>Max",
+      '<tbody><tr><th scope="row">Friday<td align="right">42<td style="text-align: center">57</table>',
+    ].join("")
   );
 
   const html = renderMailBody(grid);
-  expect(html).toContain("<caption>Kiln readings</caption><thead><tr>");
+  expect(html).toContain(
+    '<table width="100%" cellspacing="0" border="0"><caption>Kiln readings</caption><thead><tr>'
+  );
   expect(html).toContain(
     '<th rowspan="2" scope="col">Day</th><th colspan="2" scope="colgroup">Heat</th>'
   );
   expect(html).toContain(
-    '<tbody><tr><th scope="row">Friday</th><td>42</td><td>57</td></tr>'
+    '<tbody><tr><th scope="row">Friday</th><td align="right">42</td><td align="center">57</td></tr>'
   );
   expect(asText(grid)).toBe(
     "Kiln readings\nDay [2 rows] | Heat [2 columns]\n | Min | Max\nFriday | 42 | 57"
   );
 });
 
-test("a two-column newsletter reads in source order and keeps a nested data table intelligible", () => {
-  const cell = (...items) => el("td", items, { width: "50%" });
-  const data = el("table", [el("tr", [cell(text("North")), cell(text("12"))])]);
+test("a two-column newsletter retains layout attributes and renders its nested data table in reading order", () => {
+  // Synthetic layout following Mailchimp's documented per-column nested tables.
+  const source = [
+    '<table border="0" cellspacing="0" cellpadding="0" width="600"><tr>',
+    '<td valign="top" width="50%"><table border="0" cellpadding="10" cellspacing="0" width="100%"><tr><td><img alt="Diagram" src="cid:sketch@example.test" style="width: 80px; height: 40px"></td></tr><tr><td><h2>News</h2></td></tr></table></td>',
+    '<td width="50%"><table role="none"><tr><td><h2>Figures</h2><table><tr><th scope="col">Month</th><th scope="col">Units</th></tr><tr><td width="50%">June</td><td width="50%">8</td></tr></table></td></tr></table></td>',
+    "</tr></table>",
+  ].join("");
 
-  const column = (...items) =>
-    el(
-      "table",
-      items.map((item) => el("tr", [cell(item)])),
-      { role: "presentation", width: "100%" }
-    );
-
-  const body = document(
-    el(
-      "table",
-      [
-        el("tbody", [
-          el("tr", [
-            cell(column(el("h2", [text("This week")]), data)),
-            cell(
-              column(
-                el("h2", [text("Next week")]),
-                el("p", [text("Bookings open")])
-              )
-            ),
-          ]),
-        ]),
-      ],
-      { role: "presentation", width: 600 }
-    )
+  const body = parseBodyHtml(source);
+  const html = renderMailBody(body);
+  expect(html.match(/role="presentation"/gu)).toHaveLength(3);
+  expect(html).toContain('<td width="50%" valign="top">');
+  expect(html).toContain(
+    '<table width="100%" role="presentation" cellpadding="10" cellspacing="0" border="0">'
   );
-
-  expect(renderMailBody(body).match(/role="presentation"/gu)).toHaveLength(3);
-  expect(renderMailBody(body)).toContain(
-    '<td width="50%">North</td><td width="50%">12</td>'
+  expect(html).toContain(
+    '<img src="cid:sketch@example.test" alt="Diagram" width="80" height="40">'
   );
+  expect(html).toContain(
+    '<table><tbody><tr><th scope="col">Month</th><th scope="col">Units</th>'
+  );
+  expect(html).toContain('<td width="50%">June</td><td width="50%">8</td>');
   expect(asText(body)).toBe(
-    "This week\n\nNorth | 12\n\nNext week\n\nBookings open"
+    "Diagram\n\nNews\n\nFigures\n\nMonth | Units\nJune | 8"
   );
 });
 
