@@ -114,16 +114,17 @@ const markQuotes = (lines: string[], kinds: SectionKind[]) => {
       introduced = previous - 1;
     }
 
-    const quotedHeader =
+    if (
+      inThread ||
+      introduced !== -1 ||
       isAttribution(lines, start) ||
       (start + 1 < i &&
         attribution.test(
           `${plainLine(lines[start])} ${plainLine(lines[start + 1])}`
-        ));
-
-    if (introduced !== -1 || quotedHeader || inThread) {
+        ))
+    ) {
       kinds.fill("quote", introduced === -1 ? start : introduced, i);
-      inThread ||= introduced !== -1 || quotedHeader;
+      inThread = true;
     }
 
     i -= 1;
@@ -376,21 +377,23 @@ const markSignatures = (
   let signature = false;
 
   for (const [i, line] of lines.entries()) {
-    if (line === codePlaceholder) {
+    if (kinds[i] === "quote" || line === codePlaceholder) {
       signature = false;
       continue;
     }
 
+    const trimmed = line.trim();
+
     if (
       kinds[i] === "message" &&
-      (signoff.test(line.trim()) ||
-        namedSignoff.test(line.trim()) ||
-        options.isFooterImage?.(line.trim()))
+      (signoff.test(trimmed) ||
+        namedSignoff.test(trimmed) ||
+        options.isFooterImage?.(trimmed))
     ) {
       kinds.fill("signature", i, contactFooterEnd(lines, kinds, i, options));
     }
 
-    if (kinds[i] === "quote" || quoted.test(line) || postscript.test(line)) {
+    if (isFooterBoundary(kinds[i], line)) {
       signature = false;
     } else if (delimiter.test(line) && lines[i + 1] !== undefined) {
       signature = true;
@@ -398,7 +401,7 @@ const markSignatures = (
 
     if (
       signature ||
-      (kinds[i] === "message" && mobileSignature.test(line.trim()))
+      (kinds[i] === "message" && mobileSignature.test(trimmed))
     ) {
       kinds[i] = "signature";
     }
@@ -439,8 +442,15 @@ export const parseEmailBody = (
   }
 
   const kinds = lines.map((): SectionKind => "message");
-  markQuotes(prose, kinds);
-  const historyStart = markOutlookHistory(prose, kinds, options.thread);
+
+  if (source.includes(">")) {
+    markQuotes(prose, kinds);
+  }
+
+  const historyStart = source.includes(":")
+    ? markOutlookHistory(prose, kinds, options.thread)
+    : undefined;
+
   markSignatures(prose, kinds, options);
   markRepeatedSignature(prose, kinds, options.thread);
 

@@ -73,6 +73,10 @@ const openBoundary = (
   start: number,
   quotes: number
 ): Boundary | undefined => {
+  if (!node.attrs.length && node.tagName !== "blockquote") {
+    return;
+  }
+
   const attr = (name: string) =>
     node.attrs.find((item) => item.name === name)?.value;
 
@@ -105,24 +109,36 @@ const project = (html: string, structured: boolean) => {
     length += text.length;
   };
 
-  interface Frame {
-    node: HtmlNode;
-    closing?: boolean;
+  interface CloseElement {
+    block: boolean;
     boundary?: Boundary;
   }
 
-  const pending: Frame[] = fragment.childNodes
-    .toReversed()
-    .map((node) => ({ node }));
+  const pending: (HtmlNode | CloseElement)[] = fragment.childNodes.toReversed();
 
   while (pending.length) {
-    const frame = pending.pop();
+    const node = pending.pop();
 
-    if (!frame) {
+    if (!node) {
       continue;
     }
 
-    const { node, closing, boundary } = frame;
+    if ("block" in node) {
+      if (node.block) {
+        append("\n");
+      }
+
+      const { boundary } = node;
+
+      if (boundary) {
+        boundary.end =
+          boundary.gmailWrapper && quotes > boundary.nestedQuotes
+            ? boundary.start
+            : length;
+      }
+
+      continue;
+    }
 
     if ("value" in node && node.nodeName === "#text") {
       append(node.value.replaceAll("\u00A0", " "));
@@ -134,22 +150,6 @@ const project = (html: string, structured: boolean) => {
     }
 
     const tag = node.tagName;
-
-    if (closing) {
-      if (blocks.has(tag)) {
-        append("\n");
-      }
-
-      if (boundary) {
-        boundary.end = length;
-
-        if (boundary.gmailWrapper && quotes > boundary.nestedQuotes) {
-          boundary.end = boundary.start;
-        }
-      }
-
-      continue;
-    }
 
     if (tag === "br") {
       append("\n");
@@ -166,10 +166,14 @@ const project = (html: string, structured: boolean) => {
       boundaries.push(marker);
     }
 
-    pending.push({ boundary: marker, closing: true, node });
+    const block = blocks.has(tag);
+
+    if (block || marker) {
+      pending.push({ block, boundary: marker });
+    }
 
     for (let i = node.childNodes.length - 1; i >= 0; i -= 1) {
-      pending.push({ node: node.childNodes[i] });
+      pending.push(node.childNodes[i]);
     }
   }
 
@@ -245,7 +249,9 @@ export const htmlMailText = (html: string) =>
  * client's signature begins. Marks that line with the standard separator.
  */
 export const plainMailText = (text: string, html: string | undefined) => {
-  if (!html || !structured(html)) {
+  // A signature marker contains "signature" literally or in an HTML-encoded
+  // attribute. Quotation markup alone cannot alter the plain alternative.
+  if (!html || !/signature|&/iu.test(html) || !structured(html)) {
     return text;
   }
 

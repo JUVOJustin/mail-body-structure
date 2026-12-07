@@ -129,3 +129,69 @@ test("only adjacent unindented signature separators collapse", () => {
     );
   }
 });
+
+test("formatted Outlook headers retain the separator and original UTF-16 spans", () => {
+  const authored = "Crème brûlée 🌗\r\n";
+
+  const history =
+    "---\r\n\r\n**Fr\\om**: Iris\r\n[Sent](https://example.org): Monday\r\nPhotograph attached.";
+
+  const { children } = parseEmailBody(authored + history);
+  assert.deepEqual(children, [
+    { end: authored.length, start: 0, type: "message", value: authored },
+    {
+      end: authored.length + history.length,
+      start: authored.length,
+      type: "quote",
+      value: history,
+    },
+  ]);
+});
+
+test("quoted signatures stay in history while the footer adapter sees authored replies", () => {
+  const body = [
+    "Answer one.",
+    "On Friday, Iris wrote:",
+    "> -- ",
+    "> Sent from my iPhone",
+    "Here is the second answer.",
+    "> Another question",
+    "Final answer.",
+  ].join("\n");
+
+  const scanned = [];
+
+  const { children } = parseEmailBody(body, {
+    isFooterImage(line) {
+      scanned.push(line);
+
+      return false;
+    },
+  });
+
+  assert.deepEqual(scanned, [
+    "Answer one.",
+    "Here is the second answer.",
+    "Final answer.",
+  ]);
+  assert.deepEqual(
+    children.map(({ type }) => type),
+    ["message", "quote", "message", "quote", "message"]
+  );
+});
+
+test("protected Outlook headers and quoted lines stay authored", () => {
+  const body = [
+    "Literal transcription",
+    "From: Finch",
+    "Date: Sunday",
+    "On Friday, Iris wrote:",
+    "> -- ",
+    "End of transcription.",
+  ].join("\r");
+
+  assert.deepEqual(
+    parseEmailBody(body, { protectedLines: [[1, 5]] }).children,
+    [{ end: body.length, start: 0, type: "message", value: body }]
+  );
+});

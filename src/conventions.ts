@@ -8,6 +8,11 @@ export const attribution =
   /^(?:On .+ wrote:|Am .+ schrieb .+:|.+ schrieb am .+:|Le .+ a écrit ?:)$/iu;
 
 // Outlook writes a header block instead of an attribution line and quotes without markers.
+// A normalized header starts with one of these letters. Quote markers, whitespace,
+// Markdown syntax and separators can precede or wrap it in the source.
+const headerInitial = /^[dfov]/iu;
+const formattedInitial = /^[\s\\*_>`[!=-]/u;
+
 const headerFrom = /^(?:von|from|de|da|van|od)\s*:\s*\S/iu;
 
 const headerDate =
@@ -31,14 +36,20 @@ export const isAttribution = (lines: string[], i: number) =>
     (i > 0 &&
       attribution.test(`${plainLine(lines[i - 1])} ${plainLine(lines[i])}`)));
 
-/** The Outlook header block starting at `i`, unless it introduces a forwarded message. */
-export const outlookHeader = (lines: string[], i: number) => {
-  let from = i;
+const outlookFrom = (lines: string[], i: number) => {
+  const raw = lines[i];
 
   if (
-    separator.test(plainLine(lines[i])) ||
-    signatureDelimiter.test(lines[i])
+    !formattedInitial.test(raw) &&
+    !(headerInitial.test(raw) && raw.includes(":"))
   ) {
+    return;
+  }
+
+  const normalized = plainLine(raw);
+  let from = i;
+
+  if (separator.test(normalized) || signatureDelimiter.test(raw)) {
     from += 1;
 
     while (from < lines.length && !lines[from].trim()) {
@@ -46,7 +57,19 @@ export const outlookHeader = (lines: string[], i: number) => {
     }
   }
 
-  if (from >= lines.length || !headerFrom.test(plainLine(lines[from]))) {
+  if (
+    from < lines.length &&
+    headerFrom.test(from === i ? normalized : plainLine(lines[from]))
+  ) {
+    return from;
+  }
+};
+
+/** The Outlook header block starting at `i`, unless it introduces a forwarded message. */
+export const outlookHeader = (lines: string[], i: number) => {
+  const from = outlookFrom(lines, i);
+
+  if (from === undefined) {
     return null;
   }
 
@@ -92,7 +115,9 @@ export const sourceLines = (source: string) => {
   const offsets = [0];
   let position = 0;
 
-  for (const match of source.matchAll(/\r\n|[\r\n]/gu)) {
+  const endings = /\r\n|[\r\n]/gu;
+
+  for (let match = endings.exec(source); match; match = endings.exec(source)) {
     lines.push(source.slice(position, match.index));
     position = match.index + match[0].length;
     offsets.push(position);

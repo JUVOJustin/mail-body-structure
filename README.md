@@ -4,11 +4,13 @@ Parse a decoded email body into an ordered document of authored text, reply hist
 
 ## Install
 
-Download the built package from [Releases](https://github.com/JUVOJustin/mail-body-structure/releases) or install its URL:
+Install the published package from npm:
 
 ```sh
-npm install https://github.com/JUVOJustin/mail-body-structure/releases/download/v0.1.0/mail-body-structure-0.1.0.tgz
+npm install mail-body-structure
 ```
+
+GitHub [Releases](https://github.com/JUVOJustin/mail-body-structure/releases) also provide installable tarballs for individual versions.
 
 ## Plain text
 

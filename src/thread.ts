@@ -21,15 +21,23 @@ export interface MailThread {
   normalizeLine?: ThreadMessage["normalizeLine"];
 }
 
+// Ordinary prose with isolated ASCII spaces can use the original line.
+const needsNormalization = /[>[\\*_`]|[^\S ]| {2}/u;
+
 /** One line without quote markers, Markdown escapes, emphasis or link targets. */
-export const plainLine = (line: string) =>
-  line
+export const plainLine = (line: string) => {
+  if (!needsNormalization.test(line)) {
+    return line.trim();
+  }
+
+  return line
     .replace(/^ {0,3}(?:> ?)+/u, "")
     .replaceAll(/!?\[(?<label>[^\][\n]*)\]\([^()\n]*\)/gu, "$<label>")
     .replaceAll(/\\(?<char>.)/gu, "$<char>")
     .replaceAll(/[*_`]+/gu, "")
     .replaceAll(/\s+/gu, " ")
     .trim();
+};
 
 // Outlook sometimes adds a field label when quoting a bare contact address.
 const labelledMailbox = /^e-?mail\s*:\s*(?<address>[^\s<>@]+@[^\s<>@]+)$/iu;
