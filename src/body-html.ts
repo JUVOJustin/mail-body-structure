@@ -15,7 +15,9 @@ import type {
   BodyTag,
   MailBodyDocument,
 } from "./body-document.ts";
+import { attribution } from "./conventions.ts";
 import { isSignatureElement, isTrailingSignature } from "./html.ts";
+import { isMailCitation } from "./mail-citation.ts";
 import { mentionFromLink } from "./mentions.ts";
 
 type HtmlElement = DefaultTreeAdapterTypes.Element;
@@ -189,7 +191,7 @@ const readQuotation = (result: BodyAttributes, node: HtmlElement) => {
 
   if (
     attr(node, "class")?.split(/\s+/u).includes("gmail_quote") ||
-    attr(node, "type")?.toLowerCase() === "cite" ||
+    isMailCitation(node) ||
     cite?.toLowerCase().startsWith("mid:")
   ) {
     result.replyHistory = true;
@@ -509,6 +511,52 @@ const isHidden = (node: HtmlElement, css: ReadonlyMap<string, string>) =>
   css.get("visibility") === "hidden" ||
   css.get("mso-hide") === "all";
 
+// Apple Mail puts the attribution in a separate block just before its quoted reply.
+const isAttributionBlock = (node: BodyNode | undefined) => {
+  if (node?.type !== "element" || (node.tag !== "div" && node.tag !== "p")) {
+    return false;
+  }
+
+  const pending = node.children.toReversed();
+  let text = "";
+
+  while (pending.length) {
+    const child = pending.pop();
+
+    if (child?.type === "text") {
+      text += child.value;
+
+      if (text.length > 2048) {
+        return false;
+      }
+    } else if (child?.tag === "br") {
+      text += "\n";
+    } else if (
+      child?.tag === "a" ||
+      child?.tag === "em" ||
+      child?.tag === "strong"
+    ) {
+      for (let i = child.children.length - 1; i >= 0; i -= 1) {
+        pending.push(child.children[i]);
+      }
+    } else {
+      return false;
+    }
+  }
+
+  return attribution.test(text.trim());
+};
+
+const takeAttribution = (siblings: BodyNode[], quote: BodyElement) => {
+  const index = siblings.findLastIndex(
+    (sibling) => sibling.type !== "text" || Boolean(sibling.value.trim())
+  );
+
+  if (isAttributionBlock(siblings[index])) {
+    quote.children = siblings.splice(index);
+  }
+};
+
 const appendMarkup = (
   node: HtmlElement,
   tag: BodyTag | undefined,
@@ -545,6 +593,10 @@ const appendMarkup = (
       if (Object.keys(attributes).length) {
         result.attributes = attributes;
       }
+    }
+
+    if (result.tag === "blockquote" && isMailCitation(node)) {
+      takeAttribution(output, result);
     }
 
     output.push(result);

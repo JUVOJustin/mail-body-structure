@@ -209,6 +209,38 @@ test("source citations and native reply markers retain their distinct meanings",
   );
 });
 
+test("Apple HTML preserves reply history, quote sources and one current signature through reimport", () => {
+  const value =
+    '<p>Booked.</p><blockquote>A line from a book</blockquote><div id="AppleMailSignature">Harbor desk</div><blockquote type="cite" cite="mid:previous@example.test"><p>Old reply</p><div id="AppleMailSignature">Earlier desk</div></blockquote>';
+
+  const tree = parseMailBody({ format: "html", value });
+  const html = renderMailBody(tree, { flavor: "apple" });
+  assert.equal(
+    html,
+    value.replace(
+      'id="AppleMailSignature">Earlier desk',
+      'class="moz-signature">Earlier desk'
+    )
+  );
+  assert.equal(
+    renderMailBody(parseMailBody({ format: "html", value: html }), {
+      flavor: "apple",
+    }),
+    html
+  );
+  assert.equal(
+    renderMailBody(
+      quoteMailBody(parseMailBody({ format: "text", value: "Approved." })),
+      { flavor: "apple" }
+    ),
+    '<blockquote type="cite"><p>Approved.</p></blockquote>'
+  );
+  assert.doesNotMatch(renderMailBody(tree), /AppleMailSignature|type="cite"/u);
+  const text = renderMailBody(tree, { format: "text" });
+  assert.ok(text.includes("> Old reply"));
+  assert.ok(text.includes("-- \nHarbor desk"));
+});
+
 test("Outlook assigns one signature ID outside history and text declares the signature exactly once", () => {
   const history = parseMailBody({
     format: "html",

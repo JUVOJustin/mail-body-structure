@@ -19,7 +19,14 @@ export type RenderMailOptions =
   | { format?: "html"; flavor?: HtmlFlavor }
   | { format: "text"; flavor?: never };
 
-type HtmlFlavor = "portable" | "gmail" | "microsoft";
+type HtmlFlavor = "portable" | "gmail" | "microsoft" | "apple";
+
+const historyMarker: Record<HtmlFlavor, string> = {
+  apple: ' type="cite"',
+  gmail: ' class="gmail_quote"',
+  microsoft: "",
+  portable: "",
+};
 
 const escapeText = (value: string) =>
   /[&<>]/u.test(value)
@@ -131,7 +138,7 @@ const htmlAttributes = (tag: BodyTag, attrs?: BodyAttributes) => {
 
 interface HtmlContext {
   flavor: HtmlFlavor;
-  hasOutlookSignature: boolean;
+  hasSignatureId: boolean;
 }
 
 const signatureStart = (context: HtmlContext, quoted: boolean) => {
@@ -140,13 +147,15 @@ const signatureStart = (context: HtmlContext, quoted: boolean) => {
   }
 
   if (
-    context.flavor === "microsoft" &&
+    (context.flavor === "apple" || context.flavor === "microsoft") &&
     !quoted &&
-    !context.hasOutlookSignature
+    !context.hasSignatureId
   ) {
-    context.hasOutlookSignature = true;
+    context.hasSignatureId = true;
 
-    return '<div id="Signature">';
+    return context.flavor === "apple"
+      ? '<div id="AppleMailSignature">'
+      : '<div id="Signature">';
   }
 
   return '<div class="moz-signature">';
@@ -211,14 +220,12 @@ const renderHtml = (
   }
 
   if (tag === "blockquote") {
-    const gmail =
-      context.flavor === "gmail" && attributes.replyHistory === true
-        ? ' class="gmail_quote"'
-        : "";
+    const marker =
+      attributes.replyHistory === true ? historyMarker[context.flavor] : "";
 
     const cite = attribute("cite", safeQuoteSource(attributes.cite ?? ""));
 
-    return `<blockquote${gmail}${cite}>${content}</blockquote>`;
+    return `<blockquote${marker}${cite}>${content}</blockquote>`;
   }
 
   return `<${tag}${htmlAttributes(tag, node.attributes)}>${content}</${tag}>`;
@@ -522,12 +529,13 @@ export const renderMailBody = (
     flavor !== undefined &&
     flavor !== "portable" &&
     flavor !== "gmail" &&
-    flavor !== "microsoft"
+    flavor !== "microsoft" &&
+    flavor !== "apple"
   ) {
     throw new TypeError("Unsupported mail body HTML flavor");
   }
 
-  const context = { flavor: flavor ?? "portable", hasOutlookSignature: false };
+  const context = { flavor: flavor ?? "portable", hasSignatureId: false };
 
   return document.children.map((node) => renderHtml(node, context)).join("");
 };

@@ -1,6 +1,8 @@
 import { expect, test } from "vitest";
 
 import { parseBodyHtml } from "../src/body-html.ts";
+import { quoteMailBody } from "../src/body-quote.ts";
+import { renderMailBody } from "../src/body-render.ts";
 
 const elements = (node, tag) => {
   const found = [];
@@ -144,4 +146,38 @@ test("preserves a real nested quotation in a Gmail wrapper", () => {
   );
 
   expect(elements(document, "blockquote")).toHaveLength(2);
+});
+
+test("keeps a linked Apple attribution with its reply and leaves other lines in place", () => {
+  const author = '<a href="mailto:pip@example.test">Pip</a>';
+  const source = `<p>Ready</p><div id="AppleMailSignature">Desk</div><div><br>On Monday, ${author} wrote:<br><br></div>\n<blockquote type="cite">First<div>On Sunday, Finch wrote:</div><blockquote type="cite">Older</blockquote></blockquote><p>Inline answer</p><div>On Friday, Pip wrote:<br>My note</div><blockquote type="cite">Another message</blockquote><div>On Saturday, Pip wrote:</div><blockquote>Excerpt</blockquote>`;
+  const document = parseBodyHtml(source);
+  const [signature] = elements(document, "signature");
+  expect(signature.children[0].value).toBe("Desk");
+  const [history, nested] = elements(document, "blockquote");
+  expect(elements(history, "a")[0].attributes.href).toBe(
+    "mailto:pip@example.test"
+  );
+  expect(nested.children[0].children[0].value).toBe("On Sunday, Finch wrote:");
+
+  const selected = renderMailBody(
+    quoteMailBody(document, { includeQuotes: false })
+  );
+
+  expect(selected).toBe(
+    "<blockquote><p>Ready</p><p>Inline answer</p><div>On Friday, Pip wrote:<br>My note</div><div>On Saturday, Pip wrote:</div></blockquote>"
+  );
+});
+
+test("treats a WebKit paste-as-quotation as authored unless it cites a message", () => {
+  const pasted = 'type="cite" class="selected Apple-paste-as-quotation"';
+
+  const document = parseBodyHtml(
+    `<div>On Monday, Pip wrote:</div><blockquote ${pasted}>Excerpt</blockquote><blockquote ${pasted} cite="mid:note@example.test">Earlier email</blockquote>`
+  );
+
+  const [excerpt, earlier] = elements(document, "blockquote");
+  expect(document.children[0].tag).toBe("div");
+  expect(excerpt.attributes?.replyHistory).toBeUndefined();
+  expect(earlier.attributes?.replyHistory).toBe(true);
 });

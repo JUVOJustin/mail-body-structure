@@ -47,12 +47,22 @@ renderMailBody(quote, { format: "text" }); // "> Approved."
 
 ## Email client features
 
-| Client | What the parser recognizes | HTML output flavor |
-| --- | --- | --- |
-| Gmail | Quoted replies, signatures, linked @mentions | `gmail` |
-| Outlook | Reply and forward dividers, signatures, @mentions | `microsoft` |
-| Apple Mail | HTML quotes, iOS Mail signatures | `portable` (default) |
-| Thunderbird | Quoted replies and signatures | `portable` (default) |
-| Zammad | User mentions in ticket messages | `portable` (default) |
+Parsing is automatic. Pick a flavor when rendering a reply. For Apple Mail, the same quote gains a reply marker.
 
-All HTML flavors use the same tags for content, including `<strong>`, `<em>`, `<a>`, `<img>` and `<table>`. The flavor controls how replies and signatures are marked. [Supported HTML](docs/reference.md#supported-html-syntax) · [Client sources](docs/reference.md#email-client-features) · [API reference](docs/reference.md)
+```ts
+renderMailBody(quote, { flavor: "apple" });
+// <blockquote type="cite"><p>Approved.</p></blockquote>
+```
+
+| Client | Incoming mail | Output flavor | Reply history in HTML | Current signature in HTML |
+| --- | --- | --- | --- | --- |
+| Gmail | Reply wrappers, signatures, linked @mentions | `gmail` | `<blockquote class="gmail_quote">` | `gmail_signature` class and `data-smartmail` marker |
+| Outlook | Reply and forward dividers, signatures, @mentions | `microsoft` | `<blockquote>` | `id="Signature"` |
+| Apple Mail (Mac, iPhone) | Cited replies and their attribution lines, iPhone signature marker | `apple` | `<blockquote type="cite">` | `id="AppleMailSignature"` (observed on iPhone) |
+| iCloud Mail (web) | Standard HTML quotes and recognizable text signatures | `portable` | `<blockquote>` | `class="moz-signature"` |
+| Thunderbird | Cited replies and signatures | `portable` | `<blockquote>` | `class="moz-signature"` |
+| Zammad | User mentions in ticket messages | `portable` | `<blockquote>` | `class="moz-signature"` |
+
+Apple Mail and iCloud.com are different composers. Apple documents a plain-text signature setting for iCloud.com. Use portable HTML for webmail. An `@icloud.com` address alone doesn't identify the app that wrote the message. [Apple conventions and sources](docs/reference.md#apple-mail-and-icloudcom)
+
+All flavors keep formatting, links, inline images and tables. Only known reply history gets a client-specific quote marker. For Apple and Outlook, the first signature outside a quote gets the ID. Plain-text output uses `>` for quoted lines and two hyphens plus a space for a signature. [Supported HTML](docs/reference.md#supported-html-syntax) · [API reference](docs/reference.md)
