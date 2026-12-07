@@ -165,7 +165,7 @@ test("keeps a linked Apple attribution with its reply and leaves other lines in 
   );
 
   expect(selected).toBe(
-    "<blockquote><p>Ready</p><p>Inline answer</p><div>On Friday, Pip wrote:<br>My note</div><div>On Saturday, Pip wrote:</div></blockquote>"
+    '<blockquote type="cite"><p>Ready</p><p>Inline answer</p><div>On Friday, Pip wrote:<br>My note</div><div>On Saturday, Pip wrote:</div></blockquote>'
   );
 });
 

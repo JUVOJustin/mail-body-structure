@@ -15,18 +15,9 @@ import type {
 } from "./body-document.ts";
 import { mentionFromLink } from "./mentions.ts";
 
-export type RenderMailOptions =
-  | { format?: "html"; flavor?: HtmlFlavor }
-  | { format: "text"; flavor?: never };
-
-type HtmlFlavor = "portable" | "gmail" | "microsoft" | "apple";
-
-const historyMarker: Record<HtmlFlavor, string> = {
-  apple: ' type="cite"',
-  gmail: ' class="gmail_quote"',
-  microsoft: "",
-  portable: "",
-};
+export interface RenderMailOptions {
+  format?: "html" | "text";
+}
 
 const escapeText = (value: string) =>
   /[&<>]/u.test(value)
@@ -136,31 +127,6 @@ const htmlAttributes = (tag: BodyTag, attrs?: BodyAttributes) => {
   return result;
 };
 
-interface HtmlContext {
-  flavor: HtmlFlavor;
-  hasSignatureId: boolean;
-}
-
-const signatureStart = (context: HtmlContext, quoted: boolean) => {
-  if (context.flavor === "gmail") {
-    return '<div class="gmail_signature" data-smartmail="gmail_signature">';
-  }
-
-  if (
-    (context.flavor === "apple" || context.flavor === "microsoft") &&
-    !quoted &&
-    !context.hasSignatureId
-  ) {
-    context.hasSignatureId = true;
-
-    return context.flavor === "apple"
-      ? '<div id="AppleMailSignature">'
-      : '<div id="Signature">';
-  }
-
-  return '<div class="moz-signature">';
-};
-
 const imageHtml = (attributes: BodyAttributes) => {
   const src = imageSource(attributes);
   const alt = imageAlt(attributes) ?? (src ? "[image]" : "");
@@ -170,11 +136,7 @@ const imageHtml = (attributes: BodyAttributes) => {
     : escapeText(alt);
 };
 
-const renderHtml = (
-  node: BodyNode,
-  context: HtmlContext,
-  quoted = false
-): string => {
+const renderHtml = (node: BodyNode): string => {
   if (node.type === "text") {
     return escapeText(node.value);
   }
@@ -194,14 +156,10 @@ const renderHtml = (
     return imageHtml(attributes);
   }
 
-  const signature =
-    tag === "signature" ? signatureStart(context, quoted) : undefined;
-
   let content = "";
-  const childQuoted = quoted || tag === "blockquote";
 
   for (const child of children) {
-    content += renderHtml(child, context, childQuoted);
+    content += renderHtml(child);
   }
 
   if (tag === "pre" && content.startsWith("\n")) {
@@ -215,13 +173,12 @@ const renderHtml = (
     return href ? `<a${attribute("href", href)}>${content}</a>` : content;
   }
 
-  if (signature) {
-    return `${signature}${content}</div>`;
+  if (tag === "signature") {
+    return `<div class="moz-signature">${content}</div>`;
   }
 
   if (tag === "blockquote") {
-    const marker =
-      attributes.replyHistory === true ? historyMarker[context.flavor] : "";
+    const marker = attributes.replyHistory === true ? ' type="cite"' : "";
 
     const cite = attribute("cite", safeQuoteSource(attributes.cite ?? ""));
 
@@ -515,27 +472,15 @@ export const renderMailBody = (
   options: RenderMailOptions = {}
 ): string => {
   assertRenderableDocument(document);
-  const { format = "html", flavor } = options;
+  const { format = "html" } = options;
 
-  if (format === "text" && flavor === undefined) {
+  if (format === "text") {
     return plain.children(document.children);
   }
 
   if (format !== "html") {
-    throw new TypeError("Unsupported mail body output format or options");
+    throw new TypeError("Unsupported mail body output format");
   }
 
-  if (
-    flavor !== undefined &&
-    flavor !== "portable" &&
-    flavor !== "gmail" &&
-    flavor !== "microsoft" &&
-    flavor !== "apple"
-  ) {
-    throw new TypeError("Unsupported mail body HTML flavor");
-  }
-
-  const context = { flavor: flavor ?? "portable", hasSignatureId: false };
-
-  return document.children.map((node) => renderHtml(node, context)).join("");
+  return document.children.map(renderHtml).join("");
 };

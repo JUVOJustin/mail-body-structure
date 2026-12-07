@@ -52,7 +52,7 @@ test("plaintext reply quotes, explicit mention, and signature survive as separat
   );
   assert.ok(
     html.includes(
-      '<blockquote><p>Where, <a href="mailto:finch@example.test">@Finch</a>?</p></blockquote>'
+      '<blockquote type="cite"><p>Where, <a href="mailto:finch@example.test">@Finch</a>?</p></blockquote>'
     )
   );
   assert.ok(html.includes("It landed."));
@@ -64,7 +64,7 @@ test("plaintext reply quotes, explicit mention, and signature survive as separat
     quoteMailBody(document, { includeQuotes: false })
   );
 
-  assert.match(quoted, /<blockquote>.*Hi 🌿 <a\b/su);
+  assert.match(quoted, /<blockquote type="cite">.*Hi 🌿 <a\b/su);
   assert.doesNotMatch(quoted, /Sky desk|It landed|Where,/u);
   assert.ok(
     renderMailBody(
@@ -167,25 +167,22 @@ test("editing a quoted link for an outgoing reply leaves the incoming evidence i
   );
 });
 
-test("Gmail marks an actual reply and leaves an author's own block quotation ordinary", () => {
+test("reply selection preserves an authored quote inside known history on HTML reimport", () => {
   const author = parseMailBody({
     format: "markdown",
     value: "> A line from a book.",
   });
 
-  const body = quoteMailBody(author);
+  const reply = quoteMailBody(author);
+  const html = renderMailBody(reply);
+  assert.match(html, /^<blockquote type="cite"><blockquote>/u);
+  const reimported = parseMailBody({ format: "html", value: html });
+  assert.equal(reimported.children[0].attributes.replyHistory, true);
   assert.equal(
-    renderMailBody(author, { flavor: "gmail" }).includes("gmail_quote"),
-    false
+    reimported.children[0].children[0].attributes?.replyHistory,
+    undefined
   );
-  const html = renderMailBody(body, { flavor: "gmail" });
-  assert.equal(html.match(/class="gmail_quote"/gu)?.length, 1);
-  assert.equal(
-    renderMailBody(parseMailBody({ format: "html", value: html }), {
-      flavor: "gmail",
-    }),
-    html
-  );
+  assert.equal(renderMailBody(reimported), html);
 });
 
 test("source citations and native reply markers retain their distinct meanings", () => {
@@ -194,8 +191,8 @@ test("source citations and native reply markers retain their distinct meanings",
 
   const tree = parseMailBody({ format: "html", value });
   assert.equal(
-    renderMailBody(tree, { flavor: "gmail" }),
-    '<blockquote cite="https://example.test/book">Book</blockquote><blockquote class="gmail_quote" cite="mid:note@example.test">Earlier email</blockquote><blockquote>Other</blockquote>'
+    renderMailBody(tree),
+    '<blockquote cite="https://example.test/book">Book</blockquote><blockquote type="cite" cite="mid:note@example.test">Earlier email</blockquote><blockquote>Other</blockquote>'
   );
 
   const outlook = parseMailBody({
@@ -204,67 +201,27 @@ test("source citations and native reply markers retain their distinct meanings",
   });
 
   assert.match(
-    renderMailBody(outlook, { flavor: "gmail" }),
-    /New<\/p><blockquote class="gmail_quote">.*Old/su
+    renderMailBody(outlook),
+    /New<\/p><blockquote type="cite">.*Old/su
   );
 });
 
-test("Apple HTML preserves reply history, quote sources and one current signature through reimport", () => {
-  const value =
-    '<p>Booked.</p><blockquote>A line from a book</blockquote><div id="AppleMailSignature">Harbor desk</div><blockquote type="cite" cite="mid:previous@example.test"><p>Old reply</p><div id="AppleMailSignature">Earlier desk</div></blockquote>';
-
-  const tree = parseMailBody({ format: "html", value });
-  const html = renderMailBody(tree, { flavor: "apple" });
-  assert.equal(
-    html,
-    value.replace(
-      'id="AppleMailSignature">Earlier desk',
-      'class="moz-signature">Earlier desk'
-    )
-  );
-  assert.equal(
-    renderMailBody(parseMailBody({ format: "html", value: html }), {
-      flavor: "apple",
-    }),
-    html
-  );
-  assert.equal(
-    renderMailBody(
-      quoteMailBody(parseMailBody({ format: "text", value: "Approved." })),
-      { flavor: "apple" }
-    ),
-    '<blockquote type="cite"><p>Approved.</p></blockquote>'
-  );
-  assert.doesNotMatch(renderMailBody(tree), /AppleMailSignature|type="cite"/u);
-  const text = renderMailBody(tree, { format: "text" });
-  assert.ok(text.includes("> Old reply"));
-  assert.ok(text.includes("-- \nHarbor desk"));
-});
-
-test("Outlook assigns one signature ID outside history and text declares the signature exactly once", () => {
-  const history = parseMailBody({
+test("current and quoted signatures survive HTML reimport and get one delimiter in text", () => {
+  const tree = parseMailBody({
     format: "html",
     value:
-      '<blockquote><div class="moz-signature">Earlier desk</div></blockquote>',
+      '<div id="AppleMailSignature">Harbor desk</div><blockquote type="cite"><p>Old reply</p><div class="gmail_signature">Earlier desk</div></blockquote>',
   });
 
-  const current = parseMailBody({
-    format: "html",
-    value: '<div class="gmail_signature">Current desk</div>',
-  });
-
-  const body = {
-    children: [...history.children, ...current.children, ...current.children],
-    type: "document",
-  };
-
-  const html = renderMailBody(body, { flavor: "microsoft" });
-  assert.equal(html.match(/id="Signature"/gu)?.length, 1);
-  assert.match(html, /id="Signature">Current desk</u);
-  assert.match(html, /class="moz-signature">Earlier desk</u);
+  const html = renderMailBody(tree);
   assert.equal(
-    renderMailBody(current, { format: "text" }),
-    "-- \nCurrent desk"
+    html,
+    '<div class="moz-signature">Harbor desk</div><blockquote type="cite"><p>Old reply</p><div class="moz-signature">Earlier desk</div></blockquote>'
+  );
+  assert.deepEqual(parseMailBody({ format: "html", value: html }), tree);
+  assert.equal(
+    renderMailBody(tree, { format: "text" }),
+    "-- \nHarbor desk\n\n> Old reply\n>\n> -- \n> Earlier desk"
   );
 
   for (const value of [

@@ -41,30 +41,31 @@ const mail = parseMailBody({
 });
 const quote = quoteMailBody(mail);
 
-renderMailBody(quote); // "<blockquote><p>Approved.</p></blockquote>"
+renderMailBody(quote); // <blockquote type="cite"><p>Approved.</p></blockquote>
 renderMailBody(quote, { format: "text" }); // "> Approved."
 ```
 
 ## Email client features
 
-Parsing is automatic. Pick a flavor when rendering a reply. For Apple Mail, the same quote gains a reply marker.
+The parser reads the markers left by the app that wrote the message.
 
-```ts
-renderMailBody(quote, { flavor: "apple" });
-// <blockquote type="cite"><p>Approved.</p></blockquote>
-```
+| Incoming mail | What the parser recognizes |
+| --- | --- |
+| Gmail | Reply history, signatures and linked @mentions |
+| Outlook | Reply and forward dividers, signatures and linked @mentions |
+| Apple Mail | Cited replies, recognized attribution lines and the iPhone signature marker |
+| Thunderbird | Cited replies and signatures in HTML mail |
+| iCloud.com | Standard HTML quotations and recognizable text signatures |
+| Zammad | User mentions in ticket messages |
 
-| Client | Incoming mail | Output flavor | Reply history in HTML | Current signature in HTML |
-| --- | --- | --- | --- | --- |
-| Gmail | Reply wrappers, signatures, linked @mentions | `gmail` | `<blockquote class="gmail_quote">` | `gmail_signature` class and `data-smartmail` marker |
-| Outlook | Reply and forward dividers, signatures, @mentions | `microsoft` | `<blockquote>` | `id="Signature"` |
-| Apple Mail (Mac, iPhone) | Cited replies and their attribution lines, iPhone signature marker | `apple` | `<blockquote type="cite">` | `id="AppleMailSignature"` (observed on iPhone) |
-| iCloud Mail (web) | Standard HTML quotes and recognizable text signatures | `portable` | `<blockquote>` | `class="moz-signature"` |
-| Thunderbird (desktop) | Cited replies, HTML and plain-text signatures in HTML mail | `portable` | `<blockquote>` | `class="moz-signature"` |
-| Zammad | User mentions in ticket messages | `portable` | `<blockquote>` | `class="moz-signature"` |
+One reply body serves all recipients. Choose HTML or plain text when rendering.
 
-Thunderbird itself adds `type="cite"` to reply quotes. Our portable output uses a regular blockquote. Proton Mail and Yahoo Mail also use their own wrappers. [Tested cases for Thunderbird, Proton, Yahoo and Fastmail](docs/reference.md#tested-client-cases)
+| Feature | HTML output | Plain-text output |
+| --- | --- | --- |
+| Earlier email | `<blockquote type="cite">` | Lines prefixed with `>` |
+| Authored quotation | `<blockquote>` | Lines prefixed with `>` |
+| Signature | `<div class="moz-signature">` | Two hyphens and a space on their own line |
+| Mailbox mention | A linked name | Name and email address |
+| Tables and inline images | Table cells and sized images | Readable rows and image descriptions |
 
-Apple Mail and iCloud.com are different composers. Apple documents a plain-text signature setting for iCloud.com. Use portable HTML for webmail. An `@icloud.com` address alone doesn't identify the app that wrote the message. [Apple conventions and sources](docs/reference.md#apple-mail-and-icloudcom)
-
-All flavors keep formatting, links, inline images and tables. Only known reply history gets a client-specific quote marker. For Apple and Outlook, the first signature outside a quote gets the ID. Plain-text output uses `>` for quoted lines and two hyphens plus a space for a signature. [Supported HTML](docs/reference.md#supported-html-syntax) · [API reference](docs/reference.md)
+Clients decide what to collapse when displaying a message or composing a reply. Native mention notifications depend on the sending service. [Client evidence and limits](docs/reference.md#tested-client-cases) · [Supported HTML](docs/reference.md#supported-html-syntax)
