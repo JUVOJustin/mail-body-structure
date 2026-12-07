@@ -1,6 +1,6 @@
 # mail-body-structure
 
-Parse a decoded email body into an ordered document of authored text, reply history and signature sections. The ESM core runs in Node.js and browsers with no runtime imports outside the package. A separate HTML entry point uses parse5.
+Parse a decoded email body into an ordered document of authored text, reply history and signature sections. The ESM core runs in Node.js and browsers with no runtime imports outside the package. The source-addressable HTML entry point uses parse5. The optional rich-body API uses parse5 and Marked to read, quote and render replies.
 
 ## Install
 
@@ -11,6 +11,65 @@ npm install mail-body-structure
 ```
 
 GitHub [Releases](https://github.com/JUVOJustin/mail-body-structure/releases) also provide installable tarballs for individual versions.
+
+## Compose and render replies
+
+Use the `mail-body-structure/body` entry point to read a decoded body as rich content. Choose `text`, `html` or `markdown` explicitly. The same document can be rendered multiple times. HTML is the default output.
+
+```ts
+import {
+  parseMailBody,
+  quoteMailBody,
+  renderMailBody,
+} from "mail-body-structure/body";
+
+const incoming = parseMailBody({
+  format: "html",
+  value:
+    '<p>The <em>blue</em> sail.</p><div class="moz-signature">Harbor desk</div>',
+});
+const reply = parseMailBody({ format: "markdown", value: "**Confirmed.**" });
+reply.children.push(
+  ...quoteMailBody(incoming, { includeQuotes: false }).children
+);
+
+const html = renderMailBody(reply);
+const text = renderMailBody(reply, { format: "text" });
+// HTML contains <blockquote><p>The <em>blue</em> sail.</p></blockquote>.
+// The text alternative contains "> The blue sail.".
+```
+
+`MailBodyDocument` is a JSON-compatible tree. The root has `type: "document"` and ordered `children`. Text leaves hold a `value`. An element holds a `tag`, optional typed `attributes`, and its own children. A quotation can therefore contain paragraphs, emphasis, links, mentions, images, tables and further quotations. Images carry their source, alternative text and supported dimensions. The sender supplies the matching attachment bytes for each `cid:` reference. [Content-ID URLs in RFC 2392](https://www.rfc-editor.org/rfc/rfc2392)
+
+`quoteMailBody` wraps a selection in one new quotation without editing the input. It omits recognized signatures by default. Existing quotations are included by default. Pass `includeQuotes: false` to omit nested blockquotes or `includeSignatures: true` to retain signatures. The result can be appended to an authored reply or rendered directly. Rendering and quoting support trees up to 256 element levels deep and report excessive nesting with a `RangeError`. These selections operate on the structure actually present in the tree. For a byte-faithful archive, keep the original message.
+
+### Choosing the input
+
+| Format | Interpretation |
+| --- | --- |
+| `text` | Keeps Markdown punctuation literal. Recognizes mail signatures, quote prefixes and explicit mailbox mentions. Normalizes line endings and paragraph spacing for display. The source-addressable plaintext API below retains the original line endings and ranges. |
+| `html` | Reads supported semantic elements and common mail-client quotation and signature containers. Retains emphasis, links, image references, table structure and supported dimensions. Arbitrary CSS, hidden content and active elements are excluded from generated markup. |
+| `markdown` | Uses GitHub Flavored Markdown, including pipe tables, inline formatting, link references, fenced code and nested blockquotes. Raw HTML is literal text in this mode. A standalone `-- ` line at a block boundary can introduce a signature. |
+
+### Choosing the output
+
+`renderMailBody(document, { format: "html", flavor: "portable" })` returns an HTML fragment. The optional flavors are `portable` (default), `gmail` and `microsoft`. All use the same semantic table markup and ordinary hyperlinks for mailbox mentions. The Gmail flavor marks signatures with the observed `gmail_signature` wrapper; the Microsoft flavor currently uses the portable markup. A mention carries a reference in the body. The caller chooses recipients and controls delivery. [Gmail signature example](https://support.google.com/mail/thread/166443248/how-to-fix-file-attachments-problem-looking-like-this?hl=en) · [Microsoft Graph mention example](https://learn.microsoft.com/en-us/graph/api/message-get?view=graph-rest-beta#example-2-get-all-mentions-in-a-specific-message)
+
+`renderMailBody(document, { format: "text" })` returns readable prose with quote prefixes, list markers, link destinations, image descriptions and table rows. Text that literally contains angle brackets remains text. Supply this string as `text/plain` when constructing a MIME message. For a message containing both alternatives, RFC 2046 places the simpler representation first. MIME specifies how the alternatives are packaged. The HTML representation uses the registered `text/html` media type. HTML and CSS rendering also depend on the receiving client, including the Gmail sanitizer and the Word-based editor in classic Outlook. [RFC 2046 §5.1.4](https://datatracker.ietf.org/doc/html/rfc2046#section-5.1.4) · [RFC 2854](https://datatracker.ietf.org/doc/html/rfc2854) · [Gmail CSS support](https://developers.google.com/workspace/gmail/design/css) · [Microsoft's Outlook HTML guidance](https://learn.microsoft.com/en-us/troubleshoot/outlook/user-interface/formatting-lost-when-editing-the-htmlbody-property)
+
+### Data tables and newsletter layouts
+
+```ts
+const document = parseMailBody({
+  format: "markdown",
+  value: "| Bay | Tide |\n| --- | --- |\n| West | High |",
+});
+renderMailBody(document, { format: "text" });
+// Bay | Tide
+// West | High
+```
+
+GFM table headers become HTML header cells with column scope, column alignment survives, and inline content stays inside its cell. HTML input also supports captions, table sections, row and column headers, nested tables and merged cells. Width, cell padding, cell spacing, border width and vertical cell alignment can be retained as HTML attributes. Plaintext renders data rows with a cell separator and identifies merged cells. Presentation tables retain their structure in HTML. In plaintext, each layout cell is read in source order, so a two-column newsletter reads one column at a time. A data table inside a layout cell keeps its rows. Explicit presentation roles and recognizable legacy newsletter layout attributes guide classification; ambiguous tables keep data-table semantics. The regression fixtures include an original two-column newsletter modeled on the nested tables in Mailchimp’s guide. [GFM tables](https://github.github.com/gfm/#tables-extension-) · [Mailchimp column layouts](https://templates.mailchimp.com/development/html/column-layouts/)
 
 ## Plain text
 
