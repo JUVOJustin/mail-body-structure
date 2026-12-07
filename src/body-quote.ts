@@ -55,7 +55,14 @@ export const quoteMailBody = (
 
   const quoted: MailBodyDocument = {
     children: children.some((node) => node.type !== "text" || node.value.trim())
-      ? [{ children, tag: "blockquote", type: "element" }]
+      ? [
+          {
+            attributes: { replyHistory: true },
+            children,
+            tag: "blockquote",
+            type: "element",
+          },
+        ]
       : [],
     type: "document",
   };

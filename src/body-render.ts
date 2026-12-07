@@ -4,6 +4,7 @@ import {
   safeDimension,
   safeImage,
   safeLink,
+  safeQuoteSource,
 } from "./body-document.ts";
 import type {
   BodyAttributes,
@@ -122,7 +123,43 @@ const htmlAttributes = (tag: BodyTag, attrs: BodyAttributes) => {
   return result;
 };
 
-const renderHtml = (node: BodyNode, flavor: HtmlFlavor): string => {
+interface HtmlContext {
+  flavor: HtmlFlavor;
+  hasOutlookSignature: boolean;
+}
+
+const signatureStart = (context: HtmlContext, quoted: boolean) => {
+  if (context.flavor === "gmail") {
+    return '<div class="gmail_signature" data-smartmail="gmail_signature">';
+  }
+
+  if (
+    context.flavor === "microsoft" &&
+    !quoted &&
+    !context.hasOutlookSignature
+  ) {
+    context.hasOutlookSignature = true;
+
+    return '<div id="Signature">';
+  }
+
+  return '<div class="moz-signature">';
+};
+
+const imageHtml = (attributes: BodyAttributes) => {
+  const src = imageSource(attributes);
+  const alt = imageAlt(attributes) ?? (src ? "[image]" : "");
+
+  return src
+    ? `<img${attribute("src", src)}${attribute("alt", alt)}${htmlAttributes("img", attributes)}>`
+    : escapeText(alt);
+};
+
+const renderHtml = (
+  node: BodyNode,
+  context: HtmlContext,
+  quoted = false
+): string => {
   if (node.type === "text") {
     return escapeText(node.value);
   }
@@ -139,15 +176,15 @@ const renderHtml = (node: BodyNode, flavor: HtmlFlavor): string => {
   }
 
   if (tag === "img") {
-    const src = imageSource(attributes);
-    const alt = imageAlt(attributes) ?? (src ? "[image]" : "");
-
-    return src
-      ? `<img${attribute("src", src)}${attribute("alt", alt)}${htmlAttributes(tag, attributes)}>`
-      : escapeText(alt);
+    return imageHtml(attributes);
   }
 
-  const content = children.map((child) => renderHtml(child, flavor)).join("");
+  const signature =
+    tag === "signature" ? signatureStart(context, quoted) : undefined;
+
+  const content = children
+    .map((child) => renderHtml(child, context, quoted || tag === "blockquote"))
+    .join("");
 
   if (tag === "pre" && content.startsWith("\n")) {
     // HTML parsers consume one line feed immediately after a pre start tag.
@@ -160,10 +197,19 @@ const renderHtml = (node: BodyNode, flavor: HtmlFlavor): string => {
     return href ? `<a${attribute("href", href)}>${content}</a>` : content;
   }
 
-  if (tag === "signature") {
-    return flavor === "gmail"
-      ? `<div class="gmail_signature" data-smartmail="gmail_signature">${content}</div>`
-      : `<div class="moz-signature">${content}</div>`;
+  if (signature) {
+    return `${signature}${content}</div>`;
+  }
+
+  if (tag === "blockquote") {
+    const gmail =
+      context.flavor === "gmail" && attributes.replyHistory === true
+        ? ' class="gmail_quote"'
+        : "";
+
+    const cite = attribute("cite", safeQuoteSource(attributes.cite ?? ""));
+
+    return `<blockquote${gmail}${cite}>${content}</blockquote>`;
   }
 
   return `<${tag}${htmlAttributes(tag, attributes)}>${content}</${tag}>`;
@@ -294,6 +340,15 @@ const plain = {
 
       case "hr": {
         return "---";
+      }
+
+      case "signature": {
+        const signature = this.children(children).replace(
+          /^(?:(?:[ \t]*\n)*--[ \t]*(?:\n|$))+/u,
+          ""
+        );
+
+        return signature.trim() ? `-- \n${signature}` : "";
       }
 
       case "blockquote": {
@@ -459,7 +514,7 @@ export const renderMailBody = (
     throw new TypeError("Unsupported mail body HTML flavor");
   }
 
-  return document.children
-    .map((node) => renderHtml(node, flavor ?? "portable"))
-    .join("");
+  const context = { flavor: flavor ?? "portable", hasOutlookSignature: false };
+
+  return document.children.map((node) => renderHtml(node, context)).join("");
 };

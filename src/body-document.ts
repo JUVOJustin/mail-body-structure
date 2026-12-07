@@ -42,6 +42,9 @@ const tagNames = new Set<string>(tags);
 export const isBodyTag = (tag: string): tag is BodyTag => tagNames.has(tag);
 
 export interface BodyAttributes {
+  /** A quotation taken from a previous message, confirmed by its source or caller. */
+  replyHistory?: true;
+  cite?: string;
   href?: string;
   src?: string;
   alt?: string;
@@ -109,6 +112,13 @@ export const safeLink = (value: string) => {
     return value;
   }
 };
+
+const messageSource = /^mid:[^/?#@]+@[^/?#@]+$/iu;
+
+export const safeQuoteSource = (value: string) =>
+  cleanReference(value) && (validWebAddress(value) || messageSource.test(value))
+    ? value
+    : undefined;
 
 export const safeImage = (value: string) => {
   if (cleanReference(value) && (cid.test(value) || validWebAddress(value))) {

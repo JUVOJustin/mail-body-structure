@@ -48,9 +48,9 @@ test("email HTML emits the selected signature wrapper and plain preserves one de
   expect(renderMailBody(message)).toContain(
     '<div class="moz-signature">-- <br>Orchard workshop</div>'
   );
-  expect(renderMailBody(message, { flavor: "microsoft", format: "html" })).toBe(
-    renderMailBody(message)
-  );
+  expect(
+    renderMailBody(message, { flavor: "microsoft", format: "html" })
+  ).toContain('<div id="Signature">-- <br>Orchard workshop</div>');
   expect(renderMailBody(message, { flavor: "gmail" })).toContain(
     '<div class="gmail_signature" data-smartmail="gmail_signature">-- <br>Orchard workshop</div>'
   );

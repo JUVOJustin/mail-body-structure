@@ -123,3 +123,84 @@ test("editing a quoted link for an outgoing reply leaves the incoming evidence i
     "pip@example.test"
   );
 });
+
+test("Gmail marks an actual reply and leaves an author's own block quotation ordinary", () => {
+  const author = parseMailBody({
+    format: "markdown",
+    value: "> A line from a book.",
+  });
+
+  const body = quoteMailBody(author);
+  assert.equal(
+    renderMailBody(author, { flavor: "gmail" }).includes("gmail_quote"),
+    false
+  );
+  const html = renderMailBody(body, { flavor: "gmail" });
+  assert.equal(html.match(/class="gmail_quote"/gu)?.length, 1);
+  assert.equal(
+    renderMailBody(parseMailBody({ format: "html", value: html }), {
+      flavor: "gmail",
+    }),
+    html
+  );
+});
+
+test("source citations and native reply markers retain their distinct meanings", () => {
+  const value =
+    '<blockquote cite="https://example.test/book">Book</blockquote><blockquote type="cite" cite="mid:note@example.test">Earlier email</blockquote><blockquote cite="file:///notes">Other</blockquote>';
+
+  const tree = parseMailBody({ format: "html", value });
+  assert.equal(
+    renderMailBody(tree, { flavor: "gmail" }),
+    '<blockquote cite="https://example.test/book">Book</blockquote><blockquote class="gmail_quote" cite="mid:note@example.test">Earlier email</blockquote><blockquote>Other</blockquote>'
+  );
+
+  const outlook = parseMailBody({
+    format: "html",
+    value: '<p>New</p><div id="divRplyFwdMsg">From: Pip</div><p>Old</p>',
+  });
+
+  assert.match(
+    renderMailBody(outlook, { flavor: "gmail" }),
+    /New<\/p><blockquote class="gmail_quote">.*Old/su
+  );
+});
+
+test("Outlook assigns one signature ID outside history and text declares the signature exactly once", () => {
+  const history = parseMailBody({
+    format: "html",
+    value:
+      '<blockquote><div class="moz-signature">Earlier desk</div></blockquote>',
+  });
+
+  const current = parseMailBody({
+    format: "html",
+    value: '<div class="gmail_signature">Current desk</div>',
+  });
+
+  const body = {
+    children: [...history.children, ...current.children, ...current.children],
+    type: "document",
+  };
+
+  const html = renderMailBody(body, { flavor: "microsoft" });
+  assert.equal(html.match(/id="Signature"/gu)?.length, 1);
+  assert.match(html, /id="Signature">Current desk</u);
+  assert.match(html, /class="moz-signature">Earlier desk</u);
+  assert.equal(
+    renderMailBody(current, { format: "text" }),
+    "-- \nCurrent desk"
+  );
+
+  for (const value of [
+    '<div id="Signature">-- <br>Desk</div>',
+    '<div>-- <br><div class="gmail_signature">Desk</div></div>',
+  ]) {
+    assert.equal(
+      renderMailBody(parseMailBody({ format: "html", value }), {
+        format: "text",
+      }).match(/^-- $/gmu)?.length,
+      1
+    );
+  }
+});

@@ -59,9 +59,18 @@ const sectionNodes = (value: string, history: boolean) => {
 
       while (levels.length <= depth) {
         const nested: BodyNode[] = [];
-        levels
-          .at(-1)
-          ?.push({ children: nested, tag: "blockquote", type: "element" });
+
+        const quote: BodyElement = {
+          children: nested,
+          tag: "blockquote",
+          type: "element",
+        };
+
+        if (history) {
+          quote.attributes = { replyHistory: true };
+        }
+
+        levels.at(-1)?.push(quote);
         levels.push(nested);
       }
     }

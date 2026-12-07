@@ -6,6 +6,7 @@ import {
   safeDimension,
   safeImage,
   safeLink,
+  safeQuoteSource,
 } from "./body-document.ts";
 import type {
   BodyAttributes,
@@ -175,12 +176,43 @@ const readCell = (result: BodyAttributes, node: HtmlElement, tag: BodyTag) => {
   }
 };
 
+const readQuotation = (result: BodyAttributes, node: HtmlElement) => {
+  const cite = safeQuoteSource(attr(node, "cite") ?? "");
+
+  if (cite) {
+    result.cite = cite;
+  }
+
+  if (
+    attr(node, "class")?.split(/\s+/u).includes("gmail_quote") ||
+    attr(node, "type")?.toLowerCase() === "cite" ||
+    cite?.toLowerCase().startsWith("mid:")
+  ) {
+    result.replyHistory = true;
+  }
+};
+
 const readTable = (result: BodyAttributes, node: HtmlElement) => {
   for (const key of ["cellPadding", "cellSpacing", "border"] as const) {
     const n = numeric(attr(node, key.toLowerCase()), 0, 65_535);
 
     if (n !== undefined) {
       result[key] = n;
+    }
+  }
+};
+
+const readAlignment = (
+  result: BodyAttributes,
+  node: HtmlElement,
+  tag: BodyTag,
+  css: Map<string, string>
+) => {
+  if (["td", "th", "p", "table", "div"].includes(tag)) {
+    const align = css.get("text-align") ?? attr(node, "align")?.toLowerCase();
+
+    if (align === "left" || align === "right" || align === "center") {
+      result.align = align;
     }
   }
 };
@@ -217,6 +249,8 @@ const describeAttributes = (
     readCell(result, node, tag);
   } else if (tag === "table") {
     readTable(result, node);
+  } else if (tag === "blockquote") {
+    readQuotation(result, node);
   } else if (tag === "ol") {
     const start = numeric(attr(node, "start"), -2_147_483_648, 2_147_483_647);
 
@@ -225,13 +259,7 @@ const describeAttributes = (
     }
   }
 
-  if (["td", "th", "p", "table", "div"].includes(tag)) {
-    const align = css.get("text-align") ?? attr(node, "align")?.toLowerCase();
-
-    if (align === "left" || align === "right" || align === "center") {
-      result.align = align;
-    }
-  }
+  readAlignment(result, node, tag, css);
 
   return result;
 };
@@ -490,6 +518,11 @@ const appendMarkup = (
 
     if (sectionTable) {
       const section = element(tag);
+
+      if (tag === "blockquote") {
+        section.attributes = { replyHistory: true };
+      }
+
       output.push(section);
       output = section.children;
     }
@@ -647,6 +680,11 @@ const startsSignature = (node: BodyNode, next?: BodyNode) => {
 
 const newSection = (tag: "blockquote" | "signature", children: BodyNode[]) => {
   const section = element(tag);
+
+  if (tag === "blockquote") {
+    section.attributes = { replyHistory: true };
+  }
+
   children.push(section);
 
   return section.children;
