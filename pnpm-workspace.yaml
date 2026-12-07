@@ -1,0 +1,6 @@
+allowBuilds:
+  lefthook: false
+pmOnFail: ignore
+addMissingPeerTypes: true
+minimumReleaseAge: 240
+minimumReleaseAgeStrict: false

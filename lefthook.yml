@@ -1,0 +1,5 @@
+pre-push:
+  jobs:
+    - name: Check source and run affected tests
+      use_stdin: true
+      run: sh scripts/pre-push.sh

@@ -1,7 +1,16 @@
 {
   "name": "mail-body-structure",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Segment decoded email bodies into source-addressable messages, quotations and signatures.",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/JUVOJustin/mail-body-structure.git"
+  },
+  "files": [
+    "dist",
+    "README.md"
+  ],
   "type": "module",
   "exports": {
     ".": {
@@ -13,29 +22,32 @@
       "import": "./dist/html.js"
     }
   },
-  "files": [
-    "dist",
-    "README.md"
-  ],
+  "publishConfig": {
+    "access": "public",
+    "registry": "https://registry.npmjs.org"
+  },
   "scripts": {
     "build": "tsc -p tsconfig.json",
-    "prepare": "tsc -p tsconfig.json",
+    "prepare": "lefthook install && pnpm run build",
     "prepack": "tsc -p tsconfig.json",
-    "check": "tsc --noEmit",
-    "test": "node --test --test-timeout=30000 \"tests/*.test.mjs\""
+    "check": "ultracite check && tsc --noEmit",
+    "test": "vitest run",
+    "fix": "ultracite fix",
+    "test:changed": "vitest run --passWithNoTests --changed"
   },
   "dependencies": {
     "parse5": "8.1.1"
   },
   "devDependencies": {
-    "typescript": "6.0.3"
-  },
-  "license": "MIT",
-  "repository": {
-    "type": "git",
-    "url": "git+https://github.com/JUVOJustin/mail-body-structure.git"
+    "lefthook": "2.2.2",
+    "oxfmt": "0.76.0",
+    "oxlint": "1.91.0",
+    "typescript": "6.0.3",
+    "ultracite": "8.1.1",
+    "vitest": "5.1.2"
   },
   "engines": {
     "node": ">=22.18.0"
-  }
+  },
+  "packageManager": "pnpm@12.16.1"
 }

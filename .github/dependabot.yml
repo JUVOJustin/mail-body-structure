@@ -1,0 +1,50 @@
+version: 2
+updates:
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 3
+    groups:
+      pnpm:
+        applies-to: version-updates
+        patterns:
+          - pnpm
+        update-types:
+          - minor
+          - patch
+      patch:
+        applies-to: version-updates
+        update-types:
+          - patch
+      review:
+        applies-to: version-updates
+        update-types:
+          - minor
+          - major
+      security:
+        applies-to: security-updates
+        patterns:
+          - "*"
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 3
+    groups:
+      patch:
+        applies-to: version-updates
+        update-types:
+          - patch
+      review:
+        applies-to: version-updates
+        update-types:
+          - minor
+          - major
+      security:
+        applies-to: security-updates
+        patterns:
+          - "*"

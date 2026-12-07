@@ -2,9 +2,7 @@
   "compilerOptions": {
     "strict": true,
     "target": "ES2023",
-    "lib": [
-      "ES2024"
-    ],
+    "lib": ["ES2024"],
     "module": "NodeNext",
     "moduleResolution": "NodeNext",
     "rootDir": "src",
@@ -14,7 +12,5 @@
     "types": [],
     "skipLibCheck": true
   },
-  "include": [
-    "src"
-  ]
+  "include": ["src"]
 }

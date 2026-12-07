@@ -42,4 +42,20 @@ Detection uses mail conventions and optional conversation evidence. Unattributed
 
 ## Development
 
-Use Node.js 22.18 or newer. Install dependencies, run `npm test` and compile with `npm run build`. The distributable contains JavaScript, TypeScript declarations, this README and the MIT license.
+The library runs on Node.js 22.18 or newer. For development, use Node.js 24 and the pnpm version pinned in `package.json`.
+
+```sh
+pnpm install --frozen-lockfile
+pnpm run check
+pnpm test
+pnpm run test:changed origin/main
+pnpm run build
+```
+
+Ultracite checks formatting and lint rules, and TypeScript checks the source types. The pre-push hook uses Vitest's Git comparison against the previous remote commit. For a new branch or an unavailable comparison it runs the full suite. CI and releases always run the full suite.
+
+## npm releases
+
+Publish a GitHub Release from a tag matching the version in `package.json`, such as `v0.1.1`. Mark a prerelease as such to publish it under the npm `next` tag. Stable releases use `latest`. The workflow packs the library, installs the tarball into an empty consumer project, tests both public entry points and publishes that same tarball with provenance.
+
+The npm package owner configures the GitHub Actions trusted publisher for `JUVOJustin/mail-body-structure`, workflow `release.yml`, with direct publishing enabled. For a new package, first register it from the maintainer's authenticated npm account. [npm trusted publishing](https://docs.npmjs.com/trusted-publishers/)
