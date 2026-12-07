@@ -1,0 +1,41 @@
+{
+  "name": "mail-body-structure",
+  "version": "0.1.0",
+  "description": "Segment decoded email bodies into source-addressable messages, quotations and signatures.",
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./html": {
+      "types": "./dist/html.d.ts",
+      "import": "./dist/html.js"
+    }
+  },
+  "files": [
+    "dist",
+    "README.md"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "prepare": "tsc -p tsconfig.json",
+    "prepack": "tsc -p tsconfig.json",
+    "check": "tsc --noEmit",
+    "test": "node --test --test-timeout=30000 \"tests/*.test.mjs\""
+  },
+  "dependencies": {
+    "parse5": "8.1.1"
+  },
+  "devDependencies": {
+    "typescript": "6.0.3"
+  },
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/JUVOJustin/mail-body-structure.git"
+  },
+  "engines": {
+    "node": ">=22.18.0"
+  }
+}

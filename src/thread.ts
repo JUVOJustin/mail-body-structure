@@ -1,0 +1,119 @@
+interface ThreadIndex {
+  /** Comparable lines of each correspondence message, in chronological order. */
+  lines: readonly (readonly string[])[];
+  authors: readonly string[];
+  lengths: ReadonlySet<number>;
+  /** Where each line occurs: message and line position. */
+  occurrences: ReadonlyMap<string, readonly (readonly [number, number])[]>;
+}
+
+export interface ThreadMessage {
+  id: string;
+  body: string;
+  author: string;
+  /** Replace message-local references with stable identities before line comparison. */
+  normalizeLine?: (line: string) => string;
+}
+
+export interface MailThread {
+  index: ThreadIndex;
+  at: number;
+  normalizeLine?: ThreadMessage["normalizeLine"];
+}
+
+/** One line without quote markers, Markdown escapes, emphasis or link targets. */
+export const plainLine = (line: string) =>
+  line
+    .replace(/^ {0,3}(?:> ?)+/u, "")
+    .replaceAll(/!?\[(?<label>[^\][\n]*)\]\([^()\n]*\)/gu, "$<label>")
+    .replaceAll(/\\(?<char>.)/gu, "$<char>")
+    .replaceAll(/[*_`]+/gu, "")
+    .replaceAll(/\s+/gu, " ")
+    .trim();
+
+// Outlook sometimes adds a field label when quoting a bare contact address.
+const labelledMailbox = /^e-?mail\s*:\s*(?<address>[^\s<>@]+@[^\s<>@]+)$/iu;
+
+export const comparable = (
+  line: string,
+  normalizeLine?: ThreadMessage["normalizeLine"]
+) =>
+  plainLine(normalizeLine ? normalizeLine(line) : line)
+    .toLowerCase()
+    .replace(labelledMailbox, "$<address>");
+
+/** Index correspondence in chronological order. Each identifier must be unique. */
+export const createMailThreads = (messages: readonly ThreadMessage[]) => {
+  const lines = messages.map(({ body, normalizeLine }) =>
+    body
+      .split(/\r\n|[\r\n]/u)
+      .map((line) => comparable(line, normalizeLine))
+      .filter(Boolean)
+  );
+
+  const lengths = new Set<number>();
+  const occurrences = new Map<string, [number, number][]>();
+
+  for (const [i, text] of lines.entries()) {
+    for (const [position, line] of text.entries()) {
+      const found = occurrences.get(line);
+
+      if (found) {
+        found.push([i, position]);
+      } else {
+        lengths.add(line.length);
+        occurrences.set(line, [[i, position]]);
+      }
+    }
+  }
+
+  const index: ThreadIndex = {
+    authors: messages.map((message) => message.author),
+    lengths,
+    lines,
+    occurrences,
+  };
+
+  const threads = new Map<string, MailThread>();
+
+  for (const [at, message] of messages.entries()) {
+    if (threads.has(message.id)) {
+      throw new RangeError("Thread message identifiers must be unique");
+    }
+
+    threads.set(message.id, {
+      at,
+      index,
+      normalizeLine: message.normalizeLine,
+    });
+  }
+
+  return threads;
+};
+
+export const seenBefore = (thread: MailThread, line: string) =>
+  (thread.index.occurrences.get(line)?.[0]?.[0] ?? Infinity) < thread.at;
+
+// A quoted line with an answer typed after it still begins with the quoted text.
+export const extendsEarlierLine = (thread: MailThread, line: string) => {
+  for (
+    let end = line.indexOf(" ", 12);
+    end !== -1;
+    end = line.indexOf(" ", end + 1)
+  ) {
+    let length = end;
+
+    while (length > 0 && /[\s,;:]/u.test(line[length - 1])) {
+      length -= 1;
+    }
+
+    if (
+      thread.index.lengths.has(length) &&
+      seenBefore(thread, line.slice(0, length))
+    ) {
+      return true;
+    }
+  }
+
+  return false;
+};

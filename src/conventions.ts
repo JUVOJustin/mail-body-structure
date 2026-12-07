@@ -1,0 +1,188 @@
+import { comparable, plainLine } from "./thread.ts";
+
+export const signatureDelimiter = /^\\?-\\?-[ \t]*$/u;
+
+export const quoted = /^ {0,3}>/u;
+
+export const attribution =
+  /^(?:On .+ wrote:|Am .+ schrieb .+:|.+ schrieb am .+:|Le .+ a écrit ?:)$/iu;
+
+// Outlook writes a header block instead of an attribution line and quotes without markers.
+const headerFrom = /^(?:von|from|de|da|van|od)\s*:\s*\S/iu;
+
+const headerDate =
+  /^(?:gesendet|sent|date|datum|envoyé|enviado|inviato|verzonden)\s*:\s*\S/iu;
+
+export const headerField =
+  /^(?:von|from|de|da|van|od|an|to|à|a|para|cc|bcc|gesendet|sent|date|datum|envoyé|enviado|inviato|verzonden|betreff|subject|objet|oggetto|asunto|onderwerp|wichtigkeit|importance)\s*:/iu;
+
+const forwardSubject =
+  /^(?:betreff|subject|objet|oggetto|asunto|onderwerp)\s*:\s*(?:wg|fw|fwd|tr|wtr|rv|doorst)\s*:/iu;
+
+const forwardMarker =
+  /forwarded message|weitergeleitete nachricht|anfang der weitergeleiteten|message transféré/iu;
+
+const separator =
+  /^(?:[-_*=]{3,}|-{2,}\s*(?:original message|ursprüngliche nachricht|originalnachricht|message d'origine|messaggio originale)\s*-{2,})$/iu;
+
+export const isAttribution = (lines: string[], i: number) =>
+  i < lines.length &&
+  (attribution.test(plainLine(lines[i])) ||
+    (i > 0 &&
+      attribution.test(`${plainLine(lines[i - 1])} ${plainLine(lines[i])}`)));
+
+/** The Outlook header block starting at `i`, unless it introduces a forwarded message. */
+export const outlookHeader = (lines: string[], i: number) => {
+  let from = i;
+
+  if (
+    separator.test(plainLine(lines[i])) ||
+    signatureDelimiter.test(lines[i])
+  ) {
+    from += 1;
+
+    while (from < lines.length && !lines[from].trim()) {
+      from += 1;
+    }
+  }
+
+  if (from >= lines.length || !headerFrom.test(plainLine(lines[from]))) {
+    return null;
+  }
+
+  let end = from;
+  let dated = false;
+
+  for (let k = from + 1; k < Math.min(lines.length, from + 8); k += 1) {
+    const line = plainLine(lines[k]);
+
+    if (!line) {
+      continue;
+    }
+
+    if (!headerField.test(line)) {
+      break;
+    }
+
+    if (forwardSubject.test(line)) {
+      return null;
+    }
+
+    dated ||= headerDate.test(line);
+    end = k;
+  }
+
+  const before = lines
+    .slice(Math.max(0, i - 3), i)
+    .map(plainLine)
+    .join(" ");
+
+  return dated && !forwardMarker.test(before) ? { end, start: i } : null;
+};
+
+/** Whether a quotation history begins at line `i`. */
+const historyLine = (lines: string[], i: number) =>
+  Boolean(lines[i]?.trim()) &&
+  (quoted.test(lines[i]) ||
+    isAttribution(lines, i) ||
+    outlookHeader(lines, i) !== null);
+
+export const sourceLines = (source: string) => {
+  const lines: string[] = [];
+  const offsets = [0];
+  let position = 0;
+
+  for (const match of source.matchAll(/\r\n|[\r\n]/gu)) {
+    lines.push(source.slice(position, match.index));
+    position = match.index + match[0].length;
+    offsets.push(position);
+  }
+
+  lines.push(source.slice(position));
+
+  return { lines, offsets };
+};
+
+/** Whether text following a client-marked signature is only quotation history. */
+export const startsWithHistory = (text: string) => {
+  let start = text.search(/\S/u);
+
+  if (start === -1) {
+    return true;
+  }
+
+  while (start > 0 && text[start - 1] !== "\n" && text[start - 1] !== "\r") {
+    start -= 1;
+  }
+
+  const lines: string[] = [];
+  const lineEnding = /\r\n|[\r\n]/gu;
+  lineEnding.lastIndex = start;
+
+  while (lines.length < 11) {
+    const end = lineEnding.exec(text);
+    lines.push(text.slice(start, end?.index ?? text.length));
+
+    if (!end) {
+      break;
+    }
+
+    start = lineEnding.lastIndex;
+  }
+
+  return (
+    historyLine(lines, 0) ||
+    isAttribution(lines, 1) ||
+    separator.test(plainLine(lines[0]))
+  );
+};
+
+/** Gmail writes the separator before its signature container, which carries its own. */
+export const singleSignatureSeparator = (text: string) =>
+  text.replaceAll(
+    /(?<=^|[\r\n])\\?-\\?-[ \t]*(?:\r\n|[\r\n])[ \t\r\n]*(?=\\?-\\?-[ \t]*[\r\n])/gu,
+    ""
+  );
+
+/** Inserts the signature separator a client marked only in its HTML alternative. */
+export const markTextSignature = (text: string, signature: string) => {
+  const { lines, offsets } = sourceLines(text);
+
+  const first = comparable(
+    signature.split(/\r\n|[\r\n]/u).find((line) => comparable(line)) ?? ""
+  );
+
+  if (first.length < 3 || lines.some((line) => /^-- ?$/u.test(line))) {
+    return text;
+  }
+
+  let end = lines.findIndex((_, i) => historyLine(lines, i));
+  end = end === -1 ? lines.length : end;
+
+  for (let i = end - 1; i > 0; i -= 1) {
+    if (comparable(lines[i]) === first) {
+      const at = offsets[i];
+      const newline = text.slice(offsets[i - 1] + lines[i - 1].length, at);
+
+      return `${text.slice(0, at)}-- ${newline}${text.slice(at)}`;
+    }
+  }
+
+  return text;
+};
+
+/** Quoted content in reading order with attribution and envelope fields removed. */
+export const quotedContentLines = (quote: string) => {
+  const lines = quote.split(/\r\n|[\r\n]/u);
+
+  return lines
+    .filter(
+      (line, i) =>
+        !isAttribution(lines, i) &&
+        !isAttribution(lines, i + 1) &&
+        !headerField.test(plainLine(line)) &&
+        !separator.test(plainLine(line))
+    )
+    .map(plainLine)
+    .filter(Boolean);
+};
