@@ -1,7 +1,11 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { createMailThreads, parseEmailBody } from "../src/index.ts";
+import {
+  createMailThreads,
+  parseEmailBody,
+  singleSignatureSeparator,
+} from "../src/index.ts";
 
 test("a document retains the precise source span of every reply, quotation and signature", () => {
   const lines = [
@@ -89,9 +93,11 @@ test("thread comparison recovers a response interleaved with an earlier mail", (
   assert.ok(thread);
   const document = parseEmailBody(reply, { thread });
   assert.deepEqual(
-    document.children.values()
+    document.children
+      .values()
       .filter(({ type }) => type === "message")
-      .map(({ value }) => value.trim()).toArray(),
+      .map(({ value }) => value.trim())
+      .toArray(),
     [intro, answer]
   );
   assert.equal(document.children.map(({ value }) => value).join(""), reply);
@@ -108,4 +114,17 @@ test("a format adapter can preserve literal notation inside an authored passage"
       ["quote", "On Friday, Iris wrote:\n> Which knot held?"],
     ]
   );
+});
+
+test("only adjacent unindented signature separators collapse", () => {
+  for (const newline of ["\n", "\r\n", "\r"]) {
+    const prefix = ["Hello.", "-- ", "  ", ""].join(newline);
+    const indented = `${prefix} --${newline}Indented example`;
+    assert.equal(singleSignatureSeparator(indented), indented);
+    const signature = ["-- ", "Workshop"].join(newline);
+    assert.equal(
+      singleSignatureSeparator(prefix + signature),
+      `Hello.${newline}${signature}`
+    );
+  }
 });

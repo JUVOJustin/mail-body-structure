@@ -140,7 +140,7 @@ export const startsWithHistory = (text: string) => {
 /** Gmail writes the separator before its signature container, which carries its own. */
 export const singleSignatureSeparator = (text: string) =>
   text.replaceAll(
-    /(?<=^|[\r\n])\\?-\\?-[ \t]*(?:\r\n|[\r\n])[ \t\r\n]*(?=\\?-\\?-[ \t]*[\r\n])/gu,
+    /(?<=^|[\r\n])\\?-\\?-[ \t]*(?:\r\n|[\r\n])[ \t\r\n]*(?<=[\r\n])(?=\\?-\\?-[ \t]*[\r\n])/gu,
     ""
   );
 
