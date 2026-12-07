@@ -1,0 +1,62 @@
+name: Mail body structure / Dependabot patch merge
+
+on:
+  workflow_run:
+    workflows: ["Mail body structure / CI"]
+    types: [completed]
+
+permissions: {}
+
+jobs:
+  merge:
+    name: Dependabot / Merge verified patches
+    if: >-
+      github.event.workflow_run.event == 'pull_request' && github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.path == '.github/workflows/ci.yml' && github.event.workflow_run.head_repository.full_name == github.repository && startsWith(github.event.workflow_run.head_branch, 'dependabot/') && github.event.workflow_run.pull_requests[0].base.ref == 'main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: write
+      pull-requests: write
+      checks: read
+      statuses: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      PR: ${{ github.event.workflow_run.pull_requests[0].number }}
+      HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+    steps:
+      # This job only reads GitHub metadata. All PR code runs in the read-only CI workflow.
+      - name: Verify the tested Dependabot commit
+        id: policy
+        shell: bash
+        run: |
+          api="repos/$GITHUB_REPOSITORY"
+          gh api "$api/pulls/$PR" > pr.json
+          if ! jq -e --arg sha "$HEAD_SHA" --arg repo "$GITHUB_REPOSITORY" '
+            .state == "open" and (.draft | not) and .base.ref == "main" and
+            .head.repo.full_name == $repo and .head.sha == $sha and
+            .user.login == "dependabot[bot]" and .commits == 1
+          ' pr.json > /dev/null; then exit 0; fi
+
+          gh api "$api/commits/$HEAD_SHA" > commit.json
+          if ! jq -e '.author.login == "dependabot[bot]" and .commit.verification.verified' commit.json > /dev/null; then exit 0; fi
+
+          # Dependabot embeds one YAML entry per dependency in its signed commit message.
+          ruby -rjson -ryaml <<'RUBY'
+          message = JSON.parse(File.read("commit.json")).fetch("commit").fetch("message")
+          blocks = message.scan(/^---\n(.*?)^\.\.\.$/m).flatten
+          exit unless blocks.one?
+          updates = YAML.safe_load(blocks.first).fetch("updated-dependencies", [])
+          if updates.is_a?(Array) && !updates.empty? && updates.all? { |u| u["update-type"] == "version-update:semver-patch" }
+            File.open(ENV.fetch("GITHUB_OUTPUT"), "a") { |f| f.puts "eligible=true" }
+          end
+          RUBY
+
+      - name: Merge the tested revision after all checks pass
+        if: steps.policy.outputs.eligible == 'true'
+        shell: bash
+        run: |
+          gh pr checks "$PR" --repo "$GITHUB_REPOSITORY" --watch --fail-fast
+          gh pr checks "$PR" --repo "$GITHUB_REPOSITORY" --json name,state |
+            jq -e 'any(.[]; .name == "CI" and .state == "SUCCESS") and all(.[]; .state == "SUCCESS")'
+          gh pr merge "$PR" --repo "$GITHUB_REPOSITORY" --squash --match-head-commit "$HEAD_SHA"
