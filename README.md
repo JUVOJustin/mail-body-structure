@@ -26,7 +26,7 @@ const newText = children
 
 ## Quote a message
 
-The `/body` API is available on this branch. The published `0.2.0` package includes the section and mention parsers.
+Use the `/body` entry point to parse a message, select the text to quote and render a reply.
 
 ```ts
 import {
