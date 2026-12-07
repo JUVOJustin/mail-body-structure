@@ -1,6 +1,6 @@
 # mail-body-structure
 
-Parse a decoded email body into an ordered document of authored text, reply history and signature sections. The ESM core runs in Node.js and browsers with no runtime imports outside the package. The source-addressable HTML entry point uses parse5. The optional rich-body API uses parse5 and Marked to read, quote and render replies.
+Extract the authored part of an incoming email, or turn a Markdown draft into an HTML reply with a plain-text alternative. Start with a decoded body. Your mail transport handles MIME, character encodings, recipients and attachments.
 
 ## Install
 
@@ -10,24 +10,33 @@ Install the published package from npm:
 npm install mail-body-structure
 ```
 
-GitHub [Releases](https://github.com/JUVOJustin/mail-body-structure/releases) also provide installable tarballs for individual versions.
+Version `0.2.0` exports the root, `/html` and `/mentions` entry points. The `/body` examples below use the rich-body API in this branch. [Package releases](https://github.com/JUVOJustin/mail-body-structure/releases)
 
 ## Which API should I use?
 
-| Goal | Entry point and call | Result |
+| Goal | Entry point | Calls and result |
 | --- | --- | --- |
-| Identify authored text, reply history and signatures in an existing decoded string | `mail-body-structure` · `parseEmailBody(text, options?)` | Ordered source slices with UTF-16 offsets. Joining their values restores the exact input. `createMailThreads(messages)` can supply conversation evidence. |
-| Analyze incoming HTML in the same source-slice model | `mail-body-structure/html` · `parseHtmlEmailBody(html)` | Normalized text, a section document with offsets into that text, and mention ranges. `htmlMailBody(html)` returns just text and mentions. |
-| Read or compose an editable body | `mail-body-structure/body` · `parseMailBody({ format, value })` | A rich tree from decoded text, HTML or Markdown. An editor can also create this tree directly. |
-| Select content for a reply | `mail-body-structure/body` · `quoteMailBody(document, options?)` | An independently editable document wrapped in one reply quotation. |
-| Produce content for an outgoing email | `mail-body-structure/body` · `renderMailBody(document, options?)` | An HTML fragment by default, or a plain string with `{ format: "text" }`. |
-| Recognize an explicit person reference | `mail-body-structure/mentions` · `mentionsInText(text)` or `mentionFromLink(label, href, attributes?)` | Text ranges or a mailbox/instance-scoped user target. |
+| Extract sections for search or classification | `mail-body-structure` | `parseEmailBody(text, options?)` → ordered `message`, `quote` and `signature` slices with exact UTF-16 offsets. Supply conversation evidence with `createMailThreads(messages)`. |
+| Extract sections and mentions from HTML | `mail-body-structure/html` | `parseHtmlEmailBody(html)` → `{ text, document, mentions }`. Offsets refer to the returned text. |
+| Compose or forward a reply | `mail-body-structure/body` | `parseMailBody({ format, value })` → editable tree. Optionally select history with `quoteMailBody(tree, options?)`. Pass the result to `renderMailBody(tree, options?)` for HTML or text. |
+| Resolve an explicit mention in an existing parser | `mail-body-structure/mentions` | `mentionsInText(text)` returns ranges and targets. `mentionFromLink(label, href, attributes?)` returns the target of an individual link when recognized. |
 
-Use the source-slice parser when exact offsets or reconstructing the input matter. Use the rich tree for editing and rendering. Choose one API at the call site; a caller can render a tree directly without first running the source-slice parser.
+**Read just the authored text.** The root parser works directly on a string and has no external runtime dependencies.
+
+```ts
+import { parseEmailBody } from "mail-body-structure";
+
+const incoming = "Approved.\r\n-- \r\nHarbor desk";
+const authored = parseEmailBody(incoming)
+  .children.filter((section) => section.type === "message")
+  .map((section) => section.value)
+  .join("");
+// authored === "Approved.\r\n"
+```
+
+For editing, start directly with the rich tree. The example below quotes an incoming HTML message in a Markdown reply and produces both outgoing bodies. See also [client features](#email-client-features) and [supported HTML syntax](#supported-html-syntax).
 
 ## Compose and render replies
-
-Use the `mail-body-structure/body` entry point to read a decoded body as rich content. Choose `text`, `html` or `markdown` explicitly. The same document can be rendered multiple times. HTML is the default output.
 
 ```ts
 import {
@@ -70,14 +79,45 @@ const text = renderMailBody(reply, { format: "text" });
 
 `renderMailBody(document, { format: "text" })` returns readable prose with quote prefixes, list markers, link destinations, image descriptions and table rows. Text that literally contains angle brackets remains text. Supply this string as `text/plain` when constructing a MIME message. For a message containing both alternatives, RFC 2046 places the simpler representation first. MIME specifies how the alternatives are packaged. The HTML representation uses the registered `text/html` media type. HTML and CSS rendering also depend on the receiving client, including the Gmail sanitizer and the Word-based editor in classic Outlook. [RFC 2046 §5.1.4](https://datatracker.ietf.org/doc/html/rfc2046#section-5.1.4) · [RFC 2854](https://datatracker.ietf.org/doc/html/rfc2854) · [Gmail CSS support](https://developers.google.com/workspace/gmail/design/css) · [Microsoft's Outlook HTML guidance](https://learn.microsoft.com/en-us/troubleshoot/outlook/user-interface/formatting-lost-when-editing-the-htmlbody-property)
 
-### Reply, quotation and signature conventions
+## Email client features
 
-| Representation | What the library writes and recognizes |
-| --- | --- |
-| Plain text | Leading `>` characters show quotation depth. A recognized signature starts with the conventional line `-- ` (two hyphens and a space). The renderer returns decoded text; MIME encoding, line folding and declaring `format=flowed` belong to the sender. [RFC 3676 §§4.3–4.5](https://datatracker.ietf.org/doc/html/rfc3676#section-4.3) |
-| Portable HTML | `<blockquote>` denotes a quotation. A supplied safe HTTP(S) or `mid:` source is retained in `cite`. Ordinary quotations can be excerpts from within an authored message. The portable signature wrapper uses the Thunderbird convention `moz-signature`. [HTML quotation semantics](https://html.spec.whatwg.org/multipage/grouping-content.html#the-blockquote-element) · [Message-ID URLs](https://datatracker.ietf.org/doc/html/rfc2392) · [Thunderbird compose source](https://github.com/mozilla/releases-comm-central/blob/master/mailnews/compose/src/nsMsgCompose.cpp) |
-| Gmail HTML | Explicit reply history carries `class="gmail_quote"`; an authored Markdown blockquote stays ordinary. Signatures use `class="gmail_signature" data-smartmail="gmail_signature"`. Archived Gmail replies also show `gmail_attr` around a visible attribution. The renderer does not invent an author or date. These markers are observed client conventions. [Archived Gmail reply](https://mail.python.org/pipermail/pandas-dev/attachments/20210716/e729c78c/attachment.html) · [Gmail signature example](https://support.google.com/mail/thread/166443248/how-to-fix-file-attachments-problem-looking-like-this?hl=en) |
-| Microsoft HTML | The first signature outside quotations receives `id="Signature"`. Other signatures use the portable wrapper to keep IDs unique. The importer recognizes Outlook’s observed `divRplyFwdMsg` reply/forward divider and subsequent siblings as history. Outgoing history uses a blockquote enclosing exactly the selected content, so an inline reply after a quote stays outside it. Native Outlook add-ins can use the documented signature API. [Archived Outlook message](https://mail.python.org/pipermail/python-dev/attachments/20180605/aa54d2f5/attachment.html) · [Outlook signature API](https://learn.microsoft.com/en-us/samples/officedev/office-add-in-samples/outlook-add-in-set-signature/) |
+Gmail, Outlook, Apple Mail and Thunderbird all document **bold and italic text** in formatted messages. The portable renderer writes `<strong>` and `<em>` for those features. Client-specific markers below describe incoming messages the library can recognize. [Gmail formatting](https://support.google.com/mail/answer/90559?hl=en) · [Outlook formats](https://support.microsoft.com/en-us/outlook/change-the-message-format-to-html-rich-text-format-or-plain-text-in-outlook) · [Apple Mail formats](https://support.apple.com/guide/mail/mlhlp1009/mac) · [Thunderbird formatting](https://support.mozilla.org/en-US/kb/keyboard-shortcuts-thunderbird)
+
+| Client | Documented capabilities | Incoming markers recognized by the library | HTML output |
+| --- | --- | --- | --- |
+| Gmail | Formatted text, links, plain-text mode and HTML signatures. [Compose](https://support.google.com/mail/answer/8260?hl=en) · [Signature API](https://developers.google.com/workspace/gmail/api/reference/rest/v1/users.settings.sendAs) | `gmail_quote` history, including an attribution wrapper, `gmail_signature` or its `data-smartmail` marker, and explicit mailbox mentions. [Archived reply](https://mail.python.org/pipermail/pandas-dev/attachments/20210716/e729c78c/attachment.html) | `gmail` marks known reply history with `gmail_quote` and signatures with both Gmail markers. Authored quotations use a plain `<blockquote>`. |
+| Outlook | New and classic Outlook document HTML and plain text, emphasis, lists and inline pictures. Classic Outlook’s Word editor can rewrite CSS. [Message formats](https://support.microsoft.com/en-us/outlook/change-the-message-format-to-html-rich-text-format-or-plain-text-in-outlook) · [Classic editor](https://learn.microsoft.com/en-us/troubleshoot/outlook/user-interface/formatting-lost-when-editing-the-htmlbody-property) | `divRplyFwdMsg` and subsequent siblings as history, `id="Signature"`, and explicit mailbox mentions. [Archived reply](https://mail.python.org/pipermail/python-dev/attachments/20180605/aa54d2f5/attachment.html) · [Graph mention example](https://learn.microsoft.com/en-us/graph/api/message-get?view=graph-rest-beta#example-2-get-all-mentions-in-a-specific-message) | `microsoft` writes history as a blockquote and assigns `id="Signature"` to the first signature outside a quote. |
+| Apple Mail | Mail on Mac documents plain text and HTML with formatting, tables and images. [Apple Mail formats](https://support.apple.com/guide/mail/mlhlp1009/mac) | Standard HTML quotations and the iOS `id="AppleMailSignature"` signature marker. | `portable` (default). |
+| Thunderbird | HTML signatures can contain formatting, links and images. Users can position a signature above or below the quoted reply. [Signature settings](https://support.mozilla.org/en-US/kb/signatures) | `moz-signature` and mail-client `<blockquote type="cite">` history. [Thunderbird compose source](https://github.com/mozilla/releases-comm-central/blob/master/mailnews/compose/src/nsMsgCompose.cpp) | `portable` writes a standard blockquote and uses `moz-signature` for a signature. |
+
+For Zammad article imports, the [mention adapter](#person-mentions) also recognizes instance-scoped user links. For plain-text output, every client uses the same renderer. It prefixes quotations with `>` and introduces a signature with two hyphens and a space. [RFC 3676 §§4.3–4.5](https://datatracker.ietf.org/doc/html/rfc3676#section-4.3)
+
+## Supported HTML syntax
+
+```ts
+import { parseMailBody, renderMailBody } from "mail-body-structure/body";
+
+const body = parseMailBody({
+  format: "html",
+  value: "<p>A <i>small</i> update.</p>",
+});
+renderMailBody(body); // "<p>A <em>small</em> update.</p>"
+renderMailBody(body, { format: "text" }); // "A small update."
+```
+
+All three HTML flavors share these elements. This table describes the library’s input and output contract. The vendor guides above do not establish a common tag-by-tag rendering guarantee. For example, Can I Email records successful `<table>` tests for Gmail web, Outlook for Windows, Apple Mail and Thunderbird on macOS, with versions listed individually. Its `<blockquote>` tests track client-specific differences separately. [Table tests](https://www.caniemail.com/features/html-table/) · [Blockquote tests](https://www.caniemail.com/features/html-blockquote/)
+
+| Content | HTML read and emitted | Plain-text result |
+| --- | --- | --- |
+| Paragraphs and headings | `p`, `div`, `br`, `hr`, `h1`–`h6` | Text with block or line breaks and horizontal separators. |
+| Inline formatting and code | `strong`, `em`, `s`, `u`, `sub`, `sup`, `pre`, `code`. Input aliases such as `b`, `i` and `del` normalize to their canonical tags. | Readable text with preformatted whitespace retained. |
+| Lists and quotations | `ul`, `ol`, `li`, `blockquote`. Supports ordered-list `start` and a safe HTTP(S) or `mid:` quotation source in `cite`. | List markers, numbering and nested `>` quote prefixes. |
+| Links and images | `a[href]` for HTTP(S), `mailto:` and `tel:`. `img` supports HTTP(S) or `cid:` sources, alt text and pixel or percentage dimensions. | Link text and destination, image alt text or an image placeholder. |
+| Data and layout tables | `table`, `caption`, `thead`, `tbody`, `tfoot`, `tr`, `th`, `td`. Preserves nested tables, supported `scope`, `rowspan`, `colspan` and presentation roles. | Data rows use cell separators. Presentation cells read in source order. |
+
+Selected inline styles become semantic emphasis, alignment or dimensions. Stylesheets, scripts and arbitrary CSS are omitted. For newsletter columns and merged data cells, see the [table example](#data-tables-and-newsletter-layouts). [HTML standard](https://html.spec.whatwg.org/multipage/) · [Gmail CSS support](https://developers.google.com/workspace/gmail/design/css)
+
+### Reply history and threading
 
 A `blockquote` node can carry `attributes.replyHistory: true` when its origin is known. `quoteMailBody` sets that hint. The HTML importer recognizes explicit mail-client evidence such as a Gmail wrapper, a mail-client `type="cite"` blockquote or an Outlook reply divider. A bare HTML blockquote carries no such evidence. Portable markup can therefore lose this distinction when it is reimported without a client marker or message source. Keep the tree when editing. [Archived mail-client citation](https://lists.llvm.org/pipermail/llvm-dev/attachments/20190731/c490a75e/attachment.html)
 
@@ -86,6 +126,8 @@ The visible quotation and the reply relationship serve different purposes. Set `
 ### Data tables and newsletter layouts
 
 ```ts
+import { parseMailBody, renderMailBody } from "mail-body-structure/body";
+
 const document = parseMailBody({
   format: "markdown",
   value: "| Bay | Tide |\n| --- | --- |\n| West | High |",
