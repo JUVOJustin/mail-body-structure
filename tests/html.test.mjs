@@ -36,6 +36,13 @@ test("a marked container followed by more authored prose cannot end the plain al
 
   const plain = "Draft stamp:\nMica lab\nOnly use it on the amber vial.";
   assert.equal(plainMailText(plain, html), plain);
+
+  const emptyCitation = html.replace(
+    "</span>",
+    '</span><blockquote type="cite"></blockquote>'
+  );
+
+  assert.equal(plainMailText(plain, emptyCitation), plain);
 });
 
 test("entity decoding and quoted attribute syntax preserve visible Unicode text", () => {
@@ -47,4 +54,35 @@ test("entity decoding and quoted attribute syntax preserve visible Unicode text"
   assert.deepEqual(document.children, [
     { end: text.length, start: 0, type: "message", value: text },
   ]);
+});
+
+test("keeps explicitly cited Apple history and its signature separate from inline answers", () => {
+  const html =
+    '<div><p>Booked 🚲</p>-- <br><div id="AppleMailSignature">-- <br>Harbor desk</div><div><blockquote type="cite">Ask <a href="mailto:p@example.test">@Pip</a><blockquote type="cite">Earlier</blockquote></blockquote><blockquote type="cite">More history</blockquote></div><p>Answer <a href="mailto:r@example.test">@Robin</a></p><blockquote type="cite" class="selected Apple-paste-as-quotation">Excerpt</blockquote><blockquote>Another excerpt</blockquote></div>';
+
+  const { document, text, mentions } = parseHtmlEmailBody(html);
+  assert.deepEqual(
+    document.children.map((section) => section.type),
+    ["message", "signature", "quote", "message"]
+  );
+  assert.equal(document.children[1].value.trimEnd(), "-- \nHarbor desk");
+  assert.match(
+    document.children[2].value,
+    /Ask @Pip[\s\S]*Earlier[\s\S]*More history/u
+  );
+  assert.match(
+    document.children[3].value,
+    /Answer @Robin[\s\S]*Excerpt[\s\S]*Another excerpt/u
+  );
+  assert.equal(document.children.map(({ value }) => value).join(""), text);
+
+  for (const section of document.children) {
+    assert.equal(text.slice(section.start, section.end), section.value);
+  }
+
+  assert.deepEqual(
+    mentions.map(({ start, end }) => text.slice(start, end)),
+    ["@Pip", "@Robin"]
+  );
+  assert.equal(document.mentions, mentions);
 });

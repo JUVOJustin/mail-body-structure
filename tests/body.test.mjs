@@ -1,0 +1,238 @@
+import assert from "node:assert/strict";
+
+import { test } from "vitest";
+
+import { parseMailBody, quoteMailBody, renderMailBody } from "../src/body.ts";
+import { parseHtmlEmailBody } from "../src/html.ts";
+
+test("the selected input format controls the meaning of the same visible punctuation", () => {
+  const value = "The *blue* kite.";
+  const plain = parseMailBody({ format: "text", value });
+  const md = parseMailBody({ format: "markdown", value });
+  assert.equal(renderMailBody(plain), "<p>The *blue* kite.</p>");
+  assert.equal(renderMailBody(md).trim(), "<p>The <em>blue</em> kite.</p>");
+  assert.equal(renderMailBody(md, { format: "text" }), "The blue kite.");
+  assert.equal(renderMailBody(plain, { format: "text" }), value);
+  const prose = "Pale  green\t🌿\nnext\u00A0leaf.\n\n";
+
+  for (const [source, expected] of [
+    ["Ready.", "Ready."],
+    ["Ready &amp; signed.", "Ready & signed."],
+  ]) {
+    const message = parseMailBody({
+      format: "markdown",
+      value: prose + source,
+    });
+
+    assert.equal(
+      renderMailBody(message),
+      `<p>Pale green 🌿 next\u00A0leaf.</p> <p>${source}</p> `
+    );
+    assert.equal(
+      renderMailBody(message, { format: "text" }),
+      `Pale green 🌿 next\u00A0leaf.\n\n${expected}`
+    );
+  }
+
+  assert.throws(() => parseMailBody({ format: "rtf", value }), TypeError);
+});
+
+test("plaintext reply quotes, explicit mention, and signature survive as separate elements", () => {
+  const document = parseMailBody({
+    format: "text",
+    value:
+      "Hi 🌿 @Pip<mailto:pip@example.test> and @Finch<mailto:finch@example.test>.\r\n\r\nOn Friday, Finch wrote:\r\n> It landed.\r\n>> Where, @Finch<mailto:finch@example.test>?\r\n-- \r\nSky desk",
+  });
+
+  const html = renderMailBody(document);
+  assert.ok(
+    html.includes(
+      'Hi 🌿 <a href="mailto:pip@example.test">@Pip</a> and <a href="mailto:finch@example.test">@Finch</a>.'
+    )
+  );
+  assert.ok(
+    html.includes(
+      '<blockquote type="cite"><p>Where, <a href="mailto:finch@example.test">@Finch</a>?</p></blockquote>'
+    )
+  );
+  assert.ok(html.includes("It landed."));
+  assert.equal(html.match(/<blockquote\b/gu)?.length, 2);
+  assert.match(html, /class="moz-signature"/u);
+  const original = JSON.stringify(document);
+
+  const quoted = renderMailBody(
+    quoteMailBody(document, { includeQuotes: false })
+  );
+
+  assert.match(quoted, /<blockquote type="cite">.*Hi 🌿 <a\b/su);
+  assert.doesNotMatch(quoted, /Sky desk|It landed|Where,/u);
+  assert.ok(
+    renderMailBody(
+      quoteMailBody(document, { includeSignatures: true })
+    ).includes("Sky desk")
+  );
+  assert.equal(JSON.stringify(document), original);
+});
+
+test("old addressable HTML projection and new table output expose their respective contracts", () => {
+  const value =
+    "<table><tr><th>Bay</th><th>Tide</th></tr><tr><td>West</td><td>High</td></tr></table>";
+
+  assert.equal(parseHtmlEmailBody(value).text, "BayTide\nWestHigh");
+  const document = parseMailBody({ format: "html", value });
+  assert.match(renderMailBody(document), /<th\b[^>]*>Bay<\/th>/u);
+  assert.match(
+    renderMailBody(document, { format: "text" }),
+    /Bay\s*\|\s*Tide\nWest\s*\|\s*High/u
+  );
+});
+
+test("GFM data, nested emphasis and an image stay together through an HTML reply round trip", () => {
+  const document = parseMailBody({
+    format: "markdown",
+    value:
+      "> | Sail | Chart |\n> | --- | --- |\n> | *East* | ![Harbor](cid:map@example.test) |",
+  });
+
+  const html = renderMailBody(document);
+  assert.match(
+    html,
+    /<blockquote>\s*<table\b[^>]*>[\s\S]*?<em>East<\/em>[\s\S]*?src="cid:map@example.test"[\s\S]*?<\/table>\s*<\/blockquote>/u
+  );
+  const text = renderMailBody(document, { format: "text" });
+  assert.match(text, /Sail\s*\|\s*Chart/u);
+  assert.ok(text.includes("Harbor"));
+  assert.doesNotMatch(text, /<\/?(?:table|img|em)\b/u);
+  assert.equal(
+    renderMailBody(parseMailBody({ format: "html", value: html }), {
+      format: "text",
+    }),
+    text
+  );
+});
+
+test("deep documents report the same nesting limit for HTML, text and reply selection", () => {
+  const leaf = { type: "text", value: "Deep" };
+  let children = [{ children: [leaf], tag: "signature", type: "element" }];
+
+  for (let i = 1; i < 256; i += 1) {
+    children = [{ children, tag: "div", type: "element" }];
+  }
+
+  const atLimit = { children, type: "document" };
+  assert.match(renderMailBody(atLimit), /Deep/u);
+  assert.deepEqual(quoteMailBody(atLimit).children, []);
+  assert.throws(
+    () => quoteMailBody(atLimit, { includeSignatures: true }),
+    /nesting/u
+  );
+
+  const doc = {
+    children: [{ children, tag: "div", type: "element" }],
+    type: "document",
+  };
+
+  assert.throws(() => renderMailBody(doc), /nesting/u);
+  assert.throws(() => renderMailBody(doc, { format: "text" }), /nesting/u);
+  assert.throws(() => quoteMailBody(doc), /nesting/u);
+});
+
+test("quoting an email containing just a marked signature yields an empty reply selection", () => {
+  const doc = parseMailBody({
+    format: "html",
+    value: '<div class="moz-signature">Signed</div>\n',
+  });
+
+  assert.equal(renderMailBody(quoteMailBody(doc)), "");
+});
+
+test("editing a quoted link for an outgoing reply leaves the incoming evidence intact", () => {
+  const doc = parseMailBody({
+    format: "html",
+    value: '<p><a href="mailto:pip@example.test">@Pip</a></p>',
+  });
+
+  const reply = quoteMailBody(doc);
+  const [link] = reply.children[0].children[0].children;
+  link.attributes.href = "https://example.test/other";
+  link.attributes.mention.address = "updated@example.test";
+  link.children[0].value = "Updated";
+  assert.equal(
+    renderMailBody(doc),
+    '<p><a href="mailto:pip@example.test">@Pip</a></p>'
+  );
+  assert.equal(
+    doc.children[0].children[0].attributes.mention.address,
+    "pip@example.test"
+  );
+});
+
+test("reply selection preserves an authored quote inside known history on HTML reimport", () => {
+  const author = parseMailBody({
+    format: "markdown",
+    value: "> A line from a book.",
+  });
+
+  const reply = quoteMailBody(author);
+  const html = renderMailBody(reply);
+  assert.match(html, /^<blockquote type="cite"><blockquote>/u);
+  const reimported = parseMailBody({ format: "html", value: html });
+  assert.equal(reimported.children[0].attributes.replyHistory, true);
+  assert.equal(
+    reimported.children[0].children[0].attributes?.replyHistory,
+    undefined
+  );
+  assert.equal(renderMailBody(reimported), html);
+});
+
+test("source citations and native reply markers retain their distinct meanings", () => {
+  const value =
+    '<blockquote cite="https://example.test/book">Book</blockquote><blockquote type="cite" cite="mid:note@example.test">Earlier email</blockquote><blockquote cite="file:///notes">Other</blockquote>';
+
+  const tree = parseMailBody({ format: "html", value });
+  assert.equal(
+    renderMailBody(tree),
+    '<blockquote cite="https://example.test/book">Book</blockquote><blockquote type="cite" cite="mid:note@example.test">Earlier email</blockquote><blockquote>Other</blockquote>'
+  );
+
+  const outlook = parseMailBody({
+    format: "html",
+    value: '<p>New</p><div id="divRplyFwdMsg">From: Pip</div><p>Old</p>',
+  });
+
+  assert.match(
+    renderMailBody(outlook),
+    /New<\/p><blockquote type="cite">.*Old/su
+  );
+});
+
+test("current and quoted signatures survive HTML reimport and get one delimiter in text", () => {
+  const tree = parseMailBody({
+    format: "html",
+    value:
+      '<div id="AppleMailSignature">Harbor desk</div><blockquote type="cite"><p>Old reply</p><div class="gmail_signature">Earlier desk</div></blockquote>',
+  });
+
+  const html = renderMailBody(tree);
+  assert.equal(
+    html,
+    '<div class="moz-signature">Harbor desk</div><blockquote type="cite"><p>Old reply</p><div class="moz-signature">Earlier desk</div></blockquote>'
+  );
+  assert.deepEqual(parseMailBody({ format: "html", value: html }), tree);
+  assert.equal(
+    renderMailBody(tree, { format: "text" }),
+    "-- \nHarbor desk\n\n> Old reply\n>\n> -- \n> Earlier desk"
+  );
+
+  for (const value of [
+    '<div id="Signature">-- <br>Desk</div>',
+    '<div>-- <br><div class="gmail_signature">Desk</div></div>',
+  ]) {
+    assert.equal(
+      renderMailBody(parseMailBody({ format: "html", value }), {
+        format: "text",
+      }).match(/^-- $/gmu)?.length,
+      1
+    );
+  }
+});

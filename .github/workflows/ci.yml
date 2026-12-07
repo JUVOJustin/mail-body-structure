@@ -4,6 +4,7 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -20,6 +21,8 @@ jobs:
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
+          fetch-depth: 0
+          filter: blob:none
           persist-credentials: false
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
@@ -28,4 +31,14 @@ jobs:
       - uses: pnpm/action-setup@f40ffcd9367d9f12939873eb1018b921a783ffaa # v4
       - run: pnpm install --frozen-lockfile
       - run: pnpm run check
-      - run: pnpm test
+      - name: Run affected Vitest suites
+        env:
+          TEST_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          # A removed source can no longer be traced through the current import graph.
+          if git merge-base --is-ancestor "$TEST_BASE" HEAD 2>/dev/null &&
+            git diff --quiet --no-renames --diff-filter=D "$TEST_BASE" HEAD -- src; then
+            pnpm run test:changed "$TEST_BASE"
+          else
+            pnpm test
+          fi

@@ -1,7 +1,7 @@
 {
   "name": "mail-body-structure",
-  "version": "0.2.0",
-  "description": "Segment decoded email bodies into source-addressable messages, quotations and signatures.",
+  "version": "0.3.0",
+  "description": "Parse, quote and render email bodies as HTML and plain text, with Markdown input and source-addressable mail sections.",
   "license": "MIT",
   "repository": {
     "type": "git",
@@ -9,6 +9,7 @@
   },
   "files": [
     "dist",
+    "docs/reference.md",
     "README.md"
   ],
   "type": "module",
@@ -24,6 +25,10 @@
     "./html": {
       "types": "./dist/html.d.ts",
       "import": "./dist/html.js"
+    },
+    "./body": {
+      "types": "./dist/body.d.ts",
+      "import": "./dist/body.js"
     }
   },
   "publishConfig": {
@@ -40,6 +45,7 @@
     "test:changed": "vitest run --passWithNoTests --changed"
   },
   "dependencies": {
+    "marked": "18.4.0",
     "parse5": "8.1.1"
   },
   "devDependencies": {
