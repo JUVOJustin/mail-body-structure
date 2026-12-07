@@ -422,7 +422,8 @@ const htmlSegments = (projection: ReturnType<typeof project>) => {
 
       if (
         following?.kind !== "history" ||
-        text.slice(end, following.start).trim()
+        text.slice(end, following.start).trim() ||
+        !text.slice(following.start, following.end).trim()
       ) {
         continue;
       }

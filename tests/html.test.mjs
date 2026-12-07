@@ -36,6 +36,13 @@ test("a marked container followed by more authored prose cannot end the plain al
 
   const plain = "Draft stamp:\nMica lab\nOnly use it on the amber vial.";
   assert.equal(plainMailText(plain, html), plain);
+
+  const emptyCitation = html.replace(
+    "</span>",
+    '</span><blockquote type="cite"></blockquote>'
+  );
+
+  assert.equal(plainMailText(plain, emptyCitation), plain);
 });
 
 test("entity decoding and quoted attribute syntax preserve visible Unicode text", () => {
