@@ -464,11 +464,22 @@ const markSignatures = (
     );
 
     if (range) {
-      kinds.fill("signature", range.start, range.end);
+      kinds.fill("signature", range.start, range.tailEnd ?? range.end);
 
       if (range.signatureEvidence) {
         inferred ??= new Set<number>();
         inferred.add(range.start);
+      }
+
+      if (range.tailEnd !== undefined) {
+        let tail = range.end;
+
+        while (!lines[tail].trim()) {
+          tail += 1;
+        }
+
+        inferred ??= new Set<number>();
+        inferred.add(tail);
       }
     }
   };
@@ -544,7 +555,11 @@ const sectionsFromLines = (
   for (let i = 1; i <= kinds.length; i += 1) {
     senderEvidence ||= Boolean(inferred?.has(i - 1));
 
-    if (kinds[i] !== kinds[first]) {
+    // A possible signature that continues a confirmed one keeps its own section.
+    const weakerTail =
+      kinds[i] === "signature" && !senderEvidence && inferred?.has(i);
+
+    if (kinds[i] !== kinds[first] || weakerTail) {
       const start = offsets[first];
       const end = offsets[i] ?? source.length;
 

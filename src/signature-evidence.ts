@@ -469,23 +469,6 @@ const appendRow = (
   return true;
 };
 
-// Campaign notes below a card start with their hashtag and only describe it.
-// A request or question in the same paragraph stays authored content.
-const campaignTag = /^\\?#\p{L}[\p{L}\p{N}_]{1,40}(?=[\s(]|$)/u;
-
-const campaignRequest =
-  /[?？]|\b(?:bitte|please|kindly|veuillez|por favor)\b|(?:^|[.!:]\s+)(?:\\?#\S+\s+)?\p{L}+n\s+sie\b/iu;
-
-const isCampaignNote = (raw: string) => {
-  const label = raw.replaceAll(/[*_]/gu, "").trim();
-
-  return (
-    label.length <= 400 &&
-    campaignTag.test(label) &&
-    !campaignRequest.test(label)
-  );
-};
-
 const forwardedHeading =
   /^(?:[-_ ]*)(?:forwarded message|weitergeleitete nachricht|message transféré|転送メッセージ|الرسالة المعاد توجيهها)(?:[ :：_-]*)$/iu;
 
@@ -519,32 +502,93 @@ const advanceCard = (
   return card.end;
 };
 
-const nextCardLine = (
-  card: Candidate,
-  lines: readonly string[],
-  at: number,
-  end: number,
-  images?: ReadonlySet<string>,
-  extension?: (at: number) => number | undefined
-) => {
-  const raw = lines[at].trim();
-  const gap = !lines[at - 1]?.trim();
-  const next = advanceCard(card, raw, at, gap, end, images, extension);
-
-  if (next === undefined && confirmed(card) && isCampaignNote(raw)) {
-    card.end = at + 1;
-
-    return at + 1;
-  }
-
-  return next;
-};
-
 interface SignatureRange {
   start: number;
   end: number;
   signatureEvidence?: "sender";
+  /** End of trailing template paragraphs that only their position attributes to the card. */
+  tailEnd?: number;
 }
+
+// Text between a company card's legal notice and the history is usually part
+// of the same template (campaigns, awards, notices). Only the position supports
+// that, so the tail stays a possible signature that authored-text extraction keeps.
+const tailLimit = { characters: 1200, paragraphs: 3 };
+
+const linkTarget = /\]\([^()\s]*\)|<?https?:\/\/[^\s<>)]+>?/giu;
+
+const tailRequest =
+  /[?？]|\b(?:bitte[nt]?|please|kindly|veuillez|por favor|muss|müssen|must|spätestens)\b|(?:^|[.!:]\s+)(?:#\S+\s+)?\p{L}+n\s+sie\b/iu;
+
+// Template text speaks for the organization; a person writing to the
+// recipient refers to themselves.
+const firstPerson =
+  /(?:^|[^\p{L}])(?:ich|mir|mich|mein(?:e[mnrs]?)?|i|me|my|je|j['’]|moi)(?=[^\p{L}]|$)/iu;
+
+const postscriptStart = /^p\.?\s*s\b/iu;
+
+// Unrecognized reply headers or separators can follow in a rich projection.
+const historyRow =
+  /^(?:(?:von|from|de|da|van|od|an|to|cc|gesendet|sent|date|datum|envoyé|enviado|betreff|subject|objet|asunto)\s*[:：]|[-_*=]{3,}|-{2,}.*-{2,}$)/iu;
+
+const isTemplateParagraph = (rows: readonly string[]) => {
+  const text = rows
+    .join(" ")
+    .replaceAll(linkTarget, "]")
+    .replaceAll(/[*_\\]/gu, "")
+    .trim();
+
+  return !(
+    tailRequest.test(text) ||
+    firstPerson.test(text) ||
+    postscriptStart.test(text) ||
+    isClosing(rows[0]) ||
+    rows.some(
+      (row) =>
+        row.length > maxLine ||
+        row === "\u0000" ||
+        historyRow.test(row.replaceAll(/^[\s*_\\>]+/gu, "")) ||
+        forwardedHeading.test(row) ||
+        introducedCard(row)
+    )
+  );
+};
+
+const templateTail = (
+  range: SignatureRange,
+  lines: readonly string[],
+  end: number
+): SignatureRange => {
+  let paragraph: string[] = [];
+  let paragraphs = 0;
+  let characters = 0;
+
+  for (let i = range.end; i <= end; i += 1) {
+    const row = i < end ? lines[i].trim() : "";
+    characters += row.length;
+
+    if (row) {
+      paragraph.push(row);
+      continue;
+    }
+
+    if (paragraph.length) {
+      paragraphs += 1;
+
+      if (
+        paragraphs > tailLimit.paragraphs ||
+        characters > tailLimit.characters ||
+        !isTemplateParagraph(paragraph)
+      ) {
+        return range;
+      }
+
+      paragraph = [];
+    }
+  }
+
+  return paragraphs ? { ...range, tailEnd: end } : range;
+};
 
 const cardRange = (card: Candidate, known = false): SignatureRange => {
   const range = { end: card.end, start: card.start };
@@ -570,6 +614,18 @@ const finalCard = (
   if (confirmed(card, known)) {
     return cardRange(card, known);
   }
+};
+
+// Only the author's own mailbox supports a card that prose follows. A legal
+// notice in it lets following template paragraphs join as a possible signature.
+const ownedRange = (card: Candidate, lines: readonly string[], end: number) => {
+  if (!(card.senderMatch && confirmed(card))) {
+    return;
+  }
+
+  const range = cardRange(card);
+
+  return card.legal ? templateTail(range, lines, end) : range;
 };
 
 // A closing can anchor an intact terminal card. We keep an earlier partial
@@ -626,12 +682,18 @@ export const semanticSignatureRange = (
         allowUnmarked ? owner : undefined
       );
     } else {
-      const next = nextCardLine(card, lines, i, end, images, extension);
+      const next = advanceCard(
+        card,
+        raw,
+        i,
+        !lines[i - 1]?.trim(),
+        end,
+        images,
+        extension
+      );
 
       if (next === undefined) {
-        if (card.senderMatch && confirmed(card)) {
-          ownedPrefix = cardRange(card);
-        }
+        ownedPrefix = ownedRange(card, lines, end) ?? ownedPrefix;
 
         card = undefined;
       } else {
@@ -664,12 +726,19 @@ export const semanticSignatureStart = (
   );
 
   if (range) {
-    for (let i = range.end; i < end; i += 1) {
+    for (let i = range.tailEnd ?? range.end; i < end; i += 1) {
       if (lines[i].trim()) {
         return;
       }
     }
 
-    return range;
+    // A rich adapter wraps one element, so a positional tail weakens all of it.
+    return range.tailEnd === undefined
+      ? range
+      : {
+          end: range.tailEnd,
+          signatureEvidence: "sender" as const,
+          start: range.start,
+        };
   }
 };
