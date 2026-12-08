@@ -129,7 +129,6 @@ const vocabulary = [
   [["trân trọng", "trân trọng kính chào"], ["chính sách bảo mật"]],
 ] as const;
 
-// Compile literal phrases once. Each language contributes complete lines.
 const linePattern = (terms: readonly string[]) => {
   const alternatives = terms.map((term) =>
     term.replaceAll(/[.*+?^${}()|[\]\\]/gu, "\\$&").replaceAll(" ", "\\s+")

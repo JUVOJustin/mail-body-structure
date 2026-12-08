@@ -103,7 +103,6 @@ export const outlookHeader = (lines: string[], i: number) => {
   return dated && !forwardMarker.test(before) ? { end, start: i } : null;
 };
 
-/** Whether a quotation history begins at line `i`. */
 const historyLine = (lines: string[], i: number) =>
   Boolean(lines[i]?.trim()) &&
   (quoted.test(lines[i]) ||
@@ -128,7 +127,7 @@ export const sourceLines = (source: string) => {
   return { lines, offsets };
 };
 
-/** Whether text following a client-marked signature is only quotation history. */
+/** Accepts an empty suffix or one that begins with a quotation history marker. */
 export const startsWithHistory = (text: string) => {
   let start = text.search(/\S/u);
 
@@ -196,7 +195,6 @@ export const markTextSignature = (text: string, signature: string) => {
   return text;
 };
 
-/** Quoted content in reading order with attribution and envelope fields removed. */
 export const quotedContentLines = (quote: string) => {
   const lines = quote.split(/\r\n|[\r\n]/u);
 

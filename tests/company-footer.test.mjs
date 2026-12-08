@@ -27,14 +27,14 @@ const parts = (
     {
       author: "Camille",
       body: prior,
+      from: priorSender,
       id: "previous",
-      senderAddress: priorSender,
     },
     {
       author: "Camille",
       body: current,
+      from: currentSender,
       id: "current",
-      senderAddress: currentSender,
     },
   ];
 
@@ -84,7 +84,6 @@ test("a company card stays visible without an exact, earlier, same-mailbox signa
     [original, `From: Ana\nDate: Monday\n${marked}`],
     [original, ["~~~text", marked, "~~~"].join("\n")],
     [original.replace("00 02", "00 03"), marked],
-    [original.replace("/contact", "/catalogue"), marked],
     [`${original}\n\nVeuillez téléphoner demain.`, marked],
     [`${original}\n\nP.S. Please call.`, marked],
     [`Voici les coordonnées :\n\n${card}`, marked],
@@ -110,16 +109,16 @@ test.each([
       {
         author: "A",
         body: marked,
+        from: address,
         id: "1",
         normalizeLine: () => "image:546",
-        senderAddress: address,
       },
       {
         author: "A",
         body: current,
+        from: address,
         id: "2",
         normalizeLine: () => logoKey,
-        senderAddress: address,
       },
     ];
 

@@ -1,18 +1,16 @@
 import { parseFragment } from "parse5";
 import type { DefaultTreeAdapterTypes } from "parse5";
 
-import { safeLink } from "./body-document.ts";
-import { duplicateSignatureSeparator } from "./conventions.ts";
-import {
-  parseEmailBody,
-  markTextSignature,
-  startsWithHistory,
-} from "./index.ts";
-import type { MailDocument, MailSection, ParseOptions } from "./index.ts";
+import { safeLink, signatureLinkReference } from "./body-document.ts";
+import { duplicateSignatureSeparator, sourceLines } from "./conventions.ts";
+import { markTextSignature, startsWithHistory } from "./index.ts";
+import type { MailDocument, MailSection } from "./index.ts";
 import { isMailCitation } from "./mail-citation.ts";
 import { mentionFromLink } from "./mentions.ts";
 import type { MailMention } from "./mentions.ts";
+import { parseProjectedBody } from "./parse-sections.ts";
 import { signatureLinkText } from "./signature-links.ts";
+import type { MailParseContext } from "./thread.ts";
 
 /**
  * The containers mail clients put their signature in: Gmail, Thunderbird, Outlook on the web and
@@ -33,7 +31,7 @@ export const isSignatureElement = (
   );
 };
 
-/** A signature is the client's only when nothing but quotation history follows it. */
+/** Uses the start of the suffix to distinguish signatures from embedded content. */
 export const isTrailingSignature = (followingText: string) =>
   startsWithHistory(followingText);
 
@@ -77,8 +75,10 @@ interface TextRange {
 }
 
 interface HtmlEvidence extends TextRange {
-  /** Absent for an opaque line. Otherwise replaces a visible link label only during scoring. */
+  /** Link-derived text used to score contact fields. */
   replacement?: string;
+  /** Historical matching retains the original target as well as the visible text. */
+  reference?: string;
 }
 
 // Shift sorted ranges after a normalization edit and discard ranges that the edit removes.
@@ -363,28 +363,31 @@ const collectLinkEvidence = (
 
     const label = text.slice(anchor.start, anchor.end);
 
-    if (
-      !label ||
-      (!/[@＠]/u.test(label) &&
-        !/^(?:mailto:|tel:|https?:)/iu.test(anchor.href))
-    ) {
+    if (!label) {
       continue;
     }
 
     const href = safeLink(anchor.href) ?? "";
 
+    const contactLink =
+      /[@＠]/u.test(label) || /^(?:mailto:|tel:|https?:)/iu.test(href);
+
     for (const match of label.matchAll(/[^\r\n]+/gu)) {
       const row = match[0].trim();
-      const replacement = signatureLinkText(row, href);
 
-      if (row && row !== replacement) {
+      if (row) {
         const start =
           anchor.start +
           match.index +
           match[0].length -
           match[0].trimStart().length;
 
-        evidence.push({ end: start + row.length, replacement, start });
+        evidence.push({
+          end: start + row.length,
+          reference: signatureLinkReference(row, href) ?? "\u0000",
+          replacement: contactLink ? signatureLinkText(row, href) : row,
+          start,
+        });
       }
     }
   }
@@ -767,13 +770,27 @@ const markHtmlHistory = (
   const sections: MailSection[] = [];
   let next = 0;
 
-  const append = (type: MailSection["type"], start: number, end: number) => {
+  const append = (
+    type: MailSection["type"],
+    start: number,
+    end: number,
+    signatureEvidence?: MailSection["signatureEvidence"]
+  ) => {
     const previous = sections.at(-1);
 
-    if (previous?.type === type) {
+    if (
+      previous?.type === type &&
+      previous.signatureEvidence === signatureEvidence
+    ) {
       previous.end = end;
     } else {
-      sections.push({ end, start, type, value: "" });
+      sections.push({
+        end,
+        start,
+        type,
+        value: "",
+        ...(signatureEvidence && { signatureEvidence }),
+      });
     }
   };
 
@@ -789,7 +806,12 @@ const markHtmlHistory = (
         (isHistory ? range.end : range?.start) ?? section.end
       );
 
-      append(isHistory ? "quote" : section.type, start, end);
+      append(
+        isHistory ? "quote" : section.type,
+        start,
+        end,
+        isHistory ? undefined : section.signatureEvidence
+      );
       start = end;
 
       if (range?.end === end) {
@@ -834,19 +856,26 @@ const protectedLineRanges = (text: string, points: TextRange[]) => {
 const htmlSignatureOptions = (text: string, evidence: HtmlEvidence[]) => {
   const protectedPoints: TextRange[] = [];
   const pieces: string[] = [];
+  const references: string[] = [];
   let from = 0;
 
   for (const range of evidence) {
     if (range.replacement === undefined) {
       protectedPoints.push(range);
     } else {
-      pieces.push(text.slice(from, range.start), range.replacement);
+      const gap = text.slice(from, range.start);
+
+      pieces.push(gap, range.replacement);
+      references.push(gap, range.reference ?? range.replacement);
       from = range.end;
     }
   }
 
   if (pieces.length) {
-    pieces.push(text.slice(from));
+    const tail = text.slice(from);
+
+    pieces.push(tail);
+    references.push(tail);
   }
 
   return {
@@ -854,13 +883,41 @@ const htmlSignatureOptions = (text: string, evidence: HtmlEvidence[]) => {
     signatureEvidenceLines: pieces.length
       ? pieces.join("").split(/\r\n|[\r\n]/u)
       : undefined,
+    signatureReferenceLines: references.length
+      ? references.join("").split(/\r\n|[\r\n]/u)
+      : undefined,
   };
+};
+
+const confirmedHistoryLines = (text: string, ranges: TextRange[]) => {
+  const lines: [number, number][] = [];
+
+  if (ranges.length) {
+    const { offsets } = sourceLines(text);
+    let row = 0;
+
+    for (const { start, end } of ranges) {
+      while (offsets[row] < start) {
+        row += 1;
+      }
+
+      const first = row;
+
+      while (offsets[row] < end) {
+        row += 1;
+      }
+
+      lines.push([first, row]);
+    }
+  }
+
+  return lines;
 };
 
 /** Offsets in this document refer to the normalized text returned alongside it. */
 export const parseHtmlEmailBody = (
   html: string,
-  options: Pick<ParseOptions, "senderAddress"> = {}
+  context: MailParseContext = {}
 ) => {
   const history: TextRange[] = [];
   const evidence: HtmlEvidence[] = [];
@@ -870,12 +927,22 @@ export const parseHtmlEmailBody = (
     true,
     history,
     evidence,
-    Boolean(options.senderAddress)
+    Boolean(context.from ?? context.thread?.from)
   );
 
-  const document = parseEmailBody(text, {
-    ...htmlSignatureOptions(text, evidence),
-    senderAddress: options.senderAddress,
+  const signature = htmlSignatureOptions(text, evidence);
+
+  // The text projection drops image sources, so it cannot corroborate a card containing one.
+  const refs =
+    context.thread?.confirmedFooters?.size && /<(?:img|svg)\b/iu.test(html)
+      ? sourceLines(text).lines.fill("\u0000")
+      : signature.signatureReferenceLines;
+
+  const document = parseProjectedBody(text, {
+    ...context,
+    ...signature,
+    confirmedHistoryLines: confirmedHistoryLines(text, history),
+    signatureReferenceLines: refs,
   });
 
   if (history.length) {

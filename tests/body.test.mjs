@@ -4,6 +4,7 @@ import { test } from "vitest";
 
 import { parseMailBody, quoteMailBody, renderMailBody } from "../src/body.ts";
 import { parseHtmlEmailBody } from "../src/html.ts";
+import { createMailThreads } from "../src/index.ts";
 
 test("the selected input format controls the meaning of the same visible punctuation", () => {
   const value = "The *blue* kite.";
@@ -237,7 +238,7 @@ test("current and quoted signatures survive HTML reimport and get one delimiter 
   }
 });
 
-test("grounds unmarked contact cards in the sender across public input formats and keeps HTML source slices exact", () => {
+test("sender-only inference retains contact cards when quoting and round-tripping public input formats", () => {
   const author = "avery@lumen.example";
   const label = "support@other.example";
   const number = "+1 (202) 555-0129";
@@ -251,29 +252,105 @@ test("grounds unmarked contact cards in the sender across public input formats a
     ["html", html],
     ["markdown", markdown],
   ]) {
-    for (const senderAddress of [author, label, undefined]) {
-      const document = parseMailBody({ format, senderAddress, value });
-      assert.equal(
-        renderMailBody(document).includes('class="moz-signature"'),
-        senderAddress === author,
-        format
-      );
+    const body = parseMailBody({ format, value }, { from: author });
+    const mark = body.children.find(({ tag }) => tag === "signature");
+
+    assert.equal(mark?.attributes?.signatureEvidence, "sender", format);
+    assert.match(renderMailBody(quoteMailBody(body)), /Avery Finch/u);
+
+    for (const output of ["html", "text"]) {
+      const rendered = renderMailBody(body, { format: output });
+      assert.doesNotMatch(rendered, /class="moz-signature"|^-- $/mu);
+
+      const roundtrip = parseMailBody({ format: output, value: rendered });
+      assert.match(renderMailBody(quoteMailBody(roundtrip)), /Avery Finch/u);
     }
   }
 
-  for (const senderAddress of [author, label, undefined]) {
-    const result = parseHtmlEmailBody(html, { senderAddress });
-    assert.equal(
-      result.document.children.some(({ type }) => type === "signature"),
-      senderAddress === author
-    );
-    assert.ok(result.text.includes(label) && !result.text.includes(author));
+  const cited = `${html}<blockquote type="cite">Earlier note</blockquote>`;
+  const result = parseHtmlEmailBody(cited, { from: author });
 
-    for (const section of result.document.children) {
-      assert.equal(
-        result.text.slice(section.start, section.end),
-        section.value
+  const mark = result.document.children.find(
+    ({ type }) => type === "signature"
+  );
+
+  assert.equal(mark?.signatureEvidence, "sender");
+  assert.equal(result.text.slice(mark.start, mark.end), mark.value);
+  assert.ok(result.text.includes(label) && !result.text.includes(author));
+  assert.ok(
+    !parseHtmlEmailBody(cited, { from: label }).document.children.some(
+      ({ type }) => type === "signature"
+    )
+  );
+});
+
+test("a prior explicit company card permits omission across formats only while all contact data matches", () => {
+  const from = "avery@lumen.example";
+  const label = "+1 (202) 555-0129";
+  const phone = "tel:+12025550129";
+  const site = "https://lumen.example/team";
+
+  const rows = [
+    "────",
+    "Lumen Studio",
+    `[${label}](${phone})`,
+    `[Website](${site})`,
+  ];
+
+  const text = `The print is ready.\n\n${rows.join("\n")}`;
+  const html = `<p>The print is ready.</p><p>────<br>Lumen Studio<br><a href="${phone}">${label}</a><br><a href="${site}">Website</a></p><blockquote type="cite">Earlier note</blockquote>`;
+  const markdown = `The print is ready.\n\n${rows.join("  \n")}`;
+
+  const threads = createMailThreads([
+    {
+      author: "Avery Finch",
+      body: `First update.\n\n-- \n${rows.join("\n")}`,
+      from,
+      id: "earlier",
+    },
+    { author: "Avery Finch", body: text, from, id: "current" },
+  ]);
+
+  const context = { thread: threads.get("current") };
+
+  for (const [format, value] of [
+    ["html", html],
+    ["markdown", markdown],
+  ]) {
+    const quoted = (input) =>
+      renderMailBody(
+        quoteMailBody(parseMailBody({ format, value: input }, context))
       );
-    }
+
+    assert.doesNotMatch(quoted(value), /Lumen Studio/u, format);
+    assert.match(
+      quoted(value.replace(site, "https://other.example/team")),
+      /Lumen Studio/u,
+      format
+    );
+    assert.match(
+      quoted(value.replace(label, "+1 (202) 555-0134")),
+      /Lumen Studio/u,
+      format
+    );
+  }
+
+  const result = parseHtmlEmailBody(html, context);
+
+  assert.deepEqual(
+    result.document.children.map(({ type }) => type),
+    ["message", "signature", "quote"]
+  );
+  assert.equal(result.document.children[1].signatureEvidence, undefined);
+
+  for (const changed of [
+    html.replace(site, "#about"),
+    html.replace(phone, "tel:+12025550134"),
+  ]) {
+    assert.ok(
+      !parseHtmlEmailBody(changed, context).document.children.some(
+        ({ type }) => type === "signature"
+      )
+    );
   }
 });

@@ -7,6 +7,7 @@ import {
   detectRichSignature,
   parseBodyHtml,
 } from "./body-html.ts";
+import type { MailParseContext } from "./thread.ts";
 
 const delimiter = "mailSignatureDelimiter";
 
@@ -83,7 +84,10 @@ const proseDocument = (tokens: Token[]): MailBodyDocument | undefined => {
   return document;
 };
 
-export const parseBodyMarkdown = (value: string, senderAddress?: string) => {
+export const parseBodyMarkdown = (
+  value: string,
+  context?: MailParseContext
+) => {
   // Lex once so reference definitions remain available across the signature and the quoted reply.
   const tokens = markdown.lexer(value);
   const start = tokens.findIndex((token) => token.type === delimiter);
@@ -92,8 +96,8 @@ export const parseBodyMarkdown = (value: string, senderAddress?: string) => {
     const prose = proseDocument(tokens);
 
     return prose
-      ? detectRichSignature(prose, value, senderAddress)
-      : parseBodyHtml(markdown.parser(tokens), senderAddress);
+      ? detectRichSignature(prose, value, context)
+      : parseBodyHtml(markdown.parser(tokens), context);
   }
 
   const nextQuote = tokens.findIndex(
@@ -107,6 +111,6 @@ export const parseBodyMarkdown = (value: string, senderAddress?: string) => {
 
   return parseBodyHtml(
     `${before}<div class="moz-signature">${signature}</div>${history}`,
-    senderAddress
+    context
   );
 };

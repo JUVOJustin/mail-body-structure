@@ -19,7 +19,9 @@ import { parseEmailBody } from "mail-body-structure";
 
 const { children } = parseEmailBody("Approved.\n-- \nHarbor desk");
 const newText = children
-  .filter((part) => part.type === "message")
+  .filter(
+    (part) => part.type === "message" || part.signatureEvidence === "sender"
+  )
   .map((part) => part.value)
   .join("");
 // "Approved.\n"
@@ -45,6 +47,15 @@ const quote = quoteMailBody(mail);
 renderMailBody(quote); // <blockquote type="cite"><p>Approved.</p></blockquote>
 renderMailBody(quote, { format: "text" }); // "> Approved."
 ```
+
+Both parsers accept an optional context as their second argument:
+
+```ts
+const context = { from: "robin@example.org", thread: threads.get(messageId) };
+const document = parseMailBody({ format: "html", value: html }, context);
+```
+
+Use `from` on its own for a single message. For a conversation, build `threads` once with `createMailThreads(messages)`. A card matched only by mailbox carries `signatureEvidence: "sender"` and stays in the default reply quote.
 
 ## Email client features
 

@@ -5,6 +5,7 @@ interface ThreadIndex {
   /** Comparable lines of each correspondence message, in chronological order. */
   lines: readonly (readonly string[])[];
   authors: readonly string[];
+  mailboxes?: readonly (string | undefined)[];
   /** First comparable line after the last visible quote, for same-author footer matching. */
   unquotedTailStarts?: readonly number[];
   lengths: ReadonlySet<number>;
@@ -12,9 +13,15 @@ interface ThreadIndex {
   occurrences: ReadonlyMap<string, readonly (readonly [number, number])[]>;
 }
 
+export interface MailParseContext {
+  /** A single From mailbox. The mailbox in the thread is used when omitted. */
+  from?: string;
+  thread?: MailThread;
+}
+
 export interface ThreadMessage {
-  /** Mailbox from the original From header, without a display name. */
-  senderAddress?: string;
+  /** Single author mailbox from the original From header. */
+  from?: string;
   id: string;
   body: string;
   author: string;
@@ -23,7 +30,7 @@ export interface ThreadMessage {
 }
 
 export interface MailThread {
-  senderAddress?: string;
+  from?: string;
   /** First explicit occurrence of each exact footer from this mailbox. */
   confirmedFooters?: ReadonlyMap<string, number>;
   index: ThreadIndex;
@@ -66,9 +73,7 @@ export const createMailThreads = (messages: readonly ThreadMessage[]) => {
 
   const footers = new Map<string, Map<string, number>>();
 
-  const senders = messages.map(
-    ({ senderAddress }) => senderAddress && canonicalAddress(senderAddress)
-  );
+  const senders = messages.map(({ from }) => from && canonicalAddress(from));
 
   const lines = messages.map(({ body, normalizeLine }, at) => {
     const rows: string[] = [];
@@ -127,6 +132,7 @@ export const createMailThreads = (messages: readonly ThreadMessage[]) => {
     authors: messages.map((message) => message.author),
     lengths,
     lines,
+    mailboxes: senders,
     occurrences,
     unquotedTailStarts,
   };
@@ -147,7 +153,7 @@ export const createMailThreads = (messages: readonly ThreadMessage[]) => {
     };
 
     if (sender) {
-      thread.senderAddress = sender;
+      thread.from = sender;
       thread.confirmedFooters = footers.get(sender);
     }
 

@@ -1,4 +1,5 @@
-import { standaloneImage } from "./signature-evidence.ts";
+import { canonicalAddress, standaloneImage } from "./signature-evidence.ts";
+import type { MailParseContext } from "./thread.ts";
 
 // Reference matching preserves link targets, letter case, digits and internal
 // whitespace. A changed destination or telephone number means a different card.
@@ -12,27 +13,25 @@ export const footerKey = (
     return;
   }
 
+  const rows: string[] = [];
   let length = 0;
 
   for (let i = start; i < end; i += 1) {
-    length += lines[i].length + 1;
+    const row = lines[i].trim();
+    length += row.length + 1;
 
-    if (length > 4096) {
+    if (length > 4096 || row.includes("\u0000")) {
       return;
     }
-  }
 
-  const rows = lines.slice(start, end);
-
-  if (normalizeLine) {
-    for (const [i, line] of rows.entries()) {
-      if (standaloneImage.test(line)) {
-        rows[i] = normalizeLine(line);
-      }
+    if (row) {
+      rows.push(
+        normalizeLine && standaloneImage.test(row) ? normalizeLine(row) : row
+      );
     }
   }
 
-  return rows.join("\n");
+  return rows.length >= 3 ? rows.join("\n") : undefined;
 };
 
 // Imported examples, forwarded copies and quotations cannot establish ownership.
@@ -72,4 +71,35 @@ export const delimitedFooterKey = (
   }
 
   return footerKey(rows, start, end, normalizeLine);
+};
+
+export const knownThreadFooter = (
+  lines: readonly string[],
+  at: number,
+  end: number,
+  context: MailParseContext
+) => {
+  const { thread, from } = context;
+
+  if (!thread?.confirmedFooters?.size || !thread.from) {
+    return false;
+  }
+
+  if (from !== undefined && canonicalAddress(from) !== thread.from) {
+    return false;
+  }
+
+  const key = footerKey(lines, at, end, thread.normalizeLine);
+
+  if (!key || (thread.confirmedFooters.get(key) ?? Infinity) >= thread.at) {
+    return false;
+  }
+
+  for (let i = 0; i < at; i += 1) {
+    if (copiedContext.test(lines[i])) {
+      return false;
+    }
+  }
+
+  return true;
 };

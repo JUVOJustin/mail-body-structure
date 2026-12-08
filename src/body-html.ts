@@ -7,6 +7,7 @@ import {
   safeImage,
   safeLink,
   safeQuoteSource,
+  signatureLinkReference,
 } from "./body-document.ts";
 import type {
   BodyAttributes,
@@ -21,6 +22,8 @@ import { isMailCitation } from "./mail-citation.ts";
 import { mentionFromLink } from "./mentions.ts";
 import { semanticSignatureStart } from "./signature-evidence.ts";
 import { signatureLinkText } from "./signature-links.ts";
+import { knownThreadFooter } from "./thread-footer.ts";
+import type { MailParseContext } from "./thread.ts";
 
 type HtmlElement = DefaultTreeAdapterTypes.Element;
 
@@ -835,7 +838,7 @@ const protectedFooterTags = new Set([
 const whitespaceNode = (node: BodyNode) =>
   node.type === "text" && !node.value.trim();
 
-const footerLabel = (node: BodyElement, label: string) => {
+const footerLabel = (node: BodyElement, label: string, reference: boolean) => {
   if (node.tag === "hr") {
     return "\n────\n";
   }
@@ -849,7 +852,11 @@ const footerLabel = (node: BodyElement, label: string) => {
   }
 
   if (node.tag === "a") {
-    return signatureLinkText(label, node.attributes?.href ?? "");
+    const href = node.attributes?.href ?? "";
+
+    return reference
+      ? signatureLinkReference(label, href)
+      : signatureLinkText(label, href);
   }
 
   return blockTags.has(node.tag) ? `\n${label}\n` : label;
@@ -886,7 +893,7 @@ const footerRow = (
 
 const footerProjection = (
   node: BodyNode,
-  remaining: { nodes: number; explicit: boolean },
+  remaining: { nodes: number; explicit: boolean; reference?: boolean },
   depth = 0,
   inLayoutTable = false
 ): string | undefined => {
@@ -907,6 +914,10 @@ const footerProjection = (
   }
 
   if (node.tag === "img") {
+    if (remaining.reference) {
+      return;
+    }
+
     return node.attributes?.src ? " ![image](cid:image) " : "";
   }
 
@@ -933,14 +944,43 @@ const footerProjection = (
 
   return node.tag === "tr"
     ? footerRow(node, layout, parts)
-    : footerLabel(node, parts.join(""));
+    : footerLabel(node, parts.join(""), Boolean(remaining.reference));
 };
 
-const markFooterSiblings = (
+const footerReference = (
   nodes: BodyNode[],
   start: number,
   end: number,
-  senderAddress?: string
+  prefix: string[],
+  context: MailParseContext
+) => {
+  const budget = { explicit: false, nodes: 1024, reference: true };
+  const chunks: string[] = [];
+
+  for (let i = start; i < end; i += 1) {
+    const part = footerProjection(nodes[i], budget);
+
+    if (part === undefined) {
+      return false;
+    }
+
+    chunks.push(part);
+  }
+
+  const rows = chunks
+    .join("")
+    .split("\n")
+    .filter((line) => line.trim());
+
+  const lines = [...prefix, ...rows];
+
+  return knownThreadFooter(lines, prefix.length, lines.length, context);
+};
+
+const projectFooterSiblings = (
+  nodes: BodyNode[],
+  start: number,
+  end: number
 ) => {
   const lines = [""];
   const starts: (number | undefined)[] = [];
@@ -985,21 +1025,54 @@ const markFooterSiblings = (
     }
   }
 
-  if (budget.explicit) {
+  return budget.explicit ? undefined : { floor, lines, starts };
+};
+
+const markFooterSiblings = (
+  nodes: BodyNode[],
+  start: number,
+  end: number,
+  context: MailParseContext
+) => {
+  const projection = projectFooterSiblings(nodes, start, end);
+
+  if (!projection) {
     return;
   }
 
+  const { floor, lines, starts } = projection;
+
+  const corroborate =
+    !floor &&
+    context.thread?.confirmedFooters?.size &&
+    nodes.slice(0, start).every(whitespaceNode)
+      ? (at: number) => {
+          const index = starts[at];
+
+          return (
+            index !== undefined &&
+            footerReference(nodes, index, end, lines.slice(0, at), context)
+          );
+        }
+      : undefined;
+
   const candidate = semanticSignatureStart(
     lines,
-    lines.length,
+    lines.findLastIndex((line) => line.trim()) + 1,
     floor,
-    senderAddress
+    context.from ?? context.thread?.from,
+    corroborate
   );
 
-  const index = candidate === undefined ? undefined : starts[candidate];
+  const index = candidate && starts[candidate.start];
 
-  if (index !== undefined) {
+  if (candidate && index !== undefined) {
     const signature = element("signature");
+
+    if (candidate.signatureEvidence) {
+      signature.attributes = { signatureEvidence: candidate.signatureEvidence };
+    }
+
     signature.children = nodes.splice(index, end - index, signature);
 
     return { index, signature };
@@ -1010,7 +1083,7 @@ const splitFooterParagraph = (
   nodes: BodyNode[],
   index: number,
   paragraph: BodyElement,
-  senderAddress?: string
+  context: MailParseContext
 ) => {
   const { children } = paragraph;
 
@@ -1018,7 +1091,7 @@ const splitFooterParagraph = (
     children,
     Math.max(0, children.length - 128),
     children.length,
-    senderAddress
+    context
   );
 
   if (!result) {
@@ -1035,7 +1108,7 @@ const splitFooterParagraph = (
 export const detectRichSignature = (
   document: MailBodyDocument,
   source: string,
-  senderAddress?: string
+  context: MailParseContext = {}
 ) => {
   // Two distinct channels always include an email or a website. Entities may encode either.
   if (!/(?:[@＠&]|:\/\/|：／／|www[.．])/iu.test(source)) {
@@ -1076,9 +1149,9 @@ export const detectRichSignature = (
     if (end === start + 1 && only?.type === "element" && only.tag === "p") {
       // A single paragraph can hold the whole email with BR-separated lines.
       // Split its content into paragraphs on either side of the signature boundary.
-      splitFooterParagraph(nodes, start, only, senderAddress);
+      splitFooterParagraph(nodes, start, only, context);
     } else {
-      markFooterSiblings(nodes, start, end, senderAddress);
+      markFooterSiblings(nodes, start, end, context);
     }
 
     break;
@@ -1089,7 +1162,7 @@ export const detectRichSignature = (
 
 export const parseBodyHtml = (
   value: string,
-  senderAddress?: string
+  context?: MailParseContext
 ): MailBodyDocument => {
   const document: MailBodyDocument = { children: [], type: "document" };
 
@@ -1161,5 +1234,5 @@ export const parseBodyHtml = (
     normalizeSignatures(document);
   }
 
-  return detectRichSignature(document, value, senderAddress);
+  return detectRichSignature(document, value, context);
 };

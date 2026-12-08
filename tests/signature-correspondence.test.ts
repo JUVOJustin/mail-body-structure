@@ -9,7 +9,7 @@ interface Letter {
   label: string;
   body: string;
   signature?: string;
-  senderAddress?: string;
+  from?: string;
   rich?: "html" | "markdown";
 }
 
@@ -27,17 +27,17 @@ const french: Letter[] = [
   },
   {
     body: "Bonjour Madame,\n\nVous trouverez en pièce jointe l’attestation demandée pour l’exposition. Elle couvre également la journée de montage.",
+    from: "malo@verriere.example",
     label: "FR: a sender's automatic footer on an insurance certificate",
     rich: "html",
-    senderAddress: "malo@verriere.example",
     signature:
       "Malo Darnel\nRégie des collections\nmalo@verriere.example\n+33 1 00 00 00 01",
   },
   {
     body: "Bonjour Romain,\n\nJ’ai retrouvé la fiche qui accompagnait la toile avant son départ. Je te recopie ce qui figure au dos.\n\nÉlise Brume\nAtelier des Pigments\naccueil@pigments.example\n+33 1 00 00 00 02\nhttps://pigments.example\nMentions légales",
+    from: "archives@verriere.example",
     label: "FR: the restorer named in a handwritten catalogue",
     rich: "html",
-    senderAddress: "archives@verriere.example",
   },
   {
     body: "Bonjour Anne,\n\nLe transporteur propose lundi entre neuf et onze heures ou jeudi après le déjeuner. Il faut choisir un seul créneau pour les deux caisses. Voici la page qu’il m’a transmise.\n\nhttps://navette.example/reservation\n\nSi aucun horaire ne convient, je peux garder les caisses jusqu’à vendredi.",
@@ -61,14 +61,14 @@ const arabic: Letter[] = [
   },
   {
     body: "مرحباً يا سارة،\n\nراجعت النسخة الجديدة من الكتيب. أصبح ترتيب الصفحات صحيحاً، ويمكنكم الآن طباعة عشرين نسخة للورشة.",
+    from: "nabil@waraq.example",
     label: "AR: the sender signs a revision to the printing order",
-    senderAddress: "nabil@waraq.example",
     signature: "نبيل غيث\nقسم المطبوعات\nnabil@waraq.example\n+966 11 000 0001",
   },
   {
     body: "السلام عليكم يا مريم،\n\nوجدت على الصندوق المرتجع ملصقاً يحمل اسم الورشة التي أصلحت المضخة العام الماضي. أنقل لك ما عليه حتى تتمكني من متابعة الضمان.\n\nليلى بدر\nورشة الندى\nrepairs@nada.example\n+966 11 000 0002\nhttps://nada.example\nإشعار الخصوصية",
+    from: "stores@waraq.example",
     label: "AR: a supplier's card from the label on a returned box",
-    senderAddress: "stores@waraq.example",
   },
   {
     body: "فريق التدريب المحترم،\n\nأقترح حجز القاعة الصغيرة صباح الثلاثاء للتجربة الأولى. أما العرض العام فيحتاج إلى القاعة الكبيرة عصر الخميس. أرسلت الإدارة رابطين منفصلين للحجز.\n\nhttps://majlis.example/small\nhttps://majlis.example/large\n\nأخبروني أي يوم تفضلون كي أرتب وصول المعدات.",
@@ -94,9 +94,9 @@ const japanese: Letter[] = [
   },
   {
     body: "設営ご担当者様\n\n昨日お送りした図面では、受付の位置が旧館側になっていました。修正版を添付しますので、当日はこちらをお使いください。",
+    from: "sorano@hibari.example",
     label: "JA: an automatic footer on the sender's correction to a drawing",
     rich: "markdown",
-    senderAddress: "sorano@hibari.example",
     signature: "空野 律\n展示企画室\nsorano@hibari.example\n+81 3 0000 0001",
   },
   {
@@ -117,45 +117,45 @@ const japanese: Letter[] = [
 
 const letters = [...french, ...arabic, ...japanese];
 
-test.each(letters)(
-  "$label (source offsets)",
-  ({ body, senderAddress, signature }) => {
-    const authored = signature ? `${body}\n\n` : body;
-    const source = authored + (signature ?? "");
+test.each(letters)("$label (source offsets)", ({ body, from, signature }) => {
+  const authored = signature ? `${body}\n\n` : body;
+  const source = authored + (signature ?? "");
 
-    const expected = [
-      { end: authored.length, start: 0, type: "message", value: authored },
-    ];
+  const expected = [
+    { end: authored.length, start: 0, type: "message", value: authored },
+  ];
 
-    if (signature) {
-      expected.push({
-        end: source.length,
-        start: authored.length,
-        type: "signature",
-        value: signature,
-      });
-    }
-
-    assert.deepEqual(
-      parseEmailBody(source, { senderAddress }).children,
-      expected
-    );
+  if (signature) {
+    expected.push({
+      end: source.length,
+      start: authored.length,
+      type: "signature",
+      value: signature,
+    });
   }
-);
+
+  assert.deepEqual(
+    parseEmailBody(source, { from }).children.map(
+      ({ end, start, type, value }) => ({ end, start, type, value })
+    ),
+    expected
+  );
+});
 
 test.each(letters.filter(({ rich }) => rich !== undefined))(
   "$label ($rich)",
-  ({ body, rich, senderAddress, signature }) => {
+  ({ body, rich, from, signature }) => {
     assert.ok(rich);
-    const source = [body, signature].filter(Boolean).join("\n\n");
-    const rows = source.split("\n").filter(Boolean);
+    const bodyRows = body.split("\n").filter(Boolean);
+    const footerRows = signature?.split("\n") ?? [];
+    const rows = [...bodyRows, ...footerRows];
 
     const value =
       rich === "html"
         ? rows.map((row) => `<p>${row}</p>`).join("")
         : rows.join("\n\n");
 
-    const doc = parseMailBody({ format: rich, senderAddress, value });
+    const doc = parseMailBody({ format: rich, value }, { from });
 
     // Compare authored and signed paragraphs independently, including contact
     // details that must stay readable. Paragraph spacing varies with the reader.
@@ -171,11 +171,11 @@ test.each(letters.filter(({ rich }) => rich !== undefined))(
     assert.equal(footers.length, Number(Boolean(signature)));
     assert.deepEqual(
       paragraphs(doc.children.filter((node) => !isFooter(node))),
-      body.split("\n").filter(Boolean)
+      bodyRows
     );
 
     if (signature) {
-      assert.deepEqual(paragraphs(footers[0].children), signature.split("\n"));
+      assert.deepEqual(paragraphs(footers[0].children), footerRows);
     }
   }
 );

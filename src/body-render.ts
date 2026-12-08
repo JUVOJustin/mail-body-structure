@@ -174,6 +174,10 @@ const renderHtml = (node: BodyNode): string => {
   }
 
   if (tag === "signature") {
+    if (attributes.signatureEvidence === "sender") {
+      return `<div>${content}</div>`;
+    }
+
     return `<div class="moz-signature">${content}</div>`;
   }
 
@@ -234,6 +238,22 @@ const quoteLine = (line: string) => {
   }
 
   return `> ${line}`;
+};
+
+const signatureText = (
+  content: string,
+  evidence: BodyAttributes["signatureEvidence"]
+) => {
+  if (evidence === "sender") {
+    return content;
+  }
+
+  const signature = content.replace(
+    /^(?:(?:[ \t]*\n)*--[ \t]*(?:\n|$))+\n?/u,
+    ""
+  );
+
+  return signature.trim() ? `-- \n${signature}` : "";
 };
 
 type ColumnReservations = Map<number, { nextColumn: number; untilRow: number }>;
@@ -320,12 +340,10 @@ const plain = {
       }
 
       case "signature": {
-        const signature = this.children(children).replace(
-          /^(?:(?:[ \t]*\n)*--[ \t]*(?:\n|$))+\n?/u,
-          ""
+        return signatureText(
+          this.children(children),
+          attributes.signatureEvidence
         );
-
-        return signature.trim() ? `-- \n${signature}` : "";
       }
 
       case "blockquote": {
@@ -466,7 +484,6 @@ const plain = {
   },
 };
 
-/** Render a decoded body fragment or its readable plain-text alternative. */
 export const renderMailBody = (
   document: MailBodyDocument,
   options: RenderMailOptions = {}

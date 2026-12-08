@@ -19,12 +19,14 @@ test.each([
     "Élise Brume",
     "Politique de confidentialité",
   ],
+  ["French (short)", "Cordialement,", "Élise Brume", "Mentions légales"],
   ["German", "Mit besten Grüßen", "Mira Linden", "Impressum"],
   ["Hungarian", "Üdvözlettel,", "Fodor Mira", "Adatvédelmi tájékoztató"],
   ["Italian", "Distinti saluti,", "Livia Riva", "Informativa sulla privacy"],
   ["Norwegian", "Med vennlig hilsen", "Eli Vik", "Personvernerklæring"],
   ["Persian", "با احترام،", "مینا مهر", "سیاست حفظ حریم خصوصی"],
   ["Polish", "Z poważaniem,", "Łucja Wrona", "Nota prawna"],
+  ["Polish (short)", "Pozdrawiam,", "Łucja Wrona", "Polityka prywatności"],
   [
     "Portuguese",
     "Com os melhores cumprimentos,",
@@ -38,6 +40,12 @@ test.each([
     "Notificare privind confidențialitatea",
   ],
   ["Spanish", "Atentamente,", "Inés Arroyo", "Aviso legal"],
+  [
+    "Spanish (courteous)",
+    "Saludos cordiales,",
+    "Inés Arroyo",
+    "Aviso de confidencialidad",
+  ],
   ["Thai", "ขอแสดงความนับถือ", "มาลี", "นโยบายความเป็นส่วนตัว"],
   ["Turkish", "Saygılarımla,", "Ece Bulut", "Gizlilik bildirimi"],
   ["Ukrainian", "З повагою,", "Марта Ясна", "Політика конфіденційності"],
@@ -95,7 +103,7 @@ test("terms embedded in an instruction or a question remain authored", () => {
 
   assert.deepEqual(
     parseEmailBody(opening + footer + question, {
-      senderAddress: contacts[0],
+      from: contacts[0],
     }).children.map(({ type, value }) => [type, value]),
     [
       ["message", opening],

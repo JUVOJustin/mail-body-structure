@@ -204,12 +204,18 @@ const labelWord =
 const phoneWord =
   /^(?:call|tel|phone|mobile?|fax|t[eé]l[eé]phone|telefon|t[eé]l|هاتف|الهاتف|الجوال|تلفن|電話(?:番号)?|携帯(?:電話)?|[mt])[:.]?$/iu;
 
-export const canonicalAddress = (value: string) => {
-  if (value.length > 320 || !value.includes("@")) {
+export const canonicalAddress = (input: string) => {
+  if (input.length > 512 || !input.includes("@")) {
     return;
   }
 
-  if (!directMailbox.test(value)) {
+  const trimmed = input.trim();
+
+  const value =
+    /^[^<>@,;\r\n]*<(?<address>[^<>,;\s]+)>$/u.exec(trimmed)?.groups?.address ??
+    trimmed;
+
+  if (value.length > 320 || !directMailbox.test(value)) {
     return;
   }
 
@@ -464,16 +470,37 @@ const advanceCard = (
   return card.end;
 };
 
-const confirmedAtEnd = (
+interface SignatureRange {
+  start: number;
+  end: number;
+  signatureEvidence?: "sender";
+}
+
+const cardRange = (card: Candidate, known = false): SignatureRange => {
+  const range = { end: card.end, start: card.start };
+
+  if (known || (card.anchor === "closing" && !card.needsOwner)) {
+    return range;
+  }
+
+  return { ...range, signatureEvidence: "sender" };
+};
+
+const finalCard = (
   card: Candidate,
   end: number,
   knownFooter?: (at: number) => boolean
-) =>
-  confirmed(card) ||
-  (card.end === end &&
-    knownFooter &&
-    confirmed(card, true) &&
-    knownFooter(card.start));
+) => {
+  if (!confirmed(card, true)) {
+    return;
+  }
+
+  const known = card.end === end && knownFooter?.(card.start);
+
+  if (confirmed(card, known)) {
+    return cardRange(card, known);
+  }
+};
 
 // A closing can anchor an intact terminal card. We keep an earlier partial
 // match only if the card itself supplied the author's mailbox.
@@ -494,7 +521,7 @@ export const semanticSignatureRange = (
   }
 
   let card: Candidate | undefined;
-  let ownedPrefix: { start: number; end: number } | undefined;
+  let ownedPrefix: SignatureRange | undefined;
   let allowUnmarked = true;
   let previous = "";
 
@@ -541,7 +568,7 @@ export const semanticSignatureRange = (
 
       if (next === undefined) {
         if (card.senderMatch && confirmed(card)) {
-          ownedPrefix = { end: card.end, start: card.start };
+          ownedPrefix = cardRange(card);
         }
 
         card = undefined;
@@ -553,11 +580,7 @@ export const semanticSignatureRange = (
     previous = raw;
   }
 
-  if (card && confirmedAtEnd(card, end, knownFooter)) {
-    return { end: card.end, start: card.start };
-  }
-
-  return ownedPrefix;
+  return (card && finalCard(card, end, knownFooter)) ?? ownedPrefix;
 };
 
 // Rich adapters need a complete suffix to wrap intact AST siblings.
@@ -565,7 +588,8 @@ export const semanticSignatureStart = (
   lines: readonly string[],
   end: number,
   start = 0,
-  senderAddress?: string
+  senderAddress?: string,
+  knownFooter?: (at: number) => boolean
 ) => {
   const range = semanticSignatureRange(
     lines,
@@ -573,7 +597,8 @@ export const semanticSignatureStart = (
     start,
     undefined,
     undefined,
-    senderAddress
+    senderAddress,
+    knownFooter
   );
 
   if (range) {
@@ -583,6 +608,6 @@ export const semanticSignatureStart = (
       }
     }
 
-    return range.start;
+    return range;
   }
 };
