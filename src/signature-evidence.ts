@@ -1,15 +1,18 @@
+import {
+  hasLocalizedClosing,
+  hasLocalizedLegalHeading,
+} from "./signature-vocabulary.ts";
+
 // Vocabulary names supporting roles. A keyword never supplies a contact channel.
 const closing =
-  /^(?:(?:danke und |viele |liebe |beste |freundliche |herzliche )?gr(?:uß|üße|uss|üsse)|(?:und )?mit (?:den |den aller)?(?:besten|freundlichen|herzlichen) gr[üu](?:ß|ss)en|best|(?:kind|warm|best) regards|cheers|sincerely|cordialement|bien cordialement|saludos(?: cordiales)?|atentamente|pozdrawiam|z poważaniem|cordiali saluti|met vriendelijke groet)[,!.]?$/iu;
+  /^(?:(?:danke und |viele |liebe |beste |freundliche |herzliche )?gr(?:uß|üße|uss|üsse)|(?:und )?mit (?:den |den aller)?(?:besten|freundlichen|herzlichen) gr[üu](?:ß|ss)en)[,!.]?$/iu;
 
 const namedClosing =
-  /^Grüße,\s+\p{Lu}[\p{L}\p{M}'’-]*(?: +\p{Lu}[\p{L}\p{M}'’-]*)?$/u;
+  /^(?:Grüße,\s+\p{Lu}[\p{L}\p{M}'’-]*(?: +\p{Lu}[\p{L}\p{M}'’-]*)?|[\p{Script=Hangul}]{2,6}\s+(?:올림|드림))[,.]?$/u;
 
 const isClosing = (line: string) =>
-  line.length <= 80 && (closing.test(line) || namedClosing.test(line));
-
-const legalHeading =
-  /^(?:impressum|agb|haftungsausschluss|datenschutzhinweis|mentions légales|avis de confidentialité|aviso legal|aviso de confidencialidad|nota prawna|privacy policy|disclaimer)[:.]?$/iu;
+  line.length <= 80 &&
+  (closing.test(line) || namedClosing.test(line) || hasLocalizedClosing(line));
 
 const legalField =
   /^(?:registergericht|amtsgericht|(?:vertretungsberechtigter )?geschäftsführer|registered office|company registration|confidential(?:ity)?(?: notice| correspondence)|this (?:e-?mail|message) is (?:confidential|intended)|siège social|domicilio social|siedziba)(?:[ :.,]|$)/iu;
@@ -28,14 +31,39 @@ const image = /^(?:!\[[^\]\n]*\]\([^)\n]+\)|\[cid:[^\]\n]+\])$/iu;
 const identity =
   /^(?:\p{Lu}[\p{L}\p{M}’'-]*(?: +(?:\p{Lu}[\p{L}\p{M}’'-]*|de|van|von|da)){0,4}|\p{Lo}[\p{Lo}\p{M}’'·-]*(?: +\p{Lo}[\p{Lo}\p{M}’'·-]*){0,3})$/u;
 
-const mailbox = /(?:^|[\s<([:|])[\p{L}\d._%+'-]+@[\p{L}\d.-]+\.[\p{L}]{2,}/iu;
+const ornamentalRule = /^(?:[─━═_=-]{3,80}|[✦✧◆◇•·](?:\s*[✦✧◆◇•·]){2,24})$/u;
+
+// A spaced separator can join a person's name and role on one visual line.
+const identityLine = (line: string) => {
+  if (line.length > 80) {
+    return false;
+  }
+
+  if (identity.test(line)) {
+    return true;
+  }
+
+  if (!/[│|｜·•]/u.test(line)) {
+    return false;
+  }
+
+  const [name, role, extra] = line.split(/\s+[│|｜·•]\s+/u, 3);
+
+  return (
+    role !== undefined &&
+    extra === undefined &&
+    /^[\p{L}\p{M}][\p{L}\p{M} '-]{0,40}$/u.test(role) &&
+    identity.test(name)
+  );
+};
+
+const mailbox =
+  /(?:^|[\s<([:|])[\p{L}\p{M}\d._%+'-]+@[\p{L}\p{M}\d.-]+\.\p{L}[\p{L}\p{M}]+/iu;
+
 const website = /(?:^|[\s([<|])(?:https?:\/\/|www\.)/iu;
 
-const phone =
-  /(?:^|\btel:|\s|\|)(?:\+\d|\(\d|\d)(?:[\s()./-]*\d){6,14}(?=$|[\s)|;,])/u;
-
-const labelledPhone =
-  /(?:\btel(?:efon|ephone)?|\bfon|\bphone|\bmobile?)[.: ]+\+?[\d ()/-]{6,}\d/iu;
+const domesticPhoneLabel =
+  /^(?:tel(?:efon|ephone)?|fon|phone|mobile?)\s*[.: ]\s*/iu;
 
 const sentence = /[?!。！？]|[.!]\s*$|[:：]$/u;
 
@@ -48,7 +76,7 @@ const maxLine = 2048;
 interface Candidate {
   start: number;
   end: number;
-  anchor: "closing" | "image" | "name";
+  anchor: "closing" | "decoration" | "name";
   name: boolean;
   legal: boolean;
   mail: boolean;
@@ -65,14 +93,21 @@ const confirmed = (card: Candidate) => {
     card.name &&
     count >= 2 &&
     (card.anchor === "closing" ||
-      (card.anchor === "image" && (card.mail || card.legal)) ||
+      (card.anchor === "decoration" && (card.mail || card.legal)) ||
       (count === 3 && card.legal))
   );
 };
 
 // Referral headings introduce other people's contact information.
-const introducedCard =
-  /[:：?？]$|\b(?:contact (?:this|the following|our supplier)|(?:their|her|his) contact details|kontaktdaten (?:von|unser)|coordonnées (?:du|de notre)|datos de contacto de)\b/iu;
+const referral = [
+  /\b(?:contact (?:this|the following|our supplier)|(?:their|her|his) contact details|(?:the following|the selected) contact)\b/iu,
+  /\b(?:kontaktdaten (?:von|unser)|(?:seine|ihre|deren) kontaktdaten|(?:ses|leurs) coordonnées|coordonnées (?:du|de notre)|datos de contacto de)\b/iu,
+  /(?:对方|對方)的(?:联系方式|聯絡方式)|(?:担当者|先方)の連絡先/u,
+];
+
+const introducedCard = (line: string) =>
+  /[:：]$/u.test(line) ||
+  referral.some((pattern) => pattern.test(line.slice(-240)));
 
 const findAnchor = (
   raw: string,
@@ -87,14 +122,21 @@ const findAnchor = (
 
   const label = raw.replaceAll(/[*_]/gu, "").trim();
   const signoff = isClosing(label);
-  const logo = image.test(raw) || images?.has(raw);
-  const name = label.length <= 64 && identity.test(label);
+
+  const decorated =
+    image.test(raw) || images?.has(raw) || ornamentalRule.test(raw);
+
+  const name = identityLine(label);
 
   if (
-    signoff ||
-    (separated && (logo || name) && !introducedCard.test(previous))
+    (signoff ||
+      (separated &&
+        (decorated || name) &&
+        !/[?？]$/u.test(previous) &&
+        !isClosing(previous))) &&
+    !introducedCard(previous)
   ) {
-    const layout = logo ? "image" : "name";
+    const layout = decorated ? "decoration" : "name";
 
     return {
       anchor: signoff ? "closing" : layout,
@@ -102,7 +144,7 @@ const findAnchor = (
       lastContact: 0,
       legal: false,
       mail: false,
-      name: name && !signoff,
+      name: namedClosing.test(label) || (name && !signoff),
       phone: false,
       rows: 0,
       start: at,
@@ -119,7 +161,7 @@ const containsTarget = (
   for (let i = end - 1; i >= start; i -= 1) {
     const line = lines[i];
 
-    if (line.length <= maxLine && /@|:\/\/|www\./iu.test(line)) {
+    if (line.length <= maxLine && /[@＠]|:\/\/|：／／|www[.．]/iu.test(line)) {
       return true;
     }
   }
@@ -129,52 +171,136 @@ const containsTarget = (
 
 const isLegalNotice = (label: string, raw: string) =>
   !/[?？]/u.test(label) &&
-  (legalHeading.test(label) ||
+  (hasLocalizedLegalHeading(label) ||
     taxId.test(label) ||
     legalField.test(label) ||
     (noticeIntro.test(label) && noticeLink.test(raw)));
 
-const unlabelledPhone = /^(?:\+|\()[\d ()/-]{6,24}\d$/u;
+const contactIcon = /^(?:[☎☏✆📞📱✉📧📨📩🌐🔗]\uFE0F?)\s*/u;
+const phoneIcon = /^[☎☏✆📞📱]/u;
+const shortLabel = /^[\p{L}\p{M}'-]+(?: +[\p{L}\p{M}'-]+)?[.:]?$/u;
+const webTarget = /(?:https?:\/\/|www\.)[^\s<>)]*/giu;
+const targetSyntax = /\[[^\]\n]*\]\([^)\n]+\)|[^\s<>@]+@[^\s<>@]+/gu;
+const dialString = /(?:\+|\()?\p{Nd}[\p{Nd} ()./-]*\p{Nd}/u;
 
-const targetSyntax =
-  /\[[^\]\n]*\]\([^)\n]+\)|(?:https?:\/\/|www\.)\S+|\S+@\S+|(?:tel:)?(?:\+|\()\d[\d ()./-]*\d/giu;
-
-// Match structured contact fields. Words left over after removing the targets
-// must form a short label. An instruction containing an address is still prose.
-const addContact = (card: Candidate, raw: string) => {
-  if (!/[@:\d]|www\./iu.test(raw)) {
-    return false;
-  }
-
-  const line = raw.includes("![")
-    ? raw.replaceAll(/!\[[^\]\n]*\]\([^)\n]*\)/gu, "")
+const contactText = (raw: string) => {
+  const width = /[\u3000\uFF01-\uFFEF]/u.test(raw)
+    ? raw.normalize("NFKC")
     : raw;
 
-  const mail = line.includes("@") && mailbox.test(line);
+  return width.replaceAll(/[\u061C\u200E\u200F\u2066-\u2069]/gu, "");
+};
+
+const phoneField = (raw: string) => {
+  if (!/\p{Nd}/u.test(raw)) {
+    return;
+  }
+
+  const icon = phoneIcon.test(raw);
+
+  const label = raw
+    .replace(contactIcon, "")
+    .replace(/^\*{1,2}(?<label>[^*]{1,30})\*{1,2}(?=\s|:)/u, "$<label>");
+
+  const linked = label.replace(
+    /^\[[^\]\n]*\]\(<?(?<href>tel:[^<>)]+)>?\)$/iu,
+    "$<href>"
+  );
+
+  const uri = /^(?:[\p{L}\p{M}'-]+(?: +[\p{L}\p{M}'-]+)? )?tel:/iu.exec(linked);
+
+  const value = uri
+    ? linked.slice(uri[0].length)
+    : label.replace(domesticPhoneLabel, "");
+
+  const match = dialString.exec(value);
+
+  if (!match) {
+    return;
+  }
+
+  const digits = match[0].replaceAll(/[^\p{Nd}]/gu, "").length;
+  const rest = value.slice(0, match.index).trim();
+  const labelled = icon || uri !== null || value !== label;
+
+  if (
+    digits < (labelled ? 6 : 7) ||
+    digits > 15 ||
+    value.slice(match.index + match[0].length).trim()
+  ) {
+    return;
+  }
+
+  // An unrecognized local label needs an international number and a field colon.
+  if (!labelled && !/^[+(]/u.test(match[0])) {
+    return;
+  }
+
+  if (rest && !(shortLabel.test(rest) && (icon || rest.endsWith(":")))) {
+    return;
+  }
+
+  return match[0];
+};
+
+// Split compact card rows before combining their channels. Every cell must look
+// like a contact field, so prose after a valid link remains authored content.
+const contactField = (raw: string) => {
+  const line = raw.replace(contactIcon, "");
   const web = website.test(line);
+  const other = web ? line.replaceAll(webTarget, "") : line;
+  const mail = other.includes("@") && mailbox.test(other);
+  const number = !web && !mail && phoneField(raw);
 
-  const tel =
-    labelledPhone.test(line) ||
-    unlabelledPhone.test(line) ||
-    (/tel:/iu.test(line) && phone.test(line));
+  if (!(web || mail || number) || /[?？](?:\s|$)/u.test(line)) {
+    return;
+  }
 
-  if (!(mail || web || tel) || /[?？](?:\s|$)/u.test(line)) {
+  if (!number) {
+    const residue = line
+      .replaceAll(targetSyntax, "")
+      .replaceAll(webTarget, "")
+      .replaceAll(/[|/*_\\<>]+/gu, " ")
+      .trim();
+
+    if (
+      residue &&
+      (!shortLabel.test(residue) ||
+        (residue.includes(" ") &&
+          !(residue.endsWith(":") || contactIcon.test(raw))))
+    ) {
+      return;
+    }
+  }
+
+  return { mail, tel: Boolean(number), web };
+};
+
+const addContact = (card: Candidate, raw: string) => {
+  if (!/[@＠:：+\p{Nd}]|www[.．]/iu.test(raw)) {
     return false;
   }
 
-  const residue = line
-    .replace(labelledPhone, "")
-    .replaceAll(targetSyntax, "")
-    .replaceAll(/[|/*_\\<>]+/gu, " ")
-    .trim();
+  const line = contactText(raw).replaceAll(/!\[[^\]\n]*\]\([^)\n]*\)/gu, "");
+  let mail = false;
+  let tel = false;
+  let web = false;
 
-  if (residue && !/^[\p{L}\d'-]+(?: +[\p{L}\d'-]+)?[:.]?$/u.test(residue)) {
-    return false;
+  for (const cell of line.split(/\s+(?:[│|·•]|\/\/|\\\|)\s+/u)) {
+    const field = contactField(cell.trim());
+
+    if (!field) {
+      return false;
+    }
+
+    mail ||= field.mail;
+    tel ||= field.tel;
+    web ||= field.web;
   }
 
   card.mail ||= mail;
-  card.web ||= web;
   card.phone ||= tel;
+  card.web ||= web;
 
   return true;
 };
@@ -202,7 +328,7 @@ const appendRow = (
   }
 
   const label = raw.replaceAll(/[*_]/gu, "").trim();
-  const name = label.length <= 64 && identity.test(label);
+  const name = (!card.name || card.legal) && identityLine(label);
   const logo = image.test(raw) || images?.has(raw);
 
   if (socialHeading.test(label) && confirmed(card)) {

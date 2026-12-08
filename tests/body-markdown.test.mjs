@@ -122,3 +122,29 @@ test("recognizes an unmarked Markdown footer and retains its inline formatting a
   );
   expect(elements(signature, "a")[1].attributes.href).toBe("tel:+12025550134");
 });
+
+test("maps a Markdown rule and inline contact icons to a signature without changing the links or quoted example", () => {
+  const card =
+    "---\n\n**Avery Finch** | Studio engineer  \n[✉](mailto:avery@lumen.example) · [☎](tel:+12025550129)";
+
+  const document = parseBodyMarkdown(`The final print is ready.\n\n${card}`);
+  const [signature] = elements(document, "signature");
+  expect(signature).toBeDefined();
+  expect(elements(signature, "hr")).toHaveLength(1);
+  expect(elements(signature, "a").map((link) => link.attributes.href)).toEqual([
+    "mailto:avery@lumen.example",
+    "tel:+12025550129",
+  ]);
+
+  const example = card
+    .split("\n")
+    .map((line) => `> ${line}`)
+    .join("\n");
+
+  expect(
+    elements(
+      parseBodyMarkdown(`The sender used this layout:\n\n${example}`),
+      "signature"
+    )
+  ).toHaveLength(0);
+});

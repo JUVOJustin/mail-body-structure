@@ -835,34 +835,61 @@ const whitespaceNode = (node: BodyNode) =>
   node.type === "text" && !node.value.trim();
 
 const footerLabel = (node: BodyElement, label: string) => {
+  if (node.tag === "hr") {
+    return "\n────\n";
+  }
+
+  if (node.tag === "strong") {
+    return `**${label}**`;
+  }
+
+  if (node.tag === "em") {
+    return `*${label}*`;
+  }
+
   const href = node.attributes?.href;
 
   if (node.tag !== "a" || !href) {
     return blockTags.has(node.tag) ? `\n${label}\n` : label;
   }
 
-  if (label.trim() === "![image](cid:image)") {
-    return label;
-  }
-
   const target = href.replace(/^mailto:/iu, "");
+
+  if (label.trim() === "![image](cid:image)") {
+    return /^(?:tel|mailto):/iu.test(href) ? target : label;
+  }
 
   return label.trim() === target ? label : `${label} ${target}`;
 };
 
-const isDataRow = (
+// Icon-and-value rows are common in contact cards. A row of ordinary data cells
+// is a barrier unless the sender marked the table as presentational.
+const footerRow = (
   node: BodyElement,
   layout: boolean,
   parts: readonly string[]
-) =>
-  node.tag === "tr" &&
-  !layout &&
-  node.children.filter(
-    (child, i) =>
-      child.type === "element" &&
-      child.tag === "td" &&
-      parts[i].trim() !== "![image](cid:image)"
-  ).length > 1;
+) => {
+  const values: string[] = [];
+
+  for (const [i, child] of node.children.entries()) {
+    if (child.type === "element" && child.tag === "td") {
+      values.push(parts[i].trim());
+    }
+  }
+
+  if (values.length === 2 && /^[☎☏✉📞📱📧🌐]\uFE0F?$/u.test(values[0])) {
+    return `\n${values.join(" ")}\n`;
+  }
+
+  if (
+    !layout &&
+    values.filter((value) => value !== "![image](cid:image)").length > 1
+  ) {
+    return;
+  }
+
+  return `\n${parts.join("")}\n`;
+};
 
 const footerProjection = (
   node: BodyNode,
@@ -911,9 +938,8 @@ const footerProjection = (
     parts.push(part);
   }
 
-  // A separate logo cell is common in contact cards. Multiple data cells can be an authored grid.
-  return isDataRow(node, layout, parts)
-    ? undefined
+  return node.tag === "tr"
+    ? footerRow(node, layout, parts)
     : footerLabel(node, parts.join(""));
 };
 
@@ -941,7 +967,9 @@ const markFooterSiblings = (nodes: BodyNode[], start: number, end: number) => {
     const pieces = part.split("\n");
 
     for (const [j, piece] of pieces.entries()) {
-      if (j) {
+      // Nested containers can contribute many consecutive visual breaks. One
+      // blank line records the paragraph boundary without exhausting the lookback.
+      if (j && !(lines.at(-1) === "" && lines.at(-2) === "")) {
         lines.push("");
       }
 
@@ -1003,7 +1031,7 @@ export const detectRichSignature = (
   source: string
 ) => {
   // Two distinct channels always include an email or a website. Entities may encode either.
-  if (!/(?:[@&]|:\/\/|www\.)/iu.test(source)) {
+  if (!/(?:[@＠&]|:\/\/|：／／|www[.．])/iu.test(source)) {
     return document;
   }
 

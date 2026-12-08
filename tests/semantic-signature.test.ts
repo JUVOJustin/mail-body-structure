@@ -305,3 +305,145 @@ test("distant channels cannot corroborate a contact block across a gallery", () 
     [["message", body]]
   );
 });
+
+test("uses a divider, compact identity and pictogram contact fields across scripts", () => {
+  const sources = [
+    [
+      "━━━━━━",
+      "**هالة سالم** │ تصميم",
+      "✉️ البريد: mira@prism.example",
+      "☎️ هاتف: ‎+٩٧١ ٢ ٥٥٥ ٠١٤٧",
+    ],
+    [
+      "✦ ✦ ✦",
+      "मीरा कपूर | डिज़ाइन",
+      "📩 ईमेल: mira@prism.example",
+      "📞 +९१ २२ ५५५५ ०१४७",
+    ],
+    [
+      "────────",
+      "林玥 ｜ 設計",
+      "✉　電郵：ｍｉｒａ＠ｐｒｉｓｍ．ｅｘａｍｐｌｅ",
+      "☎　＋８１ ３ ５５５５ ０１４７",
+    ],
+    [
+      "━━━━━━",
+      "**Mira Linden** · Studio",
+      "✉ mira@prism.example   │   🌐 https://prism.example",
+    ],
+  ];
+
+  for (const lines of sources) {
+    const message = "✓\r\n\r\n";
+    const footer = lines.join("\r\n");
+    const sections = parseEmailBody(message + footer).children;
+    assert.deepEqual(
+      sections.map(({ type, value }) => [type, value]),
+      [
+        ["message", message],
+        ["signature", footer],
+      ]
+    );
+    const directory = `Directory:\r\n\r\n${footer}`;
+    assert.deepEqual(
+      parseEmailBody(directory).children.map(({ type }) => type),
+      ["message"]
+    );
+  }
+});
+
+test("ornamental breaks, fiscal numbers and gallery links cannot prove a second contact channel", () => {
+  for (const tail of [
+    "☎ 12-04",
+    "Order: 123456789012",
+    "VAT ID: AB123456789",
+    "☎ +12345678901234567",
+    "☛ Please send the draft to Mira",
+    "🌐 https://prism.example/gallery",
+    "🌐 https://prism.example/mira@prism.example",
+    "Please reply to mira@prism.example",
+    "Please email mira@prism.example",
+    "Use tel:+12025550129 tomorrow",
+    "https://prism.example/?tel:+12025550129",
+  ]) {
+    const body = [
+      prose,
+      "",
+      "━━━━",
+      name,
+      "🌐 https://prism.example",
+      tail,
+    ].join("\n");
+
+    assert.deepEqual(
+      parseEmailBody(body).children.map(({ type }) => type),
+      ["message"],
+      tail
+    );
+  }
+});
+
+test("keeps local-script mailboxes and formatted phone labels in their original spelling", () => {
+  const opening = "The parcel is ready.\n\n";
+
+  const footer = [
+    "सादर",
+    "मीरा कपूर",
+    "✉️ संपर्क: तारा@उदाहरण.भारत",
+    "**Telefon:** +49 1234 56789",
+  ].join("\n");
+
+  assert.deepEqual(
+    parseEmailBody(opening + footer).children.map(({ type, value }) => [
+      type,
+      value,
+    ]),
+    [
+      ["message", opening],
+      ["signature", footer],
+    ]
+  );
+});
+
+test("an explicitly introduced closing and legal contact card remain an example in prose", () => {
+  const body = [
+    "Use this wording:",
+    "",
+    "Cordialement,",
+    "",
+    name,
+    organization,
+    mailbox,
+    phone,
+    site,
+    "Mentions légales",
+  ].join("\n");
+
+  assert.deepEqual(
+    parseEmailBody(body).children.map(({ type, value }) => [type, value]),
+    [["message", body]]
+  );
+});
+
+test("keeps the same illustrated card under a referral in different languages", () => {
+  const personal = [
+    "━━━━━━",
+    "**Mira Linden** | Studio",
+    "✉ mira@prism.example",
+    "☎ +1 (202) 555-0147",
+  ].join("\n");
+
+  for (const intro of [
+    "The selected contact is shown below.",
+    "Hier sind ihre Kontaktdaten.",
+    "Vous trouverez ses coordonnées ci-dessous.",
+    "以下是对方的联系方式。",
+    "担当者の連絡先は以下のとおりです。",
+  ]) {
+    const body = `${intro}\n\n${personal}`;
+    assert.deepEqual(
+      parseEmailBody(body).children.map(({ type, value }) => [type, value]),
+      [["message", body]]
+    );
+  }
+});

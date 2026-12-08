@@ -234,3 +234,52 @@ test("splits a BR-delimited paragraph without producing a signature div inside a
   expect(JSON.stringify(document.children[0])).not.toContain("Best regards,");
   expect(parseBodyHtml(renderMailBody(document))).toEqual(document);
 });
+
+test("recognizes a divider and icon rows in a formatted card while keeping an authored referral and earlier cards intact", () => {
+  const identity = "<p><strong>Avery Finch</strong> | Studio engineer</p>";
+
+  const rows =
+    '<table><tr><td>☎</td><td><a href="tel:+12025550129">Call</a></td></tr><tr><td>✉</td><td><a href="mailto:avery@lumen.example"><img src="cid:envelope" width="16" alt="Mail"></a></td></tr></table>';
+
+  const card = `<hr>${identity}${rows}`;
+  const html = `<p>The final print is ready.</p>${card}<blockquote type="cite">${card}</blockquote>`;
+  const document = parseBodyHtml(html);
+  const [signature] = elements(document, "signature");
+  expect(signature?.children.map((node) => node.tag)).toEqual([
+    "hr",
+    "p",
+    "table",
+  ]);
+  expect(elements(signature, "strong")[0].children[0].value).toBe(
+    "Avery Finch"
+  );
+  expect(elements(signature, "a").map((link) => link.attributes.href)).toEqual([
+    "tel:+12025550129",
+    "mailto:avery@lumen.example",
+  ]);
+  expect(
+    elements(elements(document, "blockquote")[0], "signature")
+  ).toHaveLength(0);
+  expect(parseBodyHtml(renderMailBody(document))).toEqual(document);
+
+  const nested = "<div>".repeat(28) + identity + "</div>".repeat(28);
+
+  const wrapped = parseBodyHtml(
+    `<p>The final print is ready.</p><hr>${nested}${rows}`
+  );
+
+  expect(wrapped.children.map((node) => node.tag)).toEqual(["p", "signature"]);
+
+  for (const [introduction, supplied] of [
+    ["For the inspection, contact this engineer:", card],
+    ["The selected contact is shown below.", identity + rows],
+    [
+      "The final print is ready.",
+      `<table><tr><th>Formatted example</th></tr><tr><td>${card}</td></tr></table>`,
+    ],
+  ]) {
+    expect(
+      elements(parseBodyHtml(`<p>${introduction}</p>${supplied}`), "signature")
+    ).toHaveLength(0);
+  }
+});
