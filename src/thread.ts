@@ -1,3 +1,6 @@
+import { canonicalAddress } from "./signature-evidence.ts";
+import { delimitedFooterKey } from "./thread-footer.ts";
+
 interface ThreadIndex {
   /** Comparable lines of each correspondence message, in chronological order. */
   lines: readonly (readonly string[])[];
@@ -10,6 +13,8 @@ interface ThreadIndex {
 }
 
 export interface ThreadMessage {
+  /** Mailbox from the original From header, without a display name. */
+  senderAddress?: string;
   id: string;
   body: string;
   author: string;
@@ -18,6 +23,9 @@ export interface ThreadMessage {
 }
 
 export interface MailThread {
+  senderAddress?: string;
+  /** First explicit occurrence of each exact footer from this mailbox. */
+  confirmedFooters?: ReadonlyMap<string, number>;
   index: ThreadIndex;
   at: number;
   normalizeLine?: ThreadMessage["normalizeLine"];
@@ -56,11 +64,33 @@ export const comparable = (
 export const createMailThreads = (messages: readonly ThreadMessage[]) => {
   const unquotedTailStarts: number[] = [];
 
-  const lines = messages.map(({ body, normalizeLine }) => {
+  const footers = new Map<string, Map<string, number>>();
+
+  const senders = messages.map(
+    ({ senderAddress }) => senderAddress && canonicalAddress(senderAddress)
+  );
+
+  const lines = messages.map(({ body, normalizeLine }, at) => {
     const rows: string[] = [];
     let tailStart = 0;
 
-    for (const raw of body.split(/\r\n|[\r\n]/u)) {
+    const source = body.split(/\r\n|[\r\n]/u);
+    const sender = senders[at];
+
+    if (sender && body.includes("-- ")) {
+      const key = delimitedFooterKey(source, normalizeLine);
+
+      if (key) {
+        const signatures = footers.get(sender) ?? new Map<string, number>();
+
+        if (!signatures.has(key)) {
+          signatures.set(key, at);
+          footers.set(sender, signatures);
+        }
+      }
+    }
+
+    for (const raw of source) {
       const row = comparable(raw, normalizeLine);
 
       if (row) {
@@ -108,11 +138,20 @@ export const createMailThreads = (messages: readonly ThreadMessage[]) => {
       throw new RangeError("Thread message identifiers must be unique");
     }
 
-    threads.set(message.id, {
+    const sender = senders[at];
+
+    const thread: MailThread = {
       at,
       index,
       normalizeLine: message.normalizeLine,
-    });
+    };
+
+    if (sender) {
+      thread.senderAddress = sender;
+      thread.confirmedFooters = footers.get(sender);
+    }
+
+    threads.set(message.id, thread);
   }
 
   return threads;

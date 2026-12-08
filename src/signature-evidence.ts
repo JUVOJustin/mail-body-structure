@@ -27,7 +27,8 @@ const taxId =
 const noticeIntro =
   /^(?:bitte beachten sie unsere|die informationen zur datenverarbeitung|please refer to our|please (?:read|see) our)\b/iu;
 
-const image = /^(?:!\[[^\][\n]*\]\([^)\n]+\)|\[cid:[^\]\n]+\])$/iu;
+export const standaloneImage =
+  /^(?:!\[[^\][\n]*\]\([^)\n]+\)|\[cid:[^\]\n]+\])$/iu;
 
 const identity =
   /^(?:\p{Lu}[\p{L}\p{M}’'-]*(?: +(?:\p{Lu}[\p{L}\p{M}’'-]*|de|van|von|da)){0,4}|\p{Lo}[\p{Lo}\p{M}’'·-]*(?: +\p{Lo}[\p{Lo}\p{M}’'·-]*){0,3})$/u;
@@ -92,14 +93,16 @@ interface Candidate {
   lastContact: number;
 }
 
-const confirmed = (card: Candidate) => {
+const confirmed = (card: Candidate, known = false) => {
   const count = Number(card.mail) + Number(card.web) + Number(card.phone);
 
   return (
     card.name &&
     count >= 2 &&
     !card.foreignMail &&
-    (card.senderMatch || (card.anchor === "closing" && !card.needsOwner))
+    (known ||
+      card.senderMatch ||
+      (card.anchor === "closing" && !card.needsOwner))
   );
 };
 
@@ -130,7 +133,7 @@ const findAnchor = (
   const signoff = isClosing(label);
 
   const decorated =
-    image.test(raw) || images?.has(raw) || ornamentalRule.test(raw);
+    standaloneImage.test(raw) || images?.has(raw) || ornamentalRule.test(raw);
 
   const name = identityLine(label);
 
@@ -201,7 +204,7 @@ const labelWord =
 const phoneWord =
   /^(?:call|tel|phone|mobile?|fax|t[eé]l[eé]phone|telefon|t[eé]l|هاتف|الهاتف|الجوال|تلفن|電話(?:番号)?|携帯(?:電話)?|[mt])[:.]?$/iu;
 
-const canonicalAddress = (value: string) => {
+export const canonicalAddress = (value: string) => {
   if (value.length > 320 || !value.includes("@")) {
     return;
   }
@@ -395,7 +398,7 @@ const appendRow = (
 
   const label = raw.replaceAll(/[*_]/gu, "").trim();
   const name = (!card.name || card.legal) && identityLine(label);
-  const logo = image.test(raw) || images?.has(raw);
+  const logo = standaloneImage.test(raw) || images?.has(raw);
 
   if (!card.rows) {
     card.spacedName = gap;
@@ -461,6 +464,17 @@ const advanceCard = (
   return card.end;
 };
 
+const confirmedAtEnd = (
+  card: Candidate,
+  end: number,
+  knownFooter?: (at: number) => boolean
+) =>
+  confirmed(card) ||
+  (card.end === end &&
+    knownFooter &&
+    confirmed(card, true) &&
+    knownFooter(card.start));
+
 // A closing can anchor an intact terminal card. We keep an earlier partial
 // match only if the card itself supplied the author's mailbox.
 export const semanticSignatureRange = (
@@ -469,7 +483,8 @@ export const semanticSignatureRange = (
   start = 0,
   images?: ReadonlySet<string>,
   extension?: (at: number) => number | undefined,
-  senderAddress?: string
+  senderAddress?: string,
+  knownFooter?: (at: number) => boolean
 ) => {
   const owner = senderAddress && canonicalAddress(senderAddress);
   const lower = Math.max(start, end - horizon);
@@ -538,7 +553,7 @@ export const semanticSignatureRange = (
     previous = raw;
   }
 
-  if (card && confirmed(card)) {
+  if (card && confirmedAtEnd(card, end, knownFooter)) {
     return { end: card.end, start: card.start };
   }
 

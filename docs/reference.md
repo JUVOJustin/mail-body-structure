@@ -12,6 +12,8 @@ Source sections can end at the last confirmed field when ordinary prose resumes.
 
 `parseHtmlEmailBody(html)` from `mail-body-structure/html` returns `{ text, document, mentions }`. Use the offsets with the returned text. For inline replies, build a conversation index with `createMailThreads(messages)` and pass the matching entry as the `thread` option to `parseEmailBody`.
 
+A company footer can contain a phone number and a website without the sender’s email. If you have original From headers, set `senderAddress` on each message passed to `createMailThreads` in chronological order. The section parser can then recognize the same complete contact card at the end of another message from that mailbox, also before quoted history. The earlier message must explicitly separate the card with a `-- ` line. The comparison preserves numbers and link destinations. A thread’s optional `normalizeLine` can identify identical standalone images by their verified content hash. A logo and legal notice alone leave a first-time card visible.
+
 ## Quoting and rendering
 
 `parseMailBody({ format, value })` accepts decoded text, HTML or GitHub Flavored Markdown. Markdown supports pipe tables and treats raw HTML as literal text. The result is a JSON-compatible tree of text and elements.

@@ -9,10 +9,12 @@ import {
 import { mentionsInText } from "./mentions.ts";
 import type { MailMention } from "./mentions.ts";
 import {
+  canonicalAddress,
   identityLine,
   isClosing,
   semanticSignatureRange,
 } from "./signature-evidence.ts";
+import { copiedContext, footerKey } from "./thread-footer.ts";
 import {
   comparable,
   extendsEarlierLine,
@@ -394,6 +396,54 @@ const insideQuotedExchange = (
   (kinds[start - 1] === "quote" || quoted.test(lines[start - 1])) &&
   (kinds[end] === "quote" || quoted.test(lines[end]));
 
+const senderMailbox = (options: ParseOptions) =>
+  options.senderAddress ?? options.thread?.senderAddress;
+
+const priorFooter = (
+  lines: string[],
+  kinds: SectionKind[],
+  options: ParseOptions,
+  start: number,
+  end: number
+) => {
+  const { thread } = options;
+
+  if (start !== 0 || !thread?.confirmedFooters?.size || !thread.senderAddress) {
+    return;
+  }
+
+  if (
+    options.senderAddress !== undefined &&
+    canonicalAddress(options.senderAddress) !== thread.senderAddress
+  ) {
+    return;
+  }
+
+  const signatures = thread.confirmedFooters;
+
+  return (at: number) => {
+    const key = footerKey(lines, at, end, thread.normalizeLine);
+
+    if (!key || (signatures.get(key) ?? Infinity) >= thread.at) {
+      return false;
+    }
+
+    for (let i = 0; i < at; i += 1) {
+      if (copiedContext.test(lines[i])) {
+        return false;
+      }
+    }
+
+    for (let i = end; i < lines.length; i += 1) {
+      if (kinds[i] !== "quote" && lines[i].trim()) {
+        return false;
+      }
+    }
+
+    return true;
+  };
+};
+
 // A quote, protected block or postscript closes the authored run.
 const markSignatures = (
   lines: string[],
@@ -432,7 +482,8 @@ const markSignatures = (
           start,
           images,
           extension,
-          options.senderAddress
+          senderMailbox(options),
+          priorFooter(lines, kinds, options, start, end)
         );
 
         if (range) {
