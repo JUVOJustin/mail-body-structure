@@ -176,6 +176,28 @@ test("a sender's signed contact card accepts a joined street and postal locality
   assertAuthored(opening + footer.replace(address, request), { from: mailbox });
 });
 
+test("a referral after a personal sign-off keeps the instruction and contact details authored", () => {
+  for (const instruction of [
+    "Bitte rufen Sie die Hotline an",
+    "Ihr Ansprechpartner vor Ort ist Robin",
+    "Please call the service desk",
+    "*Bitte rufen Sie die Hotline an*",
+    "You can reach the regional desk here",
+  ]) {
+    const source = [
+      prose,
+      "",
+      "Viele Grüße",
+      name,
+      instruction,
+      phone,
+      "www.partner.example",
+    ].join("\n");
+
+    assertAuthored(source, { from: mailbox });
+  }
+});
+
 test("separates a Chinese contact card without any closing or labels", () => {
   const opening = "样品已经寄出。\n\n";
   const footer = [logo, "林玥", mailbox, "+1 (202) 555-0147"].join("\n");

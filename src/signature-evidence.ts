@@ -128,6 +128,7 @@ const confirmed = (card: Candidate, known = false) => {
 
 // Referral headings introduce other people's contact information.
 const referral = [
+  /^(?:bitte\s+(?:rufen|ruf|kontaktier|wende)|(?:ihr|dein|euer)\s+ansprechpartner\b|(?:please\s+)?(?:call|contact)\s+(?:the|our)\b|(?:veuillez\s+)?contactez\s+|(?:por favor[, ]+)?contacte\s+)/iu,
   /\b(?:contact (?:this|the following|our supplier)|(?:their|her|his) contact details|(?:the following|the selected) contact)\b/iu,
   /\b(?:kontaktdaten (?:von|unser)|(?:seine|ihre|deren) kontaktdaten|(?:ses|leurs) coordonnées|coordonnées (?:du|de notre)|datos de contacto de)\b/iu,
   /(?:对方|對方)的(?:联系方式|聯絡方式)|(?:担当者|先方)の連絡先/u,
@@ -370,7 +371,8 @@ const isIdentityRow = (raw: string, label: string, card: Candidate) => {
   if (
     card.lastContact ||
     label.length >= 110 ||
-    /[@:：]|\bIBAN\b/iu.test(label)
+    /[@:：]|\bIBAN\b/iu.test(label) ||
+    introducedCard(label)
   ) {
     return false;
   }
@@ -395,7 +397,17 @@ const isIdentityRow = (raw: string, label: string, card: Candidate) => {
     return true;
   }
 
-  return !sentence.test(label) && label.split(/\s+/u, 10).length < 10;
+  const words = label.split(/\s+/u, 10).length;
+
+  if (sentence.test(label) || words === 10) {
+    return false;
+  }
+
+  if (card.name && words >= 5 && !identityLine(label)) {
+    card.needsOwner = true;
+  }
+
+  return true;
 };
 
 const possibleIdentity = (

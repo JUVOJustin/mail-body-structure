@@ -45,6 +45,28 @@ test("a marked container followed by more authored prose cannot end the plain al
   assert.equal(plainMailText(plain, emptyCitation), plain);
 });
 
+test("the end of a Gmail signature preserves a request before quoted history", () => {
+  const request = "Please confirm the appointment by Friday.";
+
+  const quote =
+    '<div class="gmail_quote">On Monday, Wren wrote:<blockquote>What time?</blockquote></div>';
+
+  for (const separator of ["", "-- <br>"]) {
+    const html = `<p>Booked.</p><div class="gmail_signature">${separator}Pottery desk</div><p>${request}</p>${quote}`;
+    const { document, text } = parseHtmlEmailBody(html);
+    assert.deepEqual(
+      document.children.map(({ type, value }) => [type, value.trim()]),
+      [
+        ["message", "Booked."],
+        ["signature", "-- \nPottery desk"],
+        ["message", request],
+        ["quote", "On Monday, Wren wrote:\n\n> What time?"],
+      ]
+    );
+    assert.equal(document.children.map(({ value }) => value).join(""), text);
+  }
+});
+
 test("entity decoding and quoted attribute syntax preserve visible Unicode text", () => {
   const html =
     '<p title="angle > horizon">Angle &gt; 30&deg; &amp; rising.</p>';

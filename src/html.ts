@@ -575,7 +575,10 @@ const structureHint =
 
 const structured = (html: string) => structureHint.test(html);
 
-const htmlSegments = (projection: ReturnType<typeof project>) => {
+const htmlSegments = (
+  projection: ReturnType<typeof project>,
+  boundedSignatures = false
+) => {
   const { text, boundaries, mentions, evidence } = projection;
   const segments: Segment[] = [];
   let offset = 0;
@@ -630,7 +633,11 @@ const htmlSegments = (projection: ReturnType<typeof project>) => {
       continue;
     }
 
-    if (kind === "signature" && !isTrailingSignature(text.slice(end))) {
+    if (
+      kind === "signature" &&
+      !boundedSignatures &&
+      !isTrailingSignature(text.slice(end))
+    ) {
       const following = boundaries[nextBoundary];
 
       if (
@@ -655,9 +662,12 @@ const htmlSegments = (projection: ReturnType<typeof project>) => {
 const renderBody = (
   html: string,
   readMentions: boolean,
-  history?: TextRange[],
-  evidence?: HtmlEvidence[],
-  matchLinks = false
+  sections?: {
+    history: TextRange[];
+    signatures: TextRange[];
+    evidence: HtmlEvidence[];
+    matchLinks: boolean;
+  }
 ) => {
   const hasBoundaries = structured(html);
 
@@ -665,15 +675,15 @@ const renderBody = (
     html,
     hasBoundaries,
     readMentions,
-    Boolean(evidence),
-    matchLinks
+    Boolean(sections),
+    sections?.matchLinks
   );
 
   if (!hasBoundaries) {
     const { text, mentions } = normalize({ ...projection, kind: "text" });
 
     for (const point of projection.evidence) {
-      evidence?.push(point);
+      sections?.evidence.push(point);
     }
 
     return { mentions, text };
@@ -683,7 +693,7 @@ const renderBody = (
   const chunks: string[] = [];
   let length = 0;
 
-  const segments = htmlSegments(projection);
+  const segments = htmlSegments(projection, Boolean(sections));
 
   for (const [index, section] of segments.entries()) {
     if (section.kind === "quote" || section.kind === "history") {
@@ -692,6 +702,10 @@ const renderBody = (
 
     if (section.kind === "signature") {
       replaceText(section, /^/u, "-- \n");
+      sections?.signatures.push({
+        end: length + section.text.length,
+        start: length,
+      });
     }
 
     for (const mention of section.mentions) {
@@ -703,7 +717,7 @@ const renderBody = (
     }
 
     for (const point of section.evidence ?? []) {
-      evidence?.push({
+      sections?.evidence.push({
         ...point,
         end: point.end + length,
         start: point.start + length,
@@ -711,7 +725,7 @@ const renderBody = (
     }
 
     if (section.kind === "history") {
-      history?.push({
+      sections?.history.push({
         end:
           length + section.text.length + (index < segments.length - 1 ? 2 : 0),
         start: length,
@@ -725,11 +739,13 @@ const renderBody = (
   const joined = chunks.join("\n\n");
   const text = replaceRanges(joined, mentions, duplicateSignatureSeparator, "");
 
-  if (text !== joined) {
-    for (const ranges of [history, evidence]) {
-      if (ranges?.length) {
-        replaceRanges(joined, ranges, duplicateSignatureSeparator, "");
-      }
+  if (text !== joined && sections) {
+    for (const ranges of [
+      sections.history,
+      sections.evidence,
+      sections.signatures,
+    ]) {
+      replaceRanges(joined, ranges, duplicateSignatureSeparator, "");
     }
   }
 
@@ -889,29 +905,22 @@ const htmlSignatureOptions = (text: string, evidence: HtmlEvidence[]) => {
   };
 };
 
-const confirmedHistoryLines = (text: string, ranges: TextRange[]) => {
-  const lines: [number, number][] = [];
+const sectionLineRanges = (offsets: number[], ranges: TextRange[]) => {
+  let row = 0;
 
-  if (ranges.length) {
-    const { offsets } = sourceLines(text);
-    let row = 0;
-
-    for (const { start, end } of ranges) {
-      while (offsets[row] < start) {
-        row += 1;
-      }
-
-      const first = row;
-
-      while (offsets[row] < end) {
-        row += 1;
-      }
-
-      lines.push([first, row]);
+  return ranges.map(({ start, end }) => {
+    while (offsets[row] < start) {
+      row += 1;
     }
-  }
 
-  return lines;
+    const first = row;
+
+    while (offsets[row] < end) {
+      row += 1;
+    }
+
+    return [first, row] as const;
+  });
 };
 
 /** Offsets in this document refer to the normalized text returned alongside it. */
@@ -920,15 +929,15 @@ export const parseHtmlEmailBody = (
   context: MailParseContext = {}
 ) => {
   const history: TextRange[] = [];
+  const signatures: TextRange[] = [];
   const evidence: HtmlEvidence[] = [];
 
-  const { text, mentions } = renderBody(
-    html,
-    true,
-    history,
+  const { text, mentions } = renderBody(html, true, {
     evidence,
-    Boolean(context.from ?? context.thread?.from)
-  );
+    history,
+    matchLinks: Boolean(context.from ?? context.thread?.from),
+    signatures,
+  });
 
   const signature = htmlSignatureOptions(text, evidence);
 
@@ -938,10 +947,14 @@ export const parseHtmlEmailBody = (
       ? sourceLines(text).lines.fill("\u0000")
       : signature.signatureReferenceLines;
 
+  const offsets =
+    history.length || signatures.length ? sourceLines(text).offsets : [];
+
   const document = parseProjectedBody(text, {
     ...context,
     ...signature,
-    confirmedHistoryLines: confirmedHistoryLines(text, history),
+    confirmedHistoryLines: sectionLineRanges(offsets, history),
+    confirmedSignatureLines: sectionLineRanges(offsets, signatures),
     signatureReferenceLines: refs,
   });
 

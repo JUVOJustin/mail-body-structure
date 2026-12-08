@@ -69,6 +69,7 @@ interface ProjectionOptions extends ParseOptions {
   signatureReferenceLines?: readonly string[];
   /** Authored HTML cannot override a mail client’s explicit reply boundary. */
   confirmedHistoryLines?: readonly (readonly [number, number])[];
+  confirmedSignatureLines?: readonly (readonly [number, number])[];
   /** Blocks whose literal text can still contain explicit quotation or mail separators. */
   semanticProtectedLines?: readonly (readonly [number, number])[];
 }
@@ -351,7 +352,7 @@ const markRepeatedSignature = (
 };
 
 const isFooterBoundary = (kind: SectionKind, line: string) =>
-  kind === "quote" ||
+  kind !== "message" ||
   line === codePlaceholder ||
   quoted.test(line) ||
   postscript.test(line);
@@ -596,6 +597,10 @@ export const parseProjectedBody = (
   }
 
   const kinds = lines.map((): SectionKind => "message");
+
+  for (const [start, end] of options.confirmedSignatureLines ?? []) {
+    kinds.fill("signature", start, end);
+  }
 
   if (source.includes(">")) {
     markQuotes(prose, kinds);
