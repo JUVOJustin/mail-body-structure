@@ -734,6 +734,21 @@ const ownedRange = (card: Candidate, lines: readonly string[], end: number) => {
   return tailEnd === undefined ? range : { ...range, tailEnd };
 };
 
+// An extension can stop a card before the end. The rest is then its tail.
+const lastCardRange = (
+  card: Candidate,
+  lines: readonly string[],
+  end: number,
+  knownFooter?: (at: number) => boolean
+) => {
+  const stopped = lines.slice(card.end, end).some((line) => line.trim());
+
+  return (
+    (stopped ? ownedRange(card, lines, end) : undefined) ??
+    finalCard(card, end, knownFooter)
+  );
+};
+
 // A closing can anchor an intact terminal card. We keep an earlier partial
 // match only if the card itself supplied the author's mailbox.
 export const semanticSignatureRange = (
@@ -810,7 +825,7 @@ export const semanticSignatureRange = (
     previous = raw;
   }
 
-  return (card && finalCard(card, end, knownFooter)) ?? ownedPrefix;
+  return (card && lastCardRange(card, lines, end, knownFooter)) ?? ownedPrefix;
 };
 
 // Rich adapters need a complete suffix to wrap intact AST siblings.

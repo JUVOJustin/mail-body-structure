@@ -80,6 +80,18 @@ test.each([
   }
 );
 
+test("a ruled legal block joins the card when an extension stops at its rule", () => {
+  const source = `${request}${card}\n${legalBlock}\n${terms}${history}`;
+
+  const options: ParseOptions = {
+    contactExtensionEnd: (lines, start) =>
+      /^-{5,}$/u.test(lines[start].trim()) ? start : undefined,
+    from: sender,
+  };
+
+  expect(authored(source, options)).toBe(request);
+});
+
 test("a request after a ruled card stays authored", () => {
   const source = `${request}${card}\n------------------------------\nBitte rufen Sie mich morgen an.`;
   expect(authored(source, { from: sender })).toContain(
