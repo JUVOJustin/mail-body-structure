@@ -4,9 +4,9 @@ export const signatureDelimiter = /^\\?-\\?-[ \t]*$/u;
 
 export const quoted = /^ {0,3}>/u;
 
-// Webmail attributions that only differ by word order carry a date, which tells them apart from prose.
+// Webmail attributions that only differ by word order carry a time, which tells them apart from prose.
 export const attribution =
-  /^(?:On .+ wrote:|Am .+ schrieb .+:|.+ schrieb am .+:|Le .+ a écrit ?:|(?=.*\d)(?:Am .+ hat .+ geschrieben|.+ hat am .+ geschrieben|Op .+ schreef .+|El .+ escribió|Il .+ ha scritto|Em .+ escreveu) ?:)$/iu;
+  /^(?:On .+ wrote:|Am .+ schrieb .+:|.+ schrieb am .+:|Le .+ a écrit ?:|(?=.*\d:\d\d)(?:Am .+ hat .+ geschrieben|.+ hat am .+ geschrieben|Op .+ schreef .+|El .+ escribió|Il .+ ha scritto|Em .+ escreveu) ?:)$/iu;
 
 // Outlook writes a header block instead of an attribution line and quotes without markers.
 // A normalized header starts with one of these letters. Quote markers, whitespace,
@@ -18,6 +18,14 @@ const headerFrom = /^(?:von|absender|from|de|da|van|od)\s*:\s*\S/iu;
 
 const headerDate =
   /^(?:gesendet(?: am)?|sent|date|datum|envoyé|enviado|inviato|verzonden)\s*:\s*\S/iu;
+
+// "Absender" and "Gesendet am" also label authored forms, so with them only a
+// date field that contains a digit marks a header.
+const formLabel = /^(?:absender|gesendet am)\s*:/iu;
+
+const datedField = (line: string, form: boolean) =>
+  headerDate.test(line) &&
+  (/\d/u.test(line) || !(form || formLabel.test(line)));
 
 export const headerField =
   /^(?:von|absender|from|de|da|van|od|an|bis|empfänger|to|à|a|para|cc|bcc|gesendet(?: am)?|sent|date|datum|envoyé|enviado|inviato|verzonden|betreff|subject|objet|oggetto|asunto|onderwerp|wichtigkeit|importance)\s*:/iu;
@@ -76,6 +84,7 @@ export const outlookHeader = (lines: string[], i: number) => {
 
   let end = from;
   let dated = false;
+  const form = formLabel.test(plainLine(lines[from]));
 
   for (let k = from + 1; k < Math.min(lines.length, from + 8); k += 1) {
     const line = plainLine(lines[k]);
@@ -92,7 +101,7 @@ export const outlookHeader = (lines: string[], i: number) => {
       return null;
     }
 
-    dated ||= headerDate.test(line);
+    dated ||= datedField(line, form);
     end = k;
   }
 
@@ -104,7 +113,13 @@ export const outlookHeader = (lines: string[], i: number) => {
   return dated && !forwardMarker.test(before) ? { end, start: i } : null;
 };
 
-/** An unquoted attribution with a date, on one line or wrapped onto a second. */
+// Without quote markers, only a time together with a year, a numeric date or a
+// mailbox tells a webmail attribution apart from an authored lead-in.
+const webmailStamp = (line: string) =>
+  /\d:\d\d/u.test(line) &&
+  /\b(?:19|20)\d\d\b|\b\d{1,2}[./]\d{1,2}[./]\d{2,4}\b|@/u.test(line);
+
+/** An unquoted attribution with a timestamp, on one line or wrapped onto a second. */
 export const datedAttribution = (lines: string[], i: number) => {
   if (quoted.test(lines[i]) || !lines[i].trim()) {
     return null;
@@ -112,7 +127,7 @@ export const datedAttribution = (lines: string[], i: number) => {
 
   const line = plainLine(lines[i]);
 
-  if (/\d/u.test(line) && attribution.test(line)) {
+  if (webmailStamp(line) && attribution.test(line)) {
     return { end: i, start: i };
   }
 
@@ -120,7 +135,7 @@ export const datedAttribution = (lines: string[], i: number) => {
 
   return lines[i + 1]?.trim() &&
     !quoted.test(lines[i + 1]) &&
-    /\d/u.test(wrapped) &&
+    webmailStamp(wrapped) &&
     attribution.test(wrapped)
     ? { end: i + 1, start: i }
     : null;

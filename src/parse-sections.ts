@@ -167,7 +167,7 @@ const previewsHistory = (tail: readonly string[], nonempty: number[]) => {
   const preview = letters(tail[nonempty[0]] ?? "");
   let following = "";
 
-  for (const i of nonempty.slice(1, 9)) {
+  for (const i of nonempty.slice(1, 40)) {
     if (following.length >= preview.length) {
       break;
     }
@@ -175,12 +175,11 @@ const previewsHistory = (tail: readonly string[], nonempty: number[]) => {
     following += letters(tail[i]);
   }
 
-  const shared = Math.min(preview.length, following.length);
-
+  // The lines below must repeat the whole preview, so an added sentence stays authored.
   return (
-    shared >= 24 &&
+    preview.length >= 24 &&
     nonempty.length > 2 &&
-    preview.slice(0, shared) === following.slice(0, shared) &&
+    following.startsWith(preview) &&
     following.length > letters(tail[nonempty[1]]).length
   );
 };

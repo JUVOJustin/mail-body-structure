@@ -38,10 +38,28 @@ test.each([
   "Am Montag hat Ida mir geschrieben:",
   "Dazu hat sie am Ende Folgendes geschrieben:",
   "Er hat am Telefon gesagt, er hätte geschrieben:",
+  "Am Montag hat Team 2 geschrieben:",
+  "Mira hat am 3. Mai geschrieben:",
+  "Mira hat am 3. Mai um 10:00 geschrieben:",
+  "El equipo 2 escribió:",
+  "On Monday, team 2 wrote:",
 ])("prose that mentions writing stays authored: %s", (line) => {
-  const source = `${answer}${line}\n\nDer Termin bleibt bestehen.`;
+  const source = `${answer}${line}\nBitte heute freigeben.`;
   expect(kinds(source)).toEqual([["message", source]]);
 });
+
+test("an authored form with sender and dispatch labels stays authored", () => {
+  const source = `${answer}Absender: Lager\nGesendet am: noch offen\nBitte heute freigeben.`;
+  expect(kinds(source)).toEqual([["message", source]]);
+});
+
+test.each(["Empfänger", "Bis"])(
+  "the header label %s is read up to a forward subject after it",
+  (label) => {
+    const source = `${answer}Von: Support <support@agency.example>\nGesendet: Donnerstag, 5. März 2026 13:23\n${label}: Ida Brandt\nBetreff: WG: Export\n\n${history}`;
+    expect(kinds(source)).toEqual([["message", source]]);
+  }
+);
 
 test.each([
   [
@@ -123,6 +141,22 @@ test("a flattened preview of the quoted mail after an Outlook header stays in th
       .map(([, value]) => value)
       .join("")
   ).toBe(reply);
+});
+
+test("a preview line with an added sentence stays authored", () => {
+  const added = "Bitte storniert die Überweisung sofort.";
+
+  const preview = `${outgoing.replaceAll(/\n+/gu, " ")} ${added}`;
+  const current = `${reply}${header}\n\n${preview}\n\n${outgoing}`;
+  const { parts } = historyParts(current);
+
+  expect(
+    parts
+      .filter(([kind]) => kind === "message")
+      .map(([, value]) => value)
+      .join("")
+  ).toContain(added);
+  expect(parts.at(-1)?.[0]).toBe("quote");
 });
 
 test("images inside a quoted Outlook mail stay in the history", () => {
