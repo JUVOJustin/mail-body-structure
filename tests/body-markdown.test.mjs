@@ -107,3 +107,18 @@ test("links with unsupported schemes keep their readable labels without a destin
   expect(textOf(document)).toContain("Agenda");
   expect(renderMailBody(document)).not.toContain("file:");
 });
+
+test("recognizes an unmarked Markdown footer and retains its inline formatting and link targets", () => {
+  const source =
+    "The sample is ready for inspection.\n\nBest regards,  \n**River Linden**  \nGrove Supply Ltd  \n[Email](mailto:river@grove.example)  \n[Call](tel:+12025550134)";
+
+  const document = parseBodyMarkdown(source);
+  const [signature] = elements(document, "signature");
+  expect(signature).toBeDefined();
+  expect(textOf(signature)).toContain("Best regards,");
+  expect(textOf(signature)).not.toContain("inspection");
+  expect(elements(signature, "strong")[0].children[0].value).toBe(
+    "River Linden"
+  );
+  expect(elements(signature, "a")[1].attributes.href).toBe("tel:+12025550134");
+});

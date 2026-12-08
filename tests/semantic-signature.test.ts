@@ -1,0 +1,307 @@
+import assert from "node:assert/strict";
+
+import { test } from "vitest";
+
+import { parseEmailBody } from "../src/index.ts";
+import type { ParseOptions } from "../src/index.ts";
+
+const name = "Mira Linden";
+const organization = "Prism Supply Ltd";
+const mailbox = "mira@prism.example";
+const phone = "Phone: +1 (202) 555-0147";
+const site = "https://prism.example";
+const logo = "![Prism](cid:prism-mark)";
+
+const card = [name, "Field Engineer", organization, mailbox, phone, site];
+const signed = ["Gruß", ...card];
+const prose = "Die Messung am grünen Prisma ist abgeschlossen 🟢.";
+const quoted = "On Friday, Iris wrote:\r\n> Is the gauge ready?";
+
+test("a spaced contact signature before history preserves the exact UTF-16 boundaries", () => {
+  const message = `${prose}\r\n\r\n`;
+
+  const signature = `${[
+    ...signed,
+    "Registered office: Willow Quay",
+    "Confidential correspondence.",
+  ].join("\r\n\r\n")}\r\n\r\n`;
+
+  const source = message + signature + quoted;
+  assert.deepEqual(parseEmailBody(source).children, [
+    { end: message.length, start: 0, type: "message", value: message },
+    {
+      end: message.length + signature.length,
+      start: message.length,
+      type: "signature",
+      value: signature,
+    },
+    {
+      end: source.length,
+      start: message.length + signature.length,
+      type: "quote",
+      value: quoted,
+    },
+  ]);
+});
+
+test("a logo-led block starts below an authored thank-you; a compact closing belongs to its card", () => {
+  const cases = [
+    {
+      body: "The parcel has arrived.\nThank you!\n\n",
+      footer: [logo, ...card].join("\n"),
+    },
+    {
+      body: "The parcel has arrived.\n",
+      footer: ["Cheers,", name, organization, `${mailbox} | ${phone}`].join(
+        "\n"
+      ),
+    },
+  ];
+
+  for (const { body, footer } of cases) {
+    assert.deepEqual(
+      parseEmailBody(body + footer).children.map(({ type, value }) => [
+        type,
+        value,
+      ]),
+      [
+        ["message", body],
+        ["signature", footer],
+      ]
+    );
+  }
+});
+
+test.each([
+  {
+    body: "Nous avons reçu les relevés.",
+    label: "French",
+    lines: ["Cordialement,", "Élise Brume", mailbox, phone],
+  },
+  {
+    body: "El informe está listo.",
+    label: "Spanish",
+    lines: ["Saludos cordiales,", "Inés Arroyo", mailbox, phone],
+  },
+  {
+    body: "Przesyłka dotarła.",
+    label: "Polish",
+    lines: ["Pozdrawiam,", "Łucja Wrona", mailbox, phone],
+  },
+  {
+    body: "样品已经寄出。",
+    label: "a Chinese contact card without any closing or labels",
+    lines: [logo, "林玥", "contact@prism.example", "+1 (202) 555-0147"],
+  },
+])("separates the footer in $label", ({ body, lines }) => {
+  const message = `${body}\n\n`;
+  const footer = lines.join("\n");
+
+  assert.deepEqual(
+    parseEmailBody(message + footer).children.map(({ type, value }) => [
+      type,
+      value,
+    ]),
+    [
+      ["message", message],
+      ["signature", footer],
+    ]
+  );
+});
+
+test("explicit boundaries take precedence and a signed reply preserves a postscript", () => {
+  const contact = signed.join("\n");
+  const postscript = "P.S. Please send the calibration file.";
+  const source = [prose, "", contact, "", postscript].join("\n");
+  assert.deepEqual(
+    parseEmailBody(source).children.map(({ type, value }) => [
+      type,
+      value.trim(),
+    ]),
+    [
+      ["message", prose],
+      ["signature", contact],
+      ["message", postscript],
+    ]
+  );
+
+  const literal = `${prose}\n\n${contact}\n\n`;
+  const explicit = "-- \nPrinted correspondence only.";
+  assert.deepEqual(
+    parseEmailBody(literal + explicit).children.map(({ type, value }) => [
+      type,
+      value,
+    ]),
+    [
+      ["message", literal],
+      ["signature", explicit],
+    ]
+  );
+});
+
+const authored: { label: string; lines: string[]; options?: ParseOptions }[] = [
+  {
+    label: "an explicitly recommended contact",
+    lines: ["For the inspection, contact this engineer:", "", ...card],
+  },
+  {
+    label: "a screenshot and contact details collected as evidence",
+    lines: [
+      "The checkout displayed this error:",
+      "",
+      "![Error message](cid:error-shot)",
+      `Account: ${mailbox}`,
+      `Failing URL: ${site}`,
+      phone,
+    ],
+  },
+  {
+    label: "several entries in a mailing list",
+    lines: [
+      "Send the invoice to these addresses:",
+      "",
+      mailbox,
+      "accounts@prism.example",
+      "billing@prism.example",
+    ],
+  },
+  {
+    label: "a repeated link in plain text and Markdown",
+    lines: [prose, "", "Best regards,", site, `[Portal](${site})`, site],
+  },
+  {
+    label: "a directory containing only phone numbers",
+    lines: [
+      "The following extensions answer after hours:",
+      "",
+      phone,
+      "Phone: +1 (202) 555-0182",
+      "Phone: +1 (202) 555-0191",
+    ],
+  },
+  {
+    label: "a legal question with a reference URL",
+    lines: [
+      "Which registered office should we put on the replacement form?",
+      "",
+      "The recipient marked the previous correspondence as confidential.",
+      `See the draft at ${site}/forms.`,
+    ],
+  },
+  {
+    label: "a closing with no contact card",
+    lines: [prose, "", "Danke und Grüße", name],
+  },
+  {
+    label: "a card followed by new authored work",
+    lines: [
+      "Here are the approval steps.",
+      "",
+      ...card,
+      "",
+      "This engineer will sign off only after we have sent the certificate.",
+    ],
+  },
+  {
+    label: "a fenced contact-card example",
+    lines: ["Template preview:", "```text", ...signed, "```"],
+    options: { protectedLines: [[1, signed.length + 3]] },
+  },
+];
+
+test.each(authored)(
+  "keeps $label as authored content",
+  ({ lines, options }) => {
+    const body = lines.join("\n");
+    assert.deepEqual(parseEmailBody(body, options).children, [
+      { end: body.length, start: 0, type: "message", value: body },
+    ]);
+  }
+);
+
+test("recognizes compact names in uncased scripts using the same two contact channels", () => {
+  for (const person of ["هالة سالم", "मीरा कपूर"]) {
+    const body = "✓\n\n";
+    const footer = [logo, person, mailbox, "+1 (202) 555-0147"].join("\n");
+    assert.deepEqual(
+      parseEmailBody(body + footer).children.map(({ value }) => value),
+      [body, footer]
+    );
+  }
+});
+
+test("keeps the legal block and its images together while leaving the following request visible", () => {
+  const body = "Sind die Unterlagen vollständig?\n\n";
+
+  const footer = [
+    "Gruß",
+    "Mira",
+    "**Prism Supply Ltd**",
+    "*Tools for tomorrow.*",
+    "**Mira Linden** // Workshop",
+    `${mailbox} // ${site}`,
+    "Registered office: Willow Quay",
+    "VAT ID: AB123456",
+    logo,
+    "Please refer to our [Privacy Policy](https://prism.example/privacy).",
+  ].join("\n");
+
+  for (const request of [
+    "AGB bitte morgen prüfen.",
+    "Please send the updated invoice",
+    "Can you call me?",
+  ]) {
+    const sections = parseEmailBody(`${body + footer}\n\n${request}`).children;
+    assert.deepEqual(
+      sections.map(({ type, value }) => [type, value.trim()]),
+      [
+        ["message", body.trim()],
+        ["signature", footer],
+        ["message", request],
+      ]
+    );
+  }
+});
+
+test("legal headings corroborate a separated, unmarked business card in several languages", () => {
+  for (const heading of [
+    "Impressum",
+    "AGB",
+    "Haftungsausschluss",
+    "Mentions légales",
+    "Aviso legal",
+    "Nota prawna",
+  ]) {
+    const footer = [...card, heading].join("\n");
+    const sections = parseEmailBody(`${prose}\n\n${footer}`).children;
+    assert.deepEqual(
+      sections.map(({ type, value }) => [type, value.trim()]),
+      [
+        ["message", prose],
+        ["signature", footer],
+      ]
+    );
+    const referral = `Here are their contact details.\n\n${footer}`;
+    assert.deepEqual(
+      parseEmailBody(referral).children.map(({ value }) => value),
+      [referral]
+    );
+  }
+});
+
+test("distant channels cannot corroborate a contact block across a gallery", () => {
+  const body = [
+    prose,
+    "",
+    "Best regards,",
+    name,
+    mailbox,
+    ...Array.from({ length: 14 }, () => logo),
+    phone,
+  ].join("\n");
+
+  assert.deepEqual(
+    parseEmailBody(body).children.map(({ type, value }) => [type, value]),
+    [["message", body]]
+  );
+});

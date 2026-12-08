@@ -3,6 +3,7 @@
 Find what someone wrote in an email. Quote it in a reply, with the old signature left out.
 
 - **Split a message** into new text, earlier replies and signatures.
+- **Recognize unmarked signatures** from a closing or contact-card layout and nearby contact details.
 - **Keep formatting** such as bold, italic, lists, links, inline images and tables.
 - **Find @mentions** in Gmail, Outlook and Zammad messages.
 - **Convert a body** from plain text, HTML or Markdown to HTML or plain text.

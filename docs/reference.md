@@ -4,6 +4,10 @@
 
 `parseEmailBody(text)` returns ordered `message`, `quote` and `signature` sections. Each has a `value` and half-open UTF-16 offsets. Use `text.slice(start, end)` to read that exact value. Joining all values restores the original string, including line endings.
 
+Explicit HTML signature markers and text separators take priority. For unmarked mail the parser looks at up to 60 trailing lines of an authored section. A short name or team line and at least two distinct contact channels (email, phone, website) must occur near each other. A closing or standalone logo helps locate the start. A card beginning with only a name needs all three channels and a legal field. Repeating a link adds no evidence. The word lists recognize selected closings and legal headings in several languages. An unfamiliar language can still qualify through layout, a name and contact details.
+
+Source sections can end at the last confirmed field when ordinary prose resumes. Rich HTML and Markdown wrap complete trailing blocks and keep their original links, images and formatting. Markdown paragraphs and hard breaks supply layout. To keep literal examples opaque when passing decoded text directly, use the existing `protectedLines` option.
+
 `parseHtmlEmailBody(html)` from `mail-body-structure/html` returns `{ text, document, mentions }`. Use the offsets with the returned text. For inline replies, build a conversation index with `createMailThreads(messages)` and pass the matching entry as the `thread` option to `parseEmailBody`.
 
 ## Quoting and rendering

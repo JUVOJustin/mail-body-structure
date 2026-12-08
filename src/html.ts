@@ -39,6 +39,7 @@ interface Segment {
   kind: "text" | "quote" | "history" | "signature";
   text: string;
   mentions: MailMention[];
+  protectedPoints?: TextRange[];
 }
 
 type HtmlNode = DefaultTreeAdapterTypes.ChildNode;
@@ -118,6 +119,10 @@ const replaceRanges = <Range extends TextRange>(
 };
 
 const replaceText = (part: Segment, pattern: RegExp, replacement: string) => {
+  if (part.protectedPoints?.length) {
+    replaceRanges(part.text, part.protectedPoints, pattern, replacement);
+  }
+
   part.text = replaceRanges(part.text, part.mentions, pattern, replacement);
 };
 
@@ -125,12 +130,14 @@ const normalize = (part: Segment) => {
   replaceText(part, /[ \t]+(?=\n)/gu, "");
   replaceText(part, /\n{3,}/gu, "\n\n");
 
-  if (part.mentions.length) {
+  if (part.mentions.length || part.protectedPoints?.length) {
     const leading = part.text.length - part.text.trimStart().length;
 
-    for (const mention of part.mentions) {
-      mention.start -= leading;
-      mention.end -= leading;
+    for (const ranges of [part.mentions, part.protectedPoints ?? []]) {
+      for (const range of ranges) {
+        range.start -= leading;
+        range.end -= leading;
+      }
     }
   }
 
@@ -179,6 +186,29 @@ interface AnchorRange {
   end: number;
 }
 
+const htmlAnchor = (
+  node: DefaultTreeAdapterTypes.Element,
+  start: number,
+  allowOuterPrefix: boolean
+): AnchorRange | undefined => {
+  if (
+    node.tagName !== "a" ||
+    node.namespaceURI !== "http://www.w3.org/1999/xhtml"
+  ) {
+    return;
+  }
+
+  return {
+    allowOuterPrefix,
+    end: start,
+    href: node.attrs.find(({ name }) => name === "href")?.value ?? "",
+    opaqueContent: false,
+    start,
+    zammadUserId: node.attrs.find(({ name }) => name === "data-mention-user-id")
+      ?.value,
+  };
+};
+
 const collectMentions = (text: string, anchors: AnchorRange[]) => {
   const mentions: MailMention[] = [];
 
@@ -225,14 +255,100 @@ const opaqueElement = (node: DefaultTreeAdapterTypes.Element) =>
       (name === "aria-hidden" && value.toLowerCase() === "true")
   );
 
+const graphicCell = (cell: DefaultTreeAdapterTypes.Element) => {
+  let children = cell.childNodes;
+
+  while (children.length) {
+    const visible = children.filter(
+      (node) =>
+        !("value" in node && !node.value.trim()) && node.nodeName !== "#comment"
+    );
+
+    const [item] = visible;
+
+    if (visible.length !== 1 || !("tagName" in item)) {
+      return false;
+    }
+
+    if (item.tagName === "img") {
+      return true;
+    }
+
+    if (!["a", "span", "div", "p"].includes(item.tagName)) {
+      return false;
+    }
+
+    children = item.childNodes;
+  }
+
+  return false;
+};
+
+const dataTable = (table: DefaultTreeAdapterTypes.Element) => {
+  if (
+    table.tagName !== "table" ||
+    table.attrs.some(
+      ({ name, value }) =>
+        name === "role" && /^(?:presentation|none)$/iu.test(value)
+    )
+  ) {
+    return false;
+  }
+
+  const pending = [...table.childNodes];
+
+  while (pending.length) {
+    const node = pending.pop();
+
+    if (!node || !("tagName" in node)) {
+      continue;
+    }
+
+    if (node.tagName === "thead" || node.tagName === "caption") {
+      return true;
+    }
+
+    if (node.tagName === "tr") {
+      let cells = 0;
+
+      for (const cell of node.childNodes) {
+        if ("tagName" in cell && cell.tagName === "th") {
+          return true;
+        }
+
+        if ("tagName" in cell && cell.tagName === "td" && !graphicCell(cell)) {
+          cells += 1;
+        }
+      }
+
+      if (cells > 1) {
+        return true;
+      }
+    } else if (node.tagName === "tbody" || node.tagName === "tfoot") {
+      for (const child of node.childNodes) {
+        pending.push(child);
+      }
+    }
+  }
+
+  return false;
+};
+
 // Traverse the parsed HTML once. Boundaries and links share one decoded text buffer.
-const project = (html: string, structured: boolean, readMentions: boolean) => {
+const project = (
+  html: string,
+  structured: boolean,
+  readMentions: boolean,
+  protect = false
+) => {
   const fragment = parseFragment(html);
   const chunks: string[] = [];
   const boundaries: Boundary[] = [];
   const anchors: AnchorRange[] = [];
   let length = 0;
   let quotes = 0;
+  let protectedDepth = 0;
+  const protectedPoints: TextRange[] = [];
 
   const append = (text: string) => {
     chunks.push(text);
@@ -244,6 +360,7 @@ const project = (html: string, structured: boolean, readMentions: boolean) => {
     boundary?: Boundary;
     anchor?: AnchorRange;
     literal: boolean;
+    protectedContent: boolean;
   }
 
   let literalDepth = 0;
@@ -255,6 +372,10 @@ const project = (html: string, structured: boolean, readMentions: boolean) => {
     if (node.anchor) {
       node.anchor.end = length;
       activeAnchor = undefined;
+    }
+
+    if (node.protectedContent) {
+      protectedDepth -= 1;
     }
 
     if (node.literal) {
@@ -299,6 +420,11 @@ const project = (html: string, structured: boolean, readMentions: boolean) => {
     const block = blocks.has(tag);
 
     const literal = readMentions && opaqueElement(node);
+    const protectedContent = protect && (literal || dataTable(node));
+
+    if (protectedContent) {
+      protectedDepth += 1;
+    }
 
     if (literal) {
       literalDepth += 1;
@@ -308,30 +434,24 @@ const project = (html: string, structured: boolean, readMentions: boolean) => {
       }
     }
 
-    let anchor: AnchorRange | undefined;
+    const anchor =
+      readMentions && !literalDepth
+        ? htmlAnchor(node, length, previousOpaqueEnd !== length)
+        : undefined;
 
-    if (
-      readMentions &&
-      !literalDepth &&
-      tag === "a" &&
-      node.namespaceURI === "http://www.w3.org/1999/xhtml"
-    ) {
-      anchor = {
-        allowOuterPrefix: previousOpaqueEnd !== length,
-        end: length,
-        href: node.attrs.find(({ name }) => name === "href")?.value ?? "",
-        opaqueContent: false,
-        start: length,
-        zammadUserId: node.attrs.find(
-          ({ name }) => name === "data-mention-user-id"
-        )?.value,
-      };
+    if (anchor) {
       anchors.push(anchor);
       activeAnchor = anchor;
     }
 
-    if (block || marker || anchor || literal) {
-      pending.push({ anchor, block, boundary: marker, literal });
+    if (block || marker || anchor || literal || protectedContent) {
+      pending.push({
+        anchor,
+        block,
+        boundary: marker,
+        literal,
+        protectedContent,
+      });
     }
   };
 
@@ -348,7 +468,17 @@ const project = (html: string, structured: boolean, readMentions: boolean) => {
     }
 
     if ("value" in node && node.nodeName === "#text") {
-      append(node.value.replaceAll("\u00A0", " "));
+      const value = node.value.replaceAll("\u00A0", " ");
+
+      if (protectedDepth) {
+        // One non-whitespace character per source line survives all whitespace normalization.
+        for (const match of value.matchAll(/\S[^\r\n]*/gu)) {
+          const start = length + match.index;
+          protectedPoints.push({ end: start + 1, start });
+        }
+      }
+
+      append(value);
       continue;
     }
 
@@ -366,7 +496,7 @@ const project = (html: string, structured: boolean, readMentions: boolean) => {
   const text = chunks.join("");
   const mentions = collectMentions(text, anchors);
 
-  return { boundaries, mentions, text };
+  return { boundaries, mentions, protectedPoints, text };
 };
 
 export const htmlToText = (html: string) =>
@@ -378,10 +508,11 @@ const structureHint =
 const structured = (html: string) => structureHint.test(html);
 
 const htmlSegments = (projection: ReturnType<typeof project>) => {
-  const { text, boundaries, mentions } = projection;
+  const { text, boundaries, mentions, protectedPoints } = projection;
   const segments: Segment[] = [];
   let offset = 0;
   let next = 0;
+  let nextPoint = 0;
 
   const append = (kind: Segment["kind"], start: number, end: number) => {
     const part: Segment = { kind, mentions: [], text: text.slice(start, end) };
@@ -395,6 +526,22 @@ const htmlSegments = (projection: ReturnType<typeof project>) => {
           ...mention,
           end: mention.end - start,
           start: mention.start - start,
+        });
+      }
+    }
+
+    while (
+      nextPoint < protectedPoints.length &&
+      protectedPoints[nextPoint].start < end
+    ) {
+      const point = protectedPoints[nextPoint];
+      nextPoint += 1;
+
+      if (kind === "text" && point.start >= start) {
+        part.protectedPoints ??= [];
+        part.protectedPoints.push({
+          end: point.end - start,
+          start: point.start - start,
         });
       }
     }
@@ -442,13 +589,24 @@ const htmlSegments = (projection: ReturnType<typeof project>) => {
 const renderBody = (
   html: string,
   readMentions: boolean,
-  history?: TextRange[]
+  history?: TextRange[],
+  protectedPoints?: TextRange[]
 ) => {
   const hasBoundaries = structured(html);
-  const projection = project(html, hasBoundaries, readMentions);
+
+  const projection = project(
+    html,
+    hasBoundaries,
+    readMentions,
+    Boolean(protectedPoints)
+  );
 
   if (!hasBoundaries) {
     const { text, mentions } = normalize({ ...projection, kind: "text" });
+
+    for (const point of projection.protectedPoints) {
+      protectedPoints?.push(point);
+    }
 
     return { mentions, text };
   }
@@ -476,6 +634,13 @@ const renderBody = (
       });
     }
 
+    for (const point of section.protectedPoints ?? []) {
+      protectedPoints?.push({
+        end: point.end + length,
+        start: point.start + length,
+      });
+    }
+
     if (section.kind === "history") {
       history?.push({
         end:
@@ -491,8 +656,12 @@ const renderBody = (
   const joined = chunks.join("\n\n");
   const text = replaceRanges(joined, mentions, duplicateSignatureSeparator, "");
 
-  if (history?.length && text !== joined) {
-    replaceRanges(joined, history, duplicateSignatureSeparator, "");
+  if (text !== joined) {
+    for (const ranges of [history, protectedPoints]) {
+      if (ranges?.length) {
+        replaceRanges(joined, ranges, duplicateSignatureSeparator, "");
+      }
+    }
   }
 
   return { mentions, text };
@@ -570,11 +739,41 @@ const markHtmlHistory = (
   document.children = sections;
 };
 
+const protectedLineRanges = (text: string, points: TextRange[]) => {
+  const ranges: [number, number][] = [];
+  let from = 0;
+  let line = 0;
+
+  for (const point of points) {
+    for (let i = from; i < point.start; i += 1) {
+      if (text[i] === "\n" || (text[i] === "\r" && text[i + 1] !== "\n")) {
+        line += 1;
+      }
+    }
+
+    const last = ranges.at(-1);
+
+    if (last && last[1] >= line) {
+      last[1] = Math.max(last[1], line + 1);
+    } else {
+      ranges.push([line, line + 1]);
+    }
+
+    from = point.start;
+  }
+
+  return ranges;
+};
+
 /** Offsets in this document refer to the normalized text returned alongside it. */
 export const parseHtmlEmailBody = (html: string) => {
   const history: TextRange[] = [];
-  const { text, mentions } = renderBody(html, true, history);
-  const document = parseEmailBody(text);
+  const points: TextRange[] = [];
+  const { text, mentions } = renderBody(html, true, history, points);
+
+  const document = parseEmailBody(text, {
+    protectedLines: protectedLineRanges(text, points),
+  });
 
   if (history.length) {
     markHtmlHistory(document, text, history);

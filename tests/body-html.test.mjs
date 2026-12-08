@@ -181,3 +181,56 @@ test("treats a WebKit paste-as-quotation as authored unless it cites a message",
   expect(excerpt.attributes?.replyHistory).toBeUndefined();
   expect(earlier.attributes?.replyHistory).toBe(true);
 });
+
+test("keeps a linked, illustrated contact table intact when marking a footer before reply history", () => {
+  const html =
+    '<div><p>The sample is ready for inspection.</p><p>Best regards,</p><table><tr><td><img src="cid:grove-mark" width="32" height="16"></td><td>River Linden<br>Field Engineer<br>Grove Supply Ltd<br><a href="tel:+12025550134">Call</a><br><a href="mailto:river@grove.example">Email</a></td></tr></table><blockquote type="cite">Previous reply</blockquote></div>';
+
+  const document = parseBodyHtml(html);
+  const [signature] = elements(document, "signature");
+  expect(signature).toBeDefined();
+  expect(elements(signature, "table")).toHaveLength(1);
+  expect(elements(signature, "img")[0].attributes).toMatchObject({
+    height: 16,
+    width: 32,
+  });
+  expect(elements(signature, "a")).toHaveLength(2);
+  expect(elements(signature, "blockquote")).toHaveLength(0);
+  expect(JSON.stringify(signature)).toContain("Best regards,");
+  expect(JSON.stringify(signature)).not.toContain("inspection");
+  expect(
+    elements(parseBodyHtml(renderMailBody(document)), "signature")
+  ).toHaveLength(1);
+});
+
+test("data tables, code examples and contact cards inside quoted history remain in their sections", () => {
+  const card =
+    "Best regards,<br>River Linden<br>Grove Supply Ltd<br>river@grove.example<br>Tel: +1 (202) 555-0134";
+
+  for (const protectedBlock of [
+    `<table><thead><tr><th>Example</th></tr></thead><tbody><tr><td>${card}</td></tr></tbody></table>`,
+    `<table><tr><td>Example</td><td>${card}</td></tr></table>`,
+    `<pre>${card}</pre>`,
+    `<blockquote type="cite">${card}</blockquote>`,
+  ]) {
+    expect(
+      elements(
+        parseBodyHtml(
+          `<p>Preview of the supplied record.</p>${protectedBlock}`
+        ),
+        "signature"
+      )
+    ).toHaveLength(0);
+  }
+});
+
+test("splits a BR-delimited paragraph without producing a signature div inside a paragraph", () => {
+  const html =
+    "<p>The sample is ready.<br><br>Best regards,<br>River Linden<br>Grove Supply Ltd<br>river@grove.example<br>Tel: +1 (202) 555-0134</p>";
+
+  const document = parseBodyHtml(html);
+  expect(document.children.map((node) => node.tag)).toEqual(["p", "signature"]);
+  expect(document.children[1].children[0].tag).toBe("p");
+  expect(JSON.stringify(document.children[0])).not.toContain("Best regards,");
+  expect(parseBodyHtml(renderMailBody(document))).toEqual(document);
+});

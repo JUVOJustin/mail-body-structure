@@ -2,7 +2,11 @@ import { Marked } from "marked";
 import type { Token } from "marked";
 
 import type { MailBodyDocument } from "./body-document.ts";
-import { asciiWhitespace, parseBodyHtml } from "./body-html.ts";
+import {
+  asciiWhitespace,
+  detectRichSignature,
+  parseBodyHtml,
+} from "./body-html.ts";
 
 const delimiter = "mailSignatureDelimiter";
 
@@ -85,7 +89,11 @@ export const parseBodyMarkdown = (value: string) => {
   const start = tokens.findIndex((token) => token.type === delimiter);
 
   if (start === -1) {
-    return proseDocument(tokens) ?? parseBodyHtml(markdown.parser(tokens));
+    const prose = proseDocument(tokens);
+
+    return prose
+      ? detectRichSignature(prose, value)
+      : parseBodyHtml(markdown.parser(tokens));
   }
 
   const nextQuote = tokens.findIndex(

@@ -8,6 +8,7 @@ import {
 } from "./conventions.ts";
 import { mentionsInText } from "./mentions.ts";
 import type { MailMention } from "./mentions.ts";
+import { semanticSignatureRange } from "./signature-evidence.ts";
 import {
   comparable,
   extendsEarlierLine,
@@ -73,12 +74,6 @@ export interface ParseOptions {
 }
 
 const codePlaceholder = "\u0000";
-
-const signoff =
-  /^(?:(?:und )?mit (?:den |den aller)?(?:besten|freundlichen|herzlichen) grüßen|(?:beste|viele|liebe|freundliche) grüße|(?:kind|best|warm) regards)[,!]?$/iu;
-
-const namedSignoff =
-  /^Grüße,\s+\p{Lu}[\p{L}\p{M}'’-]*(?: \p{Lu}[\p{L}\p{M}'’-]*)?$/u;
 
 const delimiter = signatureDelimiter;
 
@@ -315,97 +310,64 @@ const isFooterBoundary = (kind: SectionKind, line: string) =>
   quoted.test(line) ||
   postscript.test(line);
 
-// A sign-off alone can introduce a personal postscript. Require an identifiable
-// contact footer and stop before a new paragraph of prose or an inline answer.
-const contactFooterEnd = (
-  lines: string[],
-  kinds: SectionKind[],
-  start: number,
-  options: ParseOptions
-) => {
-  const beginsWithImage = options.isFooterImage?.(lines[start].trim());
-  let legalNotice = false;
-  let contacts = 0;
-  let confirmedEnd = start;
-  let end = start + 1;
-
-  for (; end < Math.min(lines.length, start + 60); end += 1) {
-    const line = lines[end].trim();
-
-    if (isFooterBoundary(kinds[end], line)) {
-      break;
-    }
-
-    if (contacts >= 2) {
-      const after = options.contactExtensionEnd?.(lines, end, kinds);
-
-      if (after !== undefined && after > end) {
-        return after;
-      }
-
-      if (after === end) {
-        break;
-      }
-    }
-
-    const contact =
-      /(?:mailto:|https?:\/\/|\b(?:Tel(?:efon)?|Fon|Phone|Mobil)[:. ]+\+?\d)/iu.test(
-        line
-      );
-
-    const legal =
-      /vertraulich|empfänger|confidential|intended recipient/iu.test(line);
-
-    const image = options.isFooterImage?.(line);
-    legalNotice ||= legal;
-
-    if (contact || legal || image) {
-      contacts += Number(contact);
-      confirmedEnd = end + 1;
-    } else if (line.length > 65 || /[?!]|[.]$/u.test(line)) {
-      break;
-    }
-  }
-
-  return contacts >= 2 && (!beginsWithImage || legalNotice)
-    ? confirmedEnd
-    : start;
-};
-
+// A quote, protected block or postscript closes the authored run.
 const markSignatures = (
   lines: string[],
   kinds: SectionKind[],
   options: ParseOptions
 ) => {
-  let signature = false;
+  let start = 0;
+  let explicit = false;
+  let delimited = false;
+  const images = options.isFooterImage ? new Set<string>() : undefined;
+  const extend = options.contactExtensionEnd;
 
-  for (const [i, line] of lines.entries()) {
-    if (kinds[i] === "quote" || line === codePlaceholder) {
-      signature = false;
+  const extension = extend
+    ? (at: number) => extend(lines, at, kinds)
+    : undefined;
+
+  for (let i = 0; i <= lines.length; i += 1) {
+    const line = lines[i];
+
+    if (line === undefined || isFooterBoundary(kinds[i], line)) {
+      if (!explicit && i - start >= 3) {
+        let end = i;
+
+        while (end > start && !lines[end - 1].trim()) {
+          end -= 1;
+        }
+
+        const range = semanticSignatureRange(
+          lines,
+          end,
+          start,
+          images,
+          extension
+        );
+
+        if (range) {
+          kinds.fill("signature", range.start, range.end);
+        }
+      }
+
+      start = i + 1;
+      explicit = false;
+      delimited = false;
       continue;
     }
 
     const trimmed = line.trim();
 
-    if (
-      kinds[i] === "message" &&
-      (signoff.test(trimmed) ||
-        namedSignoff.test(trimmed) ||
-        options.isFooterImage?.(trimmed))
-    ) {
-      kinds.fill("signature", i, contactFooterEnd(lines, kinds, i, options));
+    if (options.isFooterImage?.(trimmed)) {
+      images?.add(trimmed);
     }
 
-    if (isFooterBoundary(kinds[i], line)) {
-      signature = false;
-    } else if (delimiter.test(line) && lines[i + 1] !== undefined) {
-      signature = true;
+    if (delimiter.test(line) && i + 1 < lines.length) {
+      delimited = true;
     }
 
-    if (
-      signature ||
-      (kinds[i] === "message" && mobileSignature.test(trimmed))
-    ) {
+    if (delimited || mobileSignature.test(trimmed)) {
+      explicit = true;
       kinds[i] = "signature";
     }
   }
