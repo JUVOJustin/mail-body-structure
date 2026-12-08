@@ -236,3 +236,44 @@ test("current and quoted signatures survive HTML reimport and get one delimiter 
     );
   }
 });
+
+test("grounds unmarked contact cards in the sender across public input formats and keeps HTML source slices exact", () => {
+  const author = "avery@lumen.example";
+  const label = "support@other.example";
+  const number = "+1 (202) 555-0129";
+  const phoneLink = "tel:+12025550129";
+  const text = `The print is ready.\n\n────\nAvery Finch\n${author}\nTel: ${number}`;
+  const html = `<p>The print is ready.</p><p>────<br>Avery Finch<br><a href="mailto:${author}">${label}</a><br><a href="${phoneLink}">${number}</a></p>`;
+  const markdown = `The print is ready.\n\n────  \nAvery Finch  \n[${label}](mailto:${author})  \n[${number}](${phoneLink})`;
+
+  for (const [format, value] of [
+    ["text", text],
+    ["html", html],
+    ["markdown", markdown],
+  ]) {
+    for (const senderAddress of [author, label, undefined]) {
+      const document = parseMailBody({ format, senderAddress, value });
+      assert.equal(
+        renderMailBody(document).includes('class="moz-signature"'),
+        senderAddress === author,
+        format
+      );
+    }
+  }
+
+  for (const senderAddress of [author, label, undefined]) {
+    const result = parseHtmlEmailBody(html, { senderAddress });
+    assert.equal(
+      result.document.children.some(({ type }) => type === "signature"),
+      senderAddress === author
+    );
+    assert.ok(result.text.includes(label) && !result.text.includes(author));
+
+    for (const section of result.document.children) {
+      assert.equal(
+        result.text.slice(section.start, section.end),
+        section.value
+      );
+    }
+  }
+});

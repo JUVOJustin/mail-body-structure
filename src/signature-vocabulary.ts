@@ -54,7 +54,10 @@ const vocabulary = [
     ],
   ],
   // German's inflected closings use a separate pattern.
-  [[], ["impressum", "agb", "haftungsausschluss", "datenschutzhinweis"]],
+  [
+    ["bis bald"],
+    ["impressum", "agb", "haftungsausschluss", "datenschutzhinweis"],
+  ],
   // Greek
   [
     ["με εκτίμηση", "με φιλικούς χαιρετισμούς"],

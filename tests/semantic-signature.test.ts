@@ -60,10 +60,9 @@ test("a logo-led block starts below an authored thank-you; a compact closing bel
 
   for (const { body, footer } of cases) {
     assert.deepEqual(
-      parseEmailBody(body + footer).children.map(({ type, value }) => [
-        type,
-        value,
-      ]),
+      parseEmailBody(body + footer, { senderAddress: mailbox }).children.map(
+        ({ type, value }) => [type, value]
+      ),
       [
         ["message", body],
         ["signature", footer],
@@ -98,10 +97,9 @@ test.each([
   const footer = lines.join("\n");
 
   assert.deepEqual(
-    parseEmailBody(message + footer).children.map(({ type, value }) => [
-      type,
-      value,
-    ]),
+    parseEmailBody(message + footer, {
+      senderAddress: lines.includes(logo) ? "contact@prism.example" : undefined,
+    }).children.map(({ type, value }) => [type, value]),
     [
       ["message", message],
       ["signature", footer],
@@ -224,7 +222,9 @@ test("recognizes compact names in uncased scripts using the same two contact cha
     const body = "✓\n\n";
     const footer = [logo, person, mailbox, "+1 (202) 555-0147"].join("\n");
     assert.deepEqual(
-      parseEmailBody(body + footer).children.map(({ value }) => value),
+      parseEmailBody(body + footer, { senderAddress: mailbox }).children.map(
+        ({ value }) => value
+      ),
       [body, footer]
     );
   }
@@ -251,7 +251,10 @@ test("keeps the legal block and its images together while leaving the following 
     "Please send the updated invoice",
     "Can you call me?",
   ]) {
-    const sections = parseEmailBody(`${body + footer}\n\n${request}`).children;
+    const sections = parseEmailBody(`${body + footer}\n\n${request}`, {
+      senderAddress: mailbox,
+    }).children;
+
     assert.deepEqual(
       sections.map(({ type, value }) => [type, value.trim()]),
       [
@@ -263,7 +266,7 @@ test("keeps the legal block and its images together while leaving the following 
   }
 });
 
-test("legal headings corroborate a separated, unmarked business card in several languages", () => {
+test("legal headings stay with a sender-matched contact card in several languages", () => {
   for (const heading of [
     "Impressum",
     "AGB",
@@ -273,7 +276,11 @@ test("legal headings corroborate a separated, unmarked business card in several 
     "Nota prawna",
   ]) {
     const footer = [...card, heading].join("\n");
-    const sections = parseEmailBody(`${prose}\n\n${footer}`).children;
+
+    const sections = parseEmailBody(`${prose}\n\n${footer}`, {
+      senderAddress: mailbox,
+    }).children;
+
     assert.deepEqual(
       sections.map(({ type, value }) => [type, value.trim()]),
       [
@@ -336,7 +343,11 @@ test("uses a divider, compact identity and pictogram contact fields across scrip
   for (const lines of sources) {
     const message = "✓\r\n\r\n";
     const footer = lines.join("\r\n");
-    const sections = parseEmailBody(message + footer).children;
+
+    const sections = parseEmailBody(message + footer, {
+      senderAddress: mailbox,
+    }).children;
+
     assert.deepEqual(
       sections.map(({ type, value }) => [type, value]),
       [
@@ -446,4 +457,86 @@ test("keeps the same illustrated card under a referral in different languages", 
       [["message", body]]
     );
   }
+});
+
+test("operational paragraphs below a compact closing stay authored", () => {
+  for (const lines of [
+    [
+      "Zugang Staging",
+      "https://staging.prism.example",
+      "Login: mira@prism.example",
+    ],
+    [
+      "Rechnung an: office@prism.example",
+      "Portal: https://prism.example/upload",
+    ],
+    ["Merci de me rappeler au", "+33 1 00 00 00 01", mailbox],
+    ["بيانات الحساب للتحويل", "IBAN DE02 1234 5678", mailbox, phone],
+    ["ご連絡は下記までお願いします", "+81 3 0000 0000", mailbox],
+    ["Vorgang: +49 123 456789", mailbox],
+  ]) {
+    const source = [prose, "", "Viele Grüße", "Mira", "", ...lines].join("\n");
+    assert.deepEqual(
+      parseEmailBody(source).children.map(({ type, value }) => [type, value]),
+      [["message", source]]
+    );
+  }
+});
+
+test("a contact card needs the sender's mailbox even when it contains a legal notice", () => {
+  for (const link of [
+    mailbox,
+    "[mira@prism.example](mailto:other@prism.example)",
+    "[mira@prism.example](https://prism.example/account)",
+  ]) {
+    const footer = [logo, name, link, phone, "Mentions légales"].join("\n");
+    const body = `${prose}\n\n${footer}`;
+
+    for (const senderAddress of [undefined, "desk@prism.example", mailbox]) {
+      const expected =
+        senderAddress === mailbox && link === mailbox
+          ? ["message", "signature"]
+          : ["message"];
+
+      assert.deepEqual(
+        parseEmailBody(body, { senderAddress }).children.map(
+          ({ type }) => type
+        ),
+        expected
+      );
+    }
+  }
+});
+
+test("a contact card supplied as an inline answer remains authored", () => {
+  const reply = [
+    "Confirmed.",
+    "",
+    "Best regards,",
+    "Robin Lane",
+    "robin@example.test",
+    "+1 202 555 0148",
+  ].join("\n");
+
+  const source = [
+    "> Who will meet us?",
+    reply,
+    "> What time?",
+    "Tomorrow.",
+  ].join("\n");
+
+  assert.deepEqual(
+    parseEmailBody(source).children.map(({ type, value }) => [type, value]),
+    [["message", source]]
+  );
+
+  const attributed = parseEmailBody(
+    `On Monday, Iris wrote:\n${source}`
+  ).children;
+
+  assert.deepEqual(
+    attributed.map(({ type }) => type),
+    ["quote", "message", "quote", "message"]
+  );
+  assert.equal(attributed[1].value.trimEnd(), reply);
 });

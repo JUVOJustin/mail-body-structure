@@ -20,6 +20,7 @@ import { isSignatureElement, isTrailingSignature } from "./html.ts";
 import { isMailCitation } from "./mail-citation.ts";
 import { mentionFromLink } from "./mentions.ts";
 import { semanticSignatureStart } from "./signature-evidence.ts";
+import { signatureLinkText } from "./signature-links.ts";
 
 type HtmlElement = DefaultTreeAdapterTypes.Element;
 
@@ -847,19 +848,11 @@ const footerLabel = (node: BodyElement, label: string) => {
     return `*${label}*`;
   }
 
-  const href = node.attributes?.href;
-
-  if (node.tag !== "a" || !href) {
-    return blockTags.has(node.tag) ? `\n${label}\n` : label;
+  if (node.tag === "a") {
+    return signatureLinkText(label, node.attributes?.href ?? "");
   }
 
-  const target = href.replace(/^mailto:/iu, "");
-
-  if (label.trim() === "![image](cid:image)") {
-    return /^(?:tel|mailto):/iu.test(href) ? target : label;
-  }
-
-  return label.trim() === target ? label : `${label} ${target}`;
+  return blockTags.has(node.tag) ? `\n${label}\n` : label;
 };
 
 // Icon-and-value rows are common in contact cards. A row of ordinary data cells
@@ -943,7 +936,12 @@ const footerProjection = (
     : footerLabel(node, parts.join(""));
 };
 
-const markFooterSiblings = (nodes: BodyNode[], start: number, end: number) => {
+const markFooterSiblings = (
+  nodes: BodyNode[],
+  start: number,
+  end: number,
+  senderAddress?: string
+) => {
   const lines = [""];
   const starts: (number | undefined)[] = [];
   let floor = 0;
@@ -991,7 +989,13 @@ const markFooterSiblings = (nodes: BodyNode[], start: number, end: number) => {
     return;
   }
 
-  const candidate = semanticSignatureStart(lines, lines.length, floor);
+  const candidate = semanticSignatureStart(
+    lines,
+    lines.length,
+    floor,
+    senderAddress
+  );
+
   const index = candidate === undefined ? undefined : starts[candidate];
 
   if (index !== undefined) {
@@ -1005,14 +1009,16 @@ const markFooterSiblings = (nodes: BodyNode[], start: number, end: number) => {
 const splitFooterParagraph = (
   nodes: BodyNode[],
   index: number,
-  paragraph: BodyElement
+  paragraph: BodyElement,
+  senderAddress?: string
 ) => {
   const { children } = paragraph;
 
   const result = markFooterSiblings(
     children,
     Math.max(0, children.length - 128),
-    children.length
+    children.length,
+    senderAddress
   );
 
   if (!result) {
@@ -1028,7 +1034,8 @@ const splitFooterParagraph = (
 
 export const detectRichSignature = (
   document: MailBodyDocument,
-  source: string
+  source: string,
+  senderAddress?: string
 ) => {
   // Two distinct channels always include an email or a website. Entities may encode either.
   if (!/(?:[@＠&]|:\/\/|：／／|www[.．])/iu.test(source)) {
@@ -1069,9 +1076,9 @@ export const detectRichSignature = (
     if (end === start + 1 && only?.type === "element" && only.tag === "p") {
       // A single paragraph can hold the whole email with BR-separated lines.
       // Split its content into paragraphs on either side of the signature boundary.
-      splitFooterParagraph(nodes, start, only);
+      splitFooterParagraph(nodes, start, only, senderAddress);
     } else {
-      markFooterSiblings(nodes, start, end);
+      markFooterSiblings(nodes, start, end, senderAddress);
     }
 
     break;
@@ -1080,7 +1087,10 @@ export const detectRichSignature = (
   return document;
 };
 
-export const parseBodyHtml = (value: string): MailBodyDocument => {
+export const parseBodyHtml = (
+  value: string,
+  senderAddress?: string
+): MailBodyDocument => {
   const document: MailBodyDocument = { children: [], type: "document" };
 
   const pending: (Visit | Close)[] = bodyChildren(value)
@@ -1151,5 +1161,5 @@ export const parseBodyHtml = (value: string): MailBodyDocument => {
     normalizeSignatures(document);
   }
 
-  return detectRichSignature(document, value);
+  return detectRichSignature(document, value, senderAddress);
 };

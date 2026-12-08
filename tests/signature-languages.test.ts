@@ -94,9 +94,9 @@ test("terms embedded in an instruction or a question remain authored", () => {
   const question = "プライバシーポリシーをいつ公開しますか？";
 
   assert.deepEqual(
-    parseEmailBody(opening + footer + question).children.map(
-      ({ type, value }) => [type, value]
-    ),
+    parseEmailBody(opening + footer + question, {
+      senderAddress: contacts[0],
+    }).children.map(({ type, value }) => [type, value]),
     [
       ["message", opening],
       ["signature", footer],

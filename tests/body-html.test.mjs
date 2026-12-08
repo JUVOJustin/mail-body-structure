@@ -243,7 +243,8 @@ test("recognizes a divider and icon rows in a formatted card while keeping an au
 
   const card = `<hr>${identity}${rows}`;
   const html = `<p>The final print is ready.</p>${card}<blockquote type="cite">${card}</blockquote>`;
-  const document = parseBodyHtml(html);
+  const sender = "avery@lumen.example";
+  const document = parseBodyHtml(html, sender);
   const [signature] = elements(document, "signature");
   expect(signature?.children.map((node) => node.tag)).toEqual([
     "hr",
@@ -265,10 +266,17 @@ test("recognizes a divider and icon rows in a formatted card while keeping an au
   const nested = "<div>".repeat(28) + identity + "</div>".repeat(28);
 
   const wrapped = parseBodyHtml(
-    `<p>The final print is ready.</p><hr>${nested}${rows}`
+    `<p>The final print is ready.</p><hr>${nested}${rows}`,
+    sender
   );
 
   expect(wrapped.children.map((node) => node.tag)).toEqual(["p", "signature"]);
+
+  for (const absentOrOther of [undefined, "workshop@other.example"]) {
+    expect(
+      elements(parseBodyHtml(html, absentOrOther), "signature")
+    ).toHaveLength(0);
+  }
 
   for (const [introduction, supplied] of [
     ["For the inspection, contact this engineer:", card],
@@ -279,7 +287,10 @@ test("recognizes a divider and icon rows in a formatted card while keeping an au
     ],
   ]) {
     expect(
-      elements(parseBodyHtml(`<p>${introduction}</p>${supplied}`), "signature")
+      elements(
+        parseBodyHtml(`<p>${introduction}</p>${supplied}`, sender),
+        "signature"
+      )
     ).toHaveLength(0);
   }
 });

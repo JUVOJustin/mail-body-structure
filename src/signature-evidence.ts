@@ -1,3 +1,4 @@
+import { signatureLinkText } from "./signature-links.ts";
 import {
   hasLocalizedClosing,
   hasLocalizedLegalHeading,
@@ -10,7 +11,7 @@ const closing =
 const namedClosing =
   /^(?:Grüße,\s+\p{Lu}[\p{L}\p{M}'’-]*(?: +\p{Lu}[\p{L}\p{M}'’-]*)?|[\p{Script=Hangul}]{2,6}\s+(?:올림|드림))[,.]?$/u;
 
-const isClosing = (line: string) =>
+export const isClosing = (line: string) =>
   line.length <= 80 &&
   (closing.test(line) || namedClosing.test(line) || hasLocalizedClosing(line));
 
@@ -26,7 +27,7 @@ const taxId =
 const noticeIntro =
   /^(?:bitte beachten sie unsere|die informationen zur datenverarbeitung|please refer to our|please (?:read|see) our)\b/iu;
 
-const image = /^(?:!\[[^\]\n]*\]\([^)\n]+\)|\[cid:[^\]\n]+\])$/iu;
+const image = /^(?:!\[[^\][\n]*\]\([^)\n]+\)|\[cid:[^\]\n]+\])$/iu;
 
 const identity =
   /^(?:\p{Lu}[\p{L}\p{M}’'-]*(?: +(?:\p{Lu}[\p{L}\p{M}’'-]*|de|van|von|da)){0,4}|\p{Lo}[\p{Lo}\p{M}’'·-]*(?: +\p{Lo}[\p{Lo}\p{M}’'·-]*){0,3})$/u;
@@ -34,7 +35,7 @@ const identity =
 const ornamentalRule = /^(?:[─━═_=-]{3,80}|[✦✧◆◇•·](?:\s*[✦✧◆◇•·]){2,24})$/u;
 
 // A spaced separator can join a person's name and role on one visual line.
-const identityLine = (line: string) => {
+export const identityLine = (line: string) => {
   if (line.length > 80) {
     return false;
   }
@@ -58,12 +59,12 @@ const identityLine = (line: string) => {
 };
 
 const mailbox =
-  /(?:^|[\s<([:|])[\p{L}\p{M}\d._%+'-]+@[\p{L}\p{M}\d.-]+\.\p{L}[\p{L}\p{M}]+/iu;
+  /(?:^|[\s<([:|])(?<address>[\p{L}\p{M}\d._%+'-]+@[\p{L}\p{M}\d.-]+\.\p{L}[\p{L}\p{M}]+)/iu;
 
 const website = /(?:^|[\s([<|])(?:https?:\/\/|www\.)/iu;
 
 const domesticPhoneLabel =
-  /^(?:tel(?:efon|ephone)?|fon|phone|mobile?)\s*[.: ]\s*/iu;
+  /^(?:t[eé]l(?:efon|éphone|ephone)?|fon|phone|mobile?|fax)\s*(?:\.\s*:|[.: ])\s*/iu;
 
 const sentence = /[?!。！？]|[.!]\s*$|[:：]$/u;
 
@@ -78,6 +79,11 @@ interface Candidate {
   end: number;
   anchor: "closing" | "decoration" | "name";
   name: boolean;
+  senderAddress?: string;
+  senderMatch: boolean;
+  foreignMail: boolean;
+  needsOwner: boolean;
+  spacedName: boolean;
   legal: boolean;
   mail: boolean;
   web: boolean;
@@ -92,9 +98,8 @@ const confirmed = (card: Candidate) => {
   return (
     card.name &&
     count >= 2 &&
-    (card.anchor === "closing" ||
-      (card.anchor === "decoration" && (card.mail || card.legal)) ||
-      (count === 3 && card.legal))
+    !card.foreignMail &&
+    (card.senderMatch || (card.anchor === "closing" && !card.needsOwner))
   );
 };
 
@@ -114,7 +119,8 @@ const findAnchor = (
   previous: string,
   separated: boolean,
   at: number,
-  images?: ReadonlySet<string>
+  images?: ReadonlySet<string>,
+  senderAddress?: string
 ): Candidate | undefined => {
   if (!previous || raw.length > maxLine) {
     return;
@@ -130,8 +136,8 @@ const findAnchor = (
 
   if (
     (signoff ||
-      (separated &&
-        (decorated || name) &&
+      (senderAddress &&
+        (decorated || (separated && name)) &&
         !/[?？]$/u.test(previous) &&
         !isClosing(previous))) &&
     !introducedCard(previous)
@@ -141,12 +147,17 @@ const findAnchor = (
     return {
       anchor: signoff ? "closing" : layout,
       end: at,
+      foreignMail: false,
       lastContact: 0,
       legal: false,
       mail: false,
       name: namedClosing.test(label) || (name && !signoff),
+      needsOwner: false,
       phone: false,
       rows: 0,
+      senderAddress,
+      senderMatch: false,
+      spacedName: false,
       start: at,
       web: false,
     };
@@ -178,9 +189,32 @@ const isLegalNotice = (label: string, raw: string) =>
 
 const contactIcon = /^(?:[☎☏✆📞📱✉📧📨📩🌐🔗]\uFE0F?)\s*/u;
 const phoneIcon = /^[☎☏✆📞📱]/u;
-const shortLabel = /^[\p{L}\p{M}'-]+(?: +[\p{L}\p{M}'-]+)?[.:]?$/u;
 const webTarget = /(?:https?:\/\/|www\.)[^\s<>)]*/giu;
-const targetSyntax = /\[[^\]\n]*\]\([^)\n]+\)|[^\s<>@]+@[^\s<>@]+/gu;
+const markdownLink = /\[(?<label>[^\][\n]*)\]\(<?(?<href>[^()<>\s]+)>?\)/gu;
+
+const directMailbox =
+  /^[\p{L}\p{M}\d._%+'-]+@[\p{L}\p{M}\d.-]+\.\p{L}[\p{L}\p{M}]+$/iu;
+
+const labelWord =
+  /^(?:e[ -]?mail(?: address)?|mail|work email|courriel|adresse (?:mail|électronique)|البريد(?: الإلكتروني)?|إيميل|ایمیل|البريد الالكتروني|ईमेल|संपर्क|メール(?:アドレス)?|電郵|邮箱|郵箱|website|site(?: web)?|web(?:site)?|webseite|homepage|الموقع(?: الإلكتروني)?|ウェブサイト|ホームページ|公式サイト|[ew])[:.]?$/iu;
+
+const phoneWord =
+  /^(?:call|tel|phone|mobile?|fax|t[eé]l[eé]phone|telefon|t[eé]l|هاتف|الهاتف|الجوال|تلفن|電話(?:番号)?|携帯(?:電話)?|[mt])[:.]?$/iu;
+
+const canonicalAddress = (value: string) => {
+  if (value.length > 320 || !value.includes("@")) {
+    return;
+  }
+
+  if (!directMailbox.test(value)) {
+    return;
+  }
+
+  const at = value.indexOf("@");
+
+  return value.slice(0, at + 1) + value.slice(at + 1).toLowerCase();
+};
+
 const dialString = /(?:\+|\()?\p{Nd}[\p{Nd} ()./-]*\p{Nd}/u;
 
 const contactText = (raw: string) => {
@@ -202,15 +236,14 @@ const phoneField = (raw: string) => {
     .replace(contactIcon, "")
     .replace(/^\*{1,2}(?<label>[^*]{1,30})\*{1,2}(?=\s|:)/u, "$<label>");
 
-  const linked = label.replace(
-    /^\[[^\]\n]*\]\(<?(?<href>tel:[^<>)]+)>?\)$/iu,
-    "$<href>"
-  );
+  const uri = /^(?:(?<label>[\p{L}\p{M}'-]+) )?tel:/iu.exec(label);
 
-  const uri = /^(?:[\p{L}\p{M}'-]+(?: +[\p{L}\p{M}'-]+)? )?tel:/iu.exec(linked);
+  if (uri?.groups?.label && !phoneWord.test(uri.groups.label)) {
+    return;
+  }
 
   const value = uri
-    ? linked.slice(uri[0].length)
+    ? label.slice(uri[0].length)
     : label.replace(domesticPhoneLabel, "");
 
   const match = dialString.exec(value);
@@ -231,12 +264,12 @@ const phoneField = (raw: string) => {
     return;
   }
 
-  // An unrecognized local label needs an international number and a field colon.
+  // Bare numbers require an international prefix or a parenthesized area code.
   if (!labelled && !/^[+(]/u.test(match[0])) {
     return;
   }
 
-  if (rest && !(shortLabel.test(rest) && (icon || rest.endsWith(":")))) {
+  if (rest && !(phoneWord.test(rest) && (icon || rest.endsWith(":")))) {
     return;
   }
 
@@ -249,7 +282,11 @@ const contactField = (raw: string) => {
   const line = raw.replace(contactIcon, "");
   const web = website.test(line);
   const other = web ? line.replaceAll(webTarget, "") : line;
-  const mail = other.includes("@") && mailbox.test(other);
+
+  const mail = other.includes("@")
+    ? mailbox.exec(other)?.groups?.address
+    : undefined;
+
   const number = !web && !mail && phoneField(raw);
 
   if (!(web || mail || number) || /[?？](?:\s|$)/u.test(line)) {
@@ -257,18 +294,11 @@ const contactField = (raw: string) => {
   }
 
   if (!number) {
-    const residue = line
-      .replaceAll(targetSyntax, "")
-      .replaceAll(webTarget, "")
+    const residue = (mail ? other.replace(mail, "") : other)
       .replaceAll(/[|/*_\\<>]+/gu, " ")
       .trim();
 
-    if (
-      residue &&
-      (!shortLabel.test(residue) ||
-        (residue.includes(" ") &&
-          !(residue.endsWith(":") || contactIcon.test(raw))))
-    ) {
+    if (residue && !labelWord.test(residue)) {
       return;
     }
   }
@@ -281,8 +311,20 @@ const addContact = (card: Candidate, raw: string) => {
     return false;
   }
 
-  const line = contactText(raw).replaceAll(/!\[[^\]\n]*\]\([^)\n]*\)/gu, "");
+  const visible = contactText(raw).replaceAll(
+    /!\[[^\][\n]*\]\([^)\n]*\)/gu,
+    ""
+  );
+
+  const line = visible.includes("](")
+    ? visible.replaceAll(markdownLink, (_, label: string, href: string) =>
+        signatureLinkText(label, href)
+      )
+    : visible;
+
   let mail = false;
+  let senderMatch = false;
+  let foreignMail = false;
   let tel = false;
   let web = false;
 
@@ -293,11 +335,20 @@ const addContact = (card: Candidate, raw: string) => {
       return false;
     }
 
-    mail ||= field.mail;
+    mail ||= Boolean(field.mail);
+
+    if (field.mail && card.senderAddress) {
+      const match = canonicalAddress(field.mail) === card.senderAddress;
+      senderMatch ||= match;
+      foreignMail ||= !match;
+    }
+
     tel ||= field.tel;
     web ||= field.web;
   }
 
+  card.senderMatch ||= senderMatch;
+  card.foreignMail ||= foreignMail;
   card.mail ||= mail;
   card.phone ||= tel;
   card.web ||= web;
@@ -306,7 +357,11 @@ const addContact = (card: Candidate, raw: string) => {
 };
 
 const isIdentityRow = (raw: string, label: string, card: Candidate) => {
-  if (card.lastContact || label.length >= 110) {
+  if (
+    card.lastContact ||
+    label.length >= 110 ||
+    /[@:：]|\d{4}|\bIBAN\b/iu.test(label)
+  ) {
     return false;
   }
 
@@ -317,10 +372,21 @@ const isIdentityRow = (raw: string, label: string, card: Candidate) => {
   return !sentence.test(label) && label.split(/\s+/u, 10).length < 10;
 };
 
+const possibleIdentity = (
+  card: Candidate,
+  raw: string,
+  label: string,
+  name: boolean
+) => (card.legal && name) || isIdentityRow(raw, label, card);
+
+const separatedDetails = (card: Candidate, gap: boolean) =>
+  card.name && !card.legal && gap && !card.spacedName;
+
 const appendRow = (
   card: Candidate,
   raw: string,
   at: number,
+  gap: boolean,
   images?: ReadonlySet<string>
 ) => {
   if (raw.length > maxLine) {
@@ -330,6 +396,10 @@ const appendRow = (
   const label = raw.replaceAll(/[*_]/gu, "").trim();
   const name = (!card.name || card.legal) && identityLine(label);
   const logo = image.test(raw) || images?.has(raw);
+
+  if (!card.rows) {
+    card.spacedName = gap;
+  }
 
   if (socialHeading.test(label) && confirmed(card)) {
     return true;
@@ -343,12 +413,12 @@ const appendRow = (
     }
 
     card.lastContact = card.rows + 1;
-  } else if (
-    !logo &&
-    !(card.legal && name) &&
-    !isIdentityRow(raw, label, card)
-  ) {
+  } else if (!logo && !possibleIdentity(card, raw, label, name)) {
     return false;
+  } else if (!logo && separatedDetails(card, gap)) {
+    // A compact sign-off followed by a new paragraph may introduce another
+    // person or an instruction. Require a matching sender before hiding it.
+    card.needsOwner = true;
   }
 
   card.name ||= !card.lastContact && card.rows < 6 && name;
@@ -358,15 +428,50 @@ const appendRow = (
   return true;
 };
 
-// A closing or standalone logo can confirm the preceding ownership boundary.
-// An unmarked business card needs corroboration through the end.
+const forwardedHeading =
+  /^(?:[-_ ]*)(?:forwarded message|weitergeleitete nachricht|message transféré|転送メッセージ|الرسالة المعاد توجيهها)(?:[ :：_-]*)$/iu;
+
+const unmarkedAllowed = (
+  previous: string,
+  signoff: boolean,
+  allowed: boolean
+) => !introducedCard(previous) && (signoff || allowed);
+
+const advanceCard = (
+  card: Candidate,
+  raw: string,
+  at: number,
+  gap: boolean,
+  end: number,
+  images?: ReadonlySet<string>,
+  extension?: (at: number) => number | undefined
+) => {
+  const after = confirmed(card) ? extension?.(at) : undefined;
+
+  if (after === undefined) {
+    return appendRow(card, raw, at, gap, images) ? at + 1 : undefined;
+  }
+
+  if (after <= at) {
+    return end;
+  }
+
+  card.end = Math.min(end, after);
+
+  return card.end;
+};
+
+// A closing can anchor an intact terminal card. We keep an earlier partial
+// match only if the card itself supplied the author's mailbox.
 export const semanticSignatureRange = (
   lines: readonly string[],
   end: number,
   start = 0,
   images?: ReadonlySet<string>,
-  extension?: (at: number) => number | undefined
+  extension?: (at: number) => number | undefined,
+  senderAddress?: string
 ) => {
+  const owner = senderAddress && canonicalAddress(senderAddress);
   const lower = Math.max(start, end - horizon);
 
   if (end - lower < 3 || !containsTarget(lines, lower, end)) {
@@ -374,6 +479,8 @@ export const semanticSignatureRange = (
   }
 
   let card: Candidate | undefined;
+  let ownedPrefix: { start: number; end: number } | undefined;
+  let allowUnmarked = true;
   let previous = "";
 
   for (let i = lower; i < end; i += 1) {
@@ -383,33 +490,48 @@ export const semanticSignatureRange = (
       continue;
     }
 
-    if (!card || isClosing(raw)) {
+    if (raw === "\u0000") {
+      ownedPrefix = undefined;
+      card = undefined;
+      previous = "";
+      continue;
+    }
+
+    if (raw.length < 100 && forwardedHeading.test(raw)) {
+      return;
+    }
+
+    const signoff = isClosing(raw);
+
+    if (!card || signoff) {
+      allowUnmarked = unmarkedAllowed(previous, signoff, allowUnmarked);
       card = findAnchor(
         raw,
         previous,
         i > lower && !lines[i - 1].trim(),
         i,
-        images
+        images,
+        allowUnmarked ? owner : undefined
       );
     } else {
-      const proven = confirmed(card);
-      const after = proven ? extension?.(i) : undefined;
+      const next = advanceCard(
+        card,
+        raw,
+        i,
+        !lines[i - 1]?.trim(),
+        end,
+        images,
+        extension
+      );
 
-      if (after === undefined) {
-        if (!appendRow(card, raw, i, images)) {
-          if (proven && card.anchor !== "name") {
-            break;
-          }
-
-          card = undefined;
+      if (next === undefined) {
+        if (card.senderMatch && confirmed(card)) {
+          ownedPrefix = { end: card.end, start: card.start };
         }
+
+        card = undefined;
       } else {
-        if (after <= i || after > end) {
-          break;
-        }
-
-        card.end = after;
-        i = after - 1;
+        i = next - 1;
       }
     }
 
@@ -419,15 +541,25 @@ export const semanticSignatureRange = (
   if (card && confirmed(card)) {
     return { end: card.end, start: card.start };
   }
+
+  return ownedPrefix;
 };
 
 // Rich adapters need a complete suffix to wrap intact AST siblings.
 export const semanticSignatureStart = (
   lines: readonly string[],
   end: number,
-  start = 0
+  start = 0,
+  senderAddress?: string
 ) => {
-  const range = semanticSignatureRange(lines, end, start);
+  const range = semanticSignatureRange(
+    lines,
+    end,
+    start,
+    undefined,
+    undefined,
+    senderAddress
+  );
 
   if (range) {
     for (let i = range.end; i < end; i += 1) {

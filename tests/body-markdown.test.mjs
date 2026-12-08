@@ -127,7 +127,9 @@ test("maps a Markdown rule and inline contact icons to a signature without chang
   const card =
     "---\n\n**Avery Finch** | Studio engineer  \n[✉](mailto:avery@lumen.example) · [☎](tel:+12025550129)";
 
-  const document = parseBodyMarkdown(`The final print is ready.\n\n${card}`);
+  const sender = "avery@lumen.example";
+  const source = `The final print is ready.\n\n${card}`;
+  const document = parseBodyMarkdown(source, sender);
   const [signature] = elements(document, "signature");
   expect(signature).toBeDefined();
   expect(elements(signature, "hr")).toHaveLength(1);
@@ -136,6 +138,12 @@ test("maps a Markdown rule and inline contact icons to a signature without chang
     "tel:+12025550129",
   ]);
 
+  for (const absentOrOther of [undefined, "support@other.example"]) {
+    expect(
+      elements(parseBodyMarkdown(source, absentOrOther), "signature")
+    ).toHaveLength(0);
+  }
+
   const example = card
     .split("\n")
     .map((line) => `> ${line}`)
@@ -143,7 +151,7 @@ test("maps a Markdown rule and inline contact icons to a signature without chang
 
   expect(
     elements(
-      parseBodyMarkdown(`The sender used this layout:\n\n${example}`),
+      parseBodyMarkdown(`The sender used this layout:\n\n${example}`, sender),
       "signature"
     )
   ).toHaveLength(0);

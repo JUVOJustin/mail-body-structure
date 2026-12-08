@@ -115,10 +115,13 @@ const sectionNodes = (
   return children;
 };
 
-export const parseBodyText = (value: string): MailBodyDocument => {
+export const parseBodyText = (
+  value: string,
+  senderAddress?: string
+): MailBodyDocument => {
   const children: BodyNode[] = [];
 
-  const document = parseEmailBody(value);
+  const document = parseEmailBody(value, { senderAddress });
   const appendText = textWriter(value, document.mentions);
 
   for (const section of document.children) {

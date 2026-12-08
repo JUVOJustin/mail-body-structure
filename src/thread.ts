@@ -2,6 +2,8 @@ interface ThreadIndex {
   /** Comparable lines of each correspondence message, in chronological order. */
   lines: readonly (readonly string[])[];
   authors: readonly string[];
+  /** First comparable line after the last visible quote, for same-author footer matching. */
+  unquotedTailStarts?: readonly number[];
   lengths: ReadonlySet<number>;
   /** Where each line occurs: message and line position. */
   occurrences: ReadonlyMap<string, readonly (readonly [number, number])[]>;
@@ -52,12 +54,28 @@ export const comparable = (
 
 /** Index correspondence in chronological order. Each identifier must be unique. */
 export const createMailThreads = (messages: readonly ThreadMessage[]) => {
-  const lines = messages.map(({ body, normalizeLine }) =>
-    body
-      .split(/\r\n|[\r\n]/u)
-      .map((line) => comparable(line, normalizeLine))
-      .filter(Boolean)
-  );
+  const unquotedTailStarts: number[] = [];
+
+  const lines = messages.map(({ body, normalizeLine }) => {
+    const rows: string[] = [];
+    let tailStart = 0;
+
+    for (const raw of body.split(/\r\n|[\r\n]/u)) {
+      const row = comparable(raw, normalizeLine);
+
+      if (row) {
+        rows.push(row);
+      }
+
+      if (raw.trimStart().startsWith(">")) {
+        tailStart = rows.length;
+      }
+    }
+
+    unquotedTailStarts.push(tailStart);
+
+    return rows;
+  });
 
   const lengths = new Set<number>();
   const occurrences = new Map<string, [number, number][]>();
@@ -80,6 +98,7 @@ export const createMailThreads = (messages: readonly ThreadMessage[]) => {
     lengths,
     lines,
     occurrences,
+    unquotedTailStarts,
   };
 
   const threads = new Map<string, MailThread>();

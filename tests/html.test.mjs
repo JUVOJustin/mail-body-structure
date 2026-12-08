@@ -112,3 +112,23 @@ test("protects examples and data cells in the normalized source while preserving
     assert.equal(document.children.map(({ value }) => value).join(""), text);
   }
 });
+
+test("HTML data-table and preformatted protection retains explicit source delimiters and reply attributions", () => {
+  for (const wrap of [
+    (body) => `<pre>${body}</pre>`,
+    (body) =>
+      `<table><tr><th>Transcription</th></tr><tr><td>${body}</td></tr></table>`,
+  ]) {
+    const { document, text } = parseHtmlEmailBody(
+      wrap(
+        "Ready.<br>-- <br>Archive desk<br>On Friday, Pip wrote:<br>&gt; Earlier"
+      )
+    );
+
+    assert.deepEqual(
+      document.children.map(({ type }) => type),
+      ["message", "signature", "quote"]
+    );
+    assert.equal(document.children.map(({ value }) => value).join(""), text);
+  }
+});

@@ -20,20 +20,22 @@ export { renderMailBody } from "./body-render.ts";
 export interface MailBodyInput {
   format: "text" | "html" | "markdown";
   value: string;
+  /** Original sender mailbox, when known, for matching an unmarked contact card. */
+  senderAddress?: string;
 }
 
 export const parseMailBody = (input: MailBodyInput): MailBodyDocument => {
   switch (input.format) {
     case "text": {
-      return parseBodyText(input.value);
+      return parseBodyText(input.value, input.senderAddress);
     }
 
     case "html": {
-      return parseBodyHtml(input.value);
+      return parseBodyHtml(input.value, input.senderAddress);
     }
 
     case "markdown": {
-      return parseBodyMarkdown(input.value);
+      return parseBodyMarkdown(input.value, input.senderAddress);
     }
 
     default: {

@@ -8,7 +8,11 @@ import {
 } from "./conventions.ts";
 import { mentionsInText } from "./mentions.ts";
 import type { MailMention } from "./mentions.ts";
-import { semanticSignatureRange } from "./signature-evidence.ts";
+import {
+  identityLine,
+  isClosing,
+  semanticSignatureRange,
+} from "./signature-evidence.ts";
 import {
   comparable,
   extendsEarlierLine,
@@ -51,13 +55,19 @@ export interface MailDocument {
 }
 
 export interface ParseOptions {
+  /** Author mailbox from the message envelope, without display name. */
+  senderAddress?: string;
+  /** Adapter evidence aligned one-to-one with source lines, only for the heuristic. */
+  signatureEvidenceLines?: readonly string[];
+  /** Blocks whose literal text can still contain explicit quotation or mail separators. */
+  semanticProtectedLines?: readonly (readonly [number, number])[];
   thread?: MailThread;
   /** Opaque source lines such as code blocks, zero-based half-open intervals. */
   protectedLines?: readonly (readonly [number, number])[];
   /** A format adapter may veto boundaries that split a structured block. */
   canSplit?: (lines: string[], kinds: SectionKind[]) => boolean;
   isFooterImage?: (line: string) => boolean;
-  /** After two confirmed contact fields, extend to an exclusive line index.
+  /** After confirming a signature, extend to an exclusive line index within the authored run.
    * Return the current index to stop scanning, or undefined to keep scanning. */
   contactExtensionEnd?: (
     lines: string[],
@@ -251,7 +261,8 @@ const markOutlookHistory = (
   }
 };
 
-// Repeated trailing contact lines from the same author are evidence of a signature.
+// A recurring closing and sender label can identify a short signature without contacts.
+// A thread may also repeat a supplier's address or an entire set of instructions.
 const markRepeatedSignature = (
   lines: string[],
   kinds: SectionKind[],
@@ -261,43 +272,83 @@ const markRepeatedSignature = (
     return;
   }
 
-  const { authors, lines: others, occurrences } = thread.index;
-  let limit = kinds.findIndex((kind) => kind !== "message");
-  limit = limit === -1 ? lines.length : limit;
+  const firstHistory = kinds.indexOf("quote");
+  let end = firstHistory === -1 ? lines.length : firstHistory;
 
-  const tail: { line: string; position: number }[] = [];
-
-  // Only short tails are candidates. A preceding authored line is required.
-  for (let i = limit - 1; i >= 0 && tail.length < 21; i -= 1) {
-    const line = comparable(lines[i], thread.normalizeLine);
-
-    if (line) {
-      tail.push({ line, position: i });
-    }
+  while (end && !lines[end - 1].trim()) {
+    end -= 1;
   }
 
-  tail.reverse();
+  const { authors, lines: others, occurrences } = thread.index;
+  const author = authors[thread.at];
 
-  for (let s = 1; s <= tail.length - 3; s += 1) {
-    const { line, position: start } = tail[s];
-
-    if (line.length > 60 || line.endsWith("?")) {
+  for (let start = Math.max(1, end - 4); start <= end - 3; start += 1) {
+    if (quoted.test(lines[start]) || !isClosing(plainLine(lines[start]))) {
       continue;
     }
 
-    const candidate = tail.slice(s);
+    let before = start - 1;
+
+    while (before >= 0 && !lines[before].trim()) {
+      before -= 1;
+    }
+
+    if (before < 0 || /[:：]$/u.test(lines[before].trimEnd())) {
+      continue;
+    }
+
+    const name = plainLine(lines[start + 1]);
+    const sender = name.normalize("NFC").toLowerCase();
+
+    const matchesAuthor = author
+      .normalize("NFC")
+      .toLowerCase()
+      .split(/[\p{Cc}<>]/u)
+      .some((part) => {
+        const label = part.trim();
+
+        return (
+          label &&
+          (sender === label ||
+            (!label.includes(" ") && sender.startsWith(`${label} `)))
+        );
+      });
+
+    const rows = lines.slice(start + 2, end);
+    const labels = rows.map(plainLine);
+
+    if (
+      !matchesAuthor ||
+      quoted.test(lines[start + 1]) ||
+      !identityLine(name) ||
+      rows.some((row) => quoted.test(row)) ||
+      !labels.every(identityLine)
+    ) {
+      continue;
+    }
+
+    // Without case, an unpunctuated instruction and a department name look alike.
+    const needsDelimiter = labels.some((label) => !/\p{Lu}/u.test(label));
+
+    const candidate = lines
+      .slice(start, end)
+      .map((line) => comparable(line, thread.normalizeLine));
 
     const repeated = occurrences
-      .get(line)
+      .get(candidate[0])
       ?.some(
         ([m, at]) =>
           m !== thread.at &&
-          authors[m] === authors[thread.at] &&
-          candidate.every((entry, k) => others[m][at + k] === entry.line)
+          authors[m] === author &&
+          at > 0 &&
+          at >= (thread.index.unquotedTailStarts?.[m] ?? Infinity) &&
+          (!needsDelimiter || delimiter.test(others[m][at - 1])) &&
+          at + candidate.length === others[m].length &&
+          candidate.every((entry, k) => others[m][at + k] === entry)
       );
 
     if (repeated) {
-      kinds.fill("signature", start, limit);
+      kinds.fill("signature", start, end);
 
       return;
     }
@@ -310,6 +361,39 @@ const isFooterBoundary = (kind: SectionKind, line: string) =>
   quoted.test(line) ||
   postscript.test(line);
 
+const signatureLines = (lines: string[], options: ParseOptions) => {
+  const evidence = options.signatureEvidenceLines ?? lines;
+
+  if (evidence.length !== lines.length) {
+    throw new RangeError(
+      "Signature evidence must have one line per source line."
+    );
+  }
+
+  if (!options.semanticProtectedLines?.length) {
+    return evidence;
+  }
+
+  const semantic = [...evidence];
+
+  for (const [from, to] of options.semanticProtectedLines) {
+    semantic.fill(codePlaceholder, from, to);
+  }
+
+  return semantic;
+};
+
+const insideQuotedExchange = (
+  lines: string[],
+  kinds: SectionKind[],
+  start: number,
+  end: number
+) =>
+  start > 0 &&
+  end < lines.length &&
+  (kinds[start - 1] === "quote" || quoted.test(lines[start - 1])) &&
+  (kinds[end] === "quote" || quoted.test(lines[end]));
+
 // A quote, protected block or postscript closes the authored run.
 const markSignatures = (
   lines: string[],
@@ -320,6 +404,7 @@ const markSignatures = (
   let explicit = false;
   let delimited = false;
   const images = options.isFooterImage ? new Set<string>() : undefined;
+  const semantic = signatureLines(lines, options);
   const extend = options.contactExtensionEnd;
 
   const extension = extend
@@ -330,7 +415,11 @@ const markSignatures = (
     const line = lines[i];
 
     if (line === undefined || isFooterBoundary(kinds[i], line)) {
-      if (!explicit && i - start >= 3) {
+      if (
+        !explicit &&
+        i - start >= 3 &&
+        !insideQuotedExchange(lines, kinds, start, i)
+      ) {
         let end = i;
 
         while (end > start && !lines[end - 1].trim()) {
@@ -338,11 +427,12 @@ const markSignatures = (
         }
 
         const range = semanticSignatureRange(
-          lines,
+          semantic,
           end,
           start,
           images,
-          extension
+          extension,
+          options.senderAddress
         );
 
         if (range) {
