@@ -67,6 +67,70 @@ test("a sender’s previously delimited company footer can end a message or prec
   }
 });
 
+test("compares contact addresses without case while retaining destinations and original text", () => {
+  const footer = [
+    "![Emblem](cid:seal)",
+    "Clay Studio",
+    "[+33 1 00 00 00 02](tel:+33100000002)",
+    "[Clay.Example](HTTPS://Clay.Example/Team?ref=AbC)",
+    "Avis de confidentialité",
+  ].join("\n");
+
+  const current = `${intro}\n\n${footer}`;
+
+  const earlierFooter = footer
+    .replace("tel:", "TEL:")
+    .replace("[Clay.Example]", "[clay.example]")
+    .replace("HTTPS://Clay.Example", "https://CLAY.EXAMPLE");
+
+  const prior = `Ready.\n\n-- \n${earlierFooter}`;
+  expect(
+    parts(
+      current,
+      prior,
+      "Studio <RéPlies@CLAY.EXAMPLE>",
+      "réplies@clay.example"
+    )
+  ).toEqual([
+    ["message", `${intro}\n\n`],
+    ["signature", footer],
+  ]);
+
+  for (const edit of [
+    footer.replace("/Team", "/team"),
+    footer.replace("AbC", "abc"),
+    footer.replace("tel:+33100000002", "tel:+33100000003"),
+  ]) {
+    const changed = `${intro}\n\n${edit}`;
+    expect(parts(changed, prior, address, address)).toEqual([
+      ["message", changed],
+    ]);
+  }
+});
+
+test("a repeated mail link confirms the footer even when its label and target change case", () => {
+  const first = "[Replies@Clay.Example](MAILTO:Replies@CLAY.EXAMPLE)";
+
+  const current = original.replace(
+    "Clay Studio",
+    `Clay Studio\n${first.toLowerCase()}`
+  );
+
+  const previous = marked.replace("Clay Studio", `Clay Studio\n${first}`);
+
+  const thread = createMailThreads([
+    { author: "Camille", body: previous, from: address, id: "1" },
+    { author: "Camille", body: current, from: address, id: "2" },
+  ]).get("2");
+
+  const footer = parseEmailBody(current, { thread }).children.at(-1);
+  expect(footer.type).toBe("signature");
+  expect(footer.signatureEvidence).toBeUndefined();
+  expect(
+    parseEmailBody(current, { from: address }).children.at(-1).signatureEvidence
+  ).toBe("sender");
+});
+
 test("a company card stays visible without an exact, earlier, same-mailbox signature", () => {
   for (const [current, prior, sender, currentSender, later] of [
     [original, original],

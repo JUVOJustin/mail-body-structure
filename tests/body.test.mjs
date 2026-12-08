@@ -239,7 +239,7 @@ test("current and quoted signatures survive HTML reimport and get one delimiter 
 });
 
 test("sender-only inference retains contact cards when quoting and round-tripping public input formats", () => {
-  const author = "avery@lumen.example";
+  const author = "Avery@Lumen.Example";
   const label = "support@other.example";
   const number = "+1 (202) 555-0129";
   const phoneLink = "tel:+12025550129";
@@ -252,7 +252,11 @@ test("sender-only inference retains contact cards when quoting and round-trippin
     ["html", html],
     ["markdown", markdown],
   ]) {
-    const body = parseMailBody({ format, value }, { from: author });
+    const body = parseMailBody(
+      { format, value },
+      { from: author.toLowerCase() }
+    );
+
     const mark = body.children.find(({ tag }) => tag === "signature");
 
     assert.equal(mark?.attributes?.signatureEvidence, "sender", format);
@@ -268,7 +272,7 @@ test("sender-only inference retains contact cards when quoting and round-trippin
   }
 
   const cited = `${html}<blockquote type="cite">Earlier note</blockquote>`;
-  const result = parseHtmlEmailBody(cited, { from: author });
+  const result = parseHtmlEmailBody(cited, { from: author.toLowerCase() });
 
   const mark = result.document.children.find(
     ({ type }) => type === "signature"
@@ -305,7 +309,7 @@ test("a prior explicit company card permits omission across formats only while a
     {
       author: "Avery Finch",
       body: `First update.\n\n-- \n${rows.join("\n")}`,
-      from,
+      from: from.toUpperCase(),
       id: "earlier",
     },
     { author: "Avery Finch", body: text, from, id: "current" },

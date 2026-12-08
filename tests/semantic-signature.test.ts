@@ -154,7 +154,7 @@ test("a sender's signed contact card accepts a joined street and postal locality
 
   const history = "On Monday, Robin wrote:\n> Is the box ready?";
   const source = `${opening}${footer}\n\n${tail}\n\n${history}`;
-  const document = parseEmailBody(source, { from: mailbox });
+  const document = parseEmailBody(source, { from: mailbox.toUpperCase() });
 
   assert.deepEqual(
     document.children.map(({ type, value, signatureEvidence }) => [

@@ -1,3 +1,4 @@
+import { canonicalAddress } from "./contact-key.ts";
 import { signatureLinkText } from "./signature-links.ts";
 import {
   hasLocalizedClosing,
@@ -214,34 +215,11 @@ const phoneIcon = /^[☎☏✆📞📱]/u;
 const webTarget = /(?:https?:\/\/|www\.)[^\s<>)]*/giu;
 const markdownLink = /\[(?<label>[^\][\n]*)\]\(<?(?<href>[^()<>\s]+)>?\)/gu;
 
-const directMailbox =
-  /^[\p{L}\p{M}\d._%+'-]+@[\p{L}\p{M}\d.-]+\.\p{L}[\p{L}\p{M}]+$/iu;
-
 const labelWord =
   /^(?:e[ -]?mail(?: address)?|mail|work email|courriel|adresse (?:mail|électronique)|البريد(?: الإلكتروني)?|إيميل|ایمیل|البريد الالكتروني|ईमेल|संपर्क|メール(?:アドレス)?|電郵|邮箱|郵箱|website|site(?: web)?|web(?:site)?|webseite|homepage|الموقع(?: الإلكتروني)?|ウェブサイト|ホームページ|公式サイト|[ew])[:.]?$/iu;
 
 const phoneWord =
   /^(?:call|tel|phone|mobile?|fax|t[eé]l[eé]phone|telefon|t[eé]l|هاتف|الهاتف|الجوال|تلفن|電話(?:番号)?|携帯(?:電話)?|[mt])[:.]?$/iu;
-
-export const canonicalAddress = (input: string) => {
-  if (input.length > 512 || !input.includes("@")) {
-    return;
-  }
-
-  const trimmed = input.trim();
-
-  const value =
-    /^[^<>@,;\r\n]*<(?<address>[^<>,;\s]+)>$/u.exec(trimmed)?.groups?.address ??
-    trimmed;
-
-  if (value.length > 320 || !directMailbox.test(value)) {
-    return;
-  }
-
-  const at = value.indexOf("@");
-
-  return value.slice(0, at + 1) + value.slice(at + 1).toLowerCase();
-};
 
 const dialString = /(?:\+|\()?\p{Nd}[\p{Nd} ()./-]*\p{Nd}/u;
 
@@ -338,24 +316,6 @@ const contactField = (raw: string, profiles?: boolean) => {
   return { mail, tel: Boolean(number), web };
 };
 
-const matchSender = (value: string, sender: string) => {
-  const address = canonicalAddress(value);
-
-  if (address === sender) {
-    return "exact";
-  }
-
-  // An ASCII case variant can suggest a signature, never confirm one on its own.
-  if (
-    address &&
-    /^[!-~]+@/u.test(address) &&
-    /^[!-~]+@/u.test(sender) &&
-    address.toLowerCase() === sender.toLowerCase()
-  ) {
-    return "caseVariant";
-  }
-};
-
 const addContact = (card: Candidate, raw: string) => {
   if (!/[@＠:：+\p{Nd}]|www[.．]/iu.test(raw)) {
     return false;
@@ -374,7 +334,6 @@ const addContact = (card: Candidate, raw: string) => {
 
   let mail = false;
   let senderMatch = false;
-  let caseVariant = false;
   let foreignMail = false;
   let tel = false;
   let web = false;
@@ -389,10 +348,9 @@ const addContact = (card: Candidate, raw: string) => {
     mail ||= Boolean(field.mail);
 
     if (field.mail && card.senderAddress) {
-      const match = matchSender(field.mail, card.senderAddress);
-      senderMatch ||= match !== undefined;
-      caseVariant ||= match === "caseVariant";
-      foreignMail ||= match === undefined;
+      const matches = canonicalAddress(field.mail) === card.senderAddress;
+      senderMatch ||= matches;
+      foreignMail ||= !matches;
     }
 
     tel ||= field.tel;
@@ -400,7 +358,6 @@ const addContact = (card: Candidate, raw: string) => {
   }
 
   card.senderMatch ||= senderMatch;
-  card.needsOwner ||= caseVariant;
   card.foreignMail ||= foreignMail;
   card.mail ||= mail;
   card.phone ||= tel;

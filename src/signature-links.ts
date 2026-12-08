@@ -1,3 +1,4 @@
+import { contactKey, isWebHostLabel } from "./contact-key.ts";
 import { mentionFromLink } from "./mentions.ts";
 
 const addressInLabel = /[\p{L}\p{M}\d.!#$%&'*+/=?^_`{|}~-]+@[\p{L}\d.-]+/gu;
@@ -35,7 +36,11 @@ export const signatureLinkText = (label: string, href: string) => {
     return /^(?:tel|mailto):/iu.test(href) ? target : cleanLabel;
   }
 
-  if (!target || cleanLabel.trim() === target) {
+  if (isWebHostLabel(cleanLabel.trim(), target)) {
+    return target;
+  }
+
+  if (!target || contactKey(cleanLabel.trim()) === contactKey(target)) {
     return cleanLabel;
   }
 

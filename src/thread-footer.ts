@@ -1,8 +1,29 @@
-import { canonicalAddress, standaloneImage } from "./signature-evidence.ts";
+import { canonicalAddress, contactKey, isWebHostLabel } from "./contact-key.ts";
+import { standaloneImage } from "./signature-evidence.ts";
 import type { MailParseContext } from "./thread.ts";
 
-// Reference matching preserves link targets, letter case, digits and internal
-// whitespace. A changed destination or telephone number means a different card.
+const contactTokens =
+  /!?\[(?<label>[^\][\n]*)\]\((?<open><?)(?<href>[^()<>\s]+)(?<close>>?)\)|<(?<enclosed>[^<>\s]+)>|\S+/gu;
+
+const comparableContacts = (row: string) =>
+  row.replaceAll(contactTokens, (token, label, open, href, close, enclosed) => {
+    if (href !== undefined) {
+      if (token.startsWith("!")) {
+        return token;
+      }
+
+      const text = isWebHostLabel(label, href)
+        ? label.toLowerCase()
+        : contactKey(label);
+
+      return `[${text}](${open}${contactKey(href)}${close})`;
+    }
+
+    return enclosed === undefined
+      ? contactKey(token)
+      : `<${contactKey(enclosed)}>`;
+  });
+
 export const footerKey = (
   lines: readonly string[],
   start: number,
@@ -26,7 +47,9 @@ export const footerKey = (
 
     if (row) {
       rows.push(
-        normalizeLine && standaloneImage.test(row) ? normalizeLine(row) : row
+        normalizeLine && standaloneImage.test(row)
+          ? normalizeLine(row)
+          : comparableContacts(row)
       );
     }
   }
