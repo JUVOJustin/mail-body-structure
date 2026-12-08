@@ -196,3 +196,49 @@ test("a labelled card keeps its company line and confidentiality notice", () => 
     "Thanks, that works.\n\n"
   );
 });
+
+test.each([
+  [
+    "authored text after a lone rule",
+    "------------------------------\n\nRufen Sie mich morgen an?",
+    false,
+  ],
+  ["a lone rule before the history", "------------------------------", true],
+])("%s decides the tail by what follows the rule", (_, after, hidden) => {
+  const source = `${request}${card}\n${after}\n\nOn Monday, Tom wrote:\n> Der Export ist fertig.`;
+  const visible = authored(source, { from: sender });
+
+  expect(visible.includes("------")).toBe(!hidden);
+});
+
+test("a closing card without the sender stays visible before authored text", () => {
+  const plain = [
+    "Viele Grüße",
+    "Mira Linden",
+    "Field Engineer",
+    "mira@prism.example",
+    "Phone: +1 (202) 555-0147",
+  ].join("\n");
+
+  const note = "Rufen Sie mich bitte morgen an.";
+  const source = `${request}${plain}\n\n${note}`;
+  expect(authored(source)).toContain(note);
+});
+
+test("a forwarded heading below a card ends the search for a signature", () => {
+  const source = `${request}${card}\n---------- Forwarded message ---------\n${card}`;
+  expect(authored(source, { from: sender })).toBe(source);
+});
+
+test("an extension can carry a confirmed card past its last contact", () => {
+  const notice = "Ein interner Vermerk ohne Kontaktdaten";
+  const source = `${request}${card}${notice}\n`;
+  const at = source.split("\n").indexOf(notice);
+
+  const options: ParseOptions = {
+    contactExtensionEnd: (_, start) => (start === at ? at + 1 : undefined),
+    from: sender,
+  };
+
+  expect(authored(source, options)).toBe(request);
+});

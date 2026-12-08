@@ -599,7 +599,7 @@ const disclaimer = [
 ];
 
 const ruleOnly = (rows: readonly string[]) =>
-  rows.every((row) => /^[-_=*─━═\s]{3,}$/u.test(plainRow(row)));
+  rows.every((row) => /^[-_=*─━═\s]{3,}$/u.test(row));
 
 // Logos and rows of linked icons carry no words of their own.
 const decorative = (row: string) => {
