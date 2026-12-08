@@ -72,6 +72,19 @@ const sentence = /[?!。！？]|[.!]\s*$|[:：]$/u;
 const socialHeading =
   /^(?:follow us|social media|suivez-nous|síguenos|folgen sie uns)\s*[:：]$/iu;
 
+const profileLink =
+  /^(?<label>[a-z\d-]{1,32})\s+https?:\/\/(?:www\.)?\k<label>\.[a-z]{2,}(?:\/[^\s]*)?$/iu;
+
+// Mail gateways can rewrite the href while retaining the platform name.
+const namedProfileLink =
+  /^(?:bluesky|facebook|instagram|linkedin|mastodon|tiktok|xing|youtube)\s+https?:\/\/[^\s]+$/iu;
+
+const isProfileLink = (line: string) =>
+  profileLink.test(line) || namedProfileLink.test(line);
+
+const postalLocality =
+  /^\d{4,6}\s+\p{L}[\p{L}\p{M}’'-]*(?: +\p{L}[\p{L}\p{M}’'-]*){0,3}$/u;
+
 const horizon = 60;
 const maxLine = 2048;
 
@@ -86,6 +99,7 @@ interface Candidate {
   needsOwner: boolean;
   spacedName: boolean;
   legal: boolean;
+  profiles?: boolean;
   mail: boolean;
   web: boolean;
   phone: boolean;
@@ -287,7 +301,7 @@ const phoneField = (raw: string) => {
 
 // Split compact card rows before combining their channels. Every cell must look
 // like a contact field, so prose after a valid link remains authored content.
-const contactField = (raw: string) => {
+const contactField = (raw: string, profiles?: boolean) => {
   const line = raw.replace(contactIcon, "");
   const web = website.test(line);
   const other = web ? line.replaceAll(webTarget, "") : line;
@@ -307,12 +321,34 @@ const contactField = (raw: string) => {
       .replaceAll(/[|/*_\\<>]+/gu, " ")
       .trim();
 
-    if (residue && !labelWord.test(residue)) {
+    if (
+      residue &&
+      !labelWord.test(residue) &&
+      !(profiles && web && isProfileLink(line))
+    ) {
       return;
     }
   }
 
   return { mail, tel: Boolean(number), web };
+};
+
+const matchSender = (value: string, sender: string) => {
+  const address = canonicalAddress(value);
+
+  if (address === sender) {
+    return "exact";
+  }
+
+  // An ASCII case variant can suggest a signature, never confirm one on its own.
+  if (
+    address &&
+    /^[!-~]+@/u.test(address) &&
+    /^[!-~]+@/u.test(sender) &&
+    address.toLowerCase() === sender.toLowerCase()
+  ) {
+    return "caseVariant";
+  }
 };
 
 const addContact = (card: Candidate, raw: string) => {
@@ -333,12 +369,13 @@ const addContact = (card: Candidate, raw: string) => {
 
   let mail = false;
   let senderMatch = false;
+  let caseVariant = false;
   let foreignMail = false;
   let tel = false;
   let web = false;
 
   for (const cell of line.split(/\s+(?:[│|·•]|\/\/|\\\|)\s+/u)) {
-    const field = contactField(cell.trim());
+    const field = contactField(cell.trim(), card.profiles);
 
     if (!field) {
       return false;
@@ -347,9 +384,10 @@ const addContact = (card: Candidate, raw: string) => {
     mail ||= Boolean(field.mail);
 
     if (field.mail && card.senderAddress) {
-      const match = canonicalAddress(field.mail) === card.senderAddress;
-      senderMatch ||= match;
-      foreignMail ||= !match;
+      const match = matchSender(field.mail, card.senderAddress);
+      senderMatch ||= match !== undefined;
+      caseVariant ||= match === "caseVariant";
+      foreignMail ||= match === undefined;
     }
 
     tel ||= field.tel;
@@ -357,6 +395,7 @@ const addContact = (card: Candidate, raw: string) => {
   }
 
   card.senderMatch ||= senderMatch;
+  card.needsOwner ||= caseVariant;
   card.foreignMail ||= foreignMail;
   card.mail ||= mail;
   card.phone ||= tel;
@@ -369,9 +408,13 @@ const isIdentityRow = (raw: string, label: string, card: Candidate) => {
   if (
     card.lastContact ||
     label.length >= 110 ||
-    /[@:：]|\d{4}|\bIBAN\b/iu.test(label)
+    /[@:：]|\bIBAN\b/iu.test(label)
   ) {
     return false;
+  }
+
+  if (/\d{4}/u.test(label)) {
+    return card.name && postalLocality.test(label);
   }
 
   if (card.name && /^\*[^*\n]{1,60}\*$/u.test(raw)) {
@@ -388,8 +431,9 @@ const possibleIdentity = (
   name: boolean
 ) => (card.legal && name) || isIdentityRow(raw, label, card);
 
-const separatedDetails = (card: Candidate, gap: boolean) =>
-  card.name && !card.legal && gap && !card.spacedName;
+const needsOwnerForRow = (card: Candidate, gap: boolean, label: string) =>
+  postalLocality.test(label) ||
+  (card.name && !card.legal && gap && !card.spacedName);
 
 const appendRow = (
   card: Candidate,
@@ -411,6 +455,8 @@ const appendRow = (
   }
 
   if (socialHeading.test(label) && confirmed(card)) {
+    card.profiles = true;
+
     return true;
   }
 
@@ -424,7 +470,7 @@ const appendRow = (
     card.lastContact = card.rows + 1;
   } else if (!logo && !possibleIdentity(card, raw, label, name)) {
     return false;
-  } else if (!logo && separatedDetails(card, gap)) {
+  } else if (!logo && needsOwnerForRow(card, gap, label)) {
     // A compact sign-off followed by a new paragraph may introduce another
     // person or an instruction. Require a matching sender before hiding it.
     card.needsOwner = true;

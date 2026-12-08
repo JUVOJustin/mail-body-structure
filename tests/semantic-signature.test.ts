@@ -78,6 +78,58 @@ test("a logo-led block starts below an authored thank-you; a compact closing bel
   }
 });
 
+test("a spaced postal card with profile links is a suggestion from the first message", () => {
+  const opening = "Is the sample ready?\n\nThank you\\!\n\n";
+
+  const footer = [
+    logo,
+    "**Nora Marsh**",
+    "Coordinator",
+    "**Cedar Workshop**",
+    "Heather Lane 7",
+    "48721 Fernwick",
+    "Phone: +1 (202) 555-0134",
+    "Website: [www.cedar.example](<https://www.cedar.example>)",
+    "E-Mail: [Nora.Marsh@cedar.example](<mailto:Nora.Marsh@cedar.example>)",
+    "Follow us:",
+    "[Federated](<https://federated.example/cedar>) \\| [YouTube](<https://links.example/redirect/42>)",
+  ].join("\n\n");
+
+  const history = "On Monday, Robin wrote:\n> Is the box ready?";
+  const source = `${opening + footer}\n\n${history}`;
+  const from = "nora.marsh@cedar.example";
+  const { children } = parseEmailBody(source, { from });
+
+  assert.deepEqual(
+    children.map(({ type, value, signatureEvidence }) => [
+      type,
+      value,
+      signatureEvidence,
+    ]),
+    [
+      ["message", opening, undefined],
+      ["signature", `${footer}\n\n`, "sender"],
+      ["quote", history, undefined],
+    ]
+  );
+
+  for (const other of [undefined, "robin@cedar.example"]) {
+    assert.deepEqual(parts(source, { from: other }), [
+      ["message", `${opening + footer}\n\n`],
+      ["quote", history],
+    ]);
+  }
+
+  const action = "[Upload invoice](<https://billing.example/upload>)";
+
+  const withRequest = parseEmailBody(`${opening + footer}\n\n${action}`, {
+    from,
+  });
+
+  assert.equal(withRequest.children.at(-1)?.type, "message");
+  assert.ok(withRequest.children.at(-1)?.value.includes(action));
+});
+
 test("separates a Chinese contact card without any closing or labels", () => {
   const opening = "样品已经寄出。\n\n";
   const footer = [logo, "林玥", mailbox, "+1 (202) 555-0147"].join("\n");
