@@ -1,4 +1,4 @@
-import { parseFragment } from "parse5";
+import { html as markup, parseFragment } from "parse5";
 import type { DefaultTreeAdapterTypes } from "parse5";
 
 import { safeLink, signatureLinkReference } from "./body-document.ts";
@@ -397,6 +397,73 @@ const collectLinkEvidence = (
   }
 };
 
+const elementId = (node: HtmlNode) =>
+  "tagName" in node
+    ? node.attrs.find(({ name }) => name === "id")?.value
+    : undefined;
+
+// Outlook on the web and the new Outlook start reply history with this header
+// block. Received copies can prefix every ID with `x_`.
+const isReplyDivider = (node: HtmlNode) =>
+  "tagName" in node &&
+  node.tagName === "div" &&
+  /^(?:x_)*divRplyFwdMsg$/iu.test(elementId(node) ?? "");
+
+// The empty send anchor and rule directly before the header belong to the history.
+const leadsReplyDivider = (node: HtmlNode) =>
+  ("value" in node && node.nodeName === "#text" && !node.value.trim()) ||
+  ("tagName" in node &&
+    (node.tagName === "hr" ||
+      /^(?:x_)*appendonsend$/iu.test(elementId(node) ?? "")));
+
+/**
+ * Outlook places the history after its header as siblings rather than inside
+ * a quotation element. Wrap that run in a mail citation, as other clients do.
+ */
+const wrapReplyHistory = (root: DefaultTreeAdapterTypes.ParentNode) => {
+  const pending: DefaultTreeAdapterTypes.ParentNode[] = [root];
+
+  while (pending.length) {
+    const parent = pending.pop();
+
+    if (!parent) {
+      continue;
+    }
+
+    const nodes = parent.childNodes;
+    let at = nodes.findIndex(isReplyDivider);
+
+    if (at === -1) {
+      for (const node of nodes) {
+        if ("childNodes" in node && node.nodeName !== "template") {
+          pending.push(node);
+        }
+      }
+
+      continue;
+    }
+
+    while (at > 0 && leadsReplyDivider(nodes[at - 1])) {
+      at -= 1;
+    }
+
+    const citation: DefaultTreeAdapterTypes.Element = {
+      attrs: [{ name: "type", value: "cite" }],
+      childNodes: nodes.splice(at),
+      namespaceURI: markup.NS.HTML,
+      nodeName: "blockquote",
+      parentNode: parent,
+      tagName: "blockquote",
+    };
+
+    for (const node of citation.childNodes) {
+      node.parentNode = citation;
+    }
+
+    nodes.push(citation);
+  }
+};
+
 // Traverse the parsed HTML once. Boundaries and links share one decoded text buffer.
 const project = (
   html: string,
@@ -406,6 +473,11 @@ const project = (
   matchLinks = false
 ) => {
   const fragment = parseFragment(html);
+
+  if (structured) {
+    wrapReplyHistory(fragment);
+  }
+
   const chunks: string[] = [];
   const boundaries: Boundary[] = [];
   const anchors: AnchorRange[] = [];
@@ -571,7 +643,7 @@ export const htmlToText = (html: string) =>
   normalize({ ...project(html, false, false), kind: "text" }).text;
 
 const structureHint =
-  /<blockquote\b|gmail_quote|moz-signature|gmail_signature|data-smartmail|AppleMailSignature|id=["']?Signature\b/iu;
+  /<blockquote\b|gmail_quote|divRplyFwdMsg|moz-signature|gmail_signature|data-smartmail|AppleMailSignature|id=["']?Signature\b/iu;
 
 const structured = (html: string) => structureHint.test(html);
 
