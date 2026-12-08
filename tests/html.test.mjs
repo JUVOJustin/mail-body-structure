@@ -132,3 +132,66 @@ test("HTML data-table and preformatted protection retains explicit source delimi
     assert.equal(document.children.map(({ value }) => value).join(""), text);
   }
 });
+
+test("an Outlook reply header starts history in any language, without a date row and with received ID prefixes", () => {
+  const values = ["Wren", "Tuesday", "Ash", "Jars"];
+
+  const outlook = (prefix, labels) =>
+    [
+      "<div>Please use the blue jars.</div>",
+      `<div id="${prefix}appendonsend"></div>`,
+      '<hr style="display:inline-block;width:98%" tabindex="-1">',
+      `<div id="${prefix}divRplyFwdMsg" dir="ltr"><font>`,
+      labels.map((label, i) => `<b>${label}</b> ${values[i]}`).join("<br>"),
+      "</font><div>&nbsp;</div></div>",
+      "<div>Which jars should we use?</div>",
+    ].join("");
+
+  for (const [prefix, labels] of [
+    ["", ["Od:", "Wysłane:", "Do:", "Temat:"]],
+    ["x_", ["差出人:", "送信日時:", "宛先:", "件名:"]],
+    ["x_x_", ["Von:", "An:", "Cc:", "Betreff:"]],
+  ]) {
+    const { text, document } = parseHtmlEmailBody(outlook(prefix, labels));
+    const header = labels.map((label, i) => `> ${label} ${values[i]}`);
+
+    assert.deepEqual(
+      document.children.map(({ type, value }) => [type, value.trim()]),
+      [
+        ["message", "Please use the blue jars."],
+        ["quote", [...header, "> ", "> Which jars should we use?"].join("\n")],
+      ]
+    );
+    assert.equal(document.children.map(({ value }) => value).join(""), text);
+  }
+});
+
+test("an Outlook reply header folds only the rest of its own container", () => {
+  const { document } = parseHtmlEmailBody(
+    [
+      '<div><div>Please use the blue jars.</div><hr><div id="divRplyFwdMsg"><b>Od:</b> Wren</div>',
+      "<div>Which jars?</div></div>",
+      "<p>Ash will collect them.</p>",
+    ].join("")
+  );
+
+  assert.deepEqual(
+    document.children.map(({ type, value }) => [type, value.trim()]),
+    [
+      ["message", "Please use the blue jars."],
+      ["quote", "> Od: Wren\n> Which jars?"],
+      ["message", "Ash will collect them."],
+    ]
+  );
+});
+
+test("a rule or send anchor without an Outlook reply header stays authored", () => {
+  const { document } = parseHtmlEmailBody(
+    '<div>Please use the blue jars.</div><div id="appendonsend"></div><hr><div>Ash will collect them.</div>'
+  );
+
+  assert.deepEqual(
+    document.children.map(({ type }) => type),
+    ["message"]
+  );
+});
