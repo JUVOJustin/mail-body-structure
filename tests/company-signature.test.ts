@@ -103,6 +103,9 @@ test.each([
   "PS: Ich schicke die vertrauliche Datei separat an den Empfänger.",
   "Können Sie die vertrauliche Preisliste an den Empfänger senden?",
   "Bitte leiten Sie die Unterlagen an die Geschäftsführung weiter?",
+  "Please send the confidential report to the recipient today.",
+  "Bitte den vertraulichen Bericht an den Empfänger senden.",
+  "Veuillez transmettre le dossier confidentiel au destinataire.",
 ])(
   "authored text after a card that mentions a notice stays visible: %s",
   (note) => {
@@ -222,6 +225,7 @@ test("a closing card without the sender stays visible before authored text", () 
 
   const note = "Rufen Sie mich bitte morgen an.";
   const source = `${request}${plain}\n\n${note}`;
+  expect(authored(source)).toContain(plain);
   expect(authored(source)).toContain(note);
 });
 

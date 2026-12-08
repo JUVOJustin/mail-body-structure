@@ -590,13 +590,23 @@ const isTemplateParagraph = (rows: readonly string[]) => {
   );
 };
 
-// Legal notices and confidentiality disclaimers follow a card at any length and
-// address the recipient in their own way.
+// Legal notices and confidentiality disclaimers follow a card at any length. A
+// disclaimer pairs confidentiality with a misdelivery clause or a restriction to
+// the addressee, so a request to send something confidential stays authored.
 const disclaimer = [
-  /\b(?:confidential|privileged)\b.*\b(?:recipient|addressee|sender)\b/isu,
-  /\bvertraulich.*\b(?:adressat|empfänger|absender)/isu,
-  /\bconfidentiel.*\b(?:destinataire|expéditeur)/isu,
-];
+  [
+    /\b(?:confidential|privileged)\b/iu,
+    /\b(?:intended (?:recipient|addressee)|if you (?:are not|have received)|in error|(?:solely|only|exclusively) for the (?:use of the )?(?:named |intended )?(?:recipient|addressee))/iu,
+  ],
+  [
+    /\bvertraulich/iu,
+    /(?:irrtümlich|fälschlich|versehentlich|\b(?:wenn|falls) sie nicht\b|\bnicht (?:der|die) (?:richtige|beabsichtigte|vorgesehene)|\b(?:nur|ausschließlich) für (?:den|die) (?:\p{L}+ )?(?:adressat|empfänger))/iu,
+  ],
+  [
+    /\bconfidentiel/iu,
+    /(?:par erreur|si vous n['’]êtes pas|si vous avez reçu|destinataire (?:prévu|visé|désigné)|(?:exclusivement|uniquement) (?:à l['’]usage|destiné))/iu,
+  ],
+] as const;
 
 const ruleOnly = (rows: readonly string[]) =>
   rows.every((row) => /^[-_=*─━═\s]{3,}$/u.test(row));
@@ -622,7 +632,9 @@ const isFooterParagraph = (rows: readonly string[]) => {
     (!/[?？]/u.test(text) &&
       !firstPerson.test(text) &&
       !postscriptStart.test(text) &&
-      disclaimer.some((pattern) => pattern.test(text))) ||
+      disclaimer.some(
+        ([topic, scope]) => topic.test(text) && scope.test(text)
+      )) ||
     rows.some((row) => isLegalNotice(row.replaceAll(/[*_]/gu, "").trim(), row))
   );
 };
