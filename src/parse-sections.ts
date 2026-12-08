@@ -162,25 +162,52 @@ const matchOutlookLines = (lines: string[], thread: MailThread) => {
 
 const letters = (line: string) => line.replaceAll(/[^\p{L}\p{N}]+/gu, "");
 
+const words = (line: string) =>
+  line.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
+
+// Preview words the quoted lines do not repeat. A truncated last word only
+// needs to start a repeated one.
+const unrepeated = (preview: string[], following: readonly string[]) => {
+  const repeated = new Set(following.flatMap(words));
+
+  return preview.filter(
+    (word, k) =>
+      !repeated.has(word) &&
+      !(
+        k === preview.length - 1 &&
+        [...repeated].some((other) => other.startsWith(word))
+      )
+  );
+};
+
 // Outlook can repeat the start of the quoted mail as one flattened preview line.
+// The lines below must repeat it word for word. Up to two short words may be
+// missing, such as a field label the quoted card shows as an icon, so a
+// sentence added to copied text stays authored.
 const previewsHistory = (tail: readonly string[], nonempty: number[]) => {
-  const preview = letters(tail[nonempty[0]] ?? "");
-  let following = "";
+  const line = tail[nonempty[0]] ?? "";
+  const preview = letters(line);
+  const following: string[] = [];
+  let covered = 0;
 
   for (const i of nonempty.slice(1, 40)) {
-    if (following.length >= preview.length) {
+    if (covered > preview.length + 24) {
       break;
     }
 
-    following += letters(tail[i]);
+    following.push(tail[i]);
+    covered += letters(tail[i]).length;
   }
 
-  // The lines below must repeat the whole preview, so an added sentence stays authored.
+  const missing = unrepeated(words(line), following);
+
   return (
     preview.length >= 24 &&
     nonempty.length > 2 &&
-    following.startsWith(preview) &&
-    following.length > letters(tail[nonempty[1]]).length
+    letters(following.join("")).startsWith(preview.slice(0, 24)) &&
+    missing.length <= 2 &&
+    missing.every((word) => word.length <= 6) &&
+    covered > letters(tail[nonempty[1]]).length
   );
 };
 

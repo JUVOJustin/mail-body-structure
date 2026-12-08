@@ -159,6 +159,22 @@ test("a preview line with an added sentence stays authored", () => {
   expect(parts.at(-1)?.[0]).toBe("quote");
 });
 
+test("a preview may name a field label that the quoted card leaves out", () => {
+  const signed = `${outgoing}\n\ntom@agency.example`;
+  const preview = `${outgoing.replaceAll(/\n+/gu, " ")} E-Mail: tom@agency.example`;
+  const current = `${reply}${header}\n\n${preview}\n\n${signed}`;
+
+  const thread = createMailThreads([
+    { author: "Tom", body: signed, from: "support@agency.example", id: "1" },
+    { author: "Ida", body: current, from: "ida@brandt.example", id: "2" },
+  ]).get("2");
+
+  expect(kinds(current, { thread })).toEqual([
+    ["message", reply],
+    ["quote", `${header}\n\n${preview}\n\n${signed}`],
+  ]);
+});
+
 test("images inside a quoted Outlook mail stay in the history", () => {
   const quotedCopy = outgoing.replace(
     "\n\nIch bin",
