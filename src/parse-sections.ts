@@ -485,6 +485,19 @@ const markSignatures = (
     }
   };
 
+  // With a known sender, a card above a delimited footer such as a legal
+  // notice still signs the message.
+  const markBeforeDelimiter = (at: number) => {
+    if (
+      from &&
+      !explicit &&
+      at - start >= 3 &&
+      !insideQuotedExchange(lines, kinds, start, at)
+    ) {
+      markRun(start, at);
+    }
+  };
+
   for (let i = 0; i <= lines.length; i += 1) {
     const line = lines[i];
 
@@ -509,7 +522,8 @@ const markSignatures = (
       images?.add(trimmed);
     }
 
-    if (delimiter.test(line) && i + 1 < lines.length) {
+    if (!delimited && delimiter.test(line) && i + 1 < lines.length) {
+      markBeforeDelimiter(i);
       delimited = true;
     }
 

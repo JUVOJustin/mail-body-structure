@@ -17,7 +17,7 @@ export const isClosing = (line: string) =>
   (closing.test(line) || namedClosing.test(line) || hasLocalizedClosing(line));
 
 const legalField =
-  /^(?:registergericht|amtsgericht|(?:vertretungsberechtigter )?geschäftsführer|registered office|company registration|confidential(?:ity)?(?: notice| correspondence)|this (?:e-?mail|message) is (?:confidential|intended)|siège social|domicilio social|siedziba)(?:[ :.,]|$)/iu;
+  /^(?:registergericht|amtsgericht|(?:vertretungsberechtigter? )?geschäftsführ(?:er(?:in)?|ung)|registered office|company registration|confidential(?:ity)?(?: notice| correspondence)|this (?:e-?mail|message) is (?:confidential|intended)|siège social|domicilio social|siedziba)(?:[ :.,]|$)/iu;
 
 const noticeLink =
   /\[(?:[*_]*(?:datenschutz(?:hinweis|erklärung)|privacy polic|politique de confidentialité|política de privacidad|allgemeine[nr]? (?:geschäfts|einkaufs)bedingungen|terms and conditions))[^\]\n]{0,48}\]/iu;
@@ -83,8 +83,9 @@ const namedProfileLink =
 const isProfileLink = (line: string) =>
   profileLink.test(line) || namedProfileLink.test(line);
 
+// A postal code and town, which can name a district after a slash or in parentheses.
 const postalLocality =
-  /^\d{4,6}\s+\p{L}[\p{L}\p{M}’'-]*(?: +\p{L}[\p{L}\p{M}’'-]*){0,3}$/u;
+  /^(?:\p{Lu}{1,2}-)?\d{4,6}\s+\p{L}[\p{L}\p{M}’'./-]*(?: +\(?\p{L}[\p{L}\p{M}’'./-]*\)?){0,3}$/u;
 
 const streetAndLocality =
   /^(?:\p{L}[\p{L}\p{M}.'’-]* +){1,6}\d{1,5}[a-z]? +(?:\/\/|[│|·•]) +(?<locality>[^()]+?)(?: +\([\p{L}\p{M} .’'-]{1,48}\))?$/iu;
@@ -544,6 +545,24 @@ const historyRow =
 // A paragraph that is only one link asks the recipient to follow it.
 const actionLink = /^\[[^\][\n]+\]\(<?[^()\s<>]+>?\)$/u;
 
+const plainRow = (row: string) => row.replaceAll(/^[\s*_\\>]+/gu, "");
+
+// A rule above a legal block decorates it. A rule that ends its paragraph or
+// leads to a header can introduce unrecognized history.
+const historyRule = (rows: readonly string[], i: number) => {
+  const row = plainRow(rows[i]);
+
+  if (!historyRow.test(row)) {
+    return false;
+  }
+
+  return (
+    !/^[-_=*─━═]{3,}$/u.test(row.trim()) ||
+    i === rows.length - 1 ||
+    historyRow.test(plainRow(rows[i + 1]))
+  );
+};
+
 const isTemplateParagraph = (rows: readonly string[]) => {
   if (rows.length === 1 && actionLink.test(rows[0])) {
     return false;
@@ -561,28 +580,67 @@ const isTemplateParagraph = (rows: readonly string[]) => {
     postscriptStart.test(text) ||
     isClosing(rows[0]) ||
     rows.some(
-      (row) =>
+      (row, i) =>
         row.length > maxLine ||
         row === "\u0000" ||
-        historyRow.test(row.replaceAll(/^[\s*_\\>]+/gu, "")) ||
+        historyRule(rows, i) ||
         forwardedHeading.test(row) ||
         introducedCard(row)
     )
   );
 };
 
+// Legal notices and confidentiality disclaimers follow a card at any length and
+// address the recipient in their own way.
+const disclaimer = [
+  /\b(?:confidential|privileged)\b.*\b(?:recipient|addressee|sender)\b/isu,
+  /\bvertraulich.*\b(?:adressat|empfänger|absender)/isu,
+  /\bconfidentiel.*\b(?:destinataire|expéditeur)/isu,
+];
+
+const ruleOnly = (rows: readonly string[]) =>
+  rows.every((row) => /^[-_=*─━═\s]{3,}$/u.test(plainRow(row)));
+
+// Logos and rows of linked icons carry no words of their own.
+const decorative = (row: string) => {
+  let rest = row;
+
+  for (let pass = 0; pass < 2; pass += 1) {
+    rest = rest
+      .replaceAll(/!\[[^\][\n]*\]\([^()\n]*\)/gu, "")
+      .replaceAll(/\[\s*\]\(<?[^()\s<>]*>?\)/gu, "");
+  }
+
+  return /!\[/u.test(row) && !/[^\s|·•/\\]/u.test(rest);
+};
+
+const isFooterParagraph = (rows: readonly string[]) => {
+  const text = rows.join(" ").replaceAll(linkTarget, "]");
+
+  return (
+    rows.every(decorative) ||
+    (!/[?？]/u.test(text) &&
+      !firstPerson.test(text) &&
+      !postscriptStart.test(text) &&
+      disclaimer.some((pattern) => pattern.test(text))) ||
+    rows.some((row) => isLegalNotice(row.replaceAll(/[*_]/gu, "").trim(), row))
+  );
+};
+
 // Template paragraphs join the card up to the first authored one. `complete`
-// reports whether every paragraph up to `end` is template text.
+// reports whether every paragraph up to `end` is template text. Notices, and
+// everything after the first one, do not count toward the length limit.
 const templateTail = (from: number, lines: readonly string[], end: number) => {
   let paragraph: string[] = [];
   let paragraphs = 0;
   let characters = 0;
   let tailEnd: number | undefined;
   let authored = false;
+  let footer = false;
+  let rule: number | undefined;
 
   for (let i = from; i <= end; i += 1) {
     const row = i < end ? lines[i].trim() : "";
-    characters += row.length;
 
     if (row) {
       paragraph.push(row);
@@ -593,22 +651,41 @@ const templateTail = (from: number, lines: readonly string[], end: number) => {
       continue;
     }
 
-    paragraphs += 1;
+    const rows = paragraph;
+    paragraph = [];
 
-    if (
-      paragraphs > tailLimit.paragraphs ||
-      characters > tailLimit.characters
-    ) {
-      return { complete: false };
+    // A rule belongs to the paragraph that follows it.
+    if (ruleOnly(rows)) {
+      rule = i;
+      continue;
     }
 
-    if (!authored && isTemplateParagraph(paragraph)) {
+    const notice = isFooterParagraph(rows);
+    footer ||= notice;
+
+    if (!footer) {
+      paragraphs += 1;
+      characters += rows.join("").length;
+
+      if (
+        paragraphs > tailLimit.paragraphs ||
+        characters > tailLimit.characters
+      ) {
+        return { complete: false };
+      }
+    }
+
+    if (!authored && (notice || isTemplateParagraph(rows))) {
       tailEnd = i;
     } else {
       authored = true;
     }
 
-    paragraph = [];
+    rule = undefined;
+  }
+
+  if (!authored && rule !== undefined) {
+    tailEnd = rule;
   }
 
   return { complete: !authored, tailEnd };
