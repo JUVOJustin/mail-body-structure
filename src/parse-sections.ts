@@ -13,6 +13,7 @@ import {
   isClosing,
   semanticSignatureRange,
 } from "./signature-evidence.ts";
+import type { SignatureEvidence } from "./signature-evidence.ts";
 import { knownThreadFooter } from "./thread-footer.ts";
 import {
   comparable,
@@ -25,8 +26,8 @@ import type { MailParseContext, MailThread } from "./thread.ts";
 export type SectionKind = "message" | "quote" | "signature";
 
 export interface MailSection {
-  /** Mailbox corroboration alone leaves the contact details relevant to a reply. */
-  signatureEvidence?: "sender";
+  /** Why the signature is only possible; see `SignatureEvidence`. */
+  signatureEvidence?: SignatureEvidence;
   type: SectionKind;
   /** UTF-16 offsets into the input, inclusive start and exclusive end. */
   start: number;
@@ -434,7 +435,7 @@ const markSignatures = (
   options: ProjectionOptions
 ) => {
   let start = 0;
-  let inferred: Set<number> | undefined;
+  let inferred: Map<number, SignatureEvidence> | undefined;
   const from = options.from ?? options.thread?.from;
   let explicit = false;
   let delimited = false;
@@ -467,8 +468,8 @@ const markSignatures = (
       kinds.fill("signature", range.start, range.tailEnd ?? range.end);
 
       if (range.signatureEvidence) {
-        inferred ??= new Set<number>();
-        inferred.add(range.start);
+        inferred ??= new Map();
+        inferred.set(range.start, range.signatureEvidence);
       }
 
       if (range.tailEnd !== undefined) {
@@ -478,8 +479,8 @@ const markSignatures = (
           tail += 1;
         }
 
-        inferred ??= new Set<number>();
-        inferred.add(tail);
+        inferred ??= new Map();
+        inferred.set(tail, "position");
       }
     }
   };
@@ -546,18 +547,19 @@ const sectionsFromLines = (
   source: string,
   offsets: number[],
   kinds: SectionKind[],
-  inferred?: Set<number>
+  inferred?: Map<number, SignatureEvidence>
 ) => {
   const children: MailSection[] = [];
   let first = 0;
-  let senderEvidence = false;
+  let evidence: SignatureEvidence | undefined;
 
   for (let i = 1; i <= kinds.length; i += 1) {
-    senderEvidence ||= Boolean(inferred?.has(i - 1));
+    evidence ??= inferred?.get(i - 1);
 
     // A possible signature that continues a confirmed one keeps its own section.
+    // A card that must stay authored keeps its tail as well.
     const weakerTail =
-      kinds[i] === "signature" && !senderEvidence && inferred?.has(i);
+      kinds[i] === "signature" && !evidence && inferred?.has(i);
 
     if (kinds[i] !== kinds[first] || weakerTail) {
       const start = offsets[first];
@@ -570,11 +572,11 @@ const sectionsFromLines = (
         value: source.slice(start, end),
       };
 
-      if (section.type === "signature" && senderEvidence) {
-        section.signatureEvidence = "sender";
+      if (section.type === "signature" && evidence) {
+        section.signatureEvidence = evidence;
       }
 
-      senderEvidence = false;
+      evidence = undefined;
       children.push(section);
       first = i;
     }

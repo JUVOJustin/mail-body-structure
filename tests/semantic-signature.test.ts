@@ -203,24 +203,40 @@ const templateSections = (tail: string, footer = templateCard) =>
     signatureEvidence,
   ]);
 
-test("template paragraphs after a sender's legal notice are a possible signature", () => {
-  for (const tail of [
-    "\\#perDuWeek (perDuWeek) ist eine Mitarbeiter-Initiative, um Kollegen und Partnern das „Du“ anzubieten. Details unter [Per Du Week](https://week.example/?utm_source=signature)",
-    "\\#perDuWeek (perDuWeek) ist eine Mitarbeiter-Initiative, um Kollegen\nund Partnern das „Du“ anzubieten. Details unter [Per Du Week](https://week.example/)",
-    "**#CedarWeek** is our employee initiative for shorter meetings. Details at [Cedar Week](https://prism.example/week).",
-    "Wir sind umgezogen! Ab dem 1. Januar finden Sie uns in der Lindenallee 5.\n\nAusgezeichnet als Familienfreundliches Unternehmen 2026",
-    "Notre atelier est certifié ISO 9001. Plus d’informations sur [notre site](https://prism.example/iso).",
-  ]) {
-    assert.deepEqual(templateSections(tail), [
-      ["message", templateOpening.trim(), undefined],
-      ["signature", templateCard, undefined],
-      ["signature", tail, "sender"],
-      ["quote", templateHistory, undefined],
-    ]);
+// A card without its legal notice: position alone still attributes the tail.
+const personalCard = templateCard.split("\n").slice(0, -1).join("\n");
+
+test("template paragraphs between a card and the history are a positional signature", () => {
+  for (const footer of [templateCard, personalCard]) {
+    for (const tail of [
+      "\\#perDuWeek (perDuWeek) ist eine Mitarbeiter-Initiative, um Kollegen und Partnern das „Du“ anzubieten. Details unter [Per Du Week](https://week.example/?utm_source=signature)",
+      "\\#perDuWeek (perDuWeek) ist eine Mitarbeiter-Initiative, um Kollegen\nund Partnern das „Du“ anzubieten. Details unter [Per Du Week](https://week.example/)",
+      "**#CedarWeek** is our employee initiative for shorter meetings. Details at [Cedar Week](https://prism.example/week).",
+      "Wir sind umgezogen! Ab dem 1. Januar finden Sie uns in der Lindenallee 5.\n\nAusgezeichnet als Familienfreundliches Unternehmen 2026",
+      "Notre atelier est certifié ISO 9001. Plus d’informations sur [notre site](https://prism.example/iso).",
+    ]) {
+      assert.deepEqual(templateSections(tail, footer), [
+        ["message", templateOpening.trim(), undefined],
+        ["signature", footer, undefined],
+        ["signature", tail, "position"],
+        ["quote", templateHistory, undefined],
+      ]);
+    }
   }
 });
 
-test("authored text after a sender's legal notice stays in the message", () => {
+test("template paragraphs join the signature only up to the first authored paragraph", () => {
+  const note = "Our new office opens in May.";
+  const question = "Can you visit us there?";
+
+  assert.deepEqual(templateSections(`${note}\n\n${question}`).slice(1, -1), [
+    ["signature", templateCard, undefined],
+    ["signature", note, "position"],
+    ["message", question, undefined],
+  ]);
+});
+
+test("authored text after a card stays in the message", () => {
   for (const tail of [
     "\\#CedarWeek Bitte melden Sie sich bis Freitag an.",
     "\\#CedarWeek Melden Sie sich bis Freitag an.",
@@ -235,12 +251,14 @@ test("authored text after a sender's legal notice stays in the message", () => {
     "PS: The invoice is attached.",
     "Is the delivery address still correct?",
     "Ihr Ansprechpartner vor Ort: Theo Brandt",
-    "Our new office opens in May.\n\nCan you visit us there?",
+    "[Upload invoice](<https://billing.example/upload>)",
   ]) {
-    const sections = templateSections(tail);
+    for (const footer of [templateCard, personalCard]) {
+      const sections = templateSections(tail, footer);
 
-    assert.deepEqual(sections.at(-3), ["signature", templateCard, undefined]);
-    assert.deepEqual(sections.at(-2), ["message", tail, undefined]);
+      assert.deepEqual(sections.at(-3), ["signature", footer, undefined]);
+      assert.deepEqual(sections.at(-2), ["message", tail, undefined]);
+    }
   }
 
   const note = "Wir sind umgezogen.";
@@ -257,13 +275,6 @@ test("authored text after a sender's legal notice stays in the message", () => {
     tooLong,
     undefined,
   ]);
-
-  // Without a legal notice only its position would support the paragraph.
-  const personal = templateCard.split("\n").slice(0, -1).join("\n");
-  const sections = templateSections(note, personal);
-
-  assert.deepEqual(sections.at(-3), ["signature", personal, undefined]);
-  assert.deepEqual(sections.at(-2), ["message", note, undefined]);
 });
 
 test("a referral after a personal sign-off keeps the instruction and contact details authored", () => {

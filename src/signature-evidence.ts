@@ -446,13 +446,17 @@ const appendRow = (
     return true;
   }
 
+  // A distant contact row must not lend its channel to the card it ends.
+  const contact = { ...card };
+
   if (isLegalNotice(label, raw)) {
     card.legal = true;
-  } else if (!logo && addContact(card, raw)) {
+  } else if (!logo && addContact(contact, raw)) {
     if (card.rows - card.lastContact >= 12) {
       return false;
     }
 
+    Object.assign(card, contact);
     card.lastContact = card.rows + 1;
   } else if (!logo && !possibleIdentity(card, raw, label, name)) {
     return false;
@@ -502,17 +506,23 @@ const advanceCard = (
   return card.end;
 };
 
+/**
+ * Why a signature is only possible. `sender`: a mailbox match alone, so the
+ * contact details may answer the mail and stay authored. `position`: template
+ * paragraphs between a card and the history, omitted like the card itself.
+ */
+export type SignatureEvidence = "sender" | "position";
+
 interface SignatureRange {
   start: number;
   end: number;
-  signatureEvidence?: "sender";
+  signatureEvidence?: SignatureEvidence;
   /** End of trailing template paragraphs that only their position attributes to the card. */
   tailEnd?: number;
 }
 
-// Text between a company card's legal notice and the history is usually part
-// of the same template (campaigns, awards, notices). Only the position supports
-// that, so the tail stays a possible signature that authored-text extraction keeps.
+// Text between a card and the history is usually part of the same template
+// (campaigns, awards, notices). A longer run suggests the card started too early.
 const tailLimit = { characters: 1200, paragraphs: 3 };
 
 const linkTarget = /\]\([^()\s]*\)|<?https?:\/\/[^\s<>)]+>?/giu;
@@ -531,7 +541,14 @@ const postscriptStart = /^p\.?\s*s\b/iu;
 const historyRow =
   /^(?:(?:von|from|de|da|van|od|an|to|cc|gesendet|sent|date|datum|envoyé|enviado|betreff|subject|objet|asunto)\s*[:：]|[-_*=]{3,}|-{2,}.*-{2,}$)/iu;
 
+// A paragraph that is only one link asks the recipient to follow it.
+const actionLink = /^\[[^\][\n]+\]\(<?[^()\s<>]+>?\)$/u;
+
 const isTemplateParagraph = (rows: readonly string[]) => {
+  if (rows.length === 1 && actionLink.test(rows[0])) {
+    return false;
+  }
+
   const text = rows
     .join(" ")
     .replaceAll(linkTarget, "]")
@@ -554,16 +571,16 @@ const isTemplateParagraph = (rows: readonly string[]) => {
   );
 };
 
-const templateTail = (
-  range: SignatureRange,
-  lines: readonly string[],
-  end: number
-): SignatureRange => {
+// Template paragraphs join the card up to the first authored one. `complete`
+// reports whether every paragraph up to `end` is template text.
+const templateTail = (from: number, lines: readonly string[], end: number) => {
   let paragraph: string[] = [];
   let paragraphs = 0;
   let characters = 0;
+  let tailEnd: number | undefined;
+  let authored = false;
 
-  for (let i = range.end; i <= end; i += 1) {
+  for (let i = from; i <= end; i += 1) {
     const row = i < end ? lines[i].trim() : "";
     characters += row.length;
 
@@ -572,22 +589,29 @@ const templateTail = (
       continue;
     }
 
-    if (paragraph.length) {
-      paragraphs += 1;
-
-      if (
-        paragraphs > tailLimit.paragraphs ||
-        characters > tailLimit.characters ||
-        !isTemplateParagraph(paragraph)
-      ) {
-        return range;
-      }
-
-      paragraph = [];
+    if (!paragraph.length) {
+      continue;
     }
+
+    paragraphs += 1;
+
+    if (
+      paragraphs > tailLimit.paragraphs ||
+      characters > tailLimit.characters
+    ) {
+      return { complete: false };
+    }
+
+    if (!authored && isTemplateParagraph(paragraph)) {
+      tailEnd = i;
+    } else {
+      authored = true;
+    }
+
+    paragraph = [];
   }
 
-  return paragraphs ? { ...range, tailEnd: end } : range;
+  return { complete: !authored, tailEnd };
 };
 
 const cardRange = (card: Candidate, known = false): SignatureRange => {
@@ -616,16 +640,21 @@ const finalCard = (
   }
 };
 
-// Only the author's own mailbox supports a card that prose follows. A legal
-// notice in it lets following template paragraphs join as a possible signature.
+// The author's own mailbox supports a card that authored text follows. Without
+// it, the card stands only when template paragraphs alone lead to the history.
 const ownedRange = (card: Candidate, lines: readonly string[], end: number) => {
-  if (!(card.senderMatch && confirmed(card))) {
+  if (!confirmed(card)) {
     return;
   }
 
   const range = cardRange(card);
+  const { complete, tailEnd } = templateTail(card.end, lines, end);
 
-  return card.legal ? templateTail(range, lines, end) : range;
+  if (!(card.senderMatch || (complete && tailEnd !== undefined))) {
+    return;
+  }
+
+  return tailEnd === undefined ? range : { ...range, tailEnd };
 };
 
 // A closing can anchor an intact terminal card. We keep an earlier partial
@@ -732,12 +761,13 @@ export const semanticSignatureStart = (
       }
     }
 
-    // A rich adapter wraps one element, so a positional tail weakens all of it.
+    // A rich adapter wraps one element. A positional tail marks all of it,
+    // unless the card's contact details must stay authored.
     return range.tailEnd === undefined
       ? range
       : {
           end: range.tailEnd,
-          signatureEvidence: "sender" as const,
+          signatureEvidence: range.signatureEvidence ?? "position",
           start: range.start,
         };
   }
