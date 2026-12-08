@@ -469,6 +469,23 @@ const appendRow = (
   return true;
 };
 
+// Campaign notes below a card start with their hashtag and only describe it.
+// A request or question in the same paragraph stays authored content.
+const campaignTag = /^\\?#\p{L}[\p{L}\p{N}_]{1,40}(?=[\s(]|$)/u;
+
+const campaignRequest =
+  /[?？]|\b(?:bitte|please|kindly|veuillez|por favor)\b|(?:^|[.!:]\s+)(?:\\?#\S+\s+)?\p{L}+n\s+sie\b/iu;
+
+const isCampaignNote = (raw: string) => {
+  const label = raw.replaceAll(/[*_]/gu, "").trim();
+
+  return (
+    label.length <= 400 &&
+    campaignTag.test(label) &&
+    !campaignRequest.test(label)
+  );
+};
+
 const forwardedHeading =
   /^(?:[-_ ]*)(?:forwarded message|weitergeleitete nachricht|message transféré|転送メッセージ|الرسالة المعاد توجيهها)(?:[ :：_-]*)$/iu;
 
@@ -500,6 +517,27 @@ const advanceCard = (
   card.end = Math.min(end, after);
 
   return card.end;
+};
+
+const nextCardLine = (
+  card: Candidate,
+  lines: readonly string[],
+  at: number,
+  end: number,
+  images?: ReadonlySet<string>,
+  extension?: (at: number) => number | undefined
+) => {
+  const raw = lines[at].trim();
+  const gap = !lines[at - 1]?.trim();
+  const next = advanceCard(card, raw, at, gap, end, images, extension);
+
+  if (next === undefined && confirmed(card) && isCampaignNote(raw)) {
+    card.end = at + 1;
+
+    return at + 1;
+  }
+
+  return next;
 };
 
 interface SignatureRange {
@@ -588,15 +626,7 @@ export const semanticSignatureRange = (
         allowUnmarked ? owner : undefined
       );
     } else {
-      const next = advanceCard(
-        card,
-        raw,
-        i,
-        !lines[i - 1]?.trim(),
-        end,
-        images,
-        extension
-      );
+      const next = nextCardLine(card, lines, i, end, images, extension);
 
       if (next === undefined) {
         if (card.senderMatch && confirmed(card)) {

@@ -176,6 +176,53 @@ test("a sender's signed contact card accepts a joined street and postal locality
   assertAuthored(opening + footer.replace(address, request), { from: mailbox });
 });
 
+test("a descriptive campaign note below a sender's card belongs to the signature", () => {
+  const opening = "Could you send the dimensions?\n\n";
+
+  const footer = [
+    "Best regards,",
+    "",
+    "Mira",
+    "",
+    "**Orchid Glass**",
+    "**Mira Linden** // Workshop",
+    "Harbour Lane 7 // 47321 Hazel Bay (West Dock)",
+    `+1 (202) 555-0147 // ${mailbox} // ${site}`,
+    "Please see our [Privacy Policy](https://prism.example/privacy).",
+  ].join("\n");
+
+  const history = "On Monday, Robin wrote:\n> Is the box ready?";
+
+  for (const note of [
+    "\\#perDuWeek (perDuWeek) ist eine Mitarbeiter-Initiative, um Kollegen und Partnern das „Du“ anzubieten. Details unter [Per Du Week](https://week.example/)",
+    "**#CedarWeek** is our employee initiative for shorter meetings. Details at [Cedar Week](https://prism.example/week).",
+  ]) {
+    const signature = `${footer}\n\n${note}\n\n`;
+
+    assert.deepEqual(
+      parts(`${opening}${signature}${history}`, { from: mailbox }),
+      [
+        ["message", opening],
+        ["signature", signature],
+        ["quote", history],
+      ]
+    );
+    assertAuthored(`${opening}${footer}\n\n${note}`);
+  }
+
+  for (const request of [
+    "\\#CedarWeek Bitte melden Sie sich bis Freitag an.",
+    "\\#CedarWeek Melden Sie sich bis Freitag an.",
+    "\\#CedarWeek Kommen Sie am Freitag vorbei?",
+    "\\#CedarWeek Kindly confirm the meeting.",
+  ]) {
+    const source = `${opening}${footer}\n\n${request}\n\n${history}`;
+    const [type, value] = parts(source, { from: mailbox }).at(-2) ?? [];
+
+    assert.deepEqual([type, value?.trim()], ["message", request]);
+  }
+});
+
 test("a referral after a personal sign-off keeps the instruction and contact details authored", () => {
   for (const instruction of [
     "Bitte rufen Sie die Hotline an",
