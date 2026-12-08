@@ -85,6 +85,9 @@ const isProfileLink = (line: string) =>
 const postalLocality =
   /^\d{4,6}\s+\p{L}[\p{L}\p{M}’'-]*(?: +\p{L}[\p{L}\p{M}’'-]*){0,3}$/u;
 
+const streetAndLocality =
+  /^(?:\p{L}[\p{L}\p{M}.'’-]* +){1,6}\d{1,5}[a-z]? +(?:\/\/|[│|·•]) +(?<locality>[^()]+?)(?: +\([\p{L}\p{M} .’'-]{1,48}\))?$/iu;
+
 const horizon = 60;
 const maxLine = 2048;
 
@@ -99,6 +102,7 @@ interface Candidate {
   needsOwner: boolean;
   spacedName: boolean;
   legal: boolean;
+  joinedAddress?: boolean;
   profiles?: boolean;
   mail: boolean;
   web: boolean;
@@ -113,6 +117,7 @@ const confirmed = (card: Candidate, known = false) => {
   return (
     card.name &&
     count >= 2 &&
+    (!card.joinedAddress || card.senderMatch) &&
     !card.foreignMail &&
     (known ||
       card.senderMatch ||
@@ -414,7 +419,19 @@ const isIdentityRow = (raw: string, label: string, card: Candidate) => {
   }
 
   if (/\d{4}/u.test(label)) {
-    return card.name && postalLocality.test(label);
+    if (!card.name) {
+      return false;
+    }
+
+    const locality = streetAndLocality.exec(label)?.groups?.locality;
+
+    if (locality && postalLocality.test(locality)) {
+      card.joinedAddress = true;
+
+      return true;
+    }
+
+    return postalLocality.test(label);
   }
 
   if (card.name && /^\*[^*\n]{1,60}\*$/u.test(raw)) {

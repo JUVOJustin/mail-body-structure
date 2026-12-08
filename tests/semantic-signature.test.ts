@@ -130,6 +130,52 @@ test("a spaced postal card with profile links is a suggestion from the first mes
   assert.ok(withRequest.children.at(-1)?.value.includes(action));
 });
 
+test("a sender's signed contact card accepts a joined street and postal locality before history", () => {
+  const opening = "Could you send the dimensions?\n\n";
+  const address = "Harbour Lane 7 // 47321 Hazel Bay (West Dock)";
+
+  const footer = [
+    "Best regards,",
+    "",
+    "Mira",
+    "",
+    "**Orchid Glass**",
+    "*Built for daylight.*",
+    "**Mira Linden** // Workshop",
+    address,
+    `+1 (202) 555-0147 // ${mailbox} // ${site}`,
+    "Registered office: Willow Quay",
+    logo,
+    "Please see our [Privacy Policy](https://prism.example/privacy).",
+  ].join("\n");
+
+  const tail =
+    "\\#CedarWeek Please review the updated price list before [Cedar Week](https://prism.example/week).";
+
+  const history = "On Monday, Robin wrote:\n> Is the box ready?";
+  const source = `${opening}${footer}\n\n${tail}\n\n${history}`;
+  const document = parseEmailBody(source, { from: mailbox });
+
+  assert.deepEqual(
+    document.children.map(({ type, value, signatureEvidence }) => [
+      type,
+      value.trim(),
+      signatureEvidence,
+    ]),
+    [
+      ["message", opening.trim(), undefined],
+      ["signature", footer, undefined],
+      ["message", tail, undefined],
+      ["quote", history, undefined],
+    ]
+  );
+  assert.equal(document.children.map((part) => part.value).join(""), source);
+  assertAuthored(opening + footer);
+  assertAuthored(opening + footer, { from: "different@prism.example" });
+  const request = "Please enter 47321 in your spreadsheet";
+  assertAuthored(opening + footer.replace(address, request), { from: mailbox });
+});
+
 test("separates a Chinese contact card without any closing or labels", () => {
   const opening = "样品已经寄出。\n\n";
   const footer = [logo, "林玥", mailbox, "+1 (202) 555-0147"].join("\n");
