@@ -163,11 +163,11 @@ test("a format adapter can veto a boundary that would split its block", () => {
 });
 
 test("footer images named by the adapter stay part of the card", () => {
-  const logo = "![logo](/files/logo-1)";
+  // An image placeholder that only the adapter recognizes as an image.
+  const logo = "[Bild: Logo]";
+  const intro = "Die Messung ist fertig.\n\n";
 
-  const source = [
-    "Die Messung ist fertig.",
-    "",
+  const card = [
     "Gruß",
     "Mira Linden",
     logo,
@@ -175,6 +175,12 @@ test("footer images named by the adapter stay part of the card", () => {
     "Phone: +1 (202) 555-0147",
   ].join("\n");
 
+  const source = `${intro}${card}`;
   const options: ParseOptions = { isFooterImage: (line) => line === logo };
-  expect(kinds(source, options)).toEqual(["message", "signature"]);
+
+  expect(values(source)).toEqual([["message", source]]);
+  expect(values(source, options)).toEqual([
+    ["message", intro],
+    ["signature", card],
+  ]);
 });
