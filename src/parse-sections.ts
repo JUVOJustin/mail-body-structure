@@ -1,5 +1,6 @@
 import {
   attribution,
+  datedAttribution,
   isAttribution,
   outlookHeader,
   quoted,
@@ -12,6 +13,7 @@ import {
   identityLine,
   isClosing,
   semanticSignatureRange,
+  standaloneImage,
 } from "./signature-evidence.ts";
 import { knownThreadFooter } from "./thread-footer.ts";
 import {
@@ -158,11 +160,37 @@ const matchOutlookLines = (lines: string[], thread: MailThread) => {
   return known;
 };
 
+const letters = (line: string) => line.replaceAll(/[^\p{L}\p{N}]+/gu, "");
+
+// Outlook can repeat the start of the quoted mail as one flattened preview line.
+const previewsHistory = (tail: readonly string[], nonempty: number[]) => {
+  const preview = letters(tail[nonempty[0]] ?? "");
+  let following = "";
+
+  for (const i of nonempty.slice(1, 9)) {
+    if (following.length >= preview.length) {
+      break;
+    }
+
+    following += letters(tail[i]);
+  }
+
+  const shared = Math.min(preview.length, following.length);
+
+  return (
+    shared >= 24 &&
+    nonempty.length > 2 &&
+    preview.slice(0, shared) === following.slice(0, shared) &&
+    following.length > letters(tail[nonempty[1]]).length
+  );
+};
+
 const markOutlookAnswers = (
   lines: string[],
   kinds: SectionKind[],
   thread: MailThread,
-  start: number
+  start: number,
+  isImage: (line: string) => boolean
 ) => {
   const tail = lines
     .slice(start)
@@ -181,7 +209,14 @@ const markOutlookAnswers = (
 
   const known = matchOutlookLines(tail, thread);
   const nonempty = tail.flatMap((text, i) => (text ? [i] : []));
-  const candidates = nonempty.filter((i) => tail[i].length >= 12);
+  // Images repeat with the quoted copy; one only answers along with its text.
+  const image = (i: number) => isImage(lines[start + i].trim());
+
+  if (previewsHistory(tail, nonempty)) {
+    known[nonempty[0]] = true;
+  }
+
+  const candidates = nonempty.filter((i) => tail[i].length >= 12 && !image(i));
 
   const anchored = candidates.filter(
     (i) => known[i] || extendsEarlierLine(thread, tail[i])
@@ -190,6 +225,14 @@ const markOutlookAnswers = (
   if (anchored.length && anchored.length * 2 >= candidates.length) {
     for (const [j, i] of nonempty.entries()) {
       if (known[i] || tail[i] === codePlaceholder) {
+        continue;
+      }
+
+      if (image(i)) {
+        if (j > 0 && kinds[start + nonempty[j - 1]] === "message") {
+          kinds[start + i] = "message";
+        }
+
         continue;
       }
 
@@ -221,16 +264,20 @@ const markOutlookAnswers = (
 };
 
 /**
- * Everything from an Outlook header on repeats earlier mail. When most of it matches messages
+ * Everything from an Outlook header or a dated attribution on repeats earlier mail. When most of it matches messages
  * the conversation contains, the lines that don't are answers typed into the history and stay visible.
  */
 const markOutlookHistory = (
   lines: string[],
   kinds: SectionKind[],
-  thread?: MailThread
+  thread?: MailThread,
+  isFooterImage?: (line: string) => boolean
 ) => {
   for (let i = 0; i < lines.length; i += 1) {
-    const header = kinds[i] === "message" ? outlookHeader(lines, i) : null;
+    const header =
+      kinds[i] === "message"
+        ? (outlookHeader(lines, i) ?? datedAttribution(lines, i))
+        : null;
 
     if (!header) {
       continue;
@@ -247,7 +294,13 @@ const markOutlookHistory = (
       return;
     }
 
-    return markOutlookAnswers(lines, kinds, thread, header.end + 1);
+    return markOutlookAnswers(
+      lines,
+      kinds,
+      thread,
+      header.end + 1,
+      (line) => standaloneImage.test(line) || Boolean(isFooterImage?.(line))
+    );
   }
 };
 
@@ -602,7 +655,7 @@ export const parseProjectedBody = (
   }
 
   const historyStart = source.includes(":")
-    ? markOutlookHistory(prose, kinds, options.thread)
+    ? markOutlookHistory(prose, kinds, options.thread, options.isFooterImage)
     : undefined;
 
   for (const [start, end] of options.confirmedHistoryLines ?? []) {

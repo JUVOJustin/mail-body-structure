@@ -4,22 +4,23 @@ export const signatureDelimiter = /^\\?-\\?-[ \t]*$/u;
 
 export const quoted = /^ {0,3}>/u;
 
+// Webmail attributions that only differ by word order carry a date, which tells them apart from prose.
 export const attribution =
-  /^(?:On .+ wrote:|Am .+ schrieb .+:|.+ schrieb am .+:|Le .+ a écrit ?:)$/iu;
+  /^(?:On .+ wrote:|Am .+ schrieb .+:|.+ schrieb am .+:|Le .+ a écrit ?:|(?=.*\d)(?:Am .+ hat .+ geschrieben|.+ hat am .+ geschrieben|Op .+ schreef .+|El .+ escribió|Il .+ ha scritto|Em .+ escreveu) ?:)$/iu;
 
 // Outlook writes a header block instead of an attribution line and quotes without markers.
 // A normalized header starts with one of these letters. Quote markers, whitespace,
 // Markdown syntax and separators can precede or wrap it in the source.
-const headerInitial = /^[dfov]/iu;
+const headerInitial = /^[adfov]/iu;
 const formattedInitial = /^[\s\\*_>`[!=-]/u;
 
-const headerFrom = /^(?:von|from|de|da|van|od)\s*:\s*\S/iu;
+const headerFrom = /^(?:von|absender|from|de|da|van|od)\s*:\s*\S/iu;
 
 const headerDate =
-  /^(?:gesendet|sent|date|datum|envoyé|enviado|inviato|verzonden)\s*:\s*\S/iu;
+  /^(?:gesendet(?: am)?|sent|date|datum|envoyé|enviado|inviato|verzonden)\s*:\s*\S/iu;
 
 export const headerField =
-  /^(?:von|from|de|da|van|od|an|to|à|a|para|cc|bcc|gesendet|sent|date|datum|envoyé|enviado|inviato|verzonden|betreff|subject|objet|oggetto|asunto|onderwerp|wichtigkeit|importance)\s*:/iu;
+  /^(?:von|absender|from|de|da|van|od|an|bis|empfänger|to|à|a|para|cc|bcc|gesendet(?: am)?|sent|date|datum|envoyé|enviado|inviato|verzonden|betreff|subject|objet|oggetto|asunto|onderwerp|wichtigkeit|importance)\s*:/iu;
 
 const forwardSubject =
   /^(?:betreff|subject|objet|oggetto|asunto|onderwerp)\s*:\s*(?:wg|fw|fwd|tr|wtr|rv|doorst)\s*:/iu;
@@ -101,6 +102,28 @@ export const outlookHeader = (lines: string[], i: number) => {
     .join(" ");
 
   return dated && !forwardMarker.test(before) ? { end, start: i } : null;
+};
+
+/** An unquoted attribution with a date, on one line or wrapped onto a second. */
+export const datedAttribution = (lines: string[], i: number) => {
+  if (quoted.test(lines[i]) || !lines[i].trim()) {
+    return null;
+  }
+
+  const line = plainLine(lines[i]);
+
+  if (/\d/u.test(line) && attribution.test(line)) {
+    return { end: i, start: i };
+  }
+
+  const wrapped = `${line} ${plainLine(lines[i + 1] ?? "")}`;
+
+  return lines[i + 1]?.trim() &&
+    !quoted.test(lines[i + 1]) &&
+    /\d/u.test(wrapped) &&
+    attribution.test(wrapped)
+    ? { end: i + 1, start: i }
+    : null;
 };
 
 const historyLine = (lines: string[], i: number) =>
