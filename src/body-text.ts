@@ -6,6 +6,7 @@ import type {
 import { sourceLines } from "./conventions.ts";
 import { parseEmailBody } from "./index.ts";
 import type { MailMention } from "./mentions.ts";
+import type { MailParseContext } from "./thread.ts";
 
 // Deeper prefixes stay visible as text instead of creating an unbounded tree.
 const prefix = /^ {0,3}(?:> ?){1,64}/u;
@@ -115,10 +116,13 @@ const sectionNodes = (
   return children;
 };
 
-export const parseBodyText = (value: string): MailBodyDocument => {
+export const parseBodyText = (
+  value: string,
+  context?: MailParseContext
+): MailBodyDocument => {
   const children: BodyNode[] = [];
 
-  const document = parseEmailBody(value);
+  const document = parseEmailBody(value, context);
   const appendText = textWriter(value, document.mentions);
 
   for (const section of document.children) {
@@ -130,7 +134,17 @@ export const parseBodyText = (value: string): MailBodyDocument => {
     );
 
     if (section.type === "signature") {
-      children.push({ children: nodes, tag: "signature", type: "element" });
+      const signature: BodyElement = {
+        children: nodes,
+        tag: "signature",
+        type: "element",
+      };
+
+      if (section.signatureEvidence) {
+        signature.attributes = { signatureEvidence: section.signatureEvidence };
+      }
+
+      children.push(signature);
     } else {
       for (const node of nodes) {
         children.push(node);

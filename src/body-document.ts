@@ -44,6 +44,8 @@ export const isBodyTag = (tag: string): tag is BodyTag => tagNames.has(tag);
 export interface BodyAttributes {
   /** A quotation taken from a previous message, confirmed by its source or caller. */
   replyHistory?: true;
+  /** Mailbox-only inference may aid display but does not authorize omission from replies. */
+  signatureEvidence?: "sender";
   cite?: string;
   href?: string;
   src?: string;
@@ -112,6 +114,18 @@ export const safeLink = (value: string) => {
     (linkScheme.test(value) && !badEncodedLinebreak.test(value))
   ) {
     return value;
+  }
+};
+
+// Match explicit prior Markdown links without stripping or normalizing their destinations.
+export const signatureLinkReference = (label: string, href: string) => {
+  if (
+    label.length <= 2048 &&
+    !/[[\]\\\r\n]/u.test(label) &&
+    !/[()\\]/u.test(href) &&
+    safeLink(href)
+  ) {
+    return `[${label}](${href})`;
   }
 };
 

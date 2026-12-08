@@ -1,0 +1,639 @@
+import {
+  attribution,
+  isAttribution,
+  outlookHeader,
+  quoted,
+  sourceLines,
+  signatureDelimiter,
+} from "./conventions.ts";
+import { mentionsInText } from "./mentions.ts";
+import type { MailMention } from "./mentions.ts";
+import {
+  identityLine,
+  isClosing,
+  semanticSignatureRange,
+} from "./signature-evidence.ts";
+import { knownThreadFooter } from "./thread-footer.ts";
+import {
+  comparable,
+  extendsEarlierLine,
+  plainLine,
+  seenBefore,
+} from "./thread.ts";
+import type { MailParseContext, MailThread } from "./thread.ts";
+
+export type SectionKind = "message" | "quote" | "signature";
+
+export interface MailSection {
+  /** Mailbox corroboration alone leaves the contact details relevant to a reply. */
+  signatureEvidence?: "sender";
+  type: SectionKind;
+  /** UTF-16 offsets into the input, inclusive start and exclusive end. */
+  start: number;
+  end: number;
+  value: string;
+}
+
+export interface MailDocument {
+  type: "document";
+  children: MailSection[];
+  mentions?: MailMention[];
+}
+
+export interface ParseOptions extends MailParseContext {
+  /** Opaque source lines such as code blocks, zero-based half-open intervals. */
+  protectedLines?: readonly (readonly [number, number])[];
+  /** A format adapter may veto boundaries that split a structured block. */
+  canSplit?: (lines: string[], kinds: SectionKind[]) => boolean;
+  isFooterImage?: (line: string) => boolean;
+  /** After confirming a signature, extend to an exclusive line index within the authored run.
+   * Return the current index to stop scanning, or undefined to keep scanning. */
+  contactExtensionEnd?: (
+    lines: string[],
+    start: number,
+    kinds: SectionKind[]
+  ) => number | undefined;
+  /** Optionally refine an attributed reply after history matching. */
+  refineQuotedFooter?: (
+    lines: string[],
+    kinds: SectionKind[],
+    start: number,
+    thread: MailThread
+  ) => void;
+}
+
+interface ProjectionOptions extends ParseOptions {
+  /** Adapter evidence aligned one-to-one with source lines, only for the heuristic. */
+  signatureEvidenceLines?: readonly string[];
+  /** Original link destinations retained for exact comparison across formats. */
+  signatureReferenceLines?: readonly string[];
+  /** Authored HTML cannot override a mail client’s explicit reply boundary. */
+  confirmedHistoryLines?: readonly (readonly [number, number])[];
+  /** Blocks whose literal text can still contain explicit quotation or mail separators. */
+  semanticProtectedLines?: readonly (readonly [number, number])[];
+}
+
+const codePlaceholder = "\u0000";
+
+const delimiter = signatureDelimiter;
+
+const mobileSignature =
+  /^(?:Sent from my (?:iPhone|iPad)|Von meinem (?:iPhone|iPad) gesendet)\.?$/iu;
+
+const postscript = /^P\.?\s*S[.:]\s/iu;
+
+// Only an attribution, an attributed quote or an earlier one in the same thread marks a reply
+// history. Any other quotation is the author's content and stays visible, however long.
+const markQuotes = (lines: string[], kinds: SectionKind[]) => {
+  let inThread = false;
+
+  for (let i = 0; i < lines.length; i += 1) {
+    if (!quoted.test(lines[i])) {
+      continue;
+    }
+
+    const start = i;
+
+    while (i < lines.length && quoted.test(lines[i])) {
+      i += 1;
+    }
+
+    let previous = start - 1;
+
+    while (previous >= 0 && !lines[previous].trim()) {
+      previous -= 1;
+    }
+
+    let introduced = -1;
+
+    if (previous >= 0 && attribution.test(plainLine(lines[previous]))) {
+      introduced = previous;
+    } else if (previous > 0 && isAttribution(lines, previous)) {
+      introduced = previous - 1;
+    }
+
+    if (
+      inThread ||
+      introduced !== -1 ||
+      isAttribution(lines, start) ||
+      (start + 1 < i &&
+        attribution.test(
+          `${plainLine(lines[start])} ${plainLine(lines[start + 1])}`
+        ))
+    ) {
+      kinds.fill("quote", introduced === -1 ? start : introduced, i);
+      inThread = true;
+    }
+
+    i -= 1;
+  }
+};
+
+const matchOutlookLines = (lines: string[], thread: MailThread) => {
+  const known = lines.map((line) => Boolean(line) && seenBefore(thread, line));
+
+  for (const [i, line] of lines.entries()) {
+    if (!line || line === codePlaceholder || known[i]) {
+      continue;
+    }
+
+    let joined = line;
+
+    // Outlook can hard-wrap one earlier line. Match whole adjacent lines, not
+    // partial prefixes, and never join across a blank line or a header field.
+    for (let j = i + 1; j < Math.min(i + 4, lines.length); j += 1) {
+      if (!lines[j] || lines[j] === codePlaceholder || known[j]) {
+        break;
+      }
+
+      joined = `${joined} ${lines[j]}`;
+
+      if (seenBefore(thread, joined)) {
+        known.fill(true, i, j + 1);
+        break;
+      }
+    }
+  }
+
+  return known;
+};
+
+const markOutlookAnswers = (
+  lines: string[],
+  kinds: SectionKind[],
+  thread: MailThread,
+  start: number
+) => {
+  const tail = lines
+    .slice(start)
+    .map((line) => comparable(line, thread.normalizeLine));
+
+  // A nested Outlook header belongs to the quoted copy. A standalone field
+  // can itself be an inline answer.
+  for (let i = start; i < lines.length; i += 1) {
+    const header = outlookHeader(lines, i);
+
+    if (header) {
+      tail.fill(codePlaceholder, i - start, header.end - start + 1);
+      i = header.end;
+    }
+  }
+
+  const known = matchOutlookLines(tail, thread);
+  const nonempty = tail.flatMap((text, i) => (text ? [i] : []));
+  const candidates = nonempty.filter((i) => tail[i].length >= 12);
+
+  const anchored = candidates.filter(
+    (i) => known[i] || extendsEarlierLine(thread, tail[i])
+  );
+
+  if (anchored.length && anchored.length * 2 >= candidates.length) {
+    for (const [j, i] of nonempty.entries()) {
+      if (known[i] || tail[i] === codePlaceholder) {
+        continue;
+      }
+
+      if (
+        tail[i].length >= 12 ||
+        (known[nonempty[j - 1]] && known[nonempty[j + 1]])
+      ) {
+        kinds[start + i] = "message";
+      }
+    }
+
+    // Blank lines between two answers belong to them.
+    let last = -1;
+
+    for (const [j, line] of lines.entries()) {
+      if (!line.trim()) {
+        continue;
+      }
+
+      if (kinds[j] === "message" && kinds[last] === "message") {
+        kinds.fill("message", last + 1, j);
+      }
+
+      last = j;
+    }
+
+    return start;
+  }
+};
+
+/**
+ * Everything from an Outlook header on repeats earlier mail. When most of it matches messages
+ * the conversation contains, the lines that don't are answers typed into the history and stay visible.
+ */
+const markOutlookHistory = (
+  lines: string[],
+  kinds: SectionKind[],
+  thread?: MailThread
+) => {
+  for (let i = 0; i < lines.length; i += 1) {
+    const header = kinds[i] === "message" ? outlookHeader(lines, i) : null;
+
+    if (!header) {
+      continue;
+    }
+
+    // A header without authored text before it is a forwarded or pasted message.
+    if (!lines.slice(0, header.start).some((line) => line.trim())) {
+      return;
+    }
+
+    kinds.fill("quote", header.start, lines.length);
+
+    if (!thread) {
+      return;
+    }
+
+    return markOutlookAnswers(lines, kinds, thread, header.end + 1);
+  }
+};
+
+const sameSignatureAuthor = (thread: MailThread, peer: number) =>
+  thread.from
+    ? peer < thread.at && thread.index.mailboxes?.[peer] === thread.from
+    : peer !== thread.at &&
+      thread.index.authors[peer] === thread.index.authors[thread.at];
+
+// A recurring closing and sender label can identify a short signature without contacts.
+// A thread may also repeat a supplier's address or an entire set of instructions.
+const markRepeatedSignature = (
+  lines: string[],
+  kinds: SectionKind[],
+  thread?: MailThread
+) => {
+  if (!thread || kinds.includes("signature")) {
+    return;
+  }
+
+  const firstHistory = kinds.indexOf("quote");
+  let end = firstHistory === -1 ? lines.length : firstHistory;
+
+  while (end && !lines[end - 1].trim()) {
+    end -= 1;
+  }
+
+  const { authors, lines: others, occurrences } = thread.index;
+  const author = authors[thread.at];
+
+  for (let start = Math.max(1, end - 4); start <= end - 3; start += 1) {
+    if (quoted.test(lines[start]) || !isClosing(plainLine(lines[start]))) {
+      continue;
+    }
+
+    let before = start - 1;
+
+    while (before >= 0 && !lines[before].trim()) {
+      before -= 1;
+    }
+
+    if (before < 0 || /[:：]$/u.test(lines[before].trimEnd())) {
+      continue;
+    }
+
+    const name = plainLine(lines[start + 1]);
+    const sender = name.normalize("NFC").toLowerCase();
+
+    const matchesAuthor = author
+      .normalize("NFC")
+      .toLowerCase()
+      .split(/[\p{Cc}<>]/u)
+      .some((part) => {
+        const label = part.trim();
+
+        return (
+          label &&
+          (sender === label ||
+            (!label.includes(" ") && sender.startsWith(`${label} `)))
+        );
+      });
+
+    const rows = lines.slice(start + 2, end);
+    const labels = rows.map(plainLine);
+
+    if (
+      !matchesAuthor ||
+      quoted.test(lines[start + 1]) ||
+      !identityLine(name) ||
+      rows.some((row) => quoted.test(row)) ||
+      !labels.every(identityLine)
+    ) {
+      continue;
+    }
+
+    // Without case, an unpunctuated instruction and a department name look alike.
+    const needsDelimiter = labels.some((label) => !/\p{Lu}/u.test(label));
+
+    const candidate = lines
+      .slice(start, end)
+      .map((line) => comparable(line, thread.normalizeLine));
+
+    const repeated = occurrences
+      .get(candidate[0])
+      ?.some(
+        ([m, at]) =>
+          sameSignatureAuthor(thread, m) &&
+          at > 0 &&
+          at >= (thread.index.unquotedTailStarts?.[m] ?? Infinity) &&
+          (!needsDelimiter || delimiter.test(others[m][at - 1])) &&
+          at + candidate.length === others[m].length &&
+          candidate.every((entry, k) => others[m][at + k] === entry)
+      );
+
+    if (repeated) {
+      kinds.fill("signature", start, end);
+
+      return;
+    }
+  }
+};
+
+const isFooterBoundary = (kind: SectionKind, line: string) =>
+  kind === "quote" ||
+  line === codePlaceholder ||
+  quoted.test(line) ||
+  postscript.test(line);
+
+const signatureLines = (lines: string[], options: ProjectionOptions) => {
+  const evidence = options.signatureEvidenceLines ?? lines;
+
+  if (
+    evidence.length !== lines.length ||
+    (options.signatureReferenceLines &&
+      options.signatureReferenceLines.length !== lines.length)
+  ) {
+    throw new RangeError(
+      "Signature evidence must have one line per source line."
+    );
+  }
+
+  if (!options.semanticProtectedLines?.length) {
+    return evidence;
+  }
+
+  const semantic = [...evidence];
+
+  for (const [from, to] of options.semanticProtectedLines) {
+    semantic.fill(codePlaceholder, from, to);
+  }
+
+  return semantic;
+};
+
+const insideQuotedExchange = (
+  lines: string[],
+  kinds: SectionKind[],
+  start: number,
+  end: number
+) =>
+  start > 0 &&
+  end < lines.length &&
+  (kinds[start - 1] === "quote" || quoted.test(lines[start - 1])) &&
+  (kinds[end] === "quote" || quoted.test(lines[end]));
+
+const priorFooter = (
+  lines: string[],
+  kinds: SectionKind[],
+  options: ProjectionOptions,
+  start: number,
+  end: number
+) => {
+  if (start !== 0 || !options.thread?.confirmedFooters?.size) {
+    return;
+  }
+
+  return (at: number) => {
+    if (
+      !knownThreadFooter(
+        options.signatureReferenceLines ?? lines,
+        at,
+        end,
+        options
+      )
+    ) {
+      return false;
+    }
+
+    for (let i = end; i < lines.length; i += 1) {
+      if (kinds[i] !== "quote" && lines[i].trim()) {
+        return false;
+      }
+    }
+
+    return true;
+  };
+};
+
+// A quote, protected block or postscript closes the authored run.
+const markSignatures = (
+  lines: string[],
+  kinds: SectionKind[],
+  options: ProjectionOptions
+) => {
+  let start = 0;
+  let inferred: Set<number> | undefined;
+  const from = options.from ?? options.thread?.from;
+  let explicit = false;
+  let delimited = false;
+  const images = options.isFooterImage ? new Set<string>() : undefined;
+  const semantic = signatureLines(lines, options);
+  const extend = options.contactExtensionEnd;
+
+  const extension = extend
+    ? (at: number) => extend(lines, at, kinds)
+    : undefined;
+
+  const markRun = (runStart: number, boundary: number) => {
+    let end = boundary;
+
+    while (end > runStart && !lines[end - 1].trim()) {
+      end -= 1;
+    }
+
+    const range = semanticSignatureRange(
+      semantic,
+      end,
+      runStart,
+      images,
+      extension,
+      from,
+      priorFooter(lines, kinds, options, runStart, end)
+    );
+
+    if (range) {
+      kinds.fill("signature", range.start, range.end);
+
+      if (range.signatureEvidence) {
+        inferred ??= new Set<number>();
+        inferred.add(range.start);
+      }
+    }
+  };
+
+  for (let i = 0; i <= lines.length; i += 1) {
+    const line = lines[i];
+
+    if (line === undefined || isFooterBoundary(kinds[i], line)) {
+      if (
+        !explicit &&
+        i - start >= 3 &&
+        !insideQuotedExchange(lines, kinds, start, i)
+      ) {
+        markRun(start, i);
+      }
+
+      start = i + 1;
+      explicit = false;
+      delimited = false;
+      continue;
+    }
+
+    const trimmed = line.trim();
+
+    if (options.isFooterImage?.(trimmed)) {
+      images?.add(trimmed);
+    }
+
+    if (delimiter.test(line) && i + 1 < lines.length) {
+      delimited = true;
+    }
+
+    if (delimited || mobileSignature.test(trimmed)) {
+      explicit = true;
+      kinds[i] = "signature";
+    }
+  }
+
+  return inferred;
+};
+
+// A gap between structural sections belongs to its preceding section. Preserve
+// the whitespace itself in the source span without inventing authored content.
+const assignBlankLines = (lines: string[], kinds: SectionKind[]) => {
+  let previous = -1;
+
+  for (let i = 0; i <= lines.length; i += 1) {
+    if (i < lines.length && !lines[i].trim()) {
+      continue;
+    }
+
+    const before = kinds[previous];
+    const after = kinds[i];
+
+    if (i > previous + 1 && before !== "message" && after !== "message") {
+      kinds.fill(before ?? after ?? "message", previous + 1, i);
+    }
+
+    previous = i;
+  }
+};
+
+const sectionsFromLines = (
+  source: string,
+  offsets: number[],
+  kinds: SectionKind[],
+  inferred?: Set<number>
+) => {
+  const children: MailSection[] = [];
+  let first = 0;
+  let senderEvidence = false;
+
+  for (let i = 1; i <= kinds.length; i += 1) {
+    senderEvidence ||= Boolean(inferred?.has(i - 1));
+
+    if (kinds[i] !== kinds[first]) {
+      const start = offsets[first];
+      const end = offsets[i] ?? source.length;
+
+      const section: MailSection = {
+        end,
+        start,
+        type: kinds[first],
+        value: source.slice(start, end),
+      };
+
+      if (section.type === "signature" && senderEvidence) {
+        section.signatureEvidence = "sender";
+      }
+
+      senderEvidence = false;
+      children.push(section);
+      first = i;
+    }
+  }
+
+  return children;
+};
+
+/** Parse a decoded message body into contiguous sections without rewriting its source. */
+export const parseProjectedBody = (
+  source: string,
+  options: ProjectionOptions = {}
+): MailDocument => {
+  const { lines, offsets } = sourceLines(source);
+  const prose = options.protectedLines?.length ? [...lines] : lines;
+
+  for (const [start, end] of options.protectedLines ?? []) {
+    prose.fill(codePlaceholder, start, end);
+  }
+
+  const mentions = /<mailto:/iu.test(source)
+    ? prose.flatMap((line, i) =>
+        mentionsInText(line).map((mention) => ({
+          ...mention,
+          end: offsets[i] + mention.end,
+          start: offsets[i] + mention.start,
+        }))
+      )
+    : [];
+
+  const document: MailDocument = { children: [], type: "document" };
+
+  if (mentions.length) {
+    document.mentions = mentions;
+  }
+
+  const kinds = lines.map((): SectionKind => "message");
+
+  if (source.includes(">")) {
+    markQuotes(prose, kinds);
+  }
+
+  const historyStart = source.includes(":")
+    ? markOutlookHistory(prose, kinds, options.thread)
+    : undefined;
+
+  for (const [start, end] of options.confirmedHistoryLines ?? []) {
+    kinds.fill("quote", start, end);
+  }
+
+  const inferred = markSignatures(prose, kinds, options);
+  markRepeatedSignature(prose, kinds, options.thread);
+
+  if (historyStart !== undefined && options.thread) {
+    options.refineQuotedFooter?.(prose, kinds, historyStart, options.thread);
+  }
+
+  assignBlankLines(lines, kinds);
+
+  if (
+    options.canSplit &&
+    kinds.some((kind) => kind !== "message") &&
+    !options.canSplit(lines, kinds)
+  ) {
+    document.children.push({
+      end: source.length,
+      start: 0,
+      type: "message",
+      value: source,
+    });
+
+    return document;
+  }
+
+  document.children = sectionsFromLines(source, offsets, kinds, inferred);
+
+  return document;
+};

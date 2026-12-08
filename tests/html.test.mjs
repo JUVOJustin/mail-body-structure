@@ -86,3 +86,49 @@ test("keeps explicitly cited Apple history and its signature separate from inlin
   );
   assert.equal(document.mentions, mentions);
 });
+
+test("protects examples and data cells in the normalized source while preserving adjacent declared signatures and history", () => {
+  const card =
+    "Best regards,<br>River Linden<br>Grove Supply Ltd<br>river@grove.example<br>Tel: +1 (202) 555-0134";
+
+  for (const example of [
+    `<pre>${card}</pre>`,
+    `<table><tr><th>Example</th></tr><tr><td>${card}</td></tr></table>`,
+  ]) {
+    const body = `<p>Preview of the supplied record.</p>${example}`;
+    const standalone = parseHtmlEmailBody(body);
+    assert.deepEqual(
+      standalone.document.children.map(({ type }) => type),
+      ["message"]
+    );
+    const html = `${body}<div class="moz-signature">-- <br>Signed by the workshop</div><blockquote type="cite">Earlier correspondence</blockquote>`;
+    const { document, text } = parseHtmlEmailBody(html);
+    assert.deepEqual(
+      document.children.map(({ type }) => type),
+      ["message", "signature", "quote"]
+    );
+    assert.match(document.children[0].value, /river@grove\.example/u);
+    assert.match(document.children[1].value, /Signed by the workshop/u);
+    assert.equal(document.children.map(({ value }) => value).join(""), text);
+  }
+});
+
+test("HTML data-table and preformatted protection retains explicit source delimiters and reply attributions", () => {
+  for (const wrap of [
+    (body) => `<pre>${body}</pre>`,
+    (body) =>
+      `<table><tr><th>Transcription</th></tr><tr><td>${body}</td></tr></table>`,
+  ]) {
+    const { document, text } = parseHtmlEmailBody(
+      wrap(
+        "Ready.<br>-- <br>Archive desk<br>On Friday, Pip wrote:<br>&gt; Earlier"
+      )
+    );
+
+    assert.deepEqual(
+      document.children.map(({ type }) => type),
+      ["message", "signature", "quote"]
+    );
+    assert.equal(document.children.map(({ value }) => value).join(""), text);
+  }
+});

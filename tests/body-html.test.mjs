@@ -181,3 +181,119 @@ test("treats a WebKit paste-as-quotation as authored unless it cites a message",
   expect(excerpt.attributes?.replyHistory).toBeUndefined();
   expect(earlier.attributes?.replyHistory).toBe(true);
 });
+
+test("keeps a linked, illustrated contact table intact when marking a footer before reply history", () => {
+  const html =
+    '<div><p>The sample is ready for inspection.</p><p>Best regards,</p><table><tr><td><img src="cid:grove-mark" width="32" height="16"></td><td>River Linden<br>Field Engineer<br>Grove Supply Ltd<br><a href="tel:+12025550134">Call</a><br><a href="mailto:river@grove.example">Email</a></td></tr></table><blockquote type="cite">Previous reply</blockquote></div>';
+
+  const document = parseBodyHtml(html);
+  const [signature] = elements(document, "signature");
+  expect(signature).toBeDefined();
+  expect(elements(signature, "table")).toHaveLength(1);
+  expect(elements(signature, "img")[0].attributes).toMatchObject({
+    height: 16,
+    width: 32,
+  });
+  expect(elements(signature, "a")).toHaveLength(2);
+  expect(elements(signature, "blockquote")).toHaveLength(0);
+  expect(JSON.stringify(signature)).toContain("Best regards,");
+  expect(JSON.stringify(signature)).not.toContain("inspection");
+  expect(
+    elements(parseBodyHtml(renderMailBody(document)), "signature")
+  ).toHaveLength(1);
+});
+
+test("data tables, code examples and contact cards inside quoted history remain in their sections", () => {
+  const card =
+    "Best regards,<br>River Linden<br>Grove Supply Ltd<br>river@grove.example<br>Tel: +1 (202) 555-0134";
+
+  for (const protectedBlock of [
+    `<table><thead><tr><th>Example</th></tr></thead><tbody><tr><td>${card}</td></tr></tbody></table>`,
+    `<table><tr><td>Example</td><td>${card}</td></tr></table>`,
+    `<pre>${card}</pre>`,
+    `<blockquote type="cite">${card}</blockquote>`,
+  ]) {
+    expect(
+      elements(
+        parseBodyHtml(
+          `<p>Preview of the supplied record.</p>${protectedBlock}`
+        ),
+        "signature"
+      )
+    ).toHaveLength(0);
+  }
+});
+
+test("splits a BR-delimited paragraph without producing a signature div inside a paragraph", () => {
+  const html =
+    "<p>The sample is ready.<br><br>Best regards,<br>River Linden<br>Grove Supply Ltd<br>river@grove.example<br>Tel: +1 (202) 555-0134</p>";
+
+  const document = parseBodyHtml(html);
+  expect(document.children.map((node) => node.tag)).toEqual(["p", "signature"]);
+  expect(document.children[1].children[0].tag).toBe("p");
+  expect(JSON.stringify(document.children[0])).not.toContain("Best regards,");
+  expect(parseBodyHtml(renderMailBody(document))).toEqual(document);
+});
+
+test("recognizes a divider and icon rows in a formatted card while keeping an authored referral and earlier cards intact", () => {
+  const identity = "<p><strong>Avery Finch</strong> | Studio engineer</p>";
+
+  const rows =
+    '<table><tr><td>☎</td><td><a href="tel:+12025550129">Call</a></td></tr><tr><td>✉</td><td><a href="mailto:avery@lumen.example"><img src="cid:envelope" width="16" alt="Mail"></a></td></tr></table>';
+
+  const card = `<hr>${identity}${rows}`;
+  const html = `<p>The final print is ready.</p>${card}<blockquote type="cite">${card}</blockquote>`;
+  const sender = "avery@lumen.example";
+  const document = parseBodyHtml(html, { from: sender });
+  const [signature] = elements(document, "signature");
+  expect(signature?.attributes?.signatureEvidence).toBe("sender");
+  expect(signature?.children.map((node) => node.tag)).toEqual([
+    "hr",
+    "p",
+    "table",
+  ]);
+  expect(elements(signature, "strong")[0].children[0].value).toBe(
+    "Avery Finch"
+  );
+  expect(elements(signature, "a").map((link) => link.attributes.href)).toEqual([
+    "tel:+12025550129",
+    "mailto:avery@lumen.example",
+  ]);
+  expect(
+    elements(elements(document, "blockquote")[0], "signature")
+  ).toHaveLength(0);
+  expect(
+    elements(parseBodyHtml(renderMailBody(document)), "signature")
+  ).toHaveLength(0);
+
+  const nested = "<div>".repeat(28) + identity + "</div>".repeat(28);
+
+  const wrapped = parseBodyHtml(
+    `<p>The final print is ready.</p><hr>${nested}${rows}`,
+    { from: sender }
+  );
+
+  expect(wrapped.children.map((node) => node.tag)).toEqual(["p", "signature"]);
+
+  for (const absentOrOther of [undefined, "workshop@other.example"]) {
+    expect(
+      elements(parseBodyHtml(html, { from: absentOrOther }), "signature")
+    ).toHaveLength(0);
+  }
+
+  for (const [introduction, supplied] of [
+    ["For the inspection, contact this engineer:", card],
+    ["The selected contact is shown below.", identity + rows],
+    [
+      "The final print is ready.",
+      `<table><tr><th>Formatted example</th></tr><tr><td>${card}</td></tr></table>`,
+    ],
+  ]) {
+    expect(
+      elements(
+        parseBodyHtml(`<p>${introduction}</p>${supplied}`, { from: sender }),
+        "signature"
+      )
+    ).toHaveLength(0);
+  }
+});

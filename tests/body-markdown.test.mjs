@@ -107,3 +107,54 @@ test("links with unsupported schemes keep their readable labels without a destin
   expect(textOf(document)).toContain("Agenda");
   expect(renderMailBody(document)).not.toContain("file:");
 });
+
+test("recognizes an unmarked Markdown footer and retains its inline formatting and link targets", () => {
+  const source =
+    "The sample is ready for inspection.\n\nBest regards,  \n**River Linden**  \nGrove Supply Ltd  \n[Email](mailto:river@grove.example)  \n[Call](tel:+12025550134)";
+
+  const document = parseBodyMarkdown(source);
+  const [signature] = elements(document, "signature");
+  expect(signature).toBeDefined();
+  expect(textOf(signature)).toContain("Best regards,");
+  expect(textOf(signature)).not.toContain("inspection");
+  expect(elements(signature, "strong")[0].children[0].value).toBe(
+    "River Linden"
+  );
+  expect(elements(signature, "a")[1].attributes.href).toBe("tel:+12025550134");
+});
+
+test("maps a Markdown rule and inline contact icons to a signature without changing the links or quoted example", () => {
+  const card =
+    "---\n\n**Avery Finch** | Studio engineer  \n[✉](mailto:avery@lumen.example) · [☎](tel:+12025550129)";
+
+  const sender = "avery@lumen.example";
+  const source = `The final print is ready.\n\n${card}`;
+  const document = parseBodyMarkdown(source, { from: sender });
+  const [signature] = elements(document, "signature");
+  expect(signature?.attributes?.signatureEvidence).toBe("sender");
+  expect(elements(signature, "hr")).toHaveLength(1);
+  expect(elements(signature, "a").map((link) => link.attributes.href)).toEqual([
+    "mailto:avery@lumen.example",
+    "tel:+12025550129",
+  ]);
+
+  for (const absentOrOther of [undefined, "support@other.example"]) {
+    expect(
+      elements(parseBodyMarkdown(source, { from: absentOrOther }), "signature")
+    ).toHaveLength(0);
+  }
+
+  const example = card
+    .split("\n")
+    .map((line) => `> ${line}`)
+    .join("\n");
+
+  expect(
+    elements(
+      parseBodyMarkdown(`The sender used this layout:\n\n${example}`, {
+        from: sender,
+      }),
+      "signature"
+    )
+  ).toHaveLength(0);
+});

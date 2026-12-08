@@ -7,6 +7,7 @@ import {
   safeImage,
   safeLink,
   safeQuoteSource,
+  signatureLinkReference,
 } from "./body-document.ts";
 import type {
   BodyAttributes,
@@ -19,6 +20,10 @@ import { attribution } from "./conventions.ts";
 import { isSignatureElement, isTrailingSignature } from "./html.ts";
 import { isMailCitation } from "./mail-citation.ts";
 import { mentionFromLink } from "./mentions.ts";
+import { semanticSignatureStart } from "./signature-evidence.ts";
+import { signatureLinkText } from "./signature-links.ts";
+import { knownThreadFooter } from "./thread-footer.ts";
+import type { MailParseContext } from "./thread.ts";
 
 type HtmlElement = DefaultTreeAdapterTypes.Element;
 
@@ -816,7 +821,349 @@ const groupBoundaries = (
   }
 };
 
-export const parseBodyHtml = (value: string): MailBodyDocument => {
+// Only the trailing authored region is eligible. Keep the original subtrees for the
+// AST; the projected text is evidence for choosing a sibling boundary.
+const protectedFooterTags = new Set([
+  "blockquote",
+  "signature",
+  "pre",
+  "code",
+  "caption",
+  "thead",
+  "th",
+  "ol",
+  "ul",
+]);
+
+const whitespaceNode = (node: BodyNode) =>
+  node.type === "text" && !node.value.trim();
+
+const footerLabel = (node: BodyElement, label: string, reference: boolean) => {
+  if (node.tag === "hr") {
+    return "\n────\n";
+  }
+
+  if (node.tag === "strong") {
+    return `**${label}**`;
+  }
+
+  if (node.tag === "em") {
+    return `*${label}*`;
+  }
+
+  if (node.tag === "a") {
+    const href = node.attributes?.href ?? "";
+
+    return reference
+      ? signatureLinkReference(label, href)
+      : signatureLinkText(label, href);
+  }
+
+  return blockTags.has(node.tag) ? `\n${label}\n` : label;
+};
+
+// Icon-and-value rows are common in contact cards. A row of ordinary data cells
+// is a barrier unless the sender marked the table as presentational.
+const footerRow = (
+  node: BodyElement,
+  layout: boolean,
+  parts: readonly string[]
+) => {
+  const values: string[] = [];
+
+  for (const [i, child] of node.children.entries()) {
+    if (child.type === "element" && child.tag === "td") {
+      values.push(parts[i].trim());
+    }
+  }
+
+  if (values.length === 2 && /^[☎☏✉📞📱📧🌐]\uFE0F?$/u.test(values[0])) {
+    return `\n${values.join(" ")}\n`;
+  }
+
+  if (
+    !layout &&
+    values.filter((value) => value !== "![image](cid:image)").length > 1
+  ) {
+    return;
+  }
+
+  return `\n${parts.join("")}\n`;
+};
+
+const footerProjection = (
+  node: BodyNode,
+  remaining: { nodes: number; explicit: boolean; reference?: boolean },
+  depth = 0,
+  inLayoutTable = false
+): string | undefined => {
+  remaining.nodes -= 1;
+
+  if (remaining.nodes < 0 || depth > 32) {
+    return;
+  }
+
+  if (node.type === "text") {
+    return node.value.length <= 2048 ? node.value : undefined;
+  }
+
+  if (protectedFooterTags.has(node.tag)) {
+    remaining.explicit ||= node.tag === "signature";
+
+    return;
+  }
+
+  if (node.tag === "img") {
+    if (remaining.reference) {
+      return;
+    }
+
+    return node.attributes?.src ? " ![image](cid:image) " : "";
+  }
+
+  if (node.tag === "br") {
+    return "\n";
+  }
+
+  const layout =
+    node.tag === "table"
+      ? node.attributes?.role === "presentation"
+      : inLayoutTable;
+
+  const parts: string[] = [];
+
+  for (const child of node.children) {
+    const part = footerProjection(child, remaining, depth + 1, layout);
+
+    if (part === undefined) {
+      return;
+    }
+
+    parts.push(part);
+  }
+
+  return node.tag === "tr"
+    ? footerRow(node, layout, parts)
+    : footerLabel(node, parts.join(""), Boolean(remaining.reference));
+};
+
+const footerReference = (
+  nodes: BodyNode[],
+  start: number,
+  end: number,
+  prefix: string[],
+  context: MailParseContext
+) => {
+  const budget = { explicit: false, nodes: 1024, reference: true };
+  const chunks: string[] = [];
+
+  for (let i = start; i < end; i += 1) {
+    const part = footerProjection(nodes[i], budget);
+
+    if (part === undefined) {
+      return false;
+    }
+
+    chunks.push(part);
+  }
+
+  const rows = chunks
+    .join("")
+    .split("\n")
+    .filter((line) => line.trim());
+
+  const lines = [...prefix, ...rows];
+
+  return knownThreadFooter(lines, prefix.length, lines.length, context);
+};
+
+const projectFooterSiblings = (
+  nodes: BodyNode[],
+  start: number,
+  end: number
+) => {
+  const lines = [""];
+  const starts: (number | undefined)[] = [];
+  let floor = 0;
+  const budget = { explicit: false, nodes: 1024 };
+
+  for (let i = start; i < end; i += 1) {
+    const node = nodes[i];
+    const part = footerProjection(node, budget);
+
+    if (part === undefined) {
+      if (budget.nodes < 0) {
+        return;
+      }
+
+      lines.push("");
+      floor = lines.length - 1;
+      continue;
+    }
+
+    let first = true;
+    const pieces = part.split("\n");
+
+    for (const [j, piece] of pieces.entries()) {
+      // Nested containers can contribute many consecutive visual breaks. One
+      // blank line records the paragraph boundary without exhausting the lookback.
+      if (j && !(lines.at(-1) === "" && lines.at(-2) === "")) {
+        lines.push("");
+      }
+
+      const line = lines.length - 1;
+
+      if (piece.trim() && first) {
+        if (!lines[line].trim()) {
+          starts[line] = i;
+        }
+
+        first = false;
+      }
+
+      lines[line] += piece;
+    }
+  }
+
+  return budget.explicit ? undefined : { floor, lines, starts };
+};
+
+const markFooterSiblings = (
+  nodes: BodyNode[],
+  start: number,
+  end: number,
+  context: MailParseContext
+) => {
+  const projection = projectFooterSiblings(nodes, start, end);
+
+  if (!projection) {
+    return;
+  }
+
+  const { floor, lines, starts } = projection;
+
+  const corroborate =
+    !floor &&
+    context.thread?.confirmedFooters?.size &&
+    nodes.slice(0, start).every(whitespaceNode)
+      ? (at: number) => {
+          const index = starts[at];
+
+          return (
+            index !== undefined &&
+            footerReference(nodes, index, end, lines.slice(0, at), context)
+          );
+        }
+      : undefined;
+
+  const candidate = semanticSignatureStart(
+    lines,
+    lines.findLastIndex((line) => line.trim()) + 1,
+    floor,
+    context.from ?? context.thread?.from,
+    corroborate
+  );
+
+  const index = candidate && starts[candidate.start];
+
+  if (candidate && index !== undefined) {
+    const signature = element("signature");
+
+    if (candidate.signatureEvidence) {
+      signature.attributes = { signatureEvidence: candidate.signatureEvidence };
+    }
+
+    signature.children = nodes.splice(index, end - index, signature);
+
+    return { index, signature };
+  }
+};
+
+const splitFooterParagraph = (
+  nodes: BodyNode[],
+  index: number,
+  paragraph: BodyElement,
+  context: MailParseContext
+) => {
+  const { children } = paragraph;
+
+  const result = markFooterSiblings(
+    children,
+    Math.max(0, children.length - 128),
+    children.length,
+    context
+  );
+
+  if (!result) {
+    return;
+  }
+
+  children.splice(result.index);
+  result.signature.children = [
+    { ...paragraph, children: result.signature.children },
+  ];
+  nodes.splice(index + 1, 0, result.signature);
+};
+
+export const detectRichSignature = (
+  document: MailBodyDocument,
+  source: string,
+  context: MailParseContext = {}
+) => {
+  // Two distinct channels always include an email or a website. Entities may encode either.
+  if (!/(?:[@＠&]|:\/\/|：／／|www[.．])/iu.test(source)) {
+    return document;
+  }
+
+  let nodes = document.children;
+
+  while (nodes.length) {
+    let end = nodes.length;
+
+    while (end > 0) {
+      const node = nodes[end - 1];
+
+      if (
+        !whitespaceNode(node) &&
+        !(node.type === "element" && node.attributes?.replyHistory)
+      ) {
+        break;
+      }
+
+      end -= 1;
+    }
+
+    let start = Math.max(0, end - 128);
+
+    while (start < end && whitespaceNode(nodes[start])) {
+      start += 1;
+    }
+
+    const only = nodes[start];
+
+    if (end === start + 1 && only?.type === "element" && only.tag === "div") {
+      nodes = only.children;
+      continue;
+    }
+
+    if (end === start + 1 && only?.type === "element" && only.tag === "p") {
+      // A single paragraph can hold the whole email with BR-separated lines.
+      // Split its content into paragraphs on either side of the signature boundary.
+      splitFooterParagraph(nodes, start, only, context);
+    } else {
+      markFooterSiblings(nodes, start, end, context);
+    }
+
+    break;
+  }
+
+  return document;
+};
+
+export const parseBodyHtml = (
+  value: string,
+  context?: MailParseContext
+): MailBodyDocument => {
   const document: MailBodyDocument = { children: [], type: "document" };
 
   const pending: (Visit | Close)[] = bodyChildren(value)
@@ -887,5 +1234,5 @@ export const parseBodyHtml = (value: string): MailBodyDocument => {
     normalizeSignatures(document);
   }
 
-  return document;
+  return detectRichSignature(document, value, context);
 };

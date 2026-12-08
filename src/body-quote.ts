@@ -23,7 +23,9 @@ export const quoteMailBody = (
       }
 
       if (
-        (node.tag === "signature" && !includeSignatures) ||
+        (node.tag === "signature" &&
+          node.attributes?.signatureEvidence !== "sender" &&
+          !includeSignatures) ||
         (node.tag === "blockquote" && !includeQuotes)
       ) {
         continue;

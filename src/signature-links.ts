@@ -1,0 +1,43 @@
+import { mentionFromLink } from "./mentions.ts";
+
+const addressInLabel = /[\p{L}\p{M}\d.!#$%&'*+/=?^_`{|}~-]+@[\p{L}\d.-]+/gu;
+const displayedPhone = /^[\p{Nd}\s+()./-]+$/u;
+
+// The visible text and original href stay in the document. Only the destination
+// can provide a mailbox for scoring ownership; an arbitrary link label cannot.
+export const signatureLinkText = (label: string, href: string) => {
+  if (label.length > 2048) {
+    return label;
+  }
+
+  // Match the same visible aliases the contact scorer can recognize after width normalization.
+  const comparable = /[\u3000\uFF01-\uFFEF]/u.test(label)
+    ? label.normalize("NFKC")
+    : label;
+
+  const cleanLabel = comparable.includes("@")
+    ? comparable
+        .replaceAll(/[\u061C\u200E\u200F\u2066-\u2069]/gu, "")
+        .replaceAll(addressInLabel, "")
+        .trim()
+    : label;
+
+  let target = href;
+
+  if (/^mailto:/iu.test(href)) {
+    const mailbox = mentionFromLink("@contact", href);
+    target = mailbox?.kind === "mailbox" ? mailbox.address : "";
+  } else if (/^tel:/iu.test(href) && displayedPhone.test(label.trim())) {
+    return target;
+  }
+
+  if (cleanLabel.trim() === "![image](cid:image)") {
+    return /^(?:tel|mailto):/iu.test(href) ? target : cleanLabel;
+  }
+
+  if (!target || cleanLabel.trim() === target) {
+    return cleanLabel;
+  }
+
+  return cleanLabel.trim() ? `${cleanLabel} ${target}` : target;
+};

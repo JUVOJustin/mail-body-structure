@@ -195,3 +195,148 @@ test("protected Outlook headers and quoted lines stay authored", () => {
     [{ end: body.length, start: 0, type: "message", value: body }]
   );
 });
+
+test.each([
+  {
+    author: "Léa Dufour",
+    first: "Les coordonnées du fournisseur :",
+    label: "a supplier's French contact card",
+    next: "Je renvoie les coordonnées du fournisseur :",
+    tail: "Maison Nacre\nCamille Moreau\ncamille@example.test\n+33 1 23 45 67 89",
+  },
+  {
+    author: "ليلى سالم",
+    first: "هذا نص رسالة المورد:",
+    label: "a third party's signed Arabic quotation",
+    next: "هذا هو النص الذي طلبته:",
+    tail: "مع خالص التحية\nسليم ناصر\nدار الفنون",
+  },
+  {
+    author: "青木 海",
+    first: "試作品を確認しました。",
+    history: {
+      answer: "赤い見本です。",
+      quote: "On Monday, Robin wrote:\n> Which samples are ready?",
+    },
+    label: "Japanese packing instructions before an attributed quote",
+    next: "次の注文も同じ手順です。",
+    tail: "寸法を確認してください\n新品の箱を用意してください\n写真を送ってください",
+  },
+  {
+    author: "Léa Dufour",
+    first: "La palette est prête.",
+    label: "a French request after the sender's own closing",
+    next: "La seconde palette est prête.",
+    tail: "Cordialement,\nLéa Dufour\n\nVeuillez confirmer le lieu de livraison.",
+  },
+  {
+    author: "Léa Dufour",
+    first: "Voici le texte à relire.",
+    label: "a repeated extract found only inside another message",
+    next: "La maquette reprend les mots exacts.",
+    subsequentText: "Merci de corriger le nom de famille.",
+    tail: "Cordialement,\nLéa Dufour\nAtelier Boréal",
+  },
+  {
+    author: "青木 海",
+    first: "一つ目の予定です。",
+    label: "a Japanese instruction following a genuine closing",
+    next: "二つ目の予定です。",
+    tail: "敬具\n青木 海\n確認してください",
+  },
+])(
+  "thread recurrence preserves $label",
+  ({ author, first, next, tail, history, subsequentText }) => {
+    const original = [first, tail, subsequentText].filter(Boolean).join("\n\n");
+    const authored = `${next}\n\n${tail}`;
+
+    const body = history
+      ? `${authored}\n${history.quote}\n${history.answer}`
+      : authored;
+
+    const thread = createMailThreads([
+      { author, body: original, id: "first" },
+      { author, body, id: "reply" },
+    ]).get("reply");
+
+    const expected = history
+      ? [
+          ["message", `${authored}\n`],
+          ["quote", `${history.quote}\n`],
+          ["message", history.answer],
+        ]
+      : [["message", authored]];
+
+    assert.deepEqual(
+      parseEmailBody(body, { thread }).children.map(({ type, value }) => [
+        type,
+        value,
+      ]),
+      expected
+    );
+  }
+);
+
+test("same-sender repeated closings identify a short contact-free signature in either message", () => {
+  const author = "Noé";
+  const footer = "Cordialement,\nNoé Laurent\nAtelier Boréal";
+
+  const messages = ["La commande est prête.", "Le colis est parti."].map(
+    (intro, id) => ({
+      author,
+      body: `${intro}\n\n${footer}`,
+      id: String(id),
+    })
+  );
+
+  const threads = createMailThreads(messages);
+
+  for (const { body, id } of messages) {
+    const { children } = parseEmailBody(body, { thread: threads.get(id) });
+    assert.deepEqual(
+      children.map(({ type }) => type),
+      ["message", "signature"]
+    );
+    assert.equal(children[1].value, footer);
+    assert.equal(children.map(({ value }) => value).join(""), body);
+  }
+});
+
+test("a quoted copy at the end of another message cannot establish ownership", () => {
+  const author = "Léa Dufour";
+  const footer = "Cordialement,\nLéa Dufour\nAtelier Boréal";
+  const body = `Voici la version à relire.\n\n${footer}`;
+
+  const peer = `Version précédente :\n${footer
+    .split("\n")
+    .map((line) => `> ${line}`)
+    .join("\n")}`;
+
+  const thread = createMailThreads([
+    { author, body: peer, id: "first" },
+    { author, body, id: "reply" },
+  ]).get("reply");
+
+  assert.deepEqual(
+    parseEmailBody(body, { thread }).children.map(({ type, value }) => [
+      type,
+      value,
+    ]),
+    [["message", body]]
+  );
+});
+
+test("a previously delimited signature confirms an uncased department label", () => {
+  const author = "青木 海";
+  const footer = "敬具\n青木 海\n企画部";
+  const body = `二つ目の予定です。\n\n${footer}`;
+
+  const thread = createMailThreads([
+    { author, body: `一つ目の予定です。\n\n-- \n${footer}`, id: "first" },
+    { author, body, id: "reply" },
+  ]).get("reply");
+
+  const signature = parseEmailBody(body, { thread }).children.at(-1);
+  assert.equal(signature.type, "signature");
+  assert.equal(signature.value, footer);
+});

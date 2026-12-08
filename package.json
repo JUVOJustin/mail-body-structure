@@ -1,6 +1,6 @@
 {
   "name": "mail-body-structure",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "Parse, quote and render email bodies as HTML and plain text, with Markdown input and source-addressable mail sections.",
   "license": "MIT",
   "repository": {

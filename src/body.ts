@@ -2,6 +2,7 @@ import type { MailBodyDocument } from "./body-document.ts";
 import { parseBodyHtml } from "./body-html.ts";
 import { parseBodyMarkdown } from "./body-markdown.ts";
 import { parseBodyText } from "./body-text.ts";
+import type { MailParseContext } from "./thread.ts";
 
 export type {
   BodyAttributes,
@@ -10,6 +11,8 @@ export type {
   BodyTag,
   MailBodyDocument,
 } from "./body-document.ts";
+
+export type { MailParseContext } from "./thread.ts";
 
 export { quoteMailBody } from "./body-quote.ts";
 
@@ -22,18 +25,21 @@ export interface MailBodyInput {
   value: string;
 }
 
-export const parseMailBody = (input: MailBodyInput): MailBodyDocument => {
+export const parseMailBody = (
+  input: MailBodyInput,
+  context?: MailParseContext
+): MailBodyDocument => {
   switch (input.format) {
     case "text": {
-      return parseBodyText(input.value);
+      return parseBodyText(input.value, context);
     }
 
     case "html": {
-      return parseBodyHtml(input.value);
+      return parseBodyHtml(input.value, context);
     }
 
     case "markdown": {
-      return parseBodyMarkdown(input.value);
+      return parseBodyMarkdown(input.value, context);
     }
 
     default: {
