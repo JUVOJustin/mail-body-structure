@@ -1141,6 +1141,10 @@ const reachable = (name: string, value: string) => {
 const referenceLabel =
   /(?:^|[\s/-])(?:(?:order|customer|client|invoice|ticket|ref|reference|case|login|user|account|id|no|nr|number|commande|facture|pedido|factura|ordine|fattura|address|delivery|deliver|shipping|ship|pickup|pick-up|collection|meeting|venue|destination|site visit)\b|adress|anschrift|liefer|versand|abhol|treffpunkt|termin|kunde|bestell|rechnung|auftrag|vorgang|aktenzeichen|livraison|entrega|consegna|ritiro|retrait)/iu;
 
+/** Whether a label names an order, a customer, a delivery or a meeting place, as "Rechnung" does. */
+export const isReferenceLabel = (label: string) =>
+  referenceLabel.test(label.trim());
+
 const officeWord =
   /^(?:office|head ?office|headquarters|hq|branch|site|location|studio|plant|warehouse|b[üu]ro|niederlassung|standort|zentrale|hauptsitz|filiale|gesch[äa]ftsstelle|werk|lager|bureau|si[èe]ge|agence|sede|oficina|filial|vestiging|kantoor|ufficio)$/iu;
 

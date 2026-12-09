@@ -21,6 +21,7 @@ import { meetingBlocks } from "./meeting.ts";
 import {
   cardObjection,
   isClosing,
+  isReferenceLabel,
   rowObjection,
 } from "./signature-evidence.ts";
 import type { CardObjection, SignatureEvidence } from "./signature-evidence.ts";
@@ -576,8 +577,21 @@ const beforeContentLink = (
   return split;
 };
 
+// Words of a login or an access, anywhere in a label and as the start of a compound, as in
+// "Benutzername", "Zugangsdaten" or "Your access".
 const credentialLabel =
-  /^(?:login|log-?in|user(?:name)?|benutzer|passwor[dt]|kennwort|pin|code|zugang|access|account|konto|token|key|schlüssel|id)\b/iu;
+  /(?:^|[\s/-])(?:log-?in\p{L}*|benutzer\p{L}*|passw\p{L}*|kennw\p{L}*|zugang\p{L}*|account\p{L}*|konto\p{L}*|schlüssel\p{L}*|(?:user(?:name)?|pin|code|access|token|key|id)(?!\p{L}))/iu;
+
+// The label of a row: the text before its colon, or else its first three words.
+const accessRow = (line: string) => {
+  const text = plainLine(line);
+
+  const label =
+    /^(?<name>[^:：]{1,32})[:：]/u.exec(text)?.groups?.name ??
+    text.split(/\s+/u, 3).join(" ");
+
+  return credentialLabel.test(label) || isReferenceLabel(label);
+};
 
 const hrefs =
   /\]\(<?(?<href>https?:\/\/[^\s()<>]+)>?\)|(?<bare>(?:https?:\/\/|www\.)[^\s()<>[\]]+)/giu;
@@ -595,7 +609,10 @@ interface TemplateRows {
 
 const templateRows = (input: LayoutInput, site?: string): TemplateRows => {
   const repeats = input.thread && organizationRepeats(input.thread, true);
-  const sentBelowCard = (line: string) => repeats?.(line) ?? false;
+
+  // A login, an access or an order number is the recipient's, however often it was sent.
+  const sentBelowCard = (line: string) =>
+    repeats !== undefined && !accessRow(line) && repeats(line);
 
   const template = (line: string) => {
     if (!(site && repeats) || /\d{3}/u.test(line)) {
@@ -608,17 +625,13 @@ const templateRows = (input: LayoutInput, site?: string): TemplateRows => {
       return /^https?:/iu.test(href) ? href : `https://${href}`;
     });
 
-    const label = /^[*_\s]*(?<name>[^:：]{1,24})[:：]/u.exec(line)?.groups
-      ?.name;
-
     return (
       targets.length > 0 &&
       targets.every(
         (href) => URL.canParse(href) && onDomain(new URL(href).hostname, site)
       ) &&
-      !(label && credentialLabel.test(label.trim())) &&
       rowObjection(line) === "label" &&
-      repeats(line)
+      sentBelowCard(line)
     );
   };
 

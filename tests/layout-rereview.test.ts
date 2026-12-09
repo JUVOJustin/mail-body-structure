@@ -1,7 +1,11 @@
 import { describe, expect, test } from "vitest";
 
 import { explainedRow } from "../src/card-rows.ts";
-import { parseEmailBody, rowObjection } from "../src/index.ts";
+import {
+  createMailThreads,
+  parseEmailBody,
+  rowObjection,
+} from "../src/index.ts";
 import type { ParseOptions } from "../src/index.ts";
 import { hiddenText } from "./authored.ts";
 
@@ -156,5 +160,45 @@ describe("every row of a hidden card says what it is", () => {
   test("a street counts as an address only next to a postal code", () => {
     expect(explainedRow("Mill Lane 12", true)).toBe(true);
     expect(explainedRow("Mill Lane 12", false)).toBe(false);
+  });
+});
+
+describe("a row the sender sent before only joins the card from below an earlier card", () => {
+  const signed =
+    "Kind regards\n\nAda Lind\nQuarry Tools\nMill Lane 12\n40210 Northport\n+49 211 555 0147\nwww.quarry.example\n";
+
+  const parse = (row: string, earlier: string) => {
+    const body = `As requested, again.\n\n${signed}${row}\n`;
+
+    const thread = createMailThreads([
+      { author: "Ada Lind", body: earlier, from, id: "1" },
+      { author: "Ada Lind", body, from, id: "2" },
+    ]).get("2");
+
+    return hiddenText(body, { thread });
+  };
+
+  test.each([
+    "Benutzername: [ada.lind](https://quarry.example/login)",
+    "Zugangsdaten: [hier](https://quarry.example/zugang)",
+    "Your access: [portal](https://quarry.example/portal?u=ada)",
+    "Rechnung: [Download](https://quarry.example/rechnung/ab-cd)",
+  ])("%s stays message", (row) => {
+    expect(parse(row, `Here are your details.\n\n${signed}${row}\n`)).toEqual(
+      []
+    );
+  });
+
+  const promotion =
+    "**NEW: Offers in our [WhatsApp News](https://www.quarry.example/news)**";
+
+  test("a promotion row sent below a card joins the footer", () => {
+    expect(parse(promotion, `Done.\n\n${signed}${promotion}\n`)).toEqual([
+      ["signature", `${signed}${promotion}\n`],
+    ]);
+  });
+
+  test("a promotion row sent above a card does not", () => {
+    expect(parse(promotion, `Done.\n\n${promotion}\n\n${signed}`)).toEqual([]);
   });
 });
