@@ -107,23 +107,29 @@ const authoredRuns = (input: LayoutInput) => {
   return runs;
 };
 
-// A forward is content: no signature in a run that carries one. A pasted reply header ends
-// the authored text above it.
+// A forward is content: no signature in a run that carries one, except for the sender's own
+// card directly above it. A pasted reply header ends the authored text above it.
 const authoredEnd = (lines: readonly string[], start: number, end: number) => {
   for (let i = start; i < end; i += 1) {
     const pasted = lines[i].trim() ? pastedMessage(lines, i) : undefined;
 
-    if (pasted === "forward") {
-      return start;
-    }
-
-    if (pasted === "reply") {
-      return i;
+    if (pasted) {
+      return { end: i, forward: pasted === "forward" };
     }
   }
 
-  return end;
+  return { end, forward: false };
 };
+
+// Only a card that holds the sender's mailbox can sign a forward.
+const signsForward = (
+  lines: readonly string[],
+  start: number,
+  end: number,
+  mailbox?: string
+) =>
+  mailbox !== undefined &&
+  lines.slice(start, end).some((line) => line.toLowerCase().includes(mailbox));
 
 const trimEnd = (lines: readonly string[], start: number, end: number) => {
   let last = end;
@@ -525,36 +531,54 @@ const templateRow = (input: LayoutInput, site?: string) => {
   };
 };
 
+// The signature of one authored run, read up to its end or to a pasted message in it.
+const splitRun = (
+  input: LayoutInput,
+  [start, runEnd, reach]: readonly [number, number, number],
+  inHistory: (line: string) => boolean
+) => {
+  const { lines } = input;
+  const protect = new Set<number>();
+  const authored = authoredEnd(lines, start, runEnd);
+  const context = segmentContext(input, protect, inHistory);
+  const site = context.sender?.site;
+
+  const end = meetingCut(lines, start, authored.end, protect);
+
+  const run = mayHoldCard(lines, start, end, reach)
+    ? describeRun(lines, start, end, reach)
+    : [];
+
+  const found =
+    run.length >= 2
+      ? splitSignature(run, { ...context, aboveForward: authored.forward })
+      : undefined;
+
+  const split = found && beforeContentLink(lines, found, site);
+
+  // A card that signs a forward holds the sender's mailbox and ends directly above it.
+  const signs =
+    !authored.forward ||
+    (split?.end === trimEnd(lines, start, end) &&
+      signsForward(lines, split.start, split.end, context.sender?.mailbox));
+
+  if (split && signs) {
+    return { end, site, split };
+  }
+};
+
 /** Signatures that the layout of the authored runs shows and no card rule objects to. */
 export const layoutSignatures = (input: LayoutInput) => {
-  const { lines } = input;
   const marks: LayoutMark[] = [];
   const inHistory = historyKeys(input);
   let template: ((line: string) => boolean) | undefined;
 
   for (const [start, runEnd, reach] of authoredRuns(input)) {
-    const protect = new Set<number>();
+    const found = splitRun(input, [start, runEnd, reach], inHistory);
 
-    const end = meetingCut(
-      lines,
-      start,
-      authoredEnd(lines, start, runEnd),
-      protect
-    );
-
-    const run = mayHoldCard(lines, start, end, reach)
-      ? describeRun(lines, start, end, reach)
-      : [];
-
-    const context = segmentContext(input, protect, inHistory);
-    const found = run.length >= 2 ? splitSignature(run, context) : undefined;
-
-    const split =
-      found && beforeContentLink(lines, found, context.sender?.site);
-
-    if (split) {
-      template ??= templateRow(input, context.sender?.site);
-      marks.push(...marksOf(input, [start, end], split, template));
+    if (found) {
+      template ??= templateRow(input, found.site);
+      marks.push(...marksOf(input, [start, found.end], found.split, template));
     }
   }
 

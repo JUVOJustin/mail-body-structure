@@ -33,6 +33,11 @@ export interface SegmentContext {
   repeatedInHistory?: (f: LineFeatures) => boolean;
   /** Lines that are content whatever they look like, such as code or a quotation. */
   protectedLine?: (index: number) => boolean;
+  /**
+   * A forwarded message follows the run, so a card needs no message of the author's above it:
+   * the forward is what the sender signs.
+   */
+  aboveForward?: boolean;
 }
 
 export interface LayoutSplit {
@@ -975,7 +980,7 @@ export const splitSignature = (
     lines,
     loose: gaps * 10 >= lines.length * 7,
     previousLine: run[offset - 1],
-    top: offset === 0,
+    top: offset === 0 && !context.aboveForward,
   });
 
   if (!decoded) {
@@ -985,7 +990,7 @@ export const splitSignature = (
   const { margin, path } = decoded;
   const first = path.findIndex((state) => state !== body);
 
-  if (!saidBefore(lines, first, offset)) {
+  if (!(context.aboveForward || saidBefore(lines, first, offset))) {
     return;
   }
 

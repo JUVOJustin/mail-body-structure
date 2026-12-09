@@ -454,3 +454,44 @@ describe("a promotion row that the organization sent before", () => {
     ).toBe(true);
   });
 });
+
+describe("the sender's card directly above a forward", () => {
+  const forward = [
+    "---------- Forwarded message ---------",
+    "From: Tom Reed <tom@lathe.example>",
+    "Date: 14.07.2026 08:13",
+    "Subject: Valve",
+    `To: Ada Lind <${from}>`,
+    "",
+    "The valve leaks again.",
+  ].join("\n");
+
+  const card =
+    "Ada Lind\nQuarry Tools\nMill Lane 12\n40210 Northport\n+49 211 555 0147";
+
+  test.each(["", "Please take care of this.\n\n"])(
+    "signs it when the card holds the sender's mailbox (%j above)",
+    (note) => {
+      const signed = `${card}\n${from}\n`;
+
+      const { children } = parseEmailBody(`${note}${signed}\n${forward}`, {
+        from,
+      });
+
+      const signature = children.find(({ type }) => type === "signature");
+
+      expect(signature?.value).toBe(signed);
+      expect(signature?.signatureEvidence).toBeUndefined();
+      expect(children.at(-1)?.value).toContain("The valve leaks again.");
+      expect(children.at(-1)?.type).toBe("message");
+    }
+  );
+
+  test("stays message without the sender's mailbox", () => {
+    const source = `${card}\nwww.quarry.example\n\n${forward}`;
+
+    expect(sections(source, { from })).toEqual([
+      ["message", source, undefined],
+    ]);
+  });
+});
