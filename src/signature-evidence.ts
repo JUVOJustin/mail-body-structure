@@ -17,7 +17,22 @@ export const isClosing = (line: string) =>
   (closing.test(line) || namedClosing.test(line) || hasLocalizedClosing(line));
 
 const legalField =
-  /^(?:registergericht|amtsgericht|(?:vertretungsberechtigter? )?geschäftsführ(?:er(?:in)?|ung)|registered office|company registration|confidential(?:ity)?(?: notice| correspondence)|this (?:e-?mail|message) is (?:confidential|intended)|siège social|domicilio social|siedziba)(?:[ :.,]|$)/iu;
+  /^(?:registergericht|amtsgericht|(?:vertretungsberechtigter? )?geschäftsführ(?:er(?:in)?|ung)|registered office|company registration|confidential(?:ity)?(?: notice| correspondence)|siège social|domicilio social|siedziba)(?<colon>\s*[:：])?(?:[ .,]|$)/iu;
+
+// A register field lists names, places and numbers. A lowercase word after an
+// unpunctuated label belongs to a sentence about the company.
+const legalProse =
+  /(?:^|\s)(?!(?:und|and|et|von|van|der|den|des|de|in|of|no|nr)[\s.,])\p{Ll}{3,}/u;
+
+const isLegalField = (label: string) => {
+  const match = legalField.exec(label);
+
+  return (
+    match !== null &&
+    (match.groups?.colon !== undefined ||
+      !legalProse.test(label.slice(match[0].length)))
+  );
+};
 
 const noticeLink =
   /\[(?:[*_]*(?:datenschutz(?:hinweis|erklärung)|privacy polic|politique de confidentialité|política de privacidad|allgemeine[nr]? (?:geschäfts|einkaufs)bedingungen|terms and conditions))[^\]\n]{0,48}\]/iu;
@@ -69,6 +84,10 @@ const domesticPhoneLabel =
   /^(?:t[eé]l(?:efon|éphone|ephone)?|fon|phone|mobile?|fax)\s*(?:\.\s*:|[.: ])\s*/iu;
 
 const sentence = /[?!。！？]|[.!]\s*$|[:：]$/u;
+
+// A role or department never asks for anything.
+const cardRequest =
+  /(?:^|[^\p{L}])(?:bitte[nt]?|please|kindly|veuillez|merci de|s['’]il vous pla[iî]t|por favor|per favore|per cortesia|alstublieft|a\.u\.b|graag|gelieve|rückruf|call ?back|urgent|dringend|asap)(?=[^\p{L}]|$)/iu;
 
 const socialHeading =
   /^(?:follow us|social media|suivez-nous|síguenos|folgen sie uns)\s*[:：]$/iu;
@@ -209,7 +228,7 @@ const isLegalNotice = (label: string, raw: string) =>
   !/[?？]/u.test(label) &&
   (hasLocalizedLegalHeading(label) ||
     taxId.test(label) ||
-    legalField.test(label) ||
+    isLegalField(label) ||
     (noticeIntro.test(label) && noticeLink.test(raw)));
 
 const contactIcon = /^(?:[☎☏✆📞📱✉📧📨📩🌐🔗]\uFE0F?)\s*/u;
@@ -400,7 +419,7 @@ const isIdentityRow = (raw: string, label: string, card: Candidate) => {
 
   const words = label.split(/\s+/u, 10).length;
 
-  if (sentence.test(label) || words === 10) {
+  if (sentence.test(label) || words === 10 || cardRequest.test(label)) {
     return false;
   }
 
@@ -528,13 +547,15 @@ const tailLimit = { characters: 1200, paragraphs: 3 };
 
 const linkTarget = /\]\([^()\s]*\)|<?https?:\/\/[^\s<>)]+>?/giu;
 
+// Requests and obligations in German, English, French, Dutch, Spanish,
+// Italian and Portuguese, and the German polite imperative.
 const tailRequest =
-  /[?？]|\b(?:bitte[nt]?|please|kindly|veuillez|por favor|muss|müssen|must|spätestens)\b|(?:^|[.!:]\s+)(?:#\S+\s+)?\p{L}+n\s+sie\b/iu;
+  /[?？]|(?:^|[^\p{L}])(?:bitte[nt]?|please|kindly|veuillez|merci de|il faut|graag|gelieve|alstublieft|moet(?:en)?|por favor|per favore|per cortesia|vi prego|muss|müssen|must|spätestens|uiterlijk|necesit\p{L}*|precis\p{L}*|deve(?:m|n|no)?|debe(?:n|mos)?)(?=[^\p{L}]|$)|(?:^|[.!:]\s+)(?:#\S+\s+)?\p{L}+n\s+sie\b/iu;
 
 // Template text speaks for the organization; a person writing to the
 // recipient refers to themselves.
 const firstPerson =
-  /(?:^|[^\p{L}])(?:ich|mir|mich|mein(?:e[mnrs]?)?|i|me|my|je|j['’]|moi)(?=[^\p{L}]|$)/iu;
+  /(?:^|[^\p{L}])(?:ich|mir|mich|mein(?:e[mnrs]?)?|i|me|my|je|j['’]|moi|ik|mij|mijn|yo|mi|mis|io|mio|mia|eu|meu|minha)(?=[^\p{L}]|$)/iu;
 
 const postscriptStart = /^p\.?\s*s\b/iu;
 
@@ -595,12 +616,24 @@ const isTemplateParagraph = (rows: readonly string[]) => {
 // the addressee, so a request to send something confidential stays authored.
 const disclaimer = [
   [
-    /\b(?:confidential|privileged)\b/iu,
+    /\b(?:confidential|privileged|intended (?:solely|only|exclusively))\b/iu,
     /\b(?:intended (?:recipient|addressee)|if you (?:are not|have received)|in error|(?:solely|only|exclusively) for the (?:use of the )?(?:named |intended )?(?:recipient|addressee))/iu,
   ],
   [
     /\bvertraulich/iu,
     /(?:irrtümlich|fälschlich|versehentlich|\b(?:wenn|falls) sie nicht\b|\bnicht (?:der|die) (?:richtige|beabsichtigte|vorgesehene)|\b(?:nur|ausschließlich) für (?:den|die) (?:\p{L}+ )?(?:adressat|empfänger))/iu,
+  ],
+  [
+    /\bvertrouwelijk/iu,
+    /(?:per vergissing|abusievelijk|niet de (?:beoogde )?(?:geadresseerde|ontvanger)|uitsluitend bestemd voor de (?:geadresseerde|ontvanger))/iu,
+  ],
+  [
+    /\bconfidencial/iu,
+    /(?:por error|por engano|por erro|no es (?:usted )?el destinatario|não (?:for|é) o destinatário|destinatari[oa] (?:previst|indicad|pretendid)|exclusivamente (?:para|al|ao) (?:uso|destinatário|destinatario))/iu,
+  ],
+  [
+    /\b(?:riservat|confidenzial)/iu,
+    /(?:per errore|non (?:è|siete|sei) il destinatario|destinatari(?:o|i) indicat|esclusivamente (?:al|ai|per il) destinatari)/iu,
   ],
   [
     /\bconfidentiel/iu,

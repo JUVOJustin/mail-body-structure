@@ -14,10 +14,10 @@ export const attribution =
 const headerInitial = /^[adfov]/iu;
 const formattedInitial = /^[\s\\*_>`[!=-]/u;
 
-const headerFrom = /^(?:von|absender|from|de|da|van|od)\s*:\s*\S/iu;
+const headerFrom = /^(?:von|absender|from|de|da|van|od|fra|från)\s*:\s*\S/iu;
 
 const headerDate =
-  /^(?:gesendet(?: am)?|sent|date|datum|envoyé|enviado|inviato|verzonden)\s*:\s*\S/iu;
+  /^(?:gesendet(?: am)?|sent|date|datum|envoyé|enviado(?: el)?|enviada(?: em)?|fecha|data|inviato|verzonden|wysłano|odesláno|skickat|sendt)\s*:\s*\S/iu;
 
 // "Absender" and "Gesendet am" also label authored forms, so with them only a
 // date field that contains a digit marks a header.
@@ -28,22 +28,39 @@ const datedField = (line: string, form: boolean) =>
   (/\d/u.test(line) || !(form || formLabel.test(line)));
 
 export const headerField =
-  /^(?:von|absender|from|de|da|van|od|an|bis|empfänger|to|à|a|para|cc|bcc|gesendet(?: am)?|sent|date|datum|envoyé|enviado|inviato|verzonden|betreff|subject|objet|oggetto|asunto|onderwerp|wichtigkeit|importance)\s*:/iu;
+  /^(?:von|absender|from|de|da|van|od|fra|från|an|bis|empfänger|to|à|a|para|aan|do|komu|till|til|cc|bcc|dw|kopie|gesendet(?: am)?|sent|date|datum|envoyé|enviado(?: el)?|enviada(?: em)?|fecha|data|inviato|verzonden|wysłano|odesláno|skickat|sendt|betreff|subject|objet|oggetto|asunto|assunto|onderwerp|temat|předmět|ämne|emne|wichtigkeit|importance)\s*:/iu;
 
-const forwardSubject =
-  /^(?:betreff|subject|objet|oggetto|asunto|onderwerp)\s*:\s*(?:wg|fw|fwd|tr|wtr|rv|doorst)\s*:/iu;
+const subjectLabel =
+  "betreff|subject|objet|oggetto|asunto|assunto|onderwerp|temat|předmět|ämne|emne";
+
+// Forward prefixes: WG (de), FW/FWD (en), TR (fr), I (it), RV/REENV (es),
+// ENC (pt), DOORST (nl), PD (pl), VB (sv), VS (fi).
+const forwardSubject = new RegExp(
+  `^(?:${subjectLabel})\\s*:\\s*(?:wg|fw|fwd|tr|wtr|rv|reenv|i|enc|doorst|pd|vb|vs)\\s*:`,
+  "iu"
+);
+
+const subjectField = new RegExp(`^(?:${subjectLabel})\\s*:`, "iu");
 
 const forwardMarker =
-  /forwarded message|weitergeleitete nachricht|anfang der weitergeleiteten|message transféré/iu;
+  /forwarded message|weitergeleitete nachricht|anfang der weitergeleiteten|message transféré|mensaje reenviado|messaggio inoltrato|mensagem encaminhada|doorgestuurd bericht|wiadomość przekazana|vidarebefordrat meddelande|videresendt meddelelse/iu;
 
 const separator =
-  /^(?:[-_*=]{3,}|-{2,}\s*(?:original message|ursprüngliche nachricht|originalnachricht|message d'origine|messaggio originale)\s*-{2,})$/iu;
+  /^(?:[-_*=]{3,}|-{2,}\s*(?:original message|ursprüngliche nachricht|originalnachricht|message d'origine|messaggio originale|mensaje original|mensagem original|oorspronkelijk bericht|původní zpráva|oryginalna wiadomość|ursprungligt meddelande|oprindelig meddelelse)\s*-{2,})$/iu;
+
+// A client wraps a long attribution after its date or mailbox. A sentence
+// that ends before a lead-in such as "Er schrieb:" is authored.
+export const wrappedAttribution = (first: string, second: string) =>
+  Boolean(first) &&
+  !/[.!?。]$/u.test(first) &&
+  /\d|@/u.test(first) &&
+  attribution.test(`${first} ${second}`);
 
 export const isAttribution = (lines: string[], i: number) =>
   i < lines.length &&
   (attribution.test(plainLine(lines[i])) ||
     (i > 0 &&
-      attribution.test(`${plainLine(lines[i - 1])} ${plainLine(lines[i])}`)));
+      wrappedAttribution(plainLine(lines[i - 1]), plainLine(lines[i]))));
 
 const outlookFrom = (lines: string[], i: number) => {
   const raw = lines[i];
@@ -84,7 +101,11 @@ export const outlookHeader = (lines: string[], i: number) => {
 
   let end = from;
   let dated = false;
-  const form = formLabel.test(plainLine(lines[from]));
+  const sender = plainLine(lines[from]);
+  const form = formLabel.test(sender);
+  // A mail header follows a separator or names a mailbox or a subject.
+  // "Von: Hamburg, An: Berlin, Datum: 12.05." is a form the author filled in.
+  let mail = from !== i || sender.includes("@");
 
   for (let k = from + 1; k < Math.min(lines.length, from + 8); k += 1) {
     const line = plainLine(lines[k]);
@@ -102,6 +123,7 @@ export const outlookHeader = (lines: string[], i: number) => {
     }
 
     dated ||= datedField(line, form);
+    mail ||= subjectField.test(line);
     end = k;
   }
 
@@ -110,7 +132,9 @@ export const outlookHeader = (lines: string[], i: number) => {
     .map(plainLine)
     .join(" ");
 
-  return dated && !forwardMarker.test(before) ? { end, start: i } : null;
+  return dated && mail && !forwardMarker.test(before)
+    ? { end, start: i }
+    : null;
 };
 
 // Without quote markers, only a time together with the quoted sender's mailbox
@@ -131,12 +155,13 @@ export const datedAttribution = (lines: string[], i: number) => {
     return { end: i, start: i };
   }
 
-  const wrapped = `${line} ${plainLine(lines[i + 1] ?? "")}`;
+  const second = plainLine(lines[i + 1] ?? "");
+  const wrapped = `${line} ${second}`;
 
   return lines[i + 1]?.trim() &&
     !quoted.test(lines[i + 1]) &&
     webmailStamp(wrapped) &&
-    attribution.test(wrapped)
+    wrappedAttribution(line, second)
     ? { end: i + 1, start: i }
     : null;
 };
