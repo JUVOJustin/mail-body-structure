@@ -1143,8 +1143,10 @@ export const parseProjectedBody = (
 
   const layout = markLayoutSections(lines, prose, kinds, options, structure);
 
+  // With layout sections, the caller has already accepted the split.
   if (
     options.canSplit &&
+    !layout &&
     kinds.some((kind) => kind !== "message") &&
     !options.canSplit(lines, kinds)
   ) {
