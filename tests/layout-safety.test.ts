@@ -24,13 +24,16 @@ const pathological = {
   "URL fragments": `${"#".repeat(width)}`,
   "closing quotes in the middle": `${'"'.repeat(width)}x"`,
   "dashes after a postal code": `12345 A${"-".repeat(45)}!`,
+  "dots before a mailbox sign": `${".".repeat(width)}-.AA`,
   "hyphenated labels without a dot": "a-".repeat(width / 2),
   "images without a target": "![](".repeat(width / 4),
+  "link labels with open targets": "[](<".repeat(width / 4),
   "mailbox characters without a domain": `${"-".repeat(width)}-.-@-.-`,
   "mailbox signs": `${"@@@".repeat(width / 3)}.\t.@x..`,
   "repeated Webex hosts": `b${"@.webex.com/f".repeat(width / 13)}\t`,
   "separators in whitespace": `${"\t".repeat(width)}\t\\\t|\t`,
   "spaced dashes after a postal code": `12345 A${" -".repeat(width / 2)}!`,
+  "spaces after a register word": `sitz\t${" ".repeat(width)}\u0000`,
   "title of capitals": `A.AAaaaA${"AAAAAAAAAAAA".repeat(27)}-`,
   "web prefix without a mailbox": `${"ww.".repeat(width / 3)}ww.@A@@`,
 };
@@ -40,6 +43,7 @@ for (const [name, row] of Object.entries(pathological)) {
     const bodies = [
       `Hi Tom,\n\n${row}\n\nKind regards\n${card}\n`,
       `Hi Tom, the valve is fixed.\n\nKind regards\n${card}\n${row}\n`,
+      `Hi Tom, the valve is fixed.\n\nKind regards\n\nAda Lind\nQuarry Tools\nMill Lane 12\n40210 Northport\n+49 211 555 0147\n${row}\nwww.quarry.example\n`,
     ];
 
     for (const body of bodies) {

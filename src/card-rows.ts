@@ -29,7 +29,9 @@ const profileHost =
 
 const cellSeparator = /\s+(?:[│|｜·•‣▪●]|\/\/|[–—-]|l)\s+|\s{3,}|\t|[,;]\s+/u;
 
-const mailbox = /[\p{L}\p{N}._%+'-]+@[\p{L}\p{N}.-]+\.\p{L}{2,}/gu;
+const mailbox =
+  /(?<![\p{L}\p{N}._%+'-])[\p{L}\p{N}._%+'-]+@[\p{L}\p{N}.-]+\.\p{L}{2,}/gu;
+
 const webAddress = /(?:https?:\/\/|www\.)[^\s<>()[\]]+/giu;
 
 const host =
@@ -40,7 +42,7 @@ const number = /(?:\+\s?|00|\()?\d[\d\s()./–-]{4,22}\d/gu;
 // A register number or a register field of the company, such as "HRB 12345", "Amtsgericht
 // Ulm" or "Registered seat: Munich".
 const registerCell =
-  /^(?:(?:HR[AB]|GnR|PR|VR)(?:\s?-?Nr\.?)?\s?\d{1,6}(?:\s?[A-Z]{1,2})?|(?:amtsgericht|registergericht|handelsregister|commercial register|register court|court of registration|registered (?:seat|office)|company (?:no\.?|number)|sitz(?: der gesellschaft)?|firmensitz)(?:\s*[:：]?\s+[\p{Lu}\d][^,;]*)?)$/iu;
+  /^(?:(?:HR[AB]|GnR|PR|VR)(?:\s?-?Nr\.?)?\s?\d{1,6}(?:\s?[A-Z]{1,2})?|(?:amtsgericht|registergericht|handelsregister|commercial register|register court|court of registration|registered (?:seat|office)|company (?:no\.?|number)|sitz(?: der gesellschaft)?|firmensitz)(?:(?:\s*[:：]\s*|\s+)[\p{Lu}\d][^,;]*)?)$/iu;
 
 const usZip = /^\p{Lu}{2} \d{5}(?:-\d{4})?$/u;
 const ukPostcode = /^\p{Lu}{1,2}\d[\p{Lu}\d]? ?\d\p{Lu}{2}$/u;
@@ -289,7 +291,7 @@ export const explainedRow = (raw: string, postalNear: boolean) => {
 /** Whether a block of rows names a postal code, which lets a street count as an address. */
 export const hasPostalCode = (rows: readonly string[]) =>
   rows.some((row) => {
-    const text = visibleRow(row.trim()) ?? "";
+    const text = row.length > maxRow ? "" : (visibleRow(row.trim()) ?? "");
 
     return cellsOf(text).some(
       (cell) =>
