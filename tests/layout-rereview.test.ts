@@ -285,3 +285,52 @@ test("canSplit is asked once, and once more about the earlier split after a veto
     types: ["message", "quote"],
   });
 });
+
+describe("a meeting block reaches the invitation's topic, time and details", () => {
+  const signed =
+    "See you on Friday.\n\nKind regards\nAda Lind\nQuarry Tools\n+49 211 555 0147\nada.lind@quarry.example\n\n";
+
+  const teams =
+    "Microsoft Teams meeting\nJoin now <https://teams.microsoft.com/meet/38412345678?p=Ab1cD2>\n";
+
+  // The invitation below the card stays message, whatever the layout pass reads.
+  const keeps = (invitation: string) => {
+    for (const layout of [true, false]) {
+      const [type, value] =
+        sections(`${signed}${invitation}`, { from, layout }).at(-1) ?? [];
+
+      expect([type, String(value).trim()]).toEqual([
+        "message",
+        invitation.trim(),
+      ]);
+    }
+  };
+
+  test("a topic and a time above the link, across a blank line", () => {
+    keeps(`Valve review\nDec 12, 10:00 Berlin\n\n${teams}`);
+  });
+
+  test("labelled topic and time rows below an invitation line", () => {
+    keeps(
+      "Ada Lind is inviting you to a scheduled Zoom meeting.\n\nTopic: Valve review\nTime: Dec 12, 2026 10:00 AM Berlin\n\nJoin Zoom Meeting\nhttps://us02web.zoom.us/j/85512345678?pwd=abc\n\nMeeting ID: 855 1234 5678\nPasscode: 123456\n"
+    );
+  });
+
+  test("dial-in rows below the link, across a blank line", () => {
+    keeps(
+      `${teams}Meeting ID: 384 123 456 78\nPasscode: Ab1cD2\n\nDial in by phone\n+49 69 1234 5678,,123456789# Germany, Frankfurt\nPhone conference ID: 123 456 789#\n`
+    );
+  });
+
+  test("an agenda row below the link", () => {
+    keeps(`${teams}Agenda: valve tests, delivery plan\n`);
+  });
+
+  test("a dial-in section after a rule inside a ruled block", () => {
+    const rule = "_".repeat(40);
+
+    keeps(
+      `${rule}\n${teams}Meeting ID: 384 123 456 78\n${"_".repeat(20)}\nDial in by phone\n+49 69 1234 5678,,123456789# Germany, Frankfurt\nKonferenz-ID: 123 456 789#\n${rule}\n`
+    );
+  });
+});
