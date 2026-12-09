@@ -4,6 +4,7 @@ Find what someone wrote in an email. Quote it in a reply, with the old signature
 
 - **Split a message** into new text, earlier replies and signatures.
 - **Recognize unmarked signatures** from a closing, name and contact details. Pass the sender’s email to recognize a card without a closing.
+- **Read the layout** of what the other rules leave as new text, to find the remaining contact cards and company footers. It never hides a sentence the author wrote.
 - **Keep formatting** such as bold, italic, lists, links, inline images and tables.
 - **Find @mentions** in Gmail, Outlook and Zammad messages.
 - **Convert a body** from plain text, HTML or Markdown to HTML or plain text.
@@ -15,12 +16,14 @@ npm install mail-body-structure
 ## Read the new text
 
 ```ts
-import { parseEmailBody } from "mail-body-structure";
+import { keepsAuthoredText, parseEmailBody } from "mail-body-structure";
 
 const { children } = parseEmailBody("Approved.\n-- \nHarbor desk");
 const newText = children
   .filter(
-    (part) => part.type === "message" || part.signatureEvidence === "sender"
+    (part) =>
+      part.type === "message" ||
+      (part.type === "signature" && keepsAuthoredText(part.signatureEvidence))
   )
   .map((part) => part.value)
   .join("");
@@ -56,6 +59,18 @@ const document = parseMailBody({ format: "html", value: html }, context);
 ```
 
 Use `from` on its own for a single message. For a conversation, build `threads` once with `createMailThreads(messages)`. A card matched only by mailbox carries `signatureEvidence: "sender"` and stays in the default reply quote.
+
+`signatureEvidence` says how certain a signature is:
+
+| Value | Meaning | Authored text |
+| --- | --- | --- |
+| none | A delimiter, client markup, the conversation or the layout confirms the signature. | Hidden |
+| `"likely"` | The layout found a card that names the sender in person or holds the sender's mailbox. Label it as uncertain. | Hidden |
+| `"position"` | Template paragraphs between a card and the history, which only their position attributes to the card. | Hidden |
+| `"sender"` | Only a matching mailbox identifies the card. | Shown |
+| `"layout"` | The layout suggests a card, but nothing confirms whose it is. | Shown |
+
+`keepsAuthoredText(evidence)` returns `true` for `sender` and `layout`. Pass `layout: false` in the context to switch the layout pass off.
 
 ## Keep the client markup with stored text
 
