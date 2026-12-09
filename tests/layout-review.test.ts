@@ -434,11 +434,21 @@ describe("a promotion row that the organization sent before", () => {
     ]);
   });
 
+  // The row ends the card above it; it never joins the card.
+  const ended = (row: string) => [
+    ["message", "The valve ships on Friday.\n\n", undefined],
+    ["signature", sign("", "Ada Lind").slice(0, -1), undefined],
+    ["message", `${row}\n`, undefined],
+  ];
+
+  test("ends the card when it links to another site", () => {
+    const row =
+      "**NEW: Offers in our [WhatsApp News](https://news.other.example/quarry)**";
+
+    expect(parse(row)).toEqual(ended(row));
+  });
+
   test.each([
-    [
-      "a link to another site",
-      "**NEW: Offers in our [WhatsApp News](https://news.other.example/quarry)**",
-    ],
     [
       "a reference number",
       "**NEW: Offers in our [WhatsApp News](https://www.quarry.example/news/4711)**",
@@ -451,12 +461,8 @@ describe("a promotion row that the organization sent before", () => {
     expect(parse(row).every(([type]) => type === "message")).toBe(true);
   });
 
-  test("still objects when it is new to the conversation", () => {
-    expect(
-      parse(promotion, "www.quarry.example").every(
-        ([type]) => type === "message"
-      )
-    ).toBe(true);
+  test("ends the card when it is new to the conversation", () => {
+    expect(parse(promotion, "www.quarry.example")).toEqual(ended(promotion));
   });
 });
 

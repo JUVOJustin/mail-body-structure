@@ -618,15 +618,86 @@ const accountFor = (
   return { card: false, cardEnd: split.cardEnd, end };
 };
 
+const channelRow = (line: string) => {
+  const f = lineFeatures(line, 0);
+
+  return f.mailboxes.length + f.hosts.length + f.phones > 0;
+};
+
+// Words of a login or an access, anywhere in a label and as the start of a compound, as in
+// "Benutzername", "Zugangsdaten" or "Your access".
+const credentialLabel =
+  /(?:^|[\s/-])(?:log-?in\p{L}*|benutzer\p{L}*|passw\p{L}*|kennw\p{L}*|zugang\p{L}*|account\p{L}*|konto\p{L}*|schlüssel\p{L}*|(?:user(?:name)?|pin|code|access|token|key|id)(?!\p{L}))/iu;
+
+// A field whose label names a login, an access or a reference. The label is the text before
+// the colon from its last separator on, so a company name in front, as in "Code Works GmbH,
+// Registered seat:", is no label.
+const accessRow = (line: string) => {
+  const name = /^(?<name>[^:：]{1,48})[:：]/u.exec(plainLine(line))?.groups
+    ?.name;
+
+  const label = name
+    ?.split(/[,;|│–—]/u)
+    .at(-1)
+    ?.trim();
+
+  return Boolean(
+    label && (credentialLabel.test(label) || isReferenceLabel(label))
+  );
+};
+
+// A number, a code or a credential, which the recipient may need.
+const identifierLike = (line: string) => /\p{N}/u.test(line) || accessRow(line);
+
+// A label row below the card's last contact row, such as a promotion "NEW: our newsletter",
+// ends the card above it instead of vetoing it, unless it holds an identifier.
+const beforeObjection = (
+  lines: readonly string[],
+  split: LayoutSplit,
+  template: (line: string) => boolean
+) => {
+  let contact = -1;
+
+  for (let i = split.start; i < split.cardEnd; i += 1) {
+    if (channelRow(lines[i]) && !rowObjection(lines[i])) {
+      contact = i;
+    }
+  }
+
+  if (contact === -1) {
+    return split;
+  }
+
+  for (let i = contact + 1; i < split.cardEnd; i += 1) {
+    const line = lines[i];
+
+    const objection = template(line) ? undefined : rowObjection(line);
+
+    if (objection) {
+      // A link whose text and target disagree, a question or a request keeps its veto.
+      if (objection !== "label" || identifierLike(line)) {
+        return split;
+      }
+
+      const end = trimEnd(lines, split.start, i);
+
+      return { ...split, cardEnd: end, end };
+    }
+  }
+
+  return split;
+};
+
 const marksOf = (
   input: LayoutInput,
   run: readonly [number, number],
-  split: LayoutSplit,
+  found: LayoutSplit,
   rows: TemplateRows,
   site?: string
 ): LayoutMark[] => {
   const { template } = rows;
   const { lines } = input;
+  const split = beforeObjection(lines, found, template);
 
   const card = lines
     .slice(split.start, split.cardEnd)
@@ -648,7 +719,7 @@ const marksOf = (
     cardObjection(card, above, split.owned.size > 0) ||
     repeatedBelow(input, split) ||
     closesBelow(lines, split) ||
-    writesOn(lines, split.end, run[1], template)
+    writesOn(lines, found.end, run[1], template)
   ) {
     return [];
   }
@@ -740,28 +811,6 @@ const beforeContentLink = (
   }
 
   return split;
-};
-
-// Words of a login or an access, anywhere in a label and as the start of a compound, as in
-// "Benutzername", "Zugangsdaten" or "Your access".
-const credentialLabel =
-  /(?:^|[\s/-])(?:log-?in\p{L}*|benutzer\p{L}*|passw\p{L}*|kennw\p{L}*|zugang\p{L}*|account\p{L}*|konto\p{L}*|schlüssel\p{L}*|(?:user(?:name)?|pin|code|access|token|key|id)(?!\p{L}))/iu;
-
-// A field whose label names a login, an access or a reference. The label is the text before
-// the colon from its last separator on, so a company name in front, as in "Code Works GmbH,
-// Registered seat:", is no label.
-const accessRow = (line: string) => {
-  const name = /^(?<name>[^:：]{1,48})[:：]/u.exec(plainLine(line))?.groups
-    ?.name;
-
-  const label = name
-    ?.split(/[,;|│–—]/u)
-    .at(-1)
-    ?.trim();
-
-  return Boolean(
-    label && (credentialLabel.test(label) || isReferenceLabel(label))
-  );
 };
 
 const hrefs =

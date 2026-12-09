@@ -170,3 +170,29 @@ describe("a full card still gets hidden", () => {
     expect(hides(hiddenRows(format, value), expected)).toEqual(expected);
   });
 });
+
+describe("a promotion row below the card's contact rows", () => {
+  const promotion =
+    "NEU: Unsere Neuigkeiten jetzt auch per [WhatsApp News](https://news.example/wa)";
+
+  test("ends the card, which stays hidden", () => {
+    const hidden = hiddenRows(
+      "text",
+      `The valve is fixed.\n\n${card}${promotion}\n`
+    );
+
+    expect(hidden).toEqual(
+      expect.arrayContaining(["Ada Lind", "www.quarry.example"])
+    );
+    expect(hidden.some((row) => row.includes("WhatsApp"))).toBe(false);
+  });
+
+  test("with an order number keeps the card visible", () => {
+    expect(
+      hiddenRows(
+        "text",
+        `The valve is fixed.\n\n${card}Bestellnummer: 4711-22\n`
+      )
+    ).toEqual([]);
+  });
+});

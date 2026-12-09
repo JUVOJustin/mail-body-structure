@@ -207,8 +207,10 @@ describe("a row the sender sent before only joins the card from below an earlier
     ]);
   });
 
-  test("a promotion row sent above a card does not", () => {
-    expect(parse(promotion, `Done.\n\n${promotion}\n\n${signed}`)).toEqual([]);
+  test("a promotion row sent above a card does not, and ends this card", () => {
+    expect(parse(promotion, `Done.\n\n${promotion}\n\n${signed}`)).toEqual([
+      ["signature", signed],
+    ]);
   });
 });
 
