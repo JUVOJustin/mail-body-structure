@@ -43,7 +43,7 @@ const forwardSubject = new RegExp(
 const subjectField = new RegExp(`^(?:${subjectLabel})\\s*:`, "iu");
 
 const forwardMarker =
-  /forwarded message|weitergeleitete nachricht|anfang der weitergeleiteten|message transféré|mensaje reenviado|messaggio inoltrato|mensagem encaminhada|doorgestuurd bericht|wiadomość przekazana|vidarebefordrat meddelande|videresendt meddelelse/iu;
+  /forwarded message|weitergeleitete nachricht|anfang der weitergeleiteten|message transféré|message réexpédié|mensaje reenviado|messaggio inoltrato|mensagem encaminhada|mensagem reencaminhada|doorgestuurd bericht|wiadomość przekazana|przekazana wiadomość|przekazywanej wiadomości|vidarebefordrat meddelande|videresendt meddelelse/iu;
 
 const separator =
   /^(?:[-_*=]{3,}|-{2,}\s*(?:original message|ursprüngliche nachricht|originalnachricht|message d'origine|messaggio originale|mensaje original|mensagem original|oorspronkelijk bericht|původní zpráva|oryginalna wiadomość|ursprungligt meddelande|oprindelig meddelelse)\s*-{2,})$/iu;

@@ -302,21 +302,6 @@ const forwards: Forward[] = [
   },
 ];
 
-// Stored text relies on the text parser's forward vocabulary when the header
-// below the introduction carries a date label it knows.
-const storedForwardVocabulary = new Set(["en", "de"]);
-
-const storedGmailForwards = new Set([
-  "en",
-  "de",
-  "fr",
-  "es",
-  "it",
-  "pt",
-  "pl",
-  "tr",
-]);
-
 const gmailForward = ({ gmail, labels }: Forward) =>
   [
     '<div dir="ltr">Please handle the request below.<br><br>',
@@ -349,9 +334,7 @@ describe("forwarded messages", () => {
       expect(visible(html)).toContain(request);
       expect(richHistory(html)).toBe("");
 
-      if (storedGmailForwards.has(forward.name)) {
-        expect(storedTypes(html)).toEqual(["message"]);
-      }
+      expect(storedTypes(html)).toEqual(["message"]);
     }
   );
 
@@ -389,9 +372,7 @@ describe("forwarded messages", () => {
         "<blockquote><div>"
       );
 
-      if (storedForwardVocabulary.has(forward.name)) {
-        expect(storedTypes(html)).toEqual(["message"]);
-      }
+      expect(storedTypes(html)).toEqual(["message"]);
     }
   );
 
