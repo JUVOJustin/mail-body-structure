@@ -1,11 +1,27 @@
 import { expect, test } from "vitest";
 
 import { parseMailBody, quoteMailBody, renderMailBody } from "../src/body.ts";
-import { parseEmailBody, rowObjection } from "../src/index.ts";
+import {
+  createMailThreads,
+  parseEmailBody,
+  rowObjection,
+} from "../src/index.ts";
 import type { ParseOptions } from "../src/index.ts";
+import { senderIdentity } from "../src/layout-signature.ts";
+import { organizationRepeats } from "../src/layout-thread.ts";
+import {
+  onDomain,
+  organizationDomain,
+  registrableDomain,
+} from "../src/mail-domain.ts";
 import { hiddenText } from "./authored.ts";
 
 const from = "ada.lind@quarry.example";
+
+const sections = (source: string, options?: ParseOptions) =>
+  parseEmailBody(source, options).children.map(
+    ({ type, value, signatureEvidence }) => [type, value, signatureEvidence]
+  );
 
 test.each([
   "Customer no. 4711 2233",
@@ -93,4 +109,57 @@ test("a caller's veto on the layout sections keeps the earlier sections", () => 
   expect(parseEmailBody(source, { canSplit: withoutSignature, from })).toEqual(
     parseEmailBody(source, { canSplit: withoutSignature, from, layout: false })
   );
+});
+
+test.each([
+  ["quarry.example", "quarry.example"],
+  ["mail.quarry.example", "quarry.example"],
+  ["quarry.co.uk", "quarry.co.uk"],
+  ["mail.quarry.co.uk", "quarry.co.uk"],
+  ["lathe.com.au", "lathe.com.au"],
+  ["mill.co.at", "mill.co.at"],
+  ["co.uk", "co.uk"],
+])("the registrable domain of %s is %s", (host, domain) => {
+  expect(registrableDomain(host)).toBe(domain);
+});
+
+test("domains match on whole labels", () => {
+  expect(onDomain("www.quarry.example", "quarry.example")).toBe(true);
+  expect(onDomain("ada@quarry.example", "quarry.example")).toBe(true);
+  expect(onDomain("othercorp.example", "corp.example")).toBe(false);
+  expect(onDomain("corp.example.test", "corp.example")).toBe(false);
+  expect(organizationDomain("ada@gmail.co.uk")).toBeUndefined();
+  expect(organizationDomain("ada@quarry.co.uk")).toBe("quarry.co.uk");
+});
+
+test("a sender on a second-level country domain is named by the organization", () => {
+  expect(senderIdentity("ada.lind@quarry.co.uk")).toMatchObject({
+    domain: "quarry",
+    site: "quarry.co.uk",
+  });
+
+  const source =
+    "The parts come from our supplier.\n\nTom Reed\nLathe Works\n+1 555 0100 2000\nwww.othercorp.example\n";
+
+  for (const sender of ["ada.lind@quarry.co.uk", "ada.lind@corp.example"]) {
+    expect(sections(source, { from: sender })).toEqual([
+      ["message", source, undefined],
+    ]);
+  }
+});
+
+test("senders under the same public suffix are no organization", () => {
+  const card = "Lathe Works Ltd, Mill Lane 12, Northport";
+
+  const thread = createMailThreads([
+    { body: `Done.\n\n${card}`, from: "tom.reed@lathe.co.uk", id: "1" },
+    { body: `Thanks.\n\n${card}`, from: "ada.lind@quarry.co.uk", id: "2" },
+    { body: `Fine.\n\n${card}`, from: "eve.hart@lathe.co.uk", id: "3" },
+  ]);
+
+  const quarry = thread.get("2");
+  const lathe = thread.get("3");
+
+  expect(quarry && organizationRepeats(quarry)(card)).toBe(false);
+  expect(lathe && organizationRepeats(lathe)(card)).toBe(true);
 });

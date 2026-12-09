@@ -1,14 +1,6 @@
+import { organizationDomain } from "./mail-domain.ts";
 import { comparable } from "./thread.ts";
 import type { MailThread } from "./thread.ts";
-
-const publicProviders =
-  /^(?:gmail|googlemail|gmx|web|outlook|hotmail|live|yahoo|icloud|me|mac|aol|t-online|freenet|posteo|mailbox|proton|protonmail|msn|orange|wanadoo|free|laposte|libero|virgilio|seznam|wp|o2|interia|onet|telia|mail|ymail|arcor|online|bluewin|hey|pm|tutanota|tuta|zoho|fastmail)\./u;
-
-const organization = (mailbox?: string) => {
-  const domain = mailbox?.split("@")[1]?.split(".").slice(-2).join(".");
-
-  return domain && !publicProviders.test(domain) ? domain : undefined;
-};
 
 const sameSender = (thread: MailThread, peer: number) =>
   thread.from
@@ -22,7 +14,7 @@ const sameSender = (thread: MailThread, peer: number) =>
  * a reply that quotes the sender's card does not make that card someone else's.
  */
 export const organizationRepeats = (thread: MailThread) => {
-  const own = organization(thread.from);
+  const own = organizationDomain(thread.from);
 
   return (line: string) => {
     const key = comparable(line, thread.normalizeLine);
@@ -37,7 +29,7 @@ export const organizationRepeats = (thread: MailThread) => {
     return (
       sameSender(thread, first[0]) ||
       (own !== undefined &&
-        organization(thread.index.mailboxes?.[first[0]]) === own)
+        organizationDomain(thread.index.mailboxes?.[first[0]]) === own)
     );
   };
 };

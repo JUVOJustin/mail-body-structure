@@ -4,6 +4,7 @@
 // footer (→ text after). The run only gets a signature when that split beats "everything is
 // authored", and the margin and the kind of evidence set the confidence.
 import type { LineFeatures } from "./layout-features.ts";
+import { onDomain, organizationDomain } from "./mail-domain.ts";
 import {
   isClosing,
   isFooterParagraph,
@@ -18,8 +19,10 @@ export interface SenderIdentity {
   nameTokens: ReadonlySet<string>;
   /** The tokens that name the person: display name and local part. */
   personTokens: ReadonlySet<string>;
-  /** Registrable part of the sender's domain, unless it is a public mail provider. */
+  /** The organization's label in the sender's domain, unless it is a public mail provider. */
   domain?: string;
+  /** The sender's registrable domain, such as `quarry.co.uk`, with the same exception. */
+  site?: string;
 }
 
 export interface SegmentContext {
@@ -80,9 +83,6 @@ const weights = {
 
 export const layoutHorizon = weights.horizon;
 
-const publicProviders =
-  /^(?:gmail|googlemail|gmx|web|outlook|hotmail|live|yahoo|icloud|me|mac|aol|t-online|freenet|posteo|mailbox|proton|protonmail|msn|orange|wanadoo|free|laposte|libero|virgilio|seznam|wp|o2|interia|onet|telia|mail|ymail|arcor|online|bluewin|hey|pm|tutanota|tuta|zoho|fastmail)$/u;
-
 const genericTokens = new Set([
   "admin",
   "and",
@@ -142,12 +142,8 @@ export const senderIdentity = (
     ? mailbox.split("@")
     : [];
 
-  const registrable = host.split(".").at(-2);
-
-  const domain =
-    registrable && !publicProviders.test(registrable)
-      ? fold(registrable)
-      : undefined;
+  const site = organizationDomain(host);
+  const domain = site && fold(site.split(".")[0]);
 
   const display = tokensOf(displayName ?? "");
   const parts = tokensOf(local);
@@ -163,7 +159,7 @@ export const senderIdentity = (
     return;
   }
 
-  return { domain, mailbox, nameTokens, personTokens };
+  return { domain, mailbox, nameTokens, personTokens, site };
 };
 
 const senderNameHits = (f: LineFeatures, sender?: SenderIdentity) => {
@@ -178,11 +174,10 @@ const targetCount = (f: LineFeatures) =>
   f.mailboxes.length + f.phones + f.hosts.length;
 
 const ownDomain = (f: LineFeatures, sender?: SenderIdentity) => {
-  const domain = sender?.domain;
+  const site = sender?.site;
 
   return Boolean(
-    domain &&
-    [...f.hosts, ...f.mailboxes].some((value) => value.includes(domain))
+    site && [...f.hosts, ...f.mailboxes].some((value) => onDomain(value, site))
   );
 };
 
