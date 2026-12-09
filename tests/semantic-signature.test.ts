@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 
 import { test } from "vitest";
 
-import { parseEmailBody } from "../src/index.ts";
+import { createMailThreads, parseEmailBody } from "../src/index.ts";
 import type { ParseOptions } from "../src/index.ts";
 
 const name = "Mira Linden";
@@ -191,17 +191,33 @@ const templateCard = [
   "Please see our [Privacy Policy](https://prism.example/privacy).",
 ].join("\n");
 
-const templateSections = (tail: string, footer = templateCard) =>
-  parseEmailBody(
-    `${templateOpening}${footer}\n\n${tail}\n\n${templateHistory}`,
+// `sentBefore` lets the sender's earlier mail repeat the footer and tail, which
+// confirms that a sentence after the card is template text.
+const templateSections = (
+  tail: string,
+  footer = templateCard,
+  sentBefore = true
+) => {
+  const source = `${templateOpening}${footer}\n\n${tail}\n\n${templateHistory}`;
+
+  const thread = createMailThreads([
     {
+      author: "Mira Linden",
+      body: `Here are the samples.\n\n${sentBefore ? `${footer}\n\n${tail}` : footer}`,
       from: mailbox,
-    }
-  ).children.map(({ type, value, signatureEvidence }) => [
-    type,
-    value.trim(),
-    signatureEvidence,
-  ]);
+      id: "earlier",
+    },
+    { author: "Mira Linden", body: source, from: mailbox, id: "current" },
+  ]).get("current");
+
+  return parseEmailBody(source, { from: mailbox, thread }).children.map(
+    ({ type, value, signatureEvidence }) => [
+      type,
+      value.trim(),
+      signatureEvidence,
+    ]
+  );
+};
 
 // A card without its legal notice: position alone still attributes the tail.
 const personalCard = templateCard.split("\n").slice(0, -1).join("\n");
@@ -222,6 +238,33 @@ test("template paragraphs between a card and the history are a positional signat
         ["quote", templateHistory, undefined],
       ]);
     }
+  }
+});
+
+test("a template sentence the sender did not send before stays authored", () => {
+  for (const tail of [
+    "**#CedarWeek** is our employee initiative for shorter meetings. Details at [Cedar Week](https://prism.example/week).",
+    "Die Lieferung an Lager 3 ist storniert, der Termin am Freitag entfällt.",
+    "Wir benötigen die Unterlagen bis Freitag.",
+    "We need the signed quote before Friday.",
+    "Graag de offerte vóór vrijdag sturen naar ons kantoor.",
+    "Vi chiedo di inviare il preventivo entro venerdì.",
+    "Necesitamos la factura corregida antes del viernes.",
+  ]) {
+    assert.deepEqual(templateSections(tail, templateCard, false), [
+      ["message", templateOpening.trim(), undefined],
+      ["signature", templateCard, undefined],
+      ["message", tail, undefined],
+      ["quote", templateHistory, undefined],
+    ]);
+
+    const source = `${templateOpening}${templateCard}\n\n${tail}\n\n${templateHistory}`;
+
+    assert.ok(
+      parseEmailBody(source, { from: mailbox }).children.some(
+        ({ type, value }) => type === "message" && value.includes(tail)
+      )
+    );
   }
 });
 

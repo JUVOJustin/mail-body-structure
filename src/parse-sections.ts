@@ -13,7 +13,7 @@ import {
   isClosing,
   semanticSignatureRange,
 } from "./signature-evidence.ts";
-import type { SignatureEvidence } from "./signature-evidence.ts";
+import type { SentBefore, SignatureEvidence } from "./signature-evidence.ts";
 import { knownThreadFooter } from "./thread-footer.ts";
 import {
   comparable,
@@ -259,6 +259,26 @@ const sameSignatureAuthor = (thread: MailThread, peer: number) =>
     : peer !== thread.at &&
       thread.index.authors[peer] === thread.index.authors[thread.at];
 
+// Every line was sent before by the same sender, outside the quotes of an
+// earlier message.
+const sentBeforeBy =
+  (lines: string[], thread: MailThread): SentBefore =>
+  (start, end) =>
+    lines.slice(start, end).every((line) => {
+      const text = comparable(line, thread.normalizeLine);
+
+      return Boolean(
+        text &&
+        thread.index.occurrences
+          .get(text)
+          ?.some(
+            ([m, at]) =>
+              sameSignatureAuthor(thread, m) &&
+              at >= (thread.index.unquotedTailStarts?.[m] ?? Infinity)
+          )
+      );
+    });
+
 // A recurring closing and sender label can identify a short signature without contacts.
 // A thread may also repeat a supplier's address or an entire set of instructions.
 const markRepeatedSignature = (
@@ -447,6 +467,8 @@ const markSignatures = (
     ? (at: number) => extend(lines, at, kinds)
     : undefined;
 
+  const sentBefore = options.thread && sentBeforeBy(lines, options.thread);
+
   const markRun = (runStart: number, boundary: number) => {
     let end = boundary;
 
@@ -461,7 +483,8 @@ const markSignatures = (
       images,
       extension,
       from,
-      priorFooter(lines, kinds, options, runStart, end)
+      priorFooter(lines, kinds, options, runStart, end),
+      sentBefore
     );
 
     if (range) {

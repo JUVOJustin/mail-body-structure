@@ -639,10 +639,31 @@ const isFooterParagraph = (rows: readonly string[]) => {
   );
 };
 
+/** Whether the sender sent source lines `start` to `end` before, outside quotes. */
+export type SentBefore = (start: number, end: number) => boolean;
+
+// A sentence of five or more words, as opposed to a label, link or address row.
+const isProse = (rows: readonly string[]) => {
+  const text = rows
+    .join(" ")
+    .replaceAll(linkTarget, "]")
+    .replaceAll(/[*_\\]/gu, "")
+    .trim();
+
+  return /[.!…]["”»)]?$/u.test(text) && text.split(/\s+/u).length >= 5;
+};
+
 // Template paragraphs join the card up to the first authored one. `complete`
 // reports whether every paragraph up to `end` is template text. Notices, and
-// everything after the first one, do not count toward the length limit.
-const templateTail = (from: number, lines: readonly string[], end: number) => {
+// everything after the first one, do not count toward the length limit. A
+// sentence that is not a notice reads like a message, so it joins only when the
+// thread shows that the sender sent it before.
+const templateTail = (
+  from: number,
+  lines: readonly string[],
+  end: number,
+  sentBefore?: SentBefore
+) => {
   let paragraph: string[] = [];
   let paragraphs = 0;
   let characters = 0;
@@ -687,7 +708,12 @@ const templateTail = (from: number, lines: readonly string[], end: number) => {
       }
     }
 
-    if (!authored && (notice || isTemplateParagraph(rows))) {
+    const template =
+      notice ||
+      (isTemplateParagraph(rows) &&
+        (!isProse(rows) || sentBefore?.(i - rows.length, i) === true));
+
+    if (!authored && template) {
       tailEnd = i;
     } else {
       authored = true;
@@ -731,13 +757,18 @@ const finalCard = (
 
 // The author's own mailbox supports a card that authored text follows. Without
 // it, the card stands only when template paragraphs alone lead to the history.
-const ownedRange = (card: Candidate, lines: readonly string[], end: number) => {
+const ownedRange = (
+  card: Candidate,
+  lines: readonly string[],
+  end: number,
+  sentBefore?: SentBefore
+) => {
   if (!confirmed(card)) {
     return;
   }
 
   const range = cardRange(card);
-  const { complete, tailEnd } = templateTail(card.end, lines, end);
+  const { complete, tailEnd } = templateTail(card.end, lines, end, sentBefore);
 
   if (!(card.senderMatch || (complete && tailEnd !== undefined))) {
     return;
@@ -751,12 +782,13 @@ const lastCardRange = (
   card: Candidate,
   lines: readonly string[],
   end: number,
-  knownFooter?: (at: number) => boolean
+  knownFooter?: (at: number) => boolean,
+  sentBefore?: SentBefore
 ) => {
   const stopped = lines.slice(card.end, end).some((line) => line.trim());
 
   return (
-    (stopped ? ownedRange(card, lines, end) : undefined) ??
+    (stopped ? ownedRange(card, lines, end, sentBefore) : undefined) ??
     finalCard(card, end, knownFooter)
   );
 };
@@ -770,7 +802,8 @@ export const semanticSignatureRange = (
   images?: ReadonlySet<string>,
   extension?: (at: number) => number | undefined,
   senderAddress?: string,
-  knownFooter?: (at: number) => boolean
+  knownFooter?: (at: number) => boolean,
+  sentBefore?: SentBefore
 ) => {
   const owner = senderAddress && canonicalAddress(senderAddress);
   const lower = Math.max(start, end - horizon);
@@ -826,7 +859,7 @@ export const semanticSignatureRange = (
       );
 
       if (next === undefined) {
-        ownedPrefix = ownedRange(card, lines, end) ?? ownedPrefix;
+        ownedPrefix = ownedRange(card, lines, end, sentBefore) ?? ownedPrefix;
 
         card = undefined;
       } else {
@@ -837,7 +870,10 @@ export const semanticSignatureRange = (
     previous = raw;
   }
 
-  return (card && lastCardRange(card, lines, end, knownFooter)) ?? ownedPrefix;
+  return (
+    (card && lastCardRange(card, lines, end, knownFooter, sentBefore)) ??
+    ownedPrefix
+  );
 };
 
 // Rich adapters need a complete suffix to wrap intact AST siblings.
