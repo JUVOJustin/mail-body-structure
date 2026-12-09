@@ -35,7 +35,7 @@ import { isMailCitation } from "./mail-citation.ts";
 import { mentionFromLink } from "./mentions.ts";
 import { semanticSignatureStart } from "./signature-evidence.ts";
 import type { SignatureEvidence } from "./signature-evidence.ts";
-import { signatureLinkText } from "./signature-links.ts";
+import { isProjectedImage, signatureLinkText } from "./signature-links.ts";
 import { knownThreadFooter } from "./thread-footer.ts";
 import type { MailParseContext } from "./thread.ts";
 
@@ -944,13 +944,20 @@ const footerRow = (
 
   if (
     !layout &&
-    values.filter((value) => value !== "![image](cid:image)").length > 1
+    values.filter((value) => !isProjectedImage(value)).length > 1
   ) {
     return;
   }
 
   return `\n${parts.join("")}\n`;
 };
+
+// An image in the footer text. Its declared size rides along in the target's fragment, so the
+// layout pass can tell a logo from a screenshot.
+const projectedImage = ({ width, height }: BodyAttributes) =>
+  Number.isInteger(width) && Number.isInteger(height)
+    ? `![image](cid:image#size=${width}x${height})`
+    : "![image](cid:image)";
 
 const footerProjection = (
   node: BodyNode,
@@ -979,7 +986,7 @@ const footerProjection = (
       return;
     }
 
-    return node.attributes?.src ? " ![image](cid:image) " : "";
+    return node.attributes?.src ? ` ${projectedImage(node.attributes)} ` : "";
   }
 
   if (node.tag === "br") {

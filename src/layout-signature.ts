@@ -507,12 +507,16 @@ const isContent = (
   f: LineFeatures,
   context: SegmentContext,
   placement: Placement,
-  line: Partial
+  line: Partial,
+  seen: boolean
 ) => {
+  // A large image that the conversation has not shown before, such as a pasted screenshot,
+  // belongs to the message; a signature can only start below it.
   const content =
     isSalutation(f) ||
     placement.leadIn ||
     placement.introduced ||
+    (f.largeImage && !seen) ||
     Boolean(context.protectedLine?.(f.index));
 
   const remark = isRemark(f) && f.prose < 0.5;
@@ -560,7 +564,7 @@ const scoreLine = (
 
   vetoes(line, f);
 
-  const content = isContent(f, context, placement, line);
+  const content = isContent(f, context, placement, line, kind !== undefined);
 
   if (line.card === 0 && !repeated) {
     line.card = weights.unknown;

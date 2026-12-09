@@ -333,3 +333,37 @@ test("a quoted closing is never the signature's closing", () => {
 
   expect(split?.start).toBe(2);
 });
+
+const officeCard =
+  "Ada Lind\nQuarry Tools\nMill Lane 12\n40210 Northport\n+49 211 555 0147\nwww.quarry.example";
+
+test.each([
+  ["without a size", "![image.png](https://files.example/att/1/image.png)"],
+  [
+    "larger than a logo",
+    '![image.png](https://files.example/att/1/image.png "size=1280x720")',
+  ],
+])("a pasted image %s above the card stays message", (_, screenshot) => {
+  const logo =
+    '![logo.png](https://files.example/att/2/logo.png "size=180x60")';
+
+  const source = `Please look at the error below.\n\nThanks\nAda\n\n${screenshot}\n\n${logo}\n\n${officeCard}\n`;
+
+  const hidden = hiddenText(source, { from }).map(([, value]) => value);
+
+  expect(hidden.join("")).not.toContain("image.png");
+  expect(hidden.join("")).toContain("Mill Lane 12");
+});
+
+test.each([
+  ["without a size", ""],
+  ["larger than a logo", ' width="1280" height="720"'],
+])("a pasted HTML image %s stays out of the signature", (_, size) => {
+  const html = `<p>Please look at the error below.</p><p>Thanks<br>Ada</p><p><img src="https://files.example/1.png"${size}></p><p>${officeCard.replaceAll("\n", "<br>")}</p>`;
+  const body = parseMailBody({ format: "html", value: html }, { from });
+  const signature = body.children.find(({ tag }) => tag === "signature");
+
+  expect(
+    renderMailBody({ ...body, children: signature ? [signature] : [] })
+  ).not.toContain("<img");
+});

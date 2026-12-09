@@ -43,6 +43,11 @@ export interface LineFeatures {
   commas: number;
   cells: number;
   image: boolean;
+  /**
+   * An image without a declared size or larger than a logo, such as a pasted screenshot. A
+   * size comes from a Markdown title `"size=WxH"` or a `#size=WxH` fragment of its target.
+   */
+  largeImage: boolean;
   linkOnly: boolean;
   rule: boolean;
   /** The whole line is wrapped in emphasis markers. */
@@ -65,7 +70,28 @@ const stamp = "";
 const placeholders = /[]/gu;
 
 const quotePrefix = /^ {0,3}(?:> ?)+/u;
-const image = /!\[[^\][\n]*\]\([^()\n]*\)/gu;
+const image = /!\[[^\][\n]*\]\((?<inner>[^()\n]*)\)/gu;
+
+const imageSize =
+  /(?:^|[\s"#])size=(?<width>\d{1,5})x(?<height>\d{1,5})(?=["\s]|$)/u;
+
+// Signature logos and banners stay within these bounds; screenshots and photos exceed them.
+const logoWidth = 600;
+const logoHeight = 300;
+const logoArea = 120_000;
+
+const isLargeImage = (inner: string) => {
+  const size = imageSize.exec(inner)?.groups;
+
+  if (!size) {
+    return true;
+  }
+
+  const width = Number(size.width);
+  const height = Number(size.height);
+
+  return width > logoWidth || height > logoHeight || width * height > logoArea;
+};
 
 const link =
   /\[(?<label>[^\][\n]*)\]\(<?(?<href>[^()<>\s]*)>?(?: "[^"\n]*")?\)/gu;
@@ -132,20 +158,23 @@ interface Stripped {
   emphasized: boolean;
   hrefs: string[];
   images: number;
+  largeImages: number;
   text: string;
 }
 
 const strip = (raw: string): Stripped => {
   const hrefs: string[] = [];
   let images = 0;
+  let largeImages = 0;
 
   let text = raw.replace(quotePrefix, "");
 
   // Most rows hold no Markdown at all; the checks skip the replacements they would not need.
   if (text.includes("](")) {
     text = text
-      .replaceAll(image, () => {
+      .replaceAll(image, (_: string, inner: string) => {
         images += 1;
+        largeImages += isLargeImage(inner) ? 1 : 0;
 
         return " ";
       })
@@ -186,7 +215,7 @@ const strip = (raw: string): Stripped => {
     .replaceAll(/\s+/gu, " ")
     .trim();
 
-  return { emphasized, hrefs, images, text };
+  return { emphasized, hrefs, images, largeImages, text };
 };
 
 const digitCount = (value: string) => value.replaceAll(/\P{Nd}/gu, "").length;
@@ -217,6 +246,7 @@ const emptyFeatures = (index: number, raw: string): LineFeatures => ({
   hosts: [],
   image: false,
   index,
+  largeImage: false,
   linkOnly: false,
   lower: 0,
   mailboxes: [],
@@ -509,7 +539,7 @@ export const lineFeatures = (
   gap = 0
 ): LineFeatures => {
   const raw = source.length > maxLine ? source.slice(0, maxLine) : source;
-  const { emphasized, hrefs, images, text } = strip(raw);
+  const { emphasized, hrefs, images, largeImages, text } = strip(raw);
   const f = emptyFeatures(index, source);
 
   if (!text && !images && !hrefs.length) {
@@ -537,6 +567,7 @@ export const lineFeatures = (
   const end = punctuation(f, rest);
 
   f.image = images > 0 && !/[\p{L}\p{N}]/u.test(text);
+  f.largeImage = largeImages > 0;
 
   const { cells, linked } = residue(f, rest, phones);
   const targets = f.mailboxes.length + f.hosts.length + f.phones;
