@@ -43,6 +43,10 @@ test.each([
   "Mira hat am 3. Mai um 10:00 geschrieben:",
   "El equipo 2 escribió:",
   "On Monday, team 2 wrote:",
+  "Am 12.03.2025 um 14:30 schrieb mir Ihr Kollege, dass folgendes offen ist:",
+  "On 12.03.2025 at 14:30 the system wrote:",
+  "Le 12/03/2025 à 14:30, le client a écrit :",
+  "Op 12-03-2025 om 14:30 schreef de klant:",
 ])("prose that mentions writing stays authored: %s", (line) => {
   const source = `${answer}${line}\nBitte heute freigeben.`;
   expect(kinds(source)).toEqual([["message", source]]);

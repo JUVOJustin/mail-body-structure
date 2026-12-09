@@ -113,11 +113,11 @@ export const outlookHeader = (lines: string[], i: number) => {
   return dated && !forwardMarker.test(before) ? { end, start: i } : null;
 };
 
-// Without quote markers, only a time together with a year, a numeric date or a
-// mailbox tells a webmail attribution apart from an authored lead-in.
+// Without quote markers, only a time together with the quoted sender's mailbox
+// tells a webmail attribution apart from an authored lead-in such as
+// "Am 12.03.2025 um 14:30 schrieb mir Ihr Kollege, dass …:".
 const webmailStamp = (line: string) =>
-  /\d:\d\d/u.test(line) &&
-  /\b(?:19|20)\d\d\b|\b\d{1,2}[./]\d{1,2}[./]\d{2,4}\b|@/u.test(line);
+  /\d:\d\d/u.test(line) && /\S@\S/u.test(line);
 
 /** An unquoted attribution with a timestamp, on one line or wrapped onto a second. */
 export const datedAttribution = (lines: string[], i: number) => {
