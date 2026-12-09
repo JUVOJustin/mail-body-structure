@@ -1,7 +1,8 @@
 // The layout pass: a third source of signature evidence after client markup and the card
 // heuristic. It reads only lines both left as message, and it adds a signature only where the
 // card heuristic has no objection to the block.
-import { explainedRow, hasPostalCode } from "./card-rows.ts";
+import { blankCardRow, cardRow, hasPostalCode } from "./card-rows.ts";
+import type { CardRow, CardSites } from "./card-rows.ts";
 import { pastedMessage, quoted } from "./conventions.ts";
 import { lineFeatures } from "./layout-features.ts";
 import type { LineFeatures } from "./layout-features.ts";
@@ -16,7 +17,7 @@ import type {
   SegmentContext,
 } from "./layout-signature.ts";
 import { organizationRepeats, threadAuthorName } from "./layout-thread.ts";
-import { onDomain } from "./mail-domain.ts";
+import { onDomain, registrableDomain } from "./mail-domain.ts";
 import { meetingBlocks } from "./meeting.ts";
 import {
   cardObjection,
@@ -399,64 +400,230 @@ interface Accounted {
   end: number;
   /** A row inside the card says nothing about the sender, so the card stays visible. */
   card: boolean;
-  /** The same for a row of the footer. */
-  footer: boolean;
 }
 
-const channelRow = (line: string) => {
-  const f = lineFeatures(line, 0);
+// The rows that may stand under the name: the name, a role and a company or department.
+const headRows = 4;
 
-  return f.mailboxes.length + f.hosts.length + f.phones > 0;
+// A role directly under the name may be any short row; rows further down must be
+// capitalized words, as names, roles and companies are.
+const looseHeadRows = 2;
+
+// The card's own sites: the sender's domain and the first website and mailbox in the card.
+const cardSites = (
+  lines: readonly string[],
+  split: LayoutSplit,
+  site?: string
+) => {
+  const sites = new Set<string>(site ? [site] : []);
+  let web: string | undefined;
+  let mail: string | undefined;
+
+  for (let i = split.start; i < split.cardEnd && !(web && mail); i += 1) {
+    const f = lineFeatures(lines[i], 0);
+
+    web ??= f.hosts.map((host) => registrableDomain(host)).find(Boolean);
+    mail ??= f.mailboxes
+      .map((mailbox) =>
+        registrableDomain(mailbox.slice(mailbox.indexOf("@") + 1))
+      )
+      .find(Boolean);
+  }
+
+  for (const domain of [web, mail]) {
+    if (domain) {
+      sites.add(domain);
+    }
+  }
+
+  return sites;
 };
 
-// Every row of a hidden card must say what it is. An unexplained row below the last contact
-// row ends the card there; one above it may be the author's, typed into the card, so the
-// whole block stays visible. A footer row that is neither explained nor a sentence keeps the
-// footer visible.
+const onlyKinds = (row: CardRow, kinds: readonly string[]) =>
+  row.kinds.size > 0 && [...row.kinds].every((kind) => kinds.includes(kind));
+
+const isAddressRow = (row: CardRow | undefined) =>
+  row !== undefined && row.kinds.has("place") && !row.office;
+
+// How far the rows of a card have come: its head of identity rows, its address and numbers.
+interface CardWalk {
+  addresses: number;
+  head: boolean;
+  identities: number;
+  inAddress: boolean;
+  numbers: number;
+  streetAbove: boolean;
+}
+
+// One address per card, with one street.
+const addressFits = (walk: CardWalk, row: CardRow) => {
+  if (!walk.inAddress) {
+    walk.addresses += 1;
+    walk.streetAbove = false;
+  }
+
+  if (walk.addresses > 1 || (row.street && walk.streetAbove)) {
+    return false;
+  }
+
+  walk.inAddress = true;
+  walk.streetAbove ||= row.street;
+
+  return true;
+};
+
+// Whether a row fits the card at its place; `below` once the last contact row is above it.
+const rowFits = (
+  walk: CardWalk,
+  row: CardRow,
+  following: () => CardRow | undefined,
+  below: boolean
+) => {
+  if (!row.kinds.size) {
+    return true;
+  }
+
+  const identityRow = onlyKinds(row, ["identity", "legal"]);
+
+  if (identityRow && walk.head && !below) {
+    walk.identities += 1;
+
+    return (
+      walk.identities <= headRows &&
+      (walk.identities <= looseHeadRows || !row.looseIdentity)
+    );
+  }
+
+  walk.inAddress &&= row.kinds.has("place");
+  walk.head &&= identityRow;
+
+  if (row.kinds.has("legal")) {
+    return true;
+  }
+
+  if (identityRow) {
+    const after = following();
+
+    // A company above the card's only address or above its legal rows.
+    return (
+      !row.looseIdentity &&
+      ((walk.addresses === 0 && isAddressRow(after)) ||
+        Boolean(after?.kinds.has("legal")))
+    );
+  }
+
+  if (isAddressRow(row)) {
+    return addressFits(walk, row);
+  }
+
+  walk.inAddress = false;
+
+  if (below) {
+    return onlyKinds(row, ["contact"]) && !row.phone && !row.foreignMail;
+  }
+
+  walk.numbers += row.bareNumber ? 1 : 0;
+
+  return walk.numbers <= 1;
+};
+
+// Every row of a hidden card must say what it is, in its place. Under the name stand a few
+// rows of identity; then contact channels, one address and the legal rows. An unexplained
+// row above the first contact row may be the author's, typed into the card, so the whole
+// block stays visible. Below a contact row, an unexplained row, a list of names, a second
+// address or a second bare number ends the card, and that row and the rest stay message.
+// Below the last contact row, only legal rows, own links and the card's one address follow.
 const accountFor = (
   lines: readonly string[],
   split: LayoutSplit,
   end: number,
-  sentBelowCard: (line: string) => boolean
+  sentBelowCard: (line: string) => boolean,
+  sites: CardSites
 ): Accounted => {
   const postal = hasPostalCode(lines.slice(split.start, end));
+  const rows = new Map<number, CardRow | undefined>();
 
-  const explained = (line: string) =>
-    !line.trim() || sentBelowCard(line) || explainedRow(line, postal);
+  const describe = (i: number) => {
+    if (!rows.has(i)) {
+      const line = lines[i];
 
-  let unexplained = -1;
+      rows.set(
+        i,
+        !line.trim() || sentBelowCard(line)
+          ? blankCardRow()
+          : cardRow(line, postal, sites)
+      );
+    }
+
+    return rows.get(i);
+  };
+
+  const nextRow = (i: number) => {
+    let next = i + 1;
+
+    while (next < end && !lines[next].trim()) {
+      next += 1;
+    }
+
+    return next < end ? describe(next) : undefined;
+  };
+
+  const walk: CardWalk = {
+    addresses: 0,
+    head: true,
+    identities: 0,
+    inAddress: false,
+    numbers: 0,
+    streetAbove: false,
+  };
+
   let contact = -1;
 
-  for (let i = split.start; i < split.cardEnd; i += 1) {
-    if (!explained(lines[i])) {
-      unexplained = unexplained === -1 ? i : unexplained;
-    } else if (unexplained === -1 && channelRow(lines[i])) {
+  const last = (() => {
+    let found = -1;
+
+    for (let i = split.start; i < split.cardEnd; i += 1) {
+      if (describe(i)?.kinds.has("contact")) {
+        found = i;
+      }
+    }
+
+    return found;
+  })();
+
+  for (let i = split.start; i < end; i += 1) {
+    const row = describe(i);
+
+    const below = last !== -1 && i > last;
+
+    if (!(row && rowFits(walk, row, () => nextRow(i), below))) {
+      if (contact === -1) {
+        return { card: true, cardEnd: split.cardEnd, end };
+      }
+
+      const cardEnd = trimEnd(lines, split.start, i);
+
+      return {
+        card: false,
+        cardEnd: Math.min(cardEnd, split.cardEnd),
+        end: cardEnd,
+      };
+    }
+
+    if (row.kinds.has("contact")) {
       contact = i;
     }
   }
 
-  const card = unexplained !== -1;
-
-  if (card && contact !== -1 && unexplained > contact) {
-    const cardEnd = trimEnd(lines, split.start, unexplained);
-
-    return { card: false, cardEnd, end: cardEnd, footer: false };
-  }
-
-  // A footer sentence is template text only by its position, which the footer's own
-  // confidence already weighs.
-  const footer = lines
-    .slice(split.cardEnd, end)
-    .some((line) => !explained(line) && lineFeatures(line, 0).prose < 0.35);
-
-  return { card, cardEnd: split.cardEnd, end, footer };
+  return { card: false, cardEnd: split.cardEnd, end };
 };
 
 const marksOf = (
   input: LayoutInput,
   run: readonly [number, number],
   split: LayoutSplit,
-  rows: TemplateRows
+  rows: TemplateRows,
+  site?: string
 ): LayoutMark[] => {
   const { template } = rows;
   const { lines } = input;
@@ -492,7 +659,8 @@ const marksOf = (
     lines,
     split,
     footerRows.end,
-    rows.sentBelowCard
+    rows.sentBelowCard,
+    cardSites(lines, split, site)
   );
 
   const { cardEnd, end } = accounted;
@@ -512,10 +680,7 @@ const marksOf = (
   ];
 
   if (end > cardEnd) {
-    const footer =
-      cut || accounted.footer
-        ? "possible"
-        : (split.footerConfidence ?? confidence);
+    const footer = cut ? "possible" : (split.footerConfidence ?? confidence);
 
     const signatureEvidence = evidenceOf(footer);
 
@@ -694,7 +859,9 @@ export const layoutSignatures = (input: LayoutInput) => {
 
     if (found) {
       rows ??= templateRows(input, found.site);
-      marks.push(...marksOf(input, [start, found.end], found.split, rows));
+      marks.push(
+        ...marksOf(input, [start, found.end], found.split, rows, found.site)
+      );
     }
   }
 
