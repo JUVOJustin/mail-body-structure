@@ -1261,6 +1261,11 @@ const leadsIn = (previous: string) => {
   );
 };
 
+// Contact details directly below a question, or below a quoted line, answer it.
+const answers = (previous: string) =>
+  /^\s*>/u.test(previous) ||
+  /[?？]["”»)]?$/u.test(visibleText(previous).replace(/[:：]$/u, ""));
+
 /**
  * Why a block of source rows, blank rows included, is not the sender's card. `above` holds the
  * rows above the block from the nearest sign-off on, or at least the nonblank line above it;
@@ -1272,8 +1277,10 @@ export const cardObjection = (
   owned = false
 ): CardObjection | undefined => {
   const previous = above.findLast((row) => row.trim());
+  const first = rows.find((row) => row.trim());
+  const signedOff = first !== undefined && isClosing(cardLabel(first));
 
-  if (previous && leadsIn(previous)) {
+  if (previous && (leadsIn(previous) || (!signedOff && answers(previous)))) {
     return "introduced";
   }
 

@@ -376,7 +376,16 @@ const marksOf = (
 ): LayoutMark[] => {
   const { lines } = input;
   const card = lines.slice(split.start, split.cardEnd);
-  const above = leadRows(lines, run[0], split.start);
+  const lead = leadRows(lines, run[0], split.start);
+
+  // At the top of its run, the block follows whatever ended the run above, such as a quote.
+  let previous = run[0] - 1;
+
+  while (previous >= 0 && !lines[previous].trim()) {
+    previous -= 1;
+  }
+
+  const above = lead.length || previous < 0 ? lead : [lines[previous]];
 
   if (
     cardObjection(card, above, split.owned.size > 0) ||

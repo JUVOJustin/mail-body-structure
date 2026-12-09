@@ -3,6 +3,7 @@ import { expect, test } from "vitest";
 import { parseMailBody, quoteMailBody, renderMailBody } from "../src/body.ts";
 import { parseHtmlEmailBody } from "../src/html.ts";
 import {
+  cardObjection,
   createMailThreads,
   isMeetingLink,
   parseEmailBody,
@@ -290,4 +291,23 @@ test("a link into another organization's site below a card stays message", () =>
       ["signature", `${card}\n${own}\n`, "likely"],
     ]);
   }
+});
+
+test.each([
+  "> Where should we ship it, and how do we reach you?",
+  "Where should we ship it, and how do we reach you?",
+])("contact details directly below %s answer it", (lead) => {
+  const source = `Answers below.\n\n> Which valve do you need?\nThe 40 mm one.\n${lead}\nAda Lind\nMill Lane 12\n40210 Northport\n+49 211 555 0147\n${from}\n`;
+
+  expect(hiddenText(source, { from })).toEqual([]);
+  expect(cardObjection(["Ada Lind", from], [lead])).toBe("introduced");
+});
+
+test("a sign-off below a question still opens the signature", () => {
+  expect(
+    cardObjection(
+      ["Kind regards", "Ada Lind", from],
+      ["Can you call me back today?"]
+    )
+  ).toBeUndefined();
 });
