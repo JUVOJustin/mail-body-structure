@@ -257,10 +257,25 @@ const outlookWebHeader = (node: Element) =>
 const outlookDesktopStyle =
   /border-top:solid#(?:e1e1e1|b5c4df)1(?:\.0)?pt;padding:3(?:\.0)?pt0(?:in|cm)?0(?:in|cm)?0(?:in|cm)?(?:;|$)/u;
 
-const outlookDesktopHeader = (node: Element) =>
-  outlookDesktopStyle.test(
-    (attributeOf(node, "style") ?? "").toLowerCase().replaceAll(/\s+/gu, "")
-  ) && leadingLines(node, 8).filter((line) => label.test(line)).length >= 2;
+// Outlook on iOS, Android and Mac writes the same rule as separate longhand
+// declarations, with the colour as rgb().
+const outlookLonghandStyle = (style: string) =>
+  /(?:^|;)border-style:solidnonenone(?:;|$)/u.test(style) &&
+  /(?:^|;)border-width:1(?:\.0)?pt/u.test(style) &&
+  /(?:^|;)border-color:(?:rgb\((?:181,196,223|225,225,225)\)|#(?:b5c4df|e1e1e1))/u.test(
+    style
+  );
+
+const outlookDesktopHeader = (node: Element) => {
+  const style = (attributeOf(node, "style") ?? "")
+    .toLowerCase()
+    .replaceAll(/\s+/gu, "");
+
+  return (
+    (outlookDesktopStyle.test(style) || outlookLonghandStyle(style)) &&
+    leadingLines(node, 8).filter((line) => label.test(line)).length >= 2
+  );
+};
 
 const isDiv = (node: Node | undefined): node is Element =>
   isElement(node) && node.tagName === "div";

@@ -42,6 +42,26 @@ const forwardSubject = new RegExp(
 
 const subjectField = new RegExp(`^(?:${subjectLabel})\\s*:`, "iu");
 
+// Reply prefixes: RE (en, es, fr, it), AW/ANTWORT (de), ANTW (nl), SV (sv, da, no),
+// ODP (pl), R/RIF (it), RES (pt), YNT (tr), VÁ (cs), ОТВ (ru). VS is left out: it
+// also marks a forward.
+const replyPrefix =
+  /^\s*(?:re|aw|antw(?:ort)?|sv|odp|r|rif|res|ynt|vá|отв)\s*(?:\[\d+\]|\(\d+\))?\s*:/iu;
+
+const forwardPrefix =
+  /^\s*(?:wg|fw|fwd|tr|wtr|rv|reenv|i|enc|doorst|pd|vb|vs|vl)\s*(?:\[\d+\]|\(\d+\))?\s*:/iu;
+
+/** Whether a message's own subject marks it as a reply or a forward. */
+export const subjectKind = (subject: string | undefined) => {
+  if (replyPrefix.test(subject ?? "")) {
+    return "reply";
+  }
+
+  if (forwardPrefix.test(subject ?? "")) {
+    return "forward";
+  }
+};
+
 const forwardMarker =
   /forwarded message|weitergeleitete nachricht|anfang der weitergeleiteten|message transféré|message réexpédié|mensaje reenviado|messaggio inoltrato|mensagem encaminhada|mensagem reencaminhada|doorgestuurd bericht|wiadomość przekazana|przekazana wiadomość|przekazywanej wiadomości|vidarebefordrat meddelande|videresendt meddelelse/iu;
 

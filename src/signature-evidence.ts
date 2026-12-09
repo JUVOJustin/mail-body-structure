@@ -686,6 +686,22 @@ const isProse = (rows: readonly string[]) => {
   return /[.!…]["”»)]?$/u.test(text) && text.split(/\s+/u).length >= 5;
 };
 
+/**
+ * A sentence or question the sender typed, as opposed to a card row or a legal footer.
+ * Some senders type into the signature container of their mail client.
+ */
+export const isAuthoredSentence = (row: string) => {
+  const text = row
+    .replaceAll(linkTarget, "]")
+    .replaceAll(/[*_\\]/gu, "")
+    .trim();
+
+  const question =
+    /[?？]["”»)]?$/u.test(text) && text.split(/\s+/u).length >= 3;
+
+  return (isProse([row]) || question) && !isFooterParagraph([row]);
+};
+
 // Template paragraphs join the card up to the first authored one. `complete`
 // reports whether every paragraph up to `end` is template text. Notices, and
 // everything after the first one, do not count toward the length limit. A

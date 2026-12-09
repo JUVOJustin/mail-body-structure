@@ -10,6 +10,15 @@ export type {
 
 export type { SignatureEvidence } from "./signature-evidence.ts";
 
+export { alignMailStructure } from "./structure.ts";
+
+export type {
+  MailStructure,
+  MailStructureKind,
+  MailStructureRange,
+  MailStructureSource,
+} from "./structure.ts";
+
 export {
   quotedContentLines,
   markTextSignature,
