@@ -12,11 +12,14 @@ import { mentionsInText } from "./mentions.ts";
 import type { MailMention } from "./mentions.ts";
 import {
   identityLine,
+  isAuthoredSentence,
   isClosing,
   semanticSignatureRange,
   standaloneImage,
 } from "./signature-evidence.ts";
 import type { SentBefore, SignatureEvidence } from "./signature-evidence.ts";
+import { lineSpan, markRanges, structureRanges } from "./structure.ts";
+import type { MailStructure, MailStructureRange } from "./structure.ts";
 import { knownThreadFooter } from "./thread-footer.ts";
 import {
   comparable,
@@ -45,6 +48,9 @@ export interface MailDocument {
 }
 
 export interface ParseOptions extends MailParseContext {
+  /** Client markup evidence for this exact text, from `htmlMailStructure` or `alignMailStructure`.
+   * Its ranges take precedence over the text heuristic. */
+  structure?: MailStructure;
   /** Opaque source lines such as code blocks, zero-based half-open intervals. */
   protectedLines?: readonly (readonly [number, number])[];
   /** A format adapter may veto boundaries that split a structured block. */
@@ -746,13 +752,166 @@ const sectionsFromLines = (
   return children;
 };
 
+const outlookHeaderLines = 8;
+const attributionLines = 2;
+
+// Where client markup marks the reply history, a heuristic history above it is authored
+// text, such as a pasted header, unless the client itself quoted it with ">". Only an
+// attribution line, or an Outlook header, can begin just above its own marked history.
+const keepStructuredMessage = (
+  prose: string[],
+  kinds: SectionKind[],
+  history: readonly MailStructureRange[],
+  historyStart: number | undefined
+) => {
+  const [first] = history.toSorted((a, b) => a.start - b.start);
+  let start = 0;
+
+  while (start < first.start) {
+    if (kinds[start] !== "quote") {
+      start += 1;
+      continue;
+    }
+
+    let end = start;
+
+    while (end < first.start && kinds[end] === "quote") {
+      end += 1;
+    }
+
+    const leadsIn =
+      end === first.start &&
+      end - start <=
+        (first.source === "outlook-header"
+          ? outlookHeaderLines
+          : attributionLines);
+
+    if (
+      !leadsIn &&
+      !prose.slice(start, end).some((line) => quoted.test(line))
+    ) {
+      kinds.fill("message", start, end);
+    }
+
+    start = end;
+  }
+
+  return historyStart !== undefined &&
+    historyStart < first.start &&
+    kinds[historyStart] !== "quote"
+    ? undefined
+    : historyStart;
+};
+
+// Some senders type into their client's signature container. Sentences at its top stay
+// authored, and the separator above them no longer starts a signature.
+const authoredSignatureLead = (prose: string[], start: number, end: number) => {
+  let from = start;
+  let separator = -1;
+
+  while (from < end) {
+    const line = prose[from].trim();
+
+    if (signatureDelimiter.test(line) && separator === -1 && from === start) {
+      separator = from;
+    } else if (line && !isAuthoredSentence(line)) {
+      break;
+    }
+
+    from += 1;
+  }
+
+  const authored = prose
+    .slice(start, from)
+    .some((line) => line.trim() && !signatureDelimiter.test(line.trim()));
+
+  if (!authored) {
+    return start;
+  }
+
+  if (separator !== -1) {
+    prose[separator] = "";
+  }
+
+  return from;
+};
+
+const intervals = (
+  structure: readonly MailStructureRange[],
+  kind: MailStructureRange["kind"]
+) =>
+  structure.flatMap((range) =>
+    range.kind === kind ? [[range.start, range.end] as const] : []
+  );
+
+const markConfirmedSignatures = (
+  prose: string[],
+  kinds: SectionKind[],
+  options: ProjectionOptions,
+  structure: readonly MailStructureRange[]
+) => {
+  for (const [start, end] of [
+    ...(options.confirmedSignatureLines ?? []),
+    ...intervals(structure, "signature"),
+  ]) {
+    kinds.fill("signature", authoredSignatureLead(prose, start, end), end);
+  }
+};
+
+const markConfirmedHistory = (
+  prose: string[],
+  kinds: SectionKind[],
+  options: ProjectionOptions,
+  structure: readonly MailStructureRange[],
+  historyStart: number | undefined
+) => {
+  const history = structure.filter((range) => range.kind === "history");
+
+  const start = history.length
+    ? keepStructuredMessage(prose, kinds, history, historyStart)
+    : historyStart;
+
+  for (const [from, to] of [
+    ...(options.confirmedHistoryLines ?? []),
+    ...intervals(structure, "history"),
+  ]) {
+    kinds.fill("quote", from, to);
+  }
+
+  return start;
+};
+
+// Mark client history and forwards on the sections, over the heuristic's boundaries.
+const markStructureRanges = (
+  document: MailDocument,
+  source: string,
+  offsets: readonly number[],
+  structure: readonly MailStructureRange[]
+) => {
+  for (const kind of ["history", "forward"] as const) {
+    const ranges = structure.filter((range) => range.kind === kind);
+
+    if (ranges.length) {
+      markRanges(
+        document,
+        source,
+        ranges.map((range) => lineSpan(offsets, source.length, range)),
+        kind === "history" ? "quote" : "message"
+      );
+    }
+  }
+};
+
 /** Parse a decoded message body into contiguous sections without rewriting its source. */
 export const parseProjectedBody = (
   source: string,
   options: ProjectionOptions = {}
 ): MailDocument => {
   const { lines, offsets } = sourceLines(source);
-  const prose = options.protectedLines?.length ? [...lines] : lines;
+  const structure = structureRanges(source, lines.length, options.structure);
+
+  const prose =
+    options.protectedLines?.length || structure.length ? [...lines] : lines;
 
   for (const [start, end] of options.protectedLines ?? []) {
     prose.fill(codePlaceholder, start, end);
@@ -776,21 +935,21 @@ export const parseProjectedBody = (
 
   const kinds = lines.map((): SectionKind => "message");
 
-  for (const [start, end] of options.confirmedSignatureLines ?? []) {
-    kinds.fill("signature", start, end);
-  }
+  markConfirmedSignatures(prose, kinds, options, structure);
 
   if (source.includes(">")) {
     markQuotes(prose, kinds);
   }
 
-  const historyStart = source.includes(":")
-    ? markOutlookHistory(prose, kinds, options.thread, options.isFooterImage)
-    : undefined;
-
-  for (const [start, end] of options.confirmedHistoryLines ?? []) {
-    kinds.fill("quote", start, end);
-  }
+  const historyStart = markConfirmedHistory(
+    prose,
+    kinds,
+    options,
+    structure,
+    source.includes(":")
+      ? markOutlookHistory(prose, kinds, options.thread, options.isFooterImage)
+      : undefined
+  );
 
   const inferred = markSignatures(prose, kinds, options);
   markRepeatedSignature(prose, kinds, options.thread);
@@ -817,6 +976,7 @@ export const parseProjectedBody = (
   }
 
   document.children = sectionsFromLines(source, offsets, kinds, inferred);
+  markStructureRanges(document, source, offsets, structure);
 
   return document;
 };

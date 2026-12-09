@@ -568,8 +568,15 @@ describe("Proton Mail signature block", () => {
   });
 
   test("authored text after the signature block stays visible", () => {
-    const html = `${block}<div>${request}</div>`;
+    const html = `<div>Thanks.</div>${block}<div>${request}</div>`;
 
     expect(sections(html).at(-1)).toEqual(["message", request]);
+  });
+
+  test("a signature block without authored text above it is no evidence", () => {
+    const html = `${block}<div>${request}</div>`;
+
+    expect(sections(html).map(([type]) => type)).toEqual(["message"]);
+    expect(sections(html)[0][1]).toContain(request);
   });
 });

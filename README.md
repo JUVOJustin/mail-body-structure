@@ -57,6 +57,23 @@ const document = parseMailBody({ format: "html", value: html }, context);
 
 Use `from` on its own for a single message. For a conversation, build `threads` once with `createMailThreads(messages)`. A card matched only by mailbox carries `signatureEvidence: "sender"` and stays in the default reply quote.
 
+## Keep the client markup with stored text
+
+HTML marks history, forwards and signatures independently of language. If you store text instead of HTML, store that evidence with it:
+
+```ts
+import { alignMailStructure, parseEmailBody } from "mail-body-structure";
+import { htmlMailStructure } from "mail-body-structure/html";
+
+const { text, structure } = htmlMailStructure(html, { subject });
+// Store `text` and `structure`, or transfer it to the text you store:
+const stored = alignMailStructure(structure, text, plainAlternative);
+
+parseEmailBody(plainAlternative, { structure: stored });
+```
+
+The structure is a small JSON value with line ranges and the client marker behind each one. It applies only to the exact text it was made for. See [client markup evidence](docs/reference.md#client-markup-evidence).
+
 ## Email client features
 
 The parser reads the markers left by the app that wrote the message. Client markup identifies history in any language, and forwarded messages stay visible.
