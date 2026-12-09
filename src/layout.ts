@@ -1,0 +1,443 @@
+// The layout pass: a third source of signature evidence after client markup and the card
+// heuristic. It reads only lines both left as message, and it adds a signature only where the
+// card heuristic has no objection to the block.
+import { pastedMessage, quoted } from "./conventions.ts";
+import { lineFeatures } from "./layout-features.ts";
+import type { LineFeatures } from "./layout-features.ts";
+import {
+  layoutHorizon,
+  senderIdentity,
+  splitSignature,
+} from "./layout-signature.ts";
+import type {
+  LayoutConfidence,
+  LayoutSplit,
+  SegmentContext,
+} from "./layout-signature.ts";
+import { organizationRepeats, threadAuthorName } from "./layout-thread.ts";
+import { meetingBlocks } from "./meeting.ts";
+import {
+  cardObjection,
+  isClosing,
+  rowObjection,
+} from "./signature-evidence.ts";
+import type { CardObjection, SignatureEvidence } from "./signature-evidence.ts";
+import { comparable, plainLine } from "./thread.ts";
+import type { MailThread } from "./thread.ts";
+
+/** A signature the layout pass adds, as a half-open line range. */
+export interface LayoutMark {
+  start: number;
+  end: number;
+  signatureEvidence?: SignatureEvidence;
+}
+
+export interface LayoutInput {
+  /** Source lines; protected lines hold a NUL placeholder. */
+  lines: readonly string[];
+  /** Whether the earlier passes left a line as authored text. */
+  open: (line: number) => boolean;
+  /** Whether the earlier passes marked a line as reply history. */
+  history: (line: number) => boolean;
+  from?: string;
+  thread?: MailThread;
+}
+
+const placeholder = "\u0000";
+
+const evidenceOf = (
+  confidence: LayoutConfidence
+): SignatureEvidence | undefined => {
+  if (confidence === "likely") {
+    return "likely";
+  }
+
+  return confidence === "possible" ? "layout" : undefined;
+};
+
+const signedReach = 24;
+
+// Runs of authored lines that touch the start or the end of the body. Answers typed between
+// two quoted parts carry no signature of their own.
+const authoredRuns = (input: LayoutInput) => {
+  const { lines } = input;
+  const runs: [number, number, number][] = [];
+  const blank = (i: number) => !lines[i].trim();
+
+  for (let i = 0; i < lines.length; i += 1) {
+    if (!input.open(i)) {
+      continue;
+    }
+
+    const start = i;
+
+    while (i < lines.length && input.open(i)) {
+      i += 1;
+    }
+
+    let top = true;
+
+    for (let k = 0; k < start && top; k += 1) {
+      top = blank(k);
+    }
+
+    let bottom = true;
+
+    for (let k = i; k < lines.length && bottom; k += 1) {
+      bottom = blank(k);
+    }
+
+    let next = i;
+
+    while (next < lines.length && blank(next)) {
+      next += 1;
+    }
+
+    // A signature that the other rules found below the run: only a short card fits between.
+    const signed =
+      next < lines.length && !input.history(next) && !input.open(next);
+
+    if (top || bottom) {
+      runs.push([start, i, signed ? signedReach : layoutHorizon + 8]);
+    }
+  }
+
+  return runs;
+};
+
+// A forward is content: no signature in a run that carries one. A pasted reply header ends
+// the authored text above it.
+const authoredEnd = (lines: readonly string[], start: number, end: number) => {
+  for (let i = start; i < end; i += 1) {
+    const pasted = lines[i].trim() ? pastedMessage(lines, i) : undefined;
+
+    if (pasted === "forward") {
+      return start;
+    }
+
+    if (pasted === "reply") {
+      return i;
+    }
+  }
+
+  return end;
+};
+
+// Meeting blocks are content. One at the end of the run ends it, so a card above it is
+// judged like a card at the end of the message; one inside the run protects its lines.
+const meetingCut = (
+  lines: readonly string[],
+  start: number,
+  end: number,
+  protect: Set<number>
+) => {
+  let last = end;
+
+  for (const [from, to] of meetingBlocks(lines, start, end).toReversed()) {
+    const tail = lines.slice(to, last).every((line) => !line.trim());
+
+    if (tail) {
+      last = from;
+    } else {
+      for (let i = from; i < to; i += 1) {
+        protect.add(i);
+      }
+    }
+  }
+
+  return last;
+};
+
+const reachRow = /@|\d{2}|www\.|https?:/iu;
+
+// A signature offers a way to reach someone, or it opens with a sign-off. Without either in
+// reach, the run is not read further.
+const mayHoldCard = (
+  lines: readonly string[],
+  start: number,
+  end: number,
+  limit: number
+) => {
+  let rows = 0;
+
+  for (let i = end - 1; i >= start && rows < limit; i -= 1) {
+    const line = lines[i];
+
+    if (line.trim()) {
+      rows += 1;
+
+      if (reachRow.test(line) || isClosing(plainLine(line))) {
+        return true;
+      }
+    }
+  }
+
+  return false;
+};
+
+// The pass reads up to `limit` nonblank lines: the horizon and a few above it for lead-ins.
+const describeRun = (
+  lines: readonly string[],
+  start: number,
+  end: number,
+  limit: number
+) => {
+  const run: LineFeatures[] = [];
+  let gap = 0;
+
+  for (let i = end - 1; i >= start && run.length < limit; i -= 1) {
+    if (lines[i].trim()) {
+      run.push(lineFeatures(lines[i], i));
+    }
+  }
+
+  run.reverse();
+
+  for (const f of run) {
+    let above = f.index - 1;
+
+    while (above >= start && !lines[above].trim()) {
+      above -= 1;
+    }
+
+    gap = f.index - above - 1;
+    f.gap = gap;
+  }
+
+  return run.filter((f) => !f.blank);
+};
+
+const historyBudget = 150;
+
+// Quote markers, spacing and case do not tell a copy from its original.
+const historyKey = (line: string) =>
+  line
+    .replace(/^[\s>]+/u, "")
+    .replaceAll(/\s+/gu, " ")
+    .trim()
+    .toLowerCase();
+
+// Keys of the history lines, read once per body and only when a line asks.
+const historyKeys = (input: LayoutInput) => {
+  let keys: Set<string> | undefined;
+
+  return (line: string) => {
+    if (!keys) {
+      keys = new Set();
+
+      // The sender's last copy sits near the top of the history; older parts add little.
+      let budget = historyBudget;
+
+      for (let i = 0; i < input.lines.length && budget > 0; i += 1) {
+        if (input.history(i) && input.lines[i].trim()) {
+          const key = historyKey(input.lines[i]);
+
+          budget -= 1;
+
+          if (key.length >= 6) {
+            keys.add(key);
+          }
+        }
+      }
+    }
+
+    return keys.size > 0 && line.length >= 6 && keys.has(historyKey(line));
+  };
+};
+
+const segmentContext = (
+  input: LayoutInput,
+  protect: ReadonlySet<number>,
+  inHistory: (line: string) => boolean
+): SegmentContext => {
+  const { lines, thread } = input;
+  const repeats = thread && organizationRepeats(thread);
+
+  return {
+    protectedLine: (i) =>
+      protect.has(i) || lines[i] === placeholder || quoted.test(lines[i]),
+    repeatedBySender: repeats && ((f) => repeats(f.raw)),
+    repeatedInHistory: (f) => inHistory(f.raw),
+    sender: senderIdentity(
+      input.from ?? thread?.from,
+      threadAuthorName(thread)
+    ),
+  };
+};
+
+// The rows above a block from the nearest sign-off on, within a few rows, or else the
+// nonblank row directly above it.
+const leadRows = (lines: readonly string[], start: number, at: number) => {
+  let previous = -1;
+  let rows = 0;
+
+  for (let i = at - 1; i >= start && rows < 6; i -= 1) {
+    const row = plainLine(lines[i]);
+
+    if (!row) {
+      continue;
+    }
+
+    previous = previous === -1 ? i : previous;
+    rows += 1;
+
+    if (isClosing(row)) {
+      return lines.slice(i, at);
+    }
+  }
+
+  return previous === -1 ? [] : lines.slice(previous, at);
+};
+
+const trimEnd = (lines: readonly string[], start: number, end: number) => {
+  let last = end;
+
+  while (last > start && !lines[last - 1].trim()) {
+    last -= 1;
+  }
+
+  return last;
+};
+
+// Fields that are not the sender's words, such as a register row the card rules do not know.
+const structural = new Set<CardObjection>(["label", "link"]);
+
+// A footer row with an objection ends the footer. The card above it keeps its confidence
+// when that row is a field; after a sentence, the author may still be writing.
+const footerEnd = (lines: readonly string[], split: LayoutSplit) => {
+  for (let i = split.cardEnd; i < split.end; i += 1) {
+    const objection = rowObjection(lines[i]);
+
+    if (objection) {
+      return {
+        end: trimEnd(lines, split.cardEnd, i),
+        field: structural.has(objection),
+      };
+    }
+  }
+
+  return { end: split.end, field: false };
+};
+
+const contactRow = /@|\+?\d[\d\s()./-]{6,}\d/u;
+
+// A mail has one signature at its end. Contact rows that the authored text repeats further
+// down belong to an example or an instruction; the last copy is the signature.
+const repeatedBelow = (input: LayoutInput, split: LayoutSplit) => {
+  const { lines } = input;
+  const rows = new Set<string>();
+
+  for (let i = split.start; i < split.cardEnd; i += 1) {
+    if (contactRow.test(lines[i])) {
+      rows.add(comparable(lines[i]));
+    }
+  }
+
+  if (!rows.size) {
+    return false;
+  }
+
+  for (let i = split.end; i < lines.length; i += 1) {
+    if (!input.history(i) && rows.has(comparable(lines[i]))) {
+      return true;
+    }
+  }
+
+  return false;
+};
+
+// The author writes on below the block: a sign-off in the middle of a message is not its end.
+const writesOn = (lines: readonly string[], from: number, to: number) =>
+  lines.slice(from, to).some((line) => rowObjection(line) !== undefined);
+
+const thanks =
+  /^(?:many |vielen |merci |muchas |mille )?(?:thanks|thank you|danke|dank|merci|gracias|grazie|bedankt|obrigad[oa])(?:[\s,.!]|$)/iu;
+
+// A sign-off opens a signature. Below the first row of a block, it ends the contact details
+// that the author typed into the message.
+const closesBelow = (lines: readonly string[], split: LayoutSplit) => {
+  const rows = lines.slice(split.start, split.end).flatMap((line) => {
+    const row = plainLine(line);
+
+    return row ? [row] : [];
+  });
+
+  return rows.slice(1).some((row) => isClosing(row) || thanks.test(row));
+};
+
+const marksOf = (
+  input: LayoutInput,
+  run: readonly [number, number],
+  split: LayoutSplit
+): LayoutMark[] => {
+  const { lines } = input;
+  const card = lines.slice(split.start, split.cardEnd);
+  const above = leadRows(lines, run[0], split.start);
+
+  if (
+    cardObjection(card, above, split.owned.size > 0) ||
+    repeatedBelow(input, split) ||
+    closesBelow(lines, split) ||
+    writesOn(lines, split.end, run[1])
+  ) {
+    return [];
+  }
+
+  const { end, field } = footerEnd(lines, split);
+  const cut = end < split.end;
+  const confidence = cut && !field ? "possible" : split.confidence;
+
+  const marks: LayoutMark[] = [
+    {
+      end: split.cardEnd,
+      signatureEvidence: evidenceOf(confidence),
+      start: split.start,
+    },
+  ];
+
+  if (end > split.cardEnd) {
+    const footer = cut ? "possible" : (split.footerConfidence ?? confidence);
+    const signatureEvidence = evidenceOf(footer);
+
+    if (signatureEvidence === marks[0].signatureEvidence) {
+      marks[0].end = end;
+    } else {
+      marks.push({ end, signatureEvidence, start: split.cardEnd });
+    }
+  }
+
+  return marks;
+};
+
+/** Signatures that the layout of the authored runs shows and no card rule objects to. */
+export const layoutSignatures = (input: LayoutInput) => {
+  const { lines } = input;
+  const marks: LayoutMark[] = [];
+  const inHistory = historyKeys(input);
+
+  for (const [start, runEnd, reach] of authoredRuns(input)) {
+    const protect = new Set<number>();
+
+    const end = meetingCut(
+      lines,
+      start,
+      authoredEnd(lines, start, runEnd),
+      protect
+    );
+
+    const run = mayHoldCard(lines, start, end, reach)
+      ? describeRun(lines, start, end, reach)
+      : [];
+
+    const split =
+      run.length >= 2
+        ? splitSignature(run, segmentContext(input, protect, inHistory))
+        : undefined;
+
+    if (split) {
+      marks.push(...marksOf(input, [start, end], split));
+    }
+  }
+
+  return marks;
+};

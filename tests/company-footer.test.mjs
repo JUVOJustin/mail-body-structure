@@ -1,6 +1,7 @@
 import { expect, test } from "vitest";
 
 import { createMailThreads, parseEmailBody } from "../src/index.ts";
+import { layoutHidesNothing } from "./authored.ts";
 
 const address = "replies@clay.example";
 
@@ -42,10 +43,12 @@ const parts = (
     later ? messages.toReversed() : messages
   ).get("current");
 
-  return parseEmailBody(current, { thread }).children.map(({ type, value }) => [
-    type,
-    value,
-  ]);
+  // The layout pass may label an unconfirmed card as a possible signature, which stays shown.
+  expect(layoutHidesNothing(current, { thread })).toBe(true);
+
+  return parseEmailBody(current, { layout: false, thread }).children.map(
+    ({ type, value }) => [type, value]
+  );
 };
 
 test("a sender’s previously delimited company footer can end a message or precede quoted history", () => {
@@ -186,10 +189,14 @@ test.each([
       },
     ];
 
+    const thread = createMailThreads(messages).get("2");
+
     const types = parseEmailBody(current, {
-      thread: createMailThreads(messages).get("2"),
+      layout: false,
+      thread,
     }).children.map(({ type }) => type);
 
     expect(types).toEqual(expected);
+    expect(layoutHidesNothing(current, { thread })).toBe(true);
   }
 );

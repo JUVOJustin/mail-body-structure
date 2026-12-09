@@ -8,7 +8,15 @@ export type {
   SectionKind,
 } from "./parse-sections.ts";
 
-export type { SignatureEvidence } from "./signature-evidence.ts";
+export type { CardObjection, SignatureEvidence } from "./signature-evidence.ts";
+
+export {
+  cardObjection,
+  keepsAuthoredText,
+  rowObjection,
+} from "./signature-evidence.ts";
+
+export { isMeetingLink } from "./meeting.ts";
 
 export { alignMailStructure } from "./structure.ts";
 

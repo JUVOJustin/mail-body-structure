@@ -16,6 +16,10 @@ interface ThreadIndex {
 export interface MailParseContext {
   /** A single From mailbox. The mailbox in the thread is used when omitted. */
   from?: string;
+  /** Read the layout of lines the other rules leave as message for a signature (default
+   * `true`). Its sections carry `signatureEvidence` `"likely"` or `"layout"` unless the
+   * layout confirms them; see `SignatureEvidence`. Pass `false` to switch the pass off. */
+  layout?: boolean;
   thread?: MailThread;
 }
 

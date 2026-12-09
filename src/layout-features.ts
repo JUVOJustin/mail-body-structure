@@ -1,0 +1,523 @@
+// Per-line layout features. Nothing here depends on a natural-language vocabulary: a line is
+// described by its token shapes (case, digits, contact targets), its punctuation and its length.
+
+export interface LineFeatures {
+  /** Source line index. */
+  index: number;
+  raw: string;
+  /** No text, image or link once markup is removed. */
+  blank: boolean;
+  /** Text without quote markers, Markdown syntax and link targets. */
+  text: string;
+  /** Blank lines directly above. */
+  gap: number;
+  chars: number;
+  words: number;
+  /** Words starting with a lowercase letter. */
+  lower: number;
+  /** Lowercase words of at most three letters, a proxy for function words. */
+  shortLower: number;
+  /** Words starting with an uppercase letter. */
+  capital: number;
+  /** Words written entirely in uppercase. */
+  upper: number;
+  /** Words in scripts without case. */
+  caseless: number;
+  digits: number;
+  mailboxes: string[];
+  hosts: string[];
+  phones: number;
+  /** Words left once contact targets and separators are removed. */
+  residueWords: number;
+  postal: boolean;
+  street: boolean;
+  /** `Label: value` with a label of at most three words. */
+  label?: string;
+  endsSentence: boolean;
+  endsColon: boolean;
+  endsComma: boolean;
+  question: boolean;
+  exclamation: boolean;
+  commas: number;
+  cells: number;
+  image: boolean;
+  linkOnly: boolean;
+  rule: boolean;
+  /** The whole line is wrapped in emphasis markers. */
+  emphasized: boolean;
+  /** Only contact targets with short labels. */
+  contactOnly: boolean;
+  nameLike: boolean;
+  titleLike: boolean;
+  /** Short, without digits, targets or a sentence end: the form of a sign-off. */
+  closingForm: boolean;
+  /** 0 for a label or card row, 1 for a full sentence. */
+  prose: number;
+}
+
+const maxLine = 2048;
+
+// Placeholders for removed contact targets and timestamps; private-use characters.
+const target = "";
+const stamp = "";
+const placeholders = /[]/gu;
+
+const quotePrefix = /^ {0,3}(?:> ?)+/u;
+const image = /!\[[^\][\n]*\]\([^()\n]*\)/gu;
+
+const link =
+  /\[(?<label>[^\][\n]*)\]\(<?(?<href>[^()<>\s]*)>?(?: "[^"\n]*")?\)/gu;
+
+const autolink = /<(?<href>(?:https?:\/\/|mailto:|tel:)[^<>\s]+)>/giu;
+const entity = /&(?:amp|lt|gt|quot|nbsp|#39);/gu;
+
+const entities = new Map([
+  ["&#39;", "'"],
+  ["&amp;", "&"],
+  ["&gt;", ">"],
+  ["&lt;", "<"],
+  ["&nbsp;", " "],
+  ["&quot;", '"'],
+]);
+
+const mailbox = /[\p{L}\p{N}._%+'-]+@[\p{L}\p{N}-]+(?:\.[\p{L}\p{N}-]+)+/gu;
+const url = /(?:https?:\/\/|www\.)[^\s<>()[\]]+/giu;
+
+// A bare host such as `example.org/path`. The label needs two letters, so `z.B.` is no host.
+const bareHost =
+  /(?<![\p{L}\p{N}@.])(?:[\p{L}\p{N}][\p{L}\p{N}-]+\.)+[a-z]{2,10}(?:\/[^\s<>()[\]]*)?(?![\p{L}\p{N}@])/gu;
+
+const date =
+  /(?<!\d)(?:\d{1,2}[./-]\d{1,2}[./-](?:\d{4}|\d{2})|\d{4}-\d{2}-\d{2})(?!\d)/gu;
+
+const time = /(?<!\d)\d{1,2}:\d{2}(?::\d{2})?(?!\d)/gu;
+const phone = /(?<![#\p{L}\p{N}])(?:\+|00|\(0)?\d[\d\s()./–-]{5,22}\d/gu;
+const word = /[\p{L}\p{M}][\p{L}\p{M}\p{N}'’-]*/gu;
+const cellSeparator = /\s+(?:[│|｜·•‣▪●]|\/\/|[–—-])\s+|\s{3,}|\t/u;
+
+const postal =
+  /^(?:\p{Lu}{1,2}[- ])?\d{4,5}(?: ?\p{Lu}{2})?\s+\p{Lu}[\p{L}\p{M}.'’-]*(?:[ /-]+\(?[\p{L}\p{M}.'’-]+\)?){0,4}$/u;
+
+// A street ends with a house number, or starts with one.
+const street =
+  /^(?:(?:\p{L}[\p{L}\p{M}.'’-]*\s+){0,4}\p{L}[\p{L}\p{M}.'’-]*\.?\s+\d{1,4}(?:\s?[a-zA-Z])?(?:\s?[-/]\s?\d{1,4})?|\d{1,4}(?:bis|ter)?,?\s+(?:\p{L}[\p{L}\p{M}.'’-]*\s+){1,4}\p{L}[\p{L}\p{M}.'’-]*)$/u;
+
+const particles =
+  /^(?:von|van|de|der|den|del|della|di|da|dos|du|la|le|ten|ter|zu|zur|af|av|y|e|und|and|et|&)$/iu;
+
+const titleToken =
+  /^(?:\p{Lu}\p{L}{0,5}\.(?:-?\p{Lu}\p{L}{0,5}\.?)*|\p{Lu}\.)$/u;
+
+const ruleRow = /^(?:[-_=*~─━═·•.]\s*){3,}$/u;
+
+const labelled =
+  /^(?<name>\p{L}[\p{L}\p{M}.\-/ ]{0,24}?)\s?[:：]\s+(?<value>\S.*)$/u;
+
+interface Stripped {
+  emphasized: boolean;
+  hrefs: string[];
+  images: number;
+  text: string;
+}
+
+const strip = (raw: string): Stripped => {
+  const hrefs: string[] = [];
+  let images = 0;
+
+  let text = raw.replace(quotePrefix, "");
+
+  // Most rows hold no Markdown at all; the checks skip the replacements they would not need.
+  if (text.includes("](")) {
+    text = text
+      .replaceAll(image, () => {
+        images += 1;
+
+        return " ";
+      })
+      .replaceAll(link, (...match: string[]) => {
+        hrefs.push(match[2]);
+
+        return ` ${match[1]} `;
+      });
+  }
+
+  if (text.includes("<")) {
+    text = text.replaceAll(autolink, (...match: string[]) => {
+      hrefs.push(match[1]);
+
+      return ` ${match[1].replace(/^(?:mailto|tel):/iu, "")} `;
+    });
+  }
+
+  if (text.includes("&")) {
+    text = text.replaceAll(entity, (match) => entities.get(match) ?? match);
+  }
+
+  if (text.includes("\\")) {
+    text = text.replaceAll(/\\(?<char>[^\p{L}\p{N}\s])/gu, "$<char>");
+  }
+
+  text = text.replace(/^\s*#{1,6}\s+/u, "");
+
+  const bare = text.trim();
+
+  const emphasized = /^(?:\*{1,3}|_{1,3})[^*_].*(?:\*{1,3}|_{1,3})$/u.test(
+    bare
+  );
+
+  text = text
+    .replaceAll(/[*`]+|(?<![\p{L}\p{N}])_+|_+(?![\p{L}\p{N}])/gu, "")
+    .replaceAll(/[­​-‏⁠﻿]/gu, "")
+    .replaceAll(/\s+/gu, " ")
+    .trim();
+
+  return { emphasized, hrefs, images, text };
+};
+
+const digitCount = (value: string) => value.replaceAll(/\P{Nd}/gu, "").length;
+
+const hostOf = (value: string) =>
+  value
+    .replace(/^https?:\/\//iu, "")
+    .replace(/^www\./iu, "")
+    .replace(/[/?#:].*$/u, "")
+    .toLowerCase();
+
+const emptyFeatures = (index: number, raw: string): LineFeatures => ({
+  blank: true,
+  capital: 0,
+  caseless: 0,
+  cells: 0,
+  chars: 0,
+  closingForm: false,
+  commas: 0,
+  contactOnly: false,
+  digits: 0,
+  emphasized: false,
+  endsColon: false,
+  endsComma: false,
+  endsSentence: false,
+  exclamation: false,
+  gap: 0,
+  hosts: [],
+  image: false,
+  index,
+  linkOnly: false,
+  lower: 0,
+  mailboxes: [],
+  nameLike: false,
+  phones: 0,
+  postal: false,
+  prose: 0,
+  question: false,
+  raw,
+  residueWords: 0,
+  rule: false,
+  shortLower: 0,
+  street: false,
+  text: "",
+  titleLike: false,
+  upper: 0,
+  words: 0,
+});
+
+const lowerShare = (f: LineFeatures) => {
+  const share = f.lower / f.words;
+
+  return (share >= 0.3 ? 0.15 : 0) + (share >= 0.5 ? 0.1 : 0);
+};
+
+const casedProse = (f: LineFeatures) => {
+  if (f.words < 3) {
+    return f.endsSentence && f.lower ? 0.3 : 0.05;
+  }
+
+  let score =
+    (f.words >= 5 ? 0.25 : 0) + (f.words >= 9 ? 0.15 : 0) + lowerShare(f);
+
+  score += (f.shortLower >= 1 ? 0.1 : 0) + (f.shortLower >= 3 ? 0.1 : 0);
+  score += (f.endsSentence ? 0.2 : 0) + (f.commas ? 0.05 : 0);
+
+  if (f.label && f.words <= 8) {
+    score -= 0.15;
+  }
+
+  return Math.max(0, Math.min(1, score));
+};
+
+const proseScore = (f: LineFeatures) => {
+  if (f.question) {
+    return f.words >= 3 ? 1 : 0.7;
+  }
+
+  // Scripts without case: length and punctuation are all there is.
+  if (!(f.lower + f.capital + f.upper) && f.caseless) {
+    return Math.min(
+      1,
+      (f.chars >= 16 ? 0.5 : 0.1) + (f.endsSentence ? 0.4 : 0)
+    );
+  }
+
+  return casedProse(f);
+};
+
+interface Targets {
+  mailboxes: Set<string>;
+  hosts: Set<string>;
+  phones: number;
+}
+
+const hrefTargets = (hrefs: readonly string[], found: Targets) => {
+  for (const href of hrefs) {
+    if (/^mailto:/iu.test(href)) {
+      found.mailboxes.add(
+        href
+          .slice(7)
+          .replace(/[?#].*$/u, "")
+          .toLowerCase()
+      );
+    } else if (/^tel:/iu.test(href)) {
+      found.phones += 1;
+    } else if (/^https?:\/\//iu.test(href)) {
+      found.hosts.add(hostOf(href));
+    }
+  }
+};
+
+// Replace contact targets and timestamps by placeholders and record what they were.
+const extractTargets = (f: LineFeatures, found: Targets) => {
+  let phones = 0;
+  let rest = f.text;
+
+  if (rest.includes("@")) {
+    rest = rest.replaceAll(mailbox, (match) => {
+      found.mailboxes.add(match.toLowerCase());
+
+      return ` ${target} `;
+    });
+  }
+
+  if (rest.includes(".")) {
+    rest = rest
+      .replaceAll(url, (match) => {
+        found.hosts.add(hostOf(match));
+
+        return ` ${target} `;
+      })
+      .replaceAll(bareHost, (match) => {
+        found.hosts.add(hostOf(match));
+
+        return ` ${target} `;
+      });
+  }
+
+  if (/\d/u.test(rest)) {
+    rest = rest
+      .replaceAll(date, () => ` ${stamp} `)
+      .replaceAll(time, () => ` ${stamp} `)
+      .replaceAll(phone, (match) => {
+        const count = digitCount(match);
+
+        if (count < 7 || count > 15) {
+          return match;
+        }
+
+        phones += 1;
+
+        return ` ${target} `;
+      });
+  }
+
+  f.phones = Math.max(found.phones, phones);
+  f.mailboxes = [...found.mailboxes];
+  f.hosts = [...found.hosts];
+
+  return { phones, rest };
+};
+
+const countCase = (f: LineFeatures, tokens: readonly string[]) => {
+  for (const token of tokens) {
+    const [first] = token;
+
+    if (/\p{Ll}/u.test(first)) {
+      f.lower += 1;
+      f.shortLower += token.length <= 3 ? 1 : 0;
+    } else if (/\p{Lu}/u.test(first)) {
+      if (token.length >= 2 && !/\p{Ll}/u.test(token)) {
+        f.upper += 1;
+      } else {
+        f.capital += 1;
+      }
+    } else {
+      f.caseless += 1;
+    }
+  }
+};
+
+const punctuation = (f: LineFeatures, rest: string) => {
+  const ending = f.text.replace(/["”»“’')\]]+$/u, "");
+
+  f.question = /[?？؟]/u.test(rest);
+  f.exclamation = /[!！]/u.test(rest);
+
+  // "Inc." and "s.r.o." end a company row, not a sentence.
+  f.endsSentence =
+    /[.!?…。！？؟]$/u.test(ending) &&
+    !/\b\p{Lu}\p{L}{0,3}\.$/u.test(ending) &&
+    !/(?:^|[\s(])(?:\p{L}{1,4}\.){2,}$/u.test(ending);
+
+  f.endsColon = /[:：]$/u.test(ending);
+  f.endsComma = /[,،，]$/u.test(ending);
+  f.commas = (ending.slice(0, -1).match(/[,;]/gu) ?? []).length;
+
+  const field = labelled.exec(f.text)?.groups;
+
+  if (field && field.name.split(/\s+/u).length <= 3) {
+    f.label = field.name;
+  }
+
+  return ending;
+};
+
+// What remains of the row once contact targets and separators are gone.
+const residue = (f: LineFeatures, rest: string, phones: number) => {
+  const cells = rest.split(cellSeparator).filter((cell) => cell.trim());
+  let contactCells = 0;
+  let wordyCell = false;
+
+  f.cells = cells.length;
+
+  for (const cell of cells) {
+    const count = (cell.replaceAll(placeholders, " ").match(word) ?? []).length;
+
+    f.residueWords += count;
+
+    if (cell.includes(target)) {
+      contactCells += 1;
+      wordyCell ||= count > 2;
+    } else {
+      wordyCell ||= count > 4;
+    }
+  }
+
+  const targets = f.mailboxes.length + f.hosts.length + f.phones;
+
+  f.contactOnly =
+    targets > 0 &&
+    contactCells > 0 &&
+    !wordyCell &&
+    !f.question &&
+    !(f.endsSentence && f.residueWords > 2);
+
+  return { cells, linked: f.residueWords === 0 && !phones };
+};
+
+const placeRow = (f: LineFeatures, cells: readonly string[]) => {
+  const plain = f.text.replace(/[,;]$/u, "");
+
+  f.postal =
+    cells.some((cell) => postal.test(cell.trim())) || postal.test(plain);
+
+  f.street =
+    !f.endsSentence &&
+    f.words <= 6 &&
+    f.lower <= 1 &&
+    (cells.some((cell) => street.test(cell.trim())) || street.test(plain));
+};
+
+const nameRow = (f: LineFeatures, tokens: readonly string[], end: string) => {
+  const names = tokens.filter((token) => !particles.test(token));
+
+  const plainEnd = !/[.!?…]$/u.test(end.replace(/\b\p{Lu}\p{L}{0,5}\.$/u, ""));
+
+  const named =
+    !f.digits &&
+    f.chars <= 48 &&
+    tokens.length >= 1 &&
+    tokens.length <= 5 &&
+    names.length >= 1 &&
+    names.length <= 4 &&
+    !f.question &&
+    !f.exclamation &&
+    !f.endsColon &&
+    plainEnd &&
+    names.every(
+      (token) =>
+        /^\p{Lu}/u.test(token) ||
+        /^\p{Lo}/u.test(token) ||
+        titleToken.test(`${token}.`)
+    );
+
+  return named && !/[|/]/u.test(f.text.replace(cellSeparator, ""));
+};
+
+const titleRow = (f: LineFeatures) =>
+  !f.question &&
+  !f.exclamation &&
+  !f.endsColon &&
+  !f.endsSentence &&
+  f.words >= 1 &&
+  f.words <= 9 &&
+  f.chars <= 90 &&
+  f.shortLower <= 2 &&
+  (f.lower <= f.words / 2 || f.emphasized || f.cells > 1);
+
+const closingRow = (f: LineFeatures, end: string) =>
+  !f.digits &&
+  !f.label &&
+  f.words >= 1 &&
+  f.words <= 6 &&
+  f.chars <= 48 &&
+  !f.question &&
+  !f.endsColon &&
+  f.cells <= 1 &&
+  !/[.…]$/u.test(end);
+
+/** Describe one nonblank source line. `gap` counts the blank lines directly above it. */
+export const lineFeatures = (
+  source: string,
+  index: number,
+  gap = 0
+): LineFeatures => {
+  const raw = source.length > maxLine ? source.slice(0, maxLine) : source;
+  const { emphasized, hrefs, images, text } = strip(raw);
+  const f = emptyFeatures(index, source);
+
+  if (!text && !images && !hrefs.length) {
+    return f;
+  }
+
+  f.blank = false;
+  f.gap = gap;
+  f.text = text;
+  f.chars = text.length;
+  f.emphasized = emphasized;
+  f.rule = ruleRow.test(text) && !/[\p{L}\p{N}]/u.test(text);
+
+  const found: Targets = { hosts: new Set(), mailboxes: new Set(), phones: 0 };
+
+  hrefTargets(hrefs, found);
+
+  const { phones, rest } = extractTargets(f, found);
+  const tokens = text.match(word) ?? [];
+
+  f.digits = digitCount(text);
+  f.words = tokens.length;
+  countCase(f, tokens);
+
+  const end = punctuation(f, rest);
+
+  f.image = images > 0 && !/[\p{L}\p{N}]/u.test(text);
+
+  const { cells, linked } = residue(f, rest, phones);
+  const targets = f.mailboxes.length + f.hosts.length + f.phones;
+
+  f.linkOnly = (hrefs.length > 0 || images > 0) && linked;
+  placeRow(f, cells);
+  f.nameLike = !targets && nameRow(f, tokens, end);
+  f.titleLike = !targets && titleRow(f);
+  f.closingForm = !targets && closingRow(f, end);
+  f.prose = proseScore(f);
+
+  return f;
+};

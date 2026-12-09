@@ -8,6 +8,7 @@ import {
   signatureDelimiter,
   wrappedAttribution,
 } from "./conventions.ts";
+import { layoutSignatures } from "./layout.ts";
 import { mentionsInText } from "./mentions.ts";
 import type { MailMention } from "./mentions.ts";
 import {
@@ -714,7 +715,8 @@ const sectionsFromLines = (
   source: string,
   offsets: number[],
   kinds: SectionKind[],
-  inferred?: Map<number, SignatureEvidence>
+  inferred?: Map<number, SignatureEvidence>,
+  breaks?: ReadonlySet<number>
 ) => {
   const children: MailSection[] = [];
   let first = 0;
@@ -726,7 +728,8 @@ const sectionsFromLines = (
     // A possible signature that continues a confirmed one keeps its own section.
     // A card that must stay authored keeps its tail as well.
     const weakerTail =
-      kinds[i] === "signature" && !evidence && inferred?.has(i);
+      kinds[i] === "signature" &&
+      ((!evidence && inferred?.has(i)) || breaks?.has(i));
 
     if (kinds[i] !== kinds[first] || weakerTail) {
       const start = offsets[first];
@@ -902,6 +905,74 @@ const markStructureRanges = (
   }
 };
 
+// Lines that client markup or an adapter already decided.
+const coveredLines = (
+  count: number,
+  options: ProjectionOptions,
+  structure: readonly MailStructureRange[]
+) => {
+  const covered = Array.from({ length: count }, () => false);
+
+  for (const [from, to] of [
+    ...(options.confirmedHistoryLines ?? []),
+    ...(options.confirmedSignatureLines ?? []),
+    ...structure.map((range) => [range.start, range.end] as const),
+  ]) {
+    covered.fill(true, from, to);
+  }
+
+  return covered;
+};
+
+// The layout pass reads what the rules above leave as message and adds signatures with
+// their own sections, so their evidence never mixes with a neighbouring signature's.
+const markLayout = (
+  prose: string[],
+  kinds: SectionKind[],
+  options: ProjectionOptions,
+  structure: readonly MailStructureRange[]
+) => {
+  if (options.layout === false) {
+    return;
+  }
+
+  const covered = coveredLines(prose.length, options, structure);
+  const inferred = new Map<number, SignatureEvidence>();
+  const breaks = new Set<number>();
+
+  const marks = layoutSignatures({
+    from: options.from ?? options.thread?.from,
+    history: (i) => kinds[i] === "quote",
+    lines: signatureLines(prose, options),
+    open: (i) => kinds[i] === "message" && !covered[i],
+    thread: options.thread,
+  });
+
+  for (const { start, end, signatureEvidence } of marks) {
+    kinds.fill("signature", start, end);
+    breaks.add(start);
+
+    if (signatureEvidence) {
+      inferred.set(start, signatureEvidence);
+    }
+
+    let next = end;
+
+    while (next < prose.length && !prose[next].trim()) {
+      next += 1;
+    }
+
+    breaks.add(next);
+  }
+
+  return marks.length ? { breaks, inferred } : undefined;
+};
+
+const withLayout = (
+  inferred?: Map<number, SignatureEvidence>,
+  layout?: Map<number, SignatureEvidence>
+) => (layout ? new Map([...(inferred ?? []), ...layout]) : inferred);
+
 /** Parse a decoded message body into contiguous sections without rewriting its source. */
 export const parseProjectedBody = (
   source: string,
@@ -958,6 +1029,8 @@ export const parseProjectedBody = (
     options.refineQuotedFooter?.(prose, kinds, historyStart, options.thread);
   }
 
+  const layout = markLayout(prose, kinds, options, structure);
+
   assignBlankLines(lines, kinds);
 
   if (
@@ -975,7 +1048,13 @@ export const parseProjectedBody = (
     return document;
   }
 
-  document.children = sectionsFromLines(source, offsets, kinds, inferred);
+  document.children = sectionsFromLines(
+    source,
+    offsets,
+    kinds,
+    withLayout(inferred, layout?.inferred),
+    layout?.breaks
+  );
   markStructureRanges(document, source, offsets, structure);
 
   return document;

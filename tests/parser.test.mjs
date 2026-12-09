@@ -7,6 +7,7 @@ import {
   parseEmailBody,
   singleSignatureSeparator,
 } from "../src/index.ts";
+import { layoutHidesNothing } from "./authored.ts";
 
 test("a document retains the precise source span of every reply, quotation and signature", () => {
   const lines = [
@@ -234,6 +235,7 @@ test.each([
     first: "Voici le texte à relire.",
     label: "a repeated extract found only inside another message",
     next: "La maquette reprend les mots exacts.",
+    signOff: true,
     subsequentText: "Merci de corriger le nom de famille.",
     tail: "Cordialement,\nLéa Dufour\nAtelier Boréal",
   },
@@ -246,7 +248,7 @@ test.each([
   },
 ])(
   "thread recurrence preserves $label",
-  ({ author, first, next, tail, history, subsequentText }) => {
+  ({ author, first, next, tail, history, signOff, subsequentText }) => {
     const original = [first, tail, subsequentText].filter(Boolean).join("\n\n");
     const authored = `${next}\n\n${tail}`;
 
@@ -267,13 +269,15 @@ test.each([
         ]
       : [["message", authored]];
 
+    // The layout pass may label a final sign-off with the sender's name as a possible
+    // signature, which stays shown.
     assert.deepEqual(
-      parseEmailBody(body, { thread }).children.map(({ type, value }) => [
-        type,
-        value,
-      ]),
+      parseEmailBody(body, { layout: !signOff, thread }).children.map(
+        ({ type, value }) => [type, value]
+      ),
       expected
     );
+    assert.ok(layoutHidesNothing(body, { thread }));
   }
 );
 
@@ -317,13 +321,14 @@ test("a quoted copy at the end of another message cannot establish ownership", (
     { author, body, id: "reply" },
   ]).get("reply");
 
+  // The layout pass may label the sign-off as a possible signature, which stays shown.
   assert.deepEqual(
-    parseEmailBody(body, { thread }).children.map(({ type, value }) => [
-      type,
-      value,
-    ]),
+    parseEmailBody(body, { layout: false, thread }).children.map(
+      ({ type, value }) => [type, value]
+    ),
     [["message", body]]
   );
+  assert.ok(layoutHidesNothing(body, { thread }));
 });
 
 test("a previously delimited signature confirms an uncased department label", () => {

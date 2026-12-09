@@ -4,6 +4,7 @@ import { test } from "vitest";
 
 import { createMailThreads, parseEmailBody } from "../src/index.ts";
 import type { ParseOptions } from "../src/index.ts";
+import { layoutHidesNothing } from "./authored.ts";
 
 const name = "Mira Linden";
 const organization = "Prism Supply Ltd";
@@ -25,6 +26,13 @@ const parts = (source: string, options?: ParseOptions) =>
 
 const assertAuthored = (source: string, options?: ParseOptions) =>
   assert.deepEqual(parts(source, options), [["message", source]]);
+
+// The heuristic keeps a block authored; the layout pass may only label it as a possible
+// signature, which agents still see.
+const assertShown = (source: string, options?: ParseOptions) => {
+  assertAuthored(source, { ...options, layout: false });
+  assert.ok(layoutHidesNothing(source, options));
+};
 
 const assertSigned = (body: string, footer: string, options?: ParseOptions) =>
   assert.deepEqual(parts(body + footer, options), [
@@ -114,10 +122,11 @@ test("a spaced postal card with profile links is a suggestion from the first mes
   );
 
   for (const other of [undefined, "robin@cedar.example"]) {
-    assert.deepEqual(parts(source, { from: other }), [
+    assert.deepEqual(parts(source, { from: other, layout: false }), [
       ["message", `${opening + footer}\n\n`],
       ["quote", history],
     ]);
+    assert.ok(layoutHidesNothing(source, { from: other }));
   }
 
   const action = "[Upload invoice](<https://billing.example/upload>)";
@@ -170,8 +179,8 @@ test("a sender's signed contact card accepts a joined street and postal locality
     ]
   );
   assert.equal(document.children.map((part) => part.value).join(""), source);
-  assertAuthored(opening + footer);
-  assertAuthored(opening + footer, { from: "different@prism.example" });
+  assertShown(opening + footer);
+  assertShown(opening + footer, { from: "different@prism.example" });
   const request = "Please enter 47321 in your spreadsheet";
   assertAuthored(opening + footer.replace(address, request), { from: mailbox });
 });
@@ -366,7 +375,8 @@ test("explicit boundaries take precedence and a signed reply preserves a postscr
 
   const literal = `${prose}\n\n${contact}\n\n`;
   const explicit = "-- \nPrinted correspondence only.";
-  assertSigned(literal, explicit);
+  assertSigned(literal, explicit, { layout: false });
+  assert.ok(layoutHidesNothing(literal + explicit));
 });
 
 const authored: { label: string; lines: string[]; options?: ParseOptions }[] = [
@@ -566,16 +576,21 @@ test.each([mailbox, phone])(
 
 test.each([
   "☎ 12-04",
-  "Order: 123456789012",
   "VAT ID: AB123456789",
   "☎ +12345678901234567",
-  "☛ Please send the draft to Mira",
   "🌐 https://prism.example/gallery",
   "🌐 https://prism.example/mira@prism.example",
-  "Please reply to mira@prism.example",
-  "Use tel:+12025550129 tomorrow",
   "https://prism.example/?tel:+12025550129",
 ])("does not mistake %s for a second contact channel", (tail) => {
+  assertShown(`${oneChannel}\n${tail}`);
+});
+
+test.each([
+  "Order: 123456789012",
+  "☛ Please send the draft to Mira",
+  "Please reply to mira@prism.example",
+  "Use tel:+12025550129 tomorrow",
+])("keeps the authored row %s and the card above it as message", (tail) => {
   assertAuthored(`${oneChannel}\n${tail}`);
 });
 
@@ -676,6 +691,11 @@ test("an unmarked legal card records that only the sender supports its classific
 test.each([
   { contact: mailbox, label: "missing sender" },
   { contact: mailbox, from: "desk@prism.example", label: "different sender" },
+])("shows an unmarked legal card with $label", ({ from, contact }) => {
+  assertShown(`${prose}\n\n${legalCard(contact)}`, { from });
+});
+
+test.each([
   {
     contact: "[mira@prism.example](mailto:other@prism.example)",
     from: mailbox,

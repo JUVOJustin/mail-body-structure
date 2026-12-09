@@ -30,9 +30,11 @@ import {
   previousElement,
 } from "./html-evidence.ts";
 import { isSignatureElement, isTrailingSignature } from "./html.ts";
+import { layoutSignatures } from "./layout.ts";
 import { isMailCitation } from "./mail-citation.ts";
 import { mentionFromLink } from "./mentions.ts";
 import { semanticSignatureStart } from "./signature-evidence.ts";
+import type { SignatureEvidence } from "./signature-evidence.ts";
 import { signatureLinkText } from "./signature-links.ts";
 import { knownThreadFooter } from "./thread-footer.ts";
 import type { MailParseContext } from "./thread.ts";
@@ -1087,6 +1089,52 @@ const projectFooterSiblings = (
   return budget.explicit ? undefined : { floor, lines, starts };
 };
 
+// Visible evidence outranks hidden evidence when one element holds several layout marks.
+const evidenceRank = (evidence?: SignatureEvidence) =>
+  evidence ? ["likely", "layout"].indexOf(evidence) + 1 : 0;
+
+// The layout pass for rich text that the card rules leave alone: the last marks, when they
+// reach the end of the text, become one signature with the weakest of their evidence.
+const layoutCandidate = (
+  lines: readonly string[],
+  floor: number,
+  context: MailParseContext
+) => {
+  if (context.layout === false) {
+    return;
+  }
+
+  const marks = layoutSignatures({
+    from: context.from,
+    history: () => false,
+    lines,
+    open: (i) => i >= floor,
+    thread: context.thread,
+  });
+
+  let first = marks.length - 1;
+
+  if (first < 0 || lines.slice(marks[first].end).some((line) => line.trim())) {
+    return;
+  }
+
+  while (first > 0 && marks[first - 1].end === marks[first].start) {
+    first -= 1;
+  }
+
+  let { signatureEvidence } = marks[first];
+
+  for (const mark of marks.slice(first + 1)) {
+    if (
+      evidenceRank(mark.signatureEvidence) > evidenceRank(signatureEvidence)
+    ) {
+      ({ signatureEvidence } = mark);
+    }
+  }
+
+  return { signatureEvidence, start: marks[first].start };
+};
+
 const markFooterSiblings = (
   nodes: BodyNode[],
   start: number,
@@ -1115,13 +1163,14 @@ const markFooterSiblings = (
         }
       : undefined;
 
-  const candidate = semanticSignatureStart(
-    lines,
-    lines.findLastIndex((line) => line.trim()) + 1,
-    floor,
-    context.from ?? context.thread?.from,
-    corroborate
-  );
+  const candidate =
+    semanticSignatureStart(
+      lines,
+      lines.findLastIndex((line) => line.trim()) + 1,
+      floor,
+      context.from ?? context.thread?.from,
+      corroborate
+    ) ?? layoutCandidate(lines, floor, context);
 
   const index = candidate && starts[candidate.start];
 

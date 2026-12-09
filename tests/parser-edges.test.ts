@@ -8,6 +8,7 @@ import {
   startsWithHistory,
 } from "../src/index.ts";
 import type { ParseOptions } from "../src/index.ts";
+import { layoutHidesNothing } from "./authored.ts";
 
 const kinds = (source: string, options?: ParseOptions) =>
   parseEmailBody(source, options).children.map(({ type }) => type);
@@ -178,7 +179,9 @@ test("footer images named by the adapter stay part of the card", () => {
   const source = `${intro}${card}`;
   const options: ParseOptions = { isFooterImage: (line) => line === logo };
 
-  expect(values(source)).toEqual([["message", source]]);
+  // Without the adapter the image row hides nothing; the layout pass may only show a possible card.
+  expect(values(source, { layout: false })).toEqual([["message", source]]);
+  expect(layoutHidesNothing(source)).toBe(true);
   expect(values(source, options)).toEqual([
     ["message", intro],
     ["signature", card],
