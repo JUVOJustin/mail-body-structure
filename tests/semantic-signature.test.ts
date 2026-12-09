@@ -225,8 +225,8 @@ const personalCard = templateCard.split("\n").slice(0, -1).join("\n");
 test("template paragraphs between a card and the history are a positional signature", () => {
   for (const footer of [templateCard, personalCard]) {
     for (const tail of [
-      "\\#perDuWeek (perDuWeek) ist eine Mitarbeiter-Initiative, um Kollegen und Partnern das „Du“ anzubieten. Details unter [Per Du Week](https://week.example/?utm_source=signature)",
-      "\\#perDuWeek (perDuWeek) ist eine Mitarbeiter-Initiative, um Kollegen\nund Partnern das „Du“ anzubieten. Details unter [Per Du Week](https://week.example/)",
+      "\\#OffeneWerkstatt (OffeneWerkstatt) ist eine Aktion unseres Teams: Jeden ersten Freitag im Monat zeigen wir Gästen die Fertigung. Details unter [Offene Werkstatt](https://week.example/?utm_source=signature)",
+      "\\#OffeneWerkstatt (OffeneWerkstatt) ist eine Aktion unseres Teams: Jeden ersten Freitag\nim Monat zeigen wir Gästen die Fertigung. Details unter [Offene Werkstatt](https://week.example/)",
       "**#CedarWeek** is our employee initiative for shorter meetings. Details at [Cedar Week](https://prism.example/week).",
       "Wir sind umgezogen! Ab dem 1. Januar finden Sie uns in der Lindenallee 5.\n\nAusgezeichnet als Familienfreundliches Unternehmen 2026",
       "Notre atelier est certifié ISO 9001. Plus d’informations sur [notre site](https://prism.example/iso).",
@@ -288,7 +288,7 @@ test("authored text after a card stays in the message", () => {
     "\\#Wichtig Die Lieferung muss spätestens am Freitag bei uns sein.",
     "Wir bitten um Rückmeldung bis Montag.",
     "\\#Reminder The invoice must reach accounting by Friday.",
-    "\\#perDuWeek Schick mir einfach die Datei bis morgen.",
+    "\\#OffeneWerkstatt Schick mir einfach die Datei bis morgen.",
     "Die Zeichnungen schicke ich separat, die Datei ist zu groß.",
     "I will send the drawings separately.",
     "PS: The invoice is attached.",
