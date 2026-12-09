@@ -1,4 +1,5 @@
 import type { MentionTarget } from "./mentions.ts";
+import type { SignatureEvidence } from "./signature-evidence.ts";
 
 const tags = [
   "p",
@@ -44,8 +45,8 @@ export const isBodyTag = (tag: string): tag is BodyTag => tagNames.has(tag);
 export interface BodyAttributes {
   /** A quotation taken from a previous message, confirmed by its source or caller. */
   replyHistory?: true;
-  /** Mailbox-only inference may aid display but does not authorize omission from replies. */
-  signatureEvidence?: "sender";
+  /** Why the signature is only possible; only `sender` keeps it in authored text. */
+  signatureEvidence?: SignatureEvidence;
   cite?: string;
   href?: string;
   src?: string;

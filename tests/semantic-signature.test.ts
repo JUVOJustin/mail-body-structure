@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 
 import { test } from "vitest";
 
-import { parseEmailBody } from "../src/index.ts";
+import { createMailThreads, parseEmailBody } from "../src/index.ts";
 import type { ParseOptions } from "../src/index.ts";
 
 const name = "Mira Linden";
@@ -75,6 +75,270 @@ test("a logo-led block starts below an authored thank-you; a compact closing bel
 
   for (const { body, footer } of cases) {
     assertSigned(body, footer, { from: mailbox });
+  }
+});
+
+test("a spaced postal card with profile links is a suggestion from the first message", () => {
+  const opening = "Is the sample ready?\n\nThank you\\!\n\n";
+
+  const footer = [
+    logo,
+    "**Nora Marsh**",
+    "Coordinator",
+    "**Cedar Workshop**",
+    "Heather Lane 7",
+    "48721 Fernwick",
+    "Phone: +1 (202) 555-0134",
+    "Website: [www.cedar.example](<https://www.cedar.example>)",
+    "E-Mail: [Nora.Marsh@cedar.example](<mailto:Nora.Marsh@cedar.example>)",
+    "Follow us:",
+    "[Federated](<https://federated.example/cedar>) \\| [YouTube](<https://links.example/redirect/42>)",
+  ].join("\n\n");
+
+  const history = "On Monday, Robin wrote:\n> Is the box ready?";
+  const source = `${opening + footer}\n\n${history}`;
+  const from = "nora.marsh@cedar.example";
+  const { children } = parseEmailBody(source, { from });
+
+  assert.deepEqual(
+    children.map(({ type, value, signatureEvidence }) => [
+      type,
+      value,
+      signatureEvidence,
+    ]),
+    [
+      ["message", opening, undefined],
+      ["signature", `${footer}\n\n`, "sender"],
+      ["quote", history, undefined],
+    ]
+  );
+
+  for (const other of [undefined, "robin@cedar.example"]) {
+    assert.deepEqual(parts(source, { from: other }), [
+      ["message", `${opening + footer}\n\n`],
+      ["quote", history],
+    ]);
+  }
+
+  const action = "[Upload invoice](<https://billing.example/upload>)";
+
+  const withRequest = parseEmailBody(`${opening + footer}\n\n${action}`, {
+    from,
+  });
+
+  assert.equal(withRequest.children.at(-1)?.type, "message");
+  assert.ok(withRequest.children.at(-1)?.value.includes(action));
+});
+
+test("a sender's signed contact card accepts a joined street and postal locality before history", () => {
+  const opening = "Could you send the dimensions?\n\n";
+  const address = "Harbour Lane 7 // 47321 Hazel Bay (West Dock)";
+
+  const footer = [
+    "Best regards,",
+    "",
+    "Mira",
+    "",
+    "**Orchid Glass**",
+    "*Built for daylight.*",
+    "**Mira Linden** // Workshop",
+    address,
+    `+1 (202) 555-0147 // ${mailbox} // ${site}`,
+    "Registered office: Willow Quay",
+    logo,
+    "Please see our [Privacy Policy](https://prism.example/privacy).",
+  ].join("\n");
+
+  const tail =
+    "\\#CedarWeek Please review the updated price list before [Cedar Week](https://prism.example/week).";
+
+  const history = "On Monday, Robin wrote:\n> Is the box ready?";
+  const source = `${opening}${footer}\n\n${tail}\n\n${history}`;
+  const document = parseEmailBody(source, { from: mailbox.toUpperCase() });
+
+  assert.deepEqual(
+    document.children.map(({ type, value, signatureEvidence }) => [
+      type,
+      value.trim(),
+      signatureEvidence,
+    ]),
+    [
+      ["message", opening.trim(), undefined],
+      ["signature", footer, undefined],
+      ["message", tail, undefined],
+      ["quote", history, undefined],
+    ]
+  );
+  assert.equal(document.children.map((part) => part.value).join(""), source);
+  assertAuthored(opening + footer);
+  assertAuthored(opening + footer, { from: "different@prism.example" });
+  const request = "Please enter 47321 in your spreadsheet";
+  assertAuthored(opening + footer.replace(address, request), { from: mailbox });
+});
+
+const templateOpening = "Could you send the dimensions?\n\n";
+const templateHistory = "On Monday, Robin wrote:\n> Is the box ready?";
+
+const templateCard = [
+  "Best regards,",
+  "",
+  "Mira",
+  "",
+  "**Orchid Glass**",
+  "**Mira Linden** // Workshop",
+  "Harbour Lane 7 // 47321 Hazel Bay (West Dock)",
+  `+1 (202) 555-0147 // ${mailbox} // ${site}`,
+  "Please see our [Privacy Policy](https://prism.example/privacy).",
+].join("\n");
+
+// `sentBefore` lets the sender's earlier mail repeat the footer and tail, which
+// confirms that a sentence after the card is template text.
+const templateSections = (
+  tail: string,
+  footer = templateCard,
+  sentBefore = true
+) => {
+  const source = `${templateOpening}${footer}\n\n${tail}\n\n${templateHistory}`;
+
+  const thread = createMailThreads([
+    {
+      author: "Mira Linden",
+      body: `Here are the samples.\n\n${sentBefore ? `${footer}\n\n${tail}` : footer}`,
+      from: mailbox,
+      id: "earlier",
+    },
+    { author: "Mira Linden", body: source, from: mailbox, id: "current" },
+  ]).get("current");
+
+  return parseEmailBody(source, { from: mailbox, thread }).children.map(
+    ({ type, value, signatureEvidence }) => [
+      type,
+      value.trim(),
+      signatureEvidence,
+    ]
+  );
+};
+
+// A card without its legal notice: position alone still attributes the tail.
+const personalCard = templateCard.split("\n").slice(0, -1).join("\n");
+
+test("template paragraphs between a card and the history are a positional signature", () => {
+  for (const footer of [templateCard, personalCard]) {
+    for (const tail of [
+      "\\#perDuWeek (perDuWeek) ist eine Mitarbeiter-Initiative, um Kollegen und Partnern das „Du“ anzubieten. Details unter [Per Du Week](https://week.example/?utm_source=signature)",
+      "\\#perDuWeek (perDuWeek) ist eine Mitarbeiter-Initiative, um Kollegen\nund Partnern das „Du“ anzubieten. Details unter [Per Du Week](https://week.example/)",
+      "**#CedarWeek** is our employee initiative for shorter meetings. Details at [Cedar Week](https://prism.example/week).",
+      "Wir sind umgezogen! Ab dem 1. Januar finden Sie uns in der Lindenallee 5.\n\nAusgezeichnet als Familienfreundliches Unternehmen 2026",
+      "Notre atelier est certifié ISO 9001. Plus d’informations sur [notre site](https://prism.example/iso).",
+    ]) {
+      assert.deepEqual(templateSections(tail, footer), [
+        ["message", templateOpening.trim(), undefined],
+        ["signature", footer, undefined],
+        ["signature", tail, "position"],
+        ["quote", templateHistory, undefined],
+      ]);
+    }
+  }
+});
+
+test("a template sentence the sender did not send before stays authored", () => {
+  for (const tail of [
+    "**#CedarWeek** is our employee initiative for shorter meetings. Details at [Cedar Week](https://prism.example/week).",
+    "Die Lieferung an Lager 3 ist storniert, der Termin am Freitag entfällt.",
+    "Wir benötigen die Unterlagen bis Freitag.",
+    "We need the signed quote before Friday.",
+    "Graag de offerte vóór vrijdag sturen naar ons kantoor.",
+    "Vi chiedo di inviare il preventivo entro venerdì.",
+    "Necesitamos la factura corregida antes del viernes.",
+  ]) {
+    assert.deepEqual(templateSections(tail, templateCard, false), [
+      ["message", templateOpening.trim(), undefined],
+      ["signature", templateCard, undefined],
+      ["message", tail, undefined],
+      ["quote", templateHistory, undefined],
+    ]);
+
+    const source = `${templateOpening}${templateCard}\n\n${tail}\n\n${templateHistory}`;
+
+    assert.ok(
+      parseEmailBody(source, { from: mailbox }).children.some(
+        ({ type, value }) => type === "message" && value.includes(tail)
+      )
+    );
+  }
+});
+
+test("template paragraphs join the signature only up to the first authored paragraph", () => {
+  const note = "Our new office opens in May.";
+  const question = "Can you visit us there?";
+
+  assert.deepEqual(templateSections(`${note}\n\n${question}`).slice(1, -1), [
+    ["signature", templateCard, undefined],
+    ["signature", note, "position"],
+    ["message", question, undefined],
+  ]);
+});
+
+test("authored text after a card stays in the message", () => {
+  for (const tail of [
+    "\\#CedarWeek Bitte melden Sie sich bis Freitag an.",
+    "\\#CedarWeek Melden Sie sich bis Freitag an.",
+    "\\#CedarWeek Kommen Sie am Freitag vorbei?",
+    "\\#CedarWeek Kindly confirm the meeting.",
+    "\\#Wichtig Die Lieferung muss spätestens am Freitag bei uns sein.",
+    "Wir bitten um Rückmeldung bis Montag.",
+    "\\#Reminder The invoice must reach accounting by Friday.",
+    "\\#perDuWeek Schick mir einfach die Datei bis morgen.",
+    "Die Zeichnungen schicke ich separat, die Datei ist zu groß.",
+    "I will send the drawings separately.",
+    "PS: The invoice is attached.",
+    "Is the delivery address still correct?",
+    "Ihr Ansprechpartner vor Ort: Theo Brandt",
+    "[Upload invoice](<https://billing.example/upload>)",
+  ]) {
+    for (const footer of [templateCard, personalCard]) {
+      const sections = templateSections(tail, footer);
+
+      assert.deepEqual(sections.at(-3), ["signature", footer, undefined]);
+      assert.deepEqual(sections.at(-2), ["message", tail, undefined]);
+    }
+  }
+
+  const note = "Wir sind umgezogen.";
+  const tooMany = [note, note, note, note].join("\n\n");
+  assert.deepEqual(templateSections(tooMany).at(-2), [
+    "message",
+    tooMany,
+    undefined,
+  ]);
+
+  const tooLong = `Wir sind umgezogen. ${"Lindenallee 5. ".repeat(90)}`.trim();
+  assert.deepEqual(templateSections(tooLong).at(-2), [
+    "message",
+    tooLong,
+    undefined,
+  ]);
+});
+
+test("a referral after a personal sign-off keeps the instruction and contact details authored", () => {
+  for (const instruction of [
+    "Bitte rufen Sie die Hotline an",
+    "Ihr Ansprechpartner vor Ort ist Robin",
+    "Please call the service desk",
+    "*Bitte rufen Sie die Hotline an*",
+    "You can reach the regional desk here",
+  ]) {
+    const source = [
+      prose,
+      "",
+      "Viele Grüße",
+      name,
+      instruction,
+      phone,
+      "www.partner.example",
+    ].join("\n");
+
+    assertAuthored(source, { from: mailbox });
   }
 });
 

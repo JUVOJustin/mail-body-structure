@@ -1,3 +1,4 @@
+import { canonicalAddress } from "./contact-key.ts";
 import { signatureLinkText } from "./signature-links.ts";
 import {
   hasLocalizedClosing,
@@ -16,7 +17,7 @@ export const isClosing = (line: string) =>
   (closing.test(line) || namedClosing.test(line) || hasLocalizedClosing(line));
 
 const legalField =
-  /^(?:registergericht|amtsgericht|(?:vertretungsberechtigter )?geschäftsführer|registered office|company registration|confidential(?:ity)?(?: notice| correspondence)|this (?:e-?mail|message) is (?:confidential|intended)|siège social|domicilio social|siedziba)(?:[ :.,]|$)/iu;
+  /^(?:registergericht|amtsgericht|(?:vertretungsberechtigter? )?geschäftsführ(?:er(?:in)?|ung)|registered office|company registration|confidential(?:ity)?(?: notice| correspondence)|this (?:e-?mail|message) is (?:confidential|intended)|siège social|domicilio social|siedziba)(?:[ :.,]|$)/iu;
 
 const noticeLink =
   /\[(?:[*_]*(?:datenschutz(?:hinweis|erklärung)|privacy polic|politique de confidentialité|política de privacidad|allgemeine[nr]? (?:geschäfts|einkaufs)bedingungen|terms and conditions))[^\]\n]{0,48}\]/iu;
@@ -72,6 +73,23 @@ const sentence = /[?!。！？]|[.!]\s*$|[:：]$/u;
 const socialHeading =
   /^(?:follow us|social media|suivez-nous|síguenos|folgen sie uns)\s*[:：]$/iu;
 
+const profileLink =
+  /^(?<label>[a-z\d-]{1,32})\s+https?:\/\/(?:www\.)?\k<label>\.[a-z]{2,}(?:\/[^\s]*)?$/iu;
+
+// Mail gateways can rewrite the href while retaining the platform name.
+const namedProfileLink =
+  /^(?:bluesky|facebook|instagram|linkedin|mastodon|tiktok|xing|youtube)\s+https?:\/\/[^\s]+$/iu;
+
+const isProfileLink = (line: string) =>
+  profileLink.test(line) || namedProfileLink.test(line);
+
+// A postal code and town, which can name a district after a slash or in parentheses.
+const postalLocality =
+  /^(?:\p{Lu}{1,2}-)?\d{4,6}\s+\p{L}[\p{L}\p{M}’'./-]*(?: +\(?\p{L}[\p{L}\p{M}’'./-]*\)?){0,3}$/u;
+
+const streetAndLocality =
+  /^(?:\p{L}[\p{L}\p{M}.'’-]* +){1,6}\d{1,5}[a-z]? +(?:\/\/|[│|·•]) +(?<locality>[^()]+?)(?: +\([\p{L}\p{M} .’'-]{1,48}\))?$/iu;
+
 const horizon = 60;
 const maxLine = 2048;
 
@@ -86,6 +104,8 @@ interface Candidate {
   needsOwner: boolean;
   spacedName: boolean;
   legal: boolean;
+  joinedAddress?: boolean;
+  profiles?: boolean;
   mail: boolean;
   web: boolean;
   phone: boolean;
@@ -99,6 +119,7 @@ const confirmed = (card: Candidate, known = false) => {
   return (
     card.name &&
     count >= 2 &&
+    (!card.joinedAddress || card.senderMatch) &&
     !card.foreignMail &&
     (known ||
       card.senderMatch ||
@@ -108,6 +129,7 @@ const confirmed = (card: Candidate, known = false) => {
 
 // Referral headings introduce other people's contact information.
 const referral = [
+  /^(?:bitte\s+(?:rufen|ruf|kontaktier|wende)|(?:ihr|dein|euer)\s+ansprechpartner\b|(?:please\s+)?(?:call|contact)\s+(?:the|our)\b|(?:veuillez\s+)?contactez\s+|(?:por favor[, ]+)?contacte\s+)/iu,
   /\b(?:contact (?:this|the following|our supplier)|(?:their|her|his) contact details|(?:the following|the selected) contact)\b/iu,
   /\b(?:kontaktdaten (?:von|unser)|(?:seine|ihre|deren) kontaktdaten|(?:ses|leurs) coordonnées|coordonnées (?:du|de notre)|datos de contacto de)\b/iu,
   /(?:对方|對方)的(?:联系方式|聯絡方式)|(?:担当者|先方)の連絡先/u,
@@ -195,34 +217,11 @@ const phoneIcon = /^[☎☏✆📞📱]/u;
 const webTarget = /(?:https?:\/\/|www\.)[^\s<>)]*/giu;
 const markdownLink = /\[(?<label>[^\][\n]*)\]\(<?(?<href>[^()<>\s]+)>?\)/gu;
 
-const directMailbox =
-  /^[\p{L}\p{M}\d._%+'-]+@[\p{L}\p{M}\d.-]+\.\p{L}[\p{L}\p{M}]+$/iu;
-
 const labelWord =
   /^(?:e[ -]?mail(?: address)?|mail|work email|courriel|adresse (?:mail|électronique)|البريد(?: الإلكتروني)?|إيميل|ایمیل|البريد الالكتروني|ईमेल|संपर्क|メール(?:アドレス)?|電郵|邮箱|郵箱|website|site(?: web)?|web(?:site)?|webseite|homepage|الموقع(?: الإلكتروني)?|ウェブサイト|ホームページ|公式サイト|[ew])[:.]?$/iu;
 
 const phoneWord =
   /^(?:call|tel|phone|mobile?|fax|t[eé]l[eé]phone|telefon|t[eé]l|هاتف|الهاتف|الجوال|تلفن|電話(?:番号)?|携帯(?:電話)?|[mt])[:.]?$/iu;
-
-export const canonicalAddress = (input: string) => {
-  if (input.length > 512 || !input.includes("@")) {
-    return;
-  }
-
-  const trimmed = input.trim();
-
-  const value =
-    /^[^<>@,;\r\n]*<(?<address>[^<>,;\s]+)>$/u.exec(trimmed)?.groups?.address ??
-    trimmed;
-
-  if (value.length > 320 || !directMailbox.test(value)) {
-    return;
-  }
-
-  const at = value.indexOf("@");
-
-  return value.slice(0, at + 1) + value.slice(at + 1).toLowerCase();
-};
 
 const dialString = /(?:\+|\()?\p{Nd}[\p{Nd} ()./-]*\p{Nd}/u;
 
@@ -287,7 +286,7 @@ const phoneField = (raw: string) => {
 
 // Split compact card rows before combining their channels. Every cell must look
 // like a contact field, so prose after a valid link remains authored content.
-const contactField = (raw: string) => {
+const contactField = (raw: string, profiles?: boolean) => {
   const line = raw.replace(contactIcon, "");
   const web = website.test(line);
   const other = web ? line.replaceAll(webTarget, "") : line;
@@ -307,7 +306,11 @@ const contactField = (raw: string) => {
       .replaceAll(/[|/*_\\<>]+/gu, " ")
       .trim();
 
-    if (residue && !labelWord.test(residue)) {
+    if (
+      residue &&
+      !labelWord.test(residue) &&
+      !(profiles && web && isProfileLink(line))
+    ) {
       return;
     }
   }
@@ -338,7 +341,7 @@ const addContact = (card: Candidate, raw: string) => {
   let web = false;
 
   for (const cell of line.split(/\s+(?:[│|·•]|\/\/|\\\|)\s+/u)) {
-    const field = contactField(cell.trim());
+    const field = contactField(cell.trim(), card.profiles);
 
     if (!field) {
       return false;
@@ -347,9 +350,9 @@ const addContact = (card: Candidate, raw: string) => {
     mail ||= Boolean(field.mail);
 
     if (field.mail && card.senderAddress) {
-      const match = canonicalAddress(field.mail) === card.senderAddress;
-      senderMatch ||= match;
-      foreignMail ||= !match;
+      const matches = canonicalAddress(field.mail) === card.senderAddress;
+      senderMatch ||= matches;
+      foreignMail ||= !matches;
     }
 
     tel ||= field.tel;
@@ -369,16 +372,43 @@ const isIdentityRow = (raw: string, label: string, card: Candidate) => {
   if (
     card.lastContact ||
     label.length >= 110 ||
-    /[@:：]|\d{4}|\bIBAN\b/iu.test(label)
+    /[@:：]|\bIBAN\b/iu.test(label) ||
+    introducedCard(label)
   ) {
     return false;
+  }
+
+  if (/\d{4}/u.test(label)) {
+    if (!card.name) {
+      return false;
+    }
+
+    const locality = streetAndLocality.exec(label)?.groups?.locality;
+
+    if (locality && postalLocality.test(locality)) {
+      card.joinedAddress = true;
+
+      return true;
+    }
+
+    return postalLocality.test(label);
   }
 
   if (card.name && /^\*[^*\n]{1,60}\*$/u.test(raw)) {
     return true;
   }
 
-  return !sentence.test(label) && label.split(/\s+/u, 10).length < 10;
+  const words = label.split(/\s+/u, 10).length;
+
+  if (sentence.test(label) || words === 10) {
+    return false;
+  }
+
+  if (card.name && words >= 5 && !identityLine(label)) {
+    card.needsOwner = true;
+  }
+
+  return true;
 };
 
 const possibleIdentity = (
@@ -388,8 +418,9 @@ const possibleIdentity = (
   name: boolean
 ) => (card.legal && name) || isIdentityRow(raw, label, card);
 
-const separatedDetails = (card: Candidate, gap: boolean) =>
-  card.name && !card.legal && gap && !card.spacedName;
+const needsOwnerForRow = (card: Candidate, gap: boolean, label: string) =>
+  postalLocality.test(label) ||
+  (card.name && !card.legal && gap && !card.spacedName);
 
 const appendRow = (
   card: Candidate,
@@ -411,20 +442,26 @@ const appendRow = (
   }
 
   if (socialHeading.test(label) && confirmed(card)) {
+    card.profiles = true;
+
     return true;
   }
 
+  // A distant contact row must not lend its channel to the card it ends.
+  const contact = { ...card };
+
   if (isLegalNotice(label, raw)) {
     card.legal = true;
-  } else if (!logo && addContact(card, raw)) {
+  } else if (!logo && addContact(contact, raw)) {
     if (card.rows - card.lastContact >= 12) {
       return false;
     }
 
+    Object.assign(card, contact);
     card.lastContact = card.rows + 1;
   } else if (!logo && !possibleIdentity(card, raw, label, name)) {
     return false;
-  } else if (!logo && separatedDetails(card, gap)) {
+  } else if (!logo && needsOwnerForRow(card, gap, label)) {
     // A compact sign-off followed by a new paragraph may introduce another
     // person or an instruction. Require a matching sender before hiding it.
     card.needsOwner = true;
@@ -470,11 +507,227 @@ const advanceCard = (
   return card.end;
 };
 
+/**
+ * Why a signature is only possible. `sender`: a mailbox match alone, so the
+ * contact details may answer the mail and stay authored. `position`: template
+ * paragraphs between a card and the history, omitted like the card itself.
+ */
+export type SignatureEvidence = "sender" | "position";
+
 interface SignatureRange {
   start: number;
   end: number;
-  signatureEvidence?: "sender";
+  signatureEvidence?: SignatureEvidence;
+  /** End of trailing template paragraphs that only their position attributes to the card. */
+  tailEnd?: number;
 }
+
+// Text between a card and the history is usually part of the same template
+// (campaigns, awards, notices). A longer run suggests the card started too early.
+const tailLimit = { characters: 1200, paragraphs: 3 };
+
+const linkTarget = /\]\([^()\s]*\)|<?https?:\/\/[^\s<>)]+>?/giu;
+
+const tailRequest =
+  /[?？]|\b(?:bitte[nt]?|please|kindly|veuillez|por favor|muss|müssen|must|spätestens)\b|(?:^|[.!:]\s+)(?:#\S+\s+)?\p{L}+n\s+sie\b/iu;
+
+// Template text speaks for the organization; a person writing to the
+// recipient refers to themselves.
+const firstPerson =
+  /(?:^|[^\p{L}])(?:ich|mir|mich|mein(?:e[mnrs]?)?|i|me|my|je|j['’]|moi)(?=[^\p{L}]|$)/iu;
+
+const postscriptStart = /^p\.?\s*s\b/iu;
+
+// Unrecognized reply headers or separators can follow in a rich projection.
+const historyRow =
+  /^(?:(?:von|from|de|da|van|od|an|to|cc|gesendet|sent|date|datum|envoyé|enviado|betreff|subject|objet|asunto)\s*[:：]|[-_*=]{3,}|-{2,}.*-{2,}$)/iu;
+
+// A paragraph that is only one link asks the recipient to follow it.
+const actionLink = /^\[[^\][\n]+\]\(<?[^()\s<>]+>?\)$/u;
+
+const plainRow = (row: string) => row.replaceAll(/^[\s*_\\>]+/gu, "");
+
+// A rule above a legal block decorates it. A rule that ends its paragraph or
+// leads to a header can introduce unrecognized history.
+const historyRule = (rows: readonly string[], i: number) => {
+  const row = plainRow(rows[i]);
+
+  if (!historyRow.test(row)) {
+    return false;
+  }
+
+  return (
+    !/^[-_=*─━═]{3,}$/u.test(row.trim()) ||
+    i === rows.length - 1 ||
+    historyRow.test(plainRow(rows[i + 1]))
+  );
+};
+
+const isTemplateParagraph = (rows: readonly string[]) => {
+  if (rows.length === 1 && actionLink.test(rows[0])) {
+    return false;
+  }
+
+  const text = rows
+    .join(" ")
+    .replaceAll(linkTarget, "]")
+    .replaceAll(/[*_\\]/gu, "")
+    .trim();
+
+  return !(
+    tailRequest.test(text) ||
+    firstPerson.test(text) ||
+    postscriptStart.test(text) ||
+    isClosing(rows[0]) ||
+    rows.some(
+      (row, i) =>
+        row.length > maxLine ||
+        row === "\u0000" ||
+        historyRule(rows, i) ||
+        forwardedHeading.test(row) ||
+        introducedCard(row)
+    )
+  );
+};
+
+// Legal notices and confidentiality disclaimers follow a card at any length. A
+// disclaimer pairs confidentiality with a misdelivery clause or a restriction to
+// the addressee, so a request to send something confidential stays authored.
+const disclaimer = [
+  [
+    /\b(?:confidential|privileged)\b/iu,
+    /\b(?:intended (?:recipient|addressee)|if you (?:are not|have received)|in error|(?:solely|only|exclusively) for the (?:use of the )?(?:named |intended )?(?:recipient|addressee))/iu,
+  ],
+  [
+    /\bvertraulich/iu,
+    /(?:irrtümlich|fälschlich|versehentlich|\b(?:wenn|falls) sie nicht\b|\bnicht (?:der|die) (?:richtige|beabsichtigte|vorgesehene)|\b(?:nur|ausschließlich) für (?:den|die) (?:\p{L}+ )?(?:adressat|empfänger))/iu,
+  ],
+  [
+    /\bconfidentiel/iu,
+    /(?:par erreur|si vous n['’]êtes pas|si vous avez reçu|destinataire (?:prévu|visé|désigné)|(?:exclusivement|uniquement) (?:à l['’]usage|destiné))/iu,
+  ],
+] as const;
+
+const ruleOnly = (rows: readonly string[]) =>
+  rows.every((row) => /^[-_=*─━═\s]{3,}$/u.test(row));
+
+// Logos and rows of linked icons carry no words of their own.
+const decorative = (row: string) => {
+  let rest = row;
+
+  for (let pass = 0; pass < 2; pass += 1) {
+    rest = rest
+      .replaceAll(/!\[[^\][\n]*\]\([^()\n]*\)/gu, "")
+      .replaceAll(/\[\s*\]\(<?[^()\s<>]*>?\)/gu, "");
+  }
+
+  return /!\[/u.test(row) && !/[^\s|·•/\\]/u.test(rest);
+};
+
+const isFooterParagraph = (rows: readonly string[]) => {
+  const text = rows.join(" ").replaceAll(linkTarget, "]");
+
+  return (
+    rows.every(decorative) ||
+    (!/[?？]/u.test(text) &&
+      !firstPerson.test(text) &&
+      !postscriptStart.test(text) &&
+      disclaimer.some(
+        ([topic, scope]) => topic.test(text) && scope.test(text)
+      )) ||
+    rows.some((row) => isLegalNotice(row.replaceAll(/[*_]/gu, "").trim(), row))
+  );
+};
+
+/** Whether the sender sent source lines `start` to `end` before, outside quotes. */
+export type SentBefore = (start: number, end: number) => boolean;
+
+// A sentence of five or more words, as opposed to a label, link or address row.
+const isProse = (rows: readonly string[]) => {
+  const text = rows
+    .join(" ")
+    .replaceAll(linkTarget, "]")
+    .replaceAll(/[*_\\]/gu, "")
+    .trim();
+
+  return /[.!…]["”»)]?$/u.test(text) && text.split(/\s+/u).length >= 5;
+};
+
+// Template paragraphs join the card up to the first authored one. `complete`
+// reports whether every paragraph up to `end` is template text. Notices, and
+// everything after the first one, do not count toward the length limit. A
+// sentence that is not a notice reads like a message, so it joins only when the
+// thread shows that the sender sent it before.
+const templateTail = (
+  from: number,
+  lines: readonly string[],
+  end: number,
+  sentBefore?: SentBefore
+) => {
+  let paragraph: string[] = [];
+  let paragraphs = 0;
+  let characters = 0;
+  let tailEnd: number | undefined;
+  let authored = false;
+  let footer = false;
+  let rule: number | undefined;
+
+  for (let i = from; i <= end; i += 1) {
+    const row = i < end ? lines[i].trim() : "";
+
+    if (row) {
+      paragraph.push(row);
+      continue;
+    }
+
+    if (!paragraph.length) {
+      continue;
+    }
+
+    const rows = paragraph;
+    paragraph = [];
+
+    // A rule belongs to the paragraph that follows it.
+    if (ruleOnly(rows)) {
+      rule = i;
+      continue;
+    }
+
+    const notice = isFooterParagraph(rows);
+    footer ||= notice;
+
+    if (!footer) {
+      paragraphs += 1;
+      characters += rows.join("").length;
+
+      if (
+        paragraphs > tailLimit.paragraphs ||
+        characters > tailLimit.characters
+      ) {
+        return { complete: false };
+      }
+    }
+
+    const template =
+      notice ||
+      (isTemplateParagraph(rows) &&
+        (!isProse(rows) || sentBefore?.(i - rows.length, i) === true));
+
+    if (!authored && template) {
+      tailEnd = i;
+    } else {
+      authored = true;
+    }
+
+    rule = undefined;
+  }
+
+  if (!authored && rule !== undefined) {
+    tailEnd = rule;
+  }
+
+  return { complete: !authored, tailEnd };
+};
 
 const cardRange = (card: Candidate, known = false): SignatureRange => {
   const range = { end: card.end, start: card.start };
@@ -502,6 +755,44 @@ const finalCard = (
   }
 };
 
+// The author's own mailbox supports a card that authored text follows. Without
+// it, the card stands only when template paragraphs alone lead to the history.
+const ownedRange = (
+  card: Candidate,
+  lines: readonly string[],
+  end: number,
+  sentBefore?: SentBefore
+) => {
+  if (!confirmed(card)) {
+    return;
+  }
+
+  const range = cardRange(card);
+  const { complete, tailEnd } = templateTail(card.end, lines, end, sentBefore);
+
+  if (!(card.senderMatch || (complete && tailEnd !== undefined))) {
+    return;
+  }
+
+  return tailEnd === undefined ? range : { ...range, tailEnd };
+};
+
+// An extension can stop a card before the end. The rest is then its tail.
+const lastCardRange = (
+  card: Candidate,
+  lines: readonly string[],
+  end: number,
+  knownFooter?: (at: number) => boolean,
+  sentBefore?: SentBefore
+) => {
+  const stopped = lines.slice(card.end, end).some((line) => line.trim());
+
+  return (
+    (stopped ? ownedRange(card, lines, end, sentBefore) : undefined) ??
+    finalCard(card, end, knownFooter)
+  );
+};
+
 // A closing can anchor an intact terminal card. We keep an earlier partial
 // match only if the card itself supplied the author's mailbox.
 export const semanticSignatureRange = (
@@ -511,7 +802,8 @@ export const semanticSignatureRange = (
   images?: ReadonlySet<string>,
   extension?: (at: number) => number | undefined,
   senderAddress?: string,
-  knownFooter?: (at: number) => boolean
+  knownFooter?: (at: number) => boolean,
+  sentBefore?: SentBefore
 ) => {
   const owner = senderAddress && canonicalAddress(senderAddress);
   const lower = Math.max(start, end - horizon);
@@ -567,9 +859,7 @@ export const semanticSignatureRange = (
       );
 
       if (next === undefined) {
-        if (card.senderMatch && confirmed(card)) {
-          ownedPrefix = cardRange(card);
-        }
+        ownedPrefix = ownedRange(card, lines, end, sentBefore) ?? ownedPrefix;
 
         card = undefined;
       } else {
@@ -580,7 +870,10 @@ export const semanticSignatureRange = (
     previous = raw;
   }
 
-  return (card && finalCard(card, end, knownFooter)) ?? ownedPrefix;
+  return (
+    (card && lastCardRange(card, lines, end, knownFooter, sentBefore)) ??
+    ownedPrefix
+  );
 };
 
 // Rich adapters need a complete suffix to wrap intact AST siblings.
@@ -602,12 +895,20 @@ export const semanticSignatureStart = (
   );
 
   if (range) {
-    for (let i = range.end; i < end; i += 1) {
+    for (let i = range.tailEnd ?? range.end; i < end; i += 1) {
       if (lines[i].trim()) {
         return;
       }
     }
 
-    return range;
+    // A rich adapter wraps one element. A positional tail marks all of it,
+    // unless the card's contact details must stay authored.
+    return range.tailEnd === undefined
+      ? range
+      : {
+          end: range.tailEnd,
+          signatureEvidence: range.signatureEvidence ?? "position",
+          start: range.start,
+        };
   }
 };

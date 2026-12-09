@@ -1,4 +1,4 @@
-import { canonicalAddress } from "./signature-evidence.ts";
+import { canonicalAddress } from "./contact-key.ts";
 import { delimitedFooterKey } from "./thread-footer.ts";
 
 interface ThreadIndex {

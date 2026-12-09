@@ -8,6 +8,8 @@ export type {
   SectionKind,
 } from "./parse-sections.ts";
 
+export type { SignatureEvidence } from "./signature-evidence.ts";
+
 export {
   quotedContentLines,
   markTextSignature,

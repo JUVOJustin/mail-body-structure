@@ -13,6 +13,7 @@ import {
   isClosing,
   semanticSignatureRange,
 } from "./signature-evidence.ts";
+import type { SentBefore, SignatureEvidence } from "./signature-evidence.ts";
 import { knownThreadFooter } from "./thread-footer.ts";
 import {
   comparable,
@@ -25,8 +26,8 @@ import type { MailParseContext, MailThread } from "./thread.ts";
 export type SectionKind = "message" | "quote" | "signature";
 
 export interface MailSection {
-  /** Mailbox corroboration alone leaves the contact details relevant to a reply. */
-  signatureEvidence?: "sender";
+  /** Why the signature is only possible; see `SignatureEvidence`. */
+  signatureEvidence?: SignatureEvidence;
   type: SectionKind;
   /** UTF-16 offsets into the input, inclusive start and exclusive end. */
   start: number;
@@ -69,6 +70,7 @@ interface ProjectionOptions extends ParseOptions {
   signatureReferenceLines?: readonly string[];
   /** Authored HTML cannot override a mail client’s explicit reply boundary. */
   confirmedHistoryLines?: readonly (readonly [number, number])[];
+  confirmedSignatureLines?: readonly (readonly [number, number])[];
   /** Blocks whose literal text can still contain explicit quotation or mail separators. */
   semanticProtectedLines?: readonly (readonly [number, number])[];
 }
@@ -257,6 +259,26 @@ const sameSignatureAuthor = (thread: MailThread, peer: number) =>
     : peer !== thread.at &&
       thread.index.authors[peer] === thread.index.authors[thread.at];
 
+// Every line was sent before by the same sender, outside the quotes of an
+// earlier message.
+const sentBeforeBy =
+  (lines: string[], thread: MailThread): SentBefore =>
+  (start, end) =>
+    lines.slice(start, end).every((line) => {
+      const text = comparable(line, thread.normalizeLine);
+
+      return Boolean(
+        text &&
+        thread.index.occurrences
+          .get(text)
+          ?.some(
+            ([m, at]) =>
+              sameSignatureAuthor(thread, m) &&
+              at >= (thread.index.unquotedTailStarts?.[m] ?? Infinity)
+          )
+      );
+    });
+
 // A recurring closing and sender label can identify a short signature without contacts.
 // A thread may also repeat a supplier's address or an entire set of instructions.
 const markRepeatedSignature = (
@@ -351,7 +373,7 @@ const markRepeatedSignature = (
 };
 
 const isFooterBoundary = (kind: SectionKind, line: string) =>
-  kind === "quote" ||
+  kind !== "message" ||
   line === codePlaceholder ||
   quoted.test(line) ||
   postscript.test(line);
@@ -433,7 +455,7 @@ const markSignatures = (
   options: ProjectionOptions
 ) => {
   let start = 0;
-  let inferred: Set<number> | undefined;
+  let inferred: Map<number, SignatureEvidence> | undefined;
   const from = options.from ?? options.thread?.from;
   let explicit = false;
   let delimited = false;
@@ -444,6 +466,8 @@ const markSignatures = (
   const extension = extend
     ? (at: number) => extend(lines, at, kinds)
     : undefined;
+
+  const sentBefore = options.thread && sentBeforeBy(lines, options.thread);
 
   const markRun = (runStart: number, boundary: number) => {
     let end = boundary;
@@ -459,16 +483,41 @@ const markSignatures = (
       images,
       extension,
       from,
-      priorFooter(lines, kinds, options, runStart, end)
+      priorFooter(lines, kinds, options, runStart, end),
+      sentBefore
     );
 
     if (range) {
-      kinds.fill("signature", range.start, range.end);
+      kinds.fill("signature", range.start, range.tailEnd ?? range.end);
 
       if (range.signatureEvidence) {
-        inferred ??= new Set<number>();
-        inferred.add(range.start);
+        inferred ??= new Map();
+        inferred.set(range.start, range.signatureEvidence);
       }
+
+      if (range.tailEnd !== undefined) {
+        let tail = range.end;
+
+        while (!lines[tail].trim()) {
+          tail += 1;
+        }
+
+        inferred ??= new Map();
+        inferred.set(tail, "position");
+      }
+    }
+  };
+
+  // With a known sender, a card above a delimited footer such as a legal
+  // notice still signs the message.
+  const markBeforeDelimiter = (at: number) => {
+    if (
+      from &&
+      !explicit &&
+      at - start >= 3 &&
+      !insideQuotedExchange(lines, kinds, start, at)
+    ) {
+      markRun(start, at);
     }
   };
 
@@ -496,7 +545,8 @@ const markSignatures = (
       images?.add(trimmed);
     }
 
-    if (delimiter.test(line) && i + 1 < lines.length) {
+    if (!delimited && delimiter.test(line) && i + 1 < lines.length) {
+      markBeforeDelimiter(i);
       delimited = true;
     }
 
@@ -534,16 +584,21 @@ const sectionsFromLines = (
   source: string,
   offsets: number[],
   kinds: SectionKind[],
-  inferred?: Set<number>
+  inferred?: Map<number, SignatureEvidence>
 ) => {
   const children: MailSection[] = [];
   let first = 0;
-  let senderEvidence = false;
+  let evidence: SignatureEvidence | undefined;
 
   for (let i = 1; i <= kinds.length; i += 1) {
-    senderEvidence ||= Boolean(inferred?.has(i - 1));
+    evidence ??= inferred?.get(i - 1);
 
-    if (kinds[i] !== kinds[first]) {
+    // A possible signature that continues a confirmed one keeps its own section.
+    // A card that must stay authored keeps its tail as well.
+    const weakerTail =
+      kinds[i] === "signature" && !evidence && inferred?.has(i);
+
+    if (kinds[i] !== kinds[first] || weakerTail) {
       const start = offsets[first];
       const end = offsets[i] ?? source.length;
 
@@ -554,11 +609,11 @@ const sectionsFromLines = (
         value: source.slice(start, end),
       };
 
-      if (section.type === "signature" && senderEvidence) {
-        section.signatureEvidence = "sender";
+      if (section.type === "signature" && evidence) {
+        section.signatureEvidence = evidence;
       }
 
-      senderEvidence = false;
+      evidence = undefined;
       children.push(section);
       first = i;
     }
@@ -596,6 +651,10 @@ export const parseProjectedBody = (
   }
 
   const kinds = lines.map((): SectionKind => "message");
+
+  for (const [start, end] of options.confirmedSignatureLines ?? []) {
+    kinds.fill("signature", start, end);
+  }
 
   if (source.includes(">")) {
     markQuotes(prose, kinds);
