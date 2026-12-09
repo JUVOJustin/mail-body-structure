@@ -20,19 +20,19 @@ A company footer can contain a phone number and a website without the sender’s
 
 After client markup and the card rules, a layout pass reads the lines that are still message, outside client markup ranges and protected lines. It only adds signatures. It never changes history, and it never turns a signature or a quote into message. Pass `layout: false` in the context of any parser to switch it off.
 
-The pass reads each run of authored text that starts or ends the body, up to 60 nonblank lines above its end. It scores every line as body text, closing, card, footer or text after the signature and picks the most likely sequence. Contact channels, postal rows, names, the sender's name and mailbox, legal paragraphs and lines the sender or the sender's organization sent earlier in the conversation count for a card. Sentences, questions, requests, first-person remarks and lead-ins count against it.
+The pass reads each run of authored text that starts or ends the body, up to 48 nonblank lines above its end, or 24 when a signature that the card rules found follows the run. It scores every line as body text, closing, card, footer or text after the signature and picks the most likely sequence. Contact channels, postal rows, names, the sender's name and mailbox, legal paragraphs and lines the sender or the sender's organization sent earlier in the conversation count for a card. Sentences, questions, requests, first-person remarks and lead-ins count against it.
 
 A block is never a signature when a card rule objects to it. `cardObjection(rows, above, owned)` returns the reason, or `undefined`, and `rowObjection(row)` checks one row:
 
 | Objection | Example |
 | --- | --- |
-| `introduced` | The line above ends with a colon or refers to someone's contact details. |
+| `introduced` | The line above ends with a colon, refers to someone's contact details, asks a question or is quoted. A block that opens with a sign-off may follow a question. |
 | `question`, `request`, `sentence`, `first-person`, `postscript` | A row the author wrote. |
-| `label` | A `Label: value` row that is neither a contact, register nor legal field, such as an order number or a login. |
+| `label` | A `Label: value` row that is neither a contact, register nor legal field, such as an order number or a login, or a number under up to three words that do not label a phone, such as `Customer no. 4711 2233`. |
 | `link` | A link whose visible mailbox or phone number differs from its destination. |
 | `owner` | A compact sign-off continues in a new paragraph and nothing names the sender. |
 
-The pass also leaves a block alone when the author writes on below it, when a sign-off or thank-you appears below its first row, when its contact rows repeat further down, or when a forward follows in the same run. A pasted reply header ends the run. Online-meeting invitations are never signature: a Teams, Zoom, Webex or Google Meet join link and the rows around it up to the next rule or sign-off stay message, and `isMeetingLink(line)` tells whether a line holds such a link.
+The pass also leaves a block alone when the author writes on below it, when a sign-off or thank-you appears below its first row, when its contact rows repeat further down, or when a forward follows in the same run. A pasted reply header ends the run. Online-meeting invitations are never signature, whichever rule found the signature and also with `layout: false`: a Teams, Zoom, Webex, Google Meet or Jitsi join link and the rows around it up to the next rule or sign-off stay message, and a signature below the block keeps its evidence. `isMeetingLink(line)` tells whether a line holds such a link. A link alone on its row that leads into another organization's site, such as a portal or a shared document, ends the card above it.
 
 Each signature the pass adds carries its own section:
 
@@ -52,7 +52,7 @@ When you store another rendering of the message, such as the plain-text alternat
 
 Pass the message's own subject. After a reply prefix (`RE:`, `AW:`, `SV:`, `ODP:` and others), every Outlook header starts history, also one whose quoted subject is a forward. After a forward prefix (`FW:`, `WG:`, `TR:`, `I:`, `RV:`, `ENC:` and others), the first Outlook header introduces the forwarded message, which stays visible. Without a subject, the quoted subject decides. Outlook on iOS, Android and Mac writes the header rule as longhand `border-style: solid none none` with an `rgb()` colour; it is recognized like the desktop rule.
 
-Client markup outranks the text heuristic in both directions. A heuristic history above the first marked history stays authored, for example a pasted header, unless the client quoted it with `>`; only an attribution line directly above, or an Outlook header up to eight lines above, joins the marked history. Signature containers are trusted with two limits. Some clients keep the signature class on every line typed below the signature, so a container needs authored text above it outside any signature container. Sentences and questions at the top of a container, where the sender typed, stay authored; legal disclaimers there stay in the signature.
+Client markup outranks the text heuristic in both directions. A heuristic history above the first marked history stays authored, for example a pasted header, unless the client quoted it with `>`; only an attribution line directly above, or an Outlook header up to eight lines above, joins the marked history. Signature containers are trusted with two limits. Some clients keep the signature class on every line typed below the signature, so a container needs authored text above it outside any signature container. Sentences, questions, requests and first-person lines at the top of a container, where the sender typed, stay authored, also as numbered or bulleted list items; legal disclaimers there stay in the signature.
 
 ## Quoting and rendering
 
