@@ -1070,6 +1070,45 @@ const contactCells = (row: string) => {
 const dialLabel =
   /^(?:direkt|direct|durchwahl|zentrale|switchboard|mobil|mob|handy|cell|b[üu]ro|office|hotline|fax|telefax|fon|tel|telefon|phone|t[eé]l[eé]phone|mobile)\.?$/iu;
 
+const dialPrefix =
+  /^(?:(?:tel|fon|phone|mob|handy|cell|fax|telefax|direct|direkt|durchwahl|zentrale|switchboard|hotline|whatsapp|gsm|portable|m[óo]vil|t[eé]l[eé]phone|ruf)\p{L}*|[tfmpdoe]|ph|sms|signal)\.?$/iu;
+
+/**
+ * Whether a word labels a phone number, such as "Tel.", "Mobile" or "T". Digits under any
+ * other word, such as "Customer no. 4711 2233", are a reference the author typed.
+ */
+export const isDialWord = (word: string) =>
+  dialLabel.test(word) || dialPrefix.test(word);
+
+// A post office box or a register number carries digits under its own label.
+const numberLabel =
+  /^(?:postfach|pf|po|p\.o\.|box|bp|apartado|casella|postbus|skrytka|hr[ab]|ust|ust-?id|vat|uid|steuer\p{L}*|st\.?-?nr\.?|tax|reg\.?|register\p{L}*|registered|amtsgericht|handelsregister|kvk|siret|siren|rcs|nip|regon|krs|ičo|dič|cvr|abn|acn|company|firmenbuch|fn|zvr|iban|bic|swift|bank\p{L}*|konto\p{L}*|blz|account|sort)$/iu;
+
+// "Customer no. 4711 2233", "Order 4711-2233-99": up to three words and a number, no colon.
+const numberedRow =
+  /^(?<name>\p{L}[\p{L}\p{M}'’-]*\.?(?:\s+[\p{L}\p{M}'’#-]+\.?){0,2})\s+[#№]?\s?(?<number>\d[\d\s()./–-]*\d)$/u;
+
+const numberedRowLength = 80;
+
+// A number under a label that names no way to reach someone looks like a phone number to the
+// card scan, but it is part of the message.
+const referenceNumber = (text: string) => {
+  const groups =
+    text.length <= numberedRowLength
+      ? numberedRow.exec(text)?.groups
+      : undefined;
+
+  if (!groups || digitsOf(groups.number).length < 5) {
+    return false;
+  }
+
+  const words = groups.name.split(/\s+/u);
+
+  return !(
+    isDialWord(words[0]) || words.some((word) => numberLabel.test(word))
+  );
+};
+
 const webLabel =
   /^(?:bluesky|facebook|github|instagram|internet|linkedin|mastodon|threads|tiktok|twitter|web|website|webseite|homepage|www|xing|youtube)$/iu;
 
@@ -1184,7 +1223,7 @@ export const rowObjection = (raw: string): CardObjection | undefined => {
     return "link";
   }
 
-  if (unknownField(row)) {
+  if (unknownField(row) || referenceNumber(text)) {
     return "label";
   }
 };

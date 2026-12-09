@@ -1,5 +1,7 @@
-// Per-line layout features. Nothing here depends on a natural-language vocabulary: a line is
-// described by its token shapes (case, digits, contact targets), its punctuation and its length.
+// Per-line layout features. A line is described by its token shapes (case, digits, contact
+// targets), its punctuation and its length; the only vocabulary is the short list of words
+// that label a phone number.
+import { isDialWord } from "./signature-evidence.ts";
 
 export interface LineFeatures {
   /** Source line index. */
@@ -292,6 +294,22 @@ const hrefTargets = (hrefs: readonly string[], found: Targets) => {
   }
 };
 
+const fieldStart = /[,;:：|│｜·•\t]|\s[–—-]\s/u;
+const leadWord = /\p{L}[\p{L}\p{M}.'’-]*/u;
+
+// Digits are a phone number on their own, after a field separator or under a dial label. After
+// any other word, as in "Customer no. 4711 2233", they are a reference.
+const dialled = (match: string, before: string) => {
+  if (/^[+(]/u.test(match)) {
+    return true;
+  }
+
+  const field = before.split(fieldStart).at(-1) ?? "";
+  const label = leadWord.exec(field)?.[0];
+
+  return label === undefined || isDialWord(label);
+};
+
 // Replace contact targets and timestamps by placeholders and record what they were.
 const extractTargets = (f: LineFeatures, found: Targets) => {
   let phones = 0;
@@ -323,10 +341,14 @@ const extractTargets = (f: LineFeatures, found: Targets) => {
     rest = rest
       .replaceAll(date, () => ` ${stamp} `)
       .replaceAll(time, () => ` ${stamp} `)
-      .replaceAll(phone, (match) => {
+      .replaceAll(phone, (match: string, offset: number, whole: string) => {
         const count = digitCount(match);
 
-        if (count < 7 || count > 15) {
+        if (
+          count < 7 ||
+          count > 15 ||
+          !dialled(match, whole.slice(0, offset))
+        ) {
           return match;
         }
 
