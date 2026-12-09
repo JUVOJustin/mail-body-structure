@@ -985,6 +985,33 @@ const withLayout = (
   layout?: Map<number, SignatureEvidence>
 ) => (layout ? new Map([...(inferred ?? []), ...layout]) : inferred);
 
+// A caller may veto the layout pass's sections; the earlier rules' sections then stand alone.
+// Blank lines join their neighbours either way.
+const markLayoutSections = (
+  lines: string[],
+  prose: string[],
+  kinds: SectionKind[],
+  options: ProjectionOptions,
+  structure: readonly MailStructureRange[]
+) => {
+  const earlier = options.canSplit ? [...kinds] : undefined;
+  const layout = markLayout(prose, kinds, options, structure);
+
+  assignBlankLines(lines, kinds);
+
+  if (layout && earlier && !options.canSplit?.(lines, kinds)) {
+    for (const [i, kind] of earlier.entries()) {
+      kinds[i] = kind;
+    }
+
+    assignBlankLines(lines, kinds);
+
+    return;
+  }
+
+  return layout;
+};
+
 /** Parse a decoded message body into contiguous sections without rewriting its source. */
 export const parseProjectedBody = (
   source: string,
@@ -1041,9 +1068,7 @@ export const parseProjectedBody = (
     options.refineQuotedFooter?.(prose, kinds, historyStart, options.thread);
   }
 
-  const layout = markLayout(prose, kinds, options, structure);
-
-  assignBlankLines(lines, kinds);
+  const layout = markLayoutSections(lines, prose, kinds, options, structure);
 
   if (
     options.canSplit &&

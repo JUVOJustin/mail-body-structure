@@ -1,7 +1,8 @@
 import { expect, test } from "vitest";
 
 import { parseMailBody, quoteMailBody, renderMailBody } from "../src/body.ts";
-import { rowObjection } from "../src/index.ts";
+import { parseEmailBody, rowObjection } from "../src/index.ts";
+import type { ParseOptions } from "../src/index.ts";
 import { hiddenText } from "./authored.ts";
 
 const from = "ada.lind@quarry.example";
@@ -58,3 +59,38 @@ test.each(["text", "markdown", "html"] as const)(
     }
   }
 );
+
+// A caller that keeps a body whole once it holds a signature.
+const withoutSignature = (_: string[], kinds: string[]) =>
+  !kinds.includes("signature");
+
+test("a caller's veto on the layout sections keeps the earlier sections", () => {
+  const source = [
+    "The delivery is still missing.",
+    "",
+    "Kind regards",
+    "",
+    "Ada Lind",
+    "Quarry Tools",
+    "Mill Lane 12",
+    "40210 Northport",
+    "+49 211 555 0147",
+    "www.quarry.example",
+    "",
+    "On Monday, Tom wrote:",
+    "> Is the delivery there?",
+    "",
+  ].join("\n");
+
+  const types = (options: ParseOptions) =>
+    parseEmailBody(source, options).children.map(({ type }) => type);
+
+  expect(types({ from })).toEqual(["message", "signature", "quote"]);
+  expect(types({ canSplit: withoutSignature, from })).toEqual([
+    "message",
+    "quote",
+  ]);
+  expect(parseEmailBody(source, { canSplit: withoutSignature, from })).toEqual(
+    parseEmailBody(source, { canSplit: withoutSignature, from, layout: false })
+  );
+});
