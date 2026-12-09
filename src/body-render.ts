@@ -14,6 +14,7 @@ import type {
   MailBodyDocument,
 } from "./body-document.ts";
 import { mentionFromLink } from "./mentions.ts";
+import { keepsAuthoredText } from "./signature-evidence.ts";
 
 export interface RenderMailOptions {
   format?: "html" | "text";
@@ -174,7 +175,7 @@ const renderHtml = (node: BodyNode): string => {
   }
 
   if (tag === "signature") {
-    if (attributes.signatureEvidence === "sender") {
+    if (keepsAuthoredText(attributes.signatureEvidence)) {
       return `<div>${content}</div>`;
     }
 
@@ -244,7 +245,7 @@ const signatureText = (
   content: string,
   evidence: BodyAttributes["signatureEvidence"]
 ) => {
-  if (evidence === "sender") {
+  if (keepsAuthoredText(evidence)) {
     return content;
   }
 
