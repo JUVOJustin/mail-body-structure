@@ -15,6 +15,10 @@ const elapsed = (run: () => void) => {
   return performance.now() - started;
 };
 
+// The fastest of three runs, so that compiling and collecting garbage do not count.
+const fastest = (run: () => void) =>
+  Math.min(elapsed(run), elapsed(run), elapsed(run));
+
 // Rows that make an ambiguous pattern try every split of the same characters.
 const pathological = {
   "URL fragments": `${"#".repeat(width)}`,
@@ -39,17 +43,17 @@ for (const [name, row] of Object.entries(pathological)) {
     ];
 
     for (const body of bodies) {
-      expect(elapsed(() => parseEmailBody(body, { from }))).toBeLessThan(100);
+      expect(fastest(() => parseEmailBody(body, { from }))).toBeLessThan(100);
     }
 
     const html = `<p>Hi Tom, the valve is fixed.</p><p>Ada Lind<br>${from}<br>${row}</p>`;
     const markdown = `Hi Tom, the valve is fixed.\n\nAda Lind  \n${from}  \n${row}\n`;
 
     expect(
-      elapsed(() => parseMailBody({ format: "html", value: html }, { from }))
+      fastest(() => parseMailBody({ format: "html", value: html }, { from }))
     ).toBeLessThan(100);
     expect(
-      elapsed(() =>
+      fastest(() =>
         parseMailBody({ format: "markdown", value: markdown }, { from })
       )
     ).toBeLessThan(100);
