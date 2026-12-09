@@ -1070,8 +1070,10 @@ const contactCells = (row: string) => {
 const dialLabel =
   /^(?:direkt|direct|durchwahl|zentrale|switchboard|mobil|mob|handy|cell|b[üu]ro|office|hotline|fax|telefax|fon|tel|telefon|phone|t[eé]l[eé]phone|mobile)\.?$/iu;
 
+// Exact dial words and their abbreviations: "Telefonrechnung" or "Mobilfunkvertrag" name a
+// bill or a contract, not a line.
 const dialPrefix =
-  /^(?:(?:tel|fon|phone|mob|handy|cell|fax|telefax|direct|direkt|durchwahl|zentrale|switchboard|hotline|whatsapp|gsm|portable|m[óo]vil|t[eé]l[eé]phone|ruf)\p{L}*|[tfmpdoe]|ph|sms|signal)\.?$/iu;
+  /^(?:tel|tele|telef|telefon|telefono|tel[eé]fono|telephone|t[eé]l[eé]phone|telefonnummer|rufnummer|ruf|fon|phone|ph|mob|mobil|mobile|mobiel|mobilnummer|mobiltelefon|handy|handynummer|cell|cellphone|cellulare|fax|faxnummer|telefax|direct|direkt|durchwahl|zentrale|switchboard|hotline|whatsapp|gsm|portable|m[óo]vil|sms|signal|[tfmpdoe])\.?$/iu;
 
 /**
  * Whether a word labels a phone number, such as "Tel.", "Mobile" or "T". Digits under any
@@ -1084,9 +1086,10 @@ export const isDialWord = (word: string) =>
 const numberLabel =
   /^(?:postfach|pf|po|p\.o\.|box|bp|apartado|casella|postbus|skrytka|hr[ab]|ust|ust-?id|vat|uid|steuer\p{L}*|st\.?-?nr\.?|tax|reg\.?|register\p{L}*|registered|amtsgericht|handelsregister|kvk|siret|siren|rcs|nip|regon|krs|ičo|dič|cvr|abn|acn|company|firmenbuch|fn|zvr|iban|bic|swift|bank\p{L}*|konto\p{L}*|blz|account|sort)$/iu;
 
-// "Customer no. 4711 2233", "Order 4711-2233-99": up to three words and a number, no colon.
+// "Customer no. 4711 2233", "Order | 4711-2233-99", "Customer no. – 4711 2233": up to five
+// words and a number, with or without a separator between them.
 const numberedRow =
-  /^(?<name>\p{L}[\p{L}\p{M}'’-]*\.?(?:\s+[\p{L}\p{M}'’#-]+\.?){0,2})\s+[#№]?\s?(?<number>\d[\d\s()./–-]*\d)$/u;
+  /^(?<name>\p{L}[\p{L}\p{M}'’/-]*\.?(?:\s+[\p{L}\p{M}'’#/-]+\.?){0,4})(?:\s*[:：|│]\s*|\s+[–—-]\s+|\s+)[#№]?\s?(?<number>\d[\d\s()./–-]*\d)$/u;
 
 const numberedRowLength = 80;
 
@@ -1102,7 +1105,7 @@ const referenceNumber = (text: string) => {
     return false;
   }
 
-  const words = groups.name.split(/\s+/u);
+  const words = groups.name.split(/[\s/]+/u);
 
   return !(
     isDialWord(words[0]) || words.some((word) => numberLabel.test(word))
@@ -1137,10 +1140,26 @@ const reachable = (name: string, value: string) => {
 // "NORTH: Mill Lane 12 l 40210 Northport l T: +49 211 555 0147": one office of several, named
 // by its region, with a postal code (or a US state and ZIP code) and a phone number.
 const referenceLabel =
-  /^(?:(?:order|customer|client|invoice|ticket|ref|reference|case|login|user|account|id|no|nr|number|commande|facture|pedido|factura|ordine|fattura)\b|kunde|bestell|rechnung|auftrag|vorgang|aktenzeichen)/iu;
+  /(?:^|[\s/-])(?:(?:order|customer|client|invoice|ticket|ref|reference|case|login|user|account|id|no|nr|number|commande|facture|pedido|factura|ordine|fattura|address|delivery|deliver|shipping|ship|pickup|pick-up|collection|meeting|venue|destination|site visit)\b|adress|anschrift|liefer|versand|abhol|treffpunkt|termin|kunde|bestell|rechnung|auftrag|vorgang|aktenzeichen|livraison|entrega|consegna|ritiro|retrait)/iu;
+
+const officeWord =
+  /^(?:office|head ?office|headquarters|hq|branch|site|location|studio|plant|warehouse|b[üu]ro|niederlassung|standort|zentrale|hauptsitz|filiale|gesch[äa]ftsstelle|werk|lager|bureau|si[èe]ge|agence|sede|oficina|filial|vestiging|kantoor|ufficio)$/iu;
+
+// A region or an office names the row, as in "NORTH", "Office Berlin" or "Head office": every
+// word is capitalized or an office word, and none names an order, a delivery or a meeting.
+export const isOfficeLabel = (name: string) => {
+  const label = name.trim();
+  const words = label.split(/\s+/u);
+
+  return (
+    !referenceLabel.test(label) &&
+    words.length <= 3 &&
+    words.every((word) => officeWord.test(word) || /^\p{Lu}/u.test(word))
+  );
+};
 
 const officeValue = (name: string, value: string) =>
-  !referenceLabel.test(name.trim()) &&
+  isOfficeLabel(name) &&
   /(?:^|[\s,|])(?:(?:\p{Lu}{1,2}[- ])?\d{4,5}\s+\p{Lu}|\p{Lu}{2} \d{5}(?:-\d{4})?(?!\d))/u.test(
     value
   ) &&
