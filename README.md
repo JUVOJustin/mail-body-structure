@@ -59,14 +59,15 @@ Use `from` on its own for a single message. For a conversation, build `threads` 
 
 ## Email client features
 
-The parser reads the markers left by the app that wrote the message.
+The parser reads the markers left by the app that wrote the message. Client markup identifies history in any language, and forwarded messages stay visible.
 
 | Incoming mail | What the parser recognizes |
 | --- | --- |
-| Gmail | Reply history, signatures and linked @mentions |
-| Outlook | Reply and forward dividers, signatures and linked @mentions |
-| Apple Mail | Cited replies, recognized attribution lines and the iPhone signature marker |
-| Thunderbird | Cited replies and signatures in HTML mail |
+| Gmail | Reply history and its attribution block, forwards, signatures and linked @mentions |
+| Outlook | Reply and forward headers from Outlook on the web and classic Outlook, signatures and linked @mentions |
+| Apple Mail | Cited replies, forwards, recognized attribution lines and the iPhone signature marker |
+| Thunderbird | Cited replies with their attribution block and signatures in HTML mail |
+| Yahoo Mail and Proton Mail | Yahoo reply wrappers and Proton signature blocks |
 | iCloud.com | Standard HTML quotations and recognizable text signatures |
 | Zammad | User mentions in ticket messages |
 
