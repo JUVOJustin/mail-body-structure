@@ -717,6 +717,38 @@ const assignBlankLines = (lines: string[], kinds: SectionKind[]) => {
   }
 };
 
+// A signature section holds text. Blank lines that the rules left as a signature of their own
+// join the section above, or turn into message text at the top of the body.
+const withoutBlankSignatures = (children: MailSection[]) => {
+  const sections: MailSection[] = [];
+
+  for (const section of children) {
+    const previous = sections.at(-1);
+    const blank = section.type === "signature" && !section.value.trim();
+
+    if (blank && previous) {
+      previous.end = section.end;
+      previous.value += section.value;
+    } else if (
+      previous?.type === "message" &&
+      (blank || section.type === "message")
+    ) {
+      previous.end = section.end;
+      previous.value += section.value;
+    } else if (blank) {
+      sections.push({
+        ...section,
+        signatureEvidence: undefined,
+        type: "message",
+      });
+    } else {
+      sections.push(section);
+    }
+  }
+
+  return sections;
+};
+
 const sectionsFromLines = (
   source: string,
   offsets: number[],
@@ -758,7 +790,7 @@ const sectionsFromLines = (
     }
   }
 
-  return children;
+  return withoutBlankSignatures(children);
 };
 
 const outlookHeaderLines = 8;
@@ -1075,6 +1107,17 @@ const releaseMeetings = (
       if (kinds[i] === "signature") {
         kinds[i] = "message";
       }
+    }
+
+    // Blank lines below the block with no signature line after them are no signature.
+    let after = to;
+
+    while (kinds[after] === "signature" && !prose[after].trim()) {
+      after += 1;
+    }
+
+    if (kinds[after] !== "signature") {
+      kinds.fill("message", to, after);
     }
 
     if (evidence && kinds[to] === "signature" && !inferred?.has(to)) {
