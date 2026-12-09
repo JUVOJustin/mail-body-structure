@@ -125,7 +125,7 @@ const cssDeclarations = (style: string | undefined) => {
         declaration.slice(0, separator).trim().toLowerCase(),
         declaration
           .slice(separator + 1)
-          .replace(/\s*!important\s*$/iu, "")
+          .replace(/!important\s*$/iu, "")
           .trim()
           .toLowerCase()
       );

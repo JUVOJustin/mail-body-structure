@@ -5,8 +5,9 @@ export const signatureDelimiter = /^\\?-\\?-[ \t]*$/u;
 export const quoted = /^ {0,3}>/u;
 
 // Webmail attributions that only differ by word order carry a time, which tells them apart from prose.
+// The span before a connecting word stops at its first occurrence, so a row that never closes is read once.
 export const attribution =
-  /^(?:On .+ wrote:|Am .+ schrieb .+:|.+ schrieb am .+:|Le .+ a écrit ?:|(?=.*\d:\d\d)(?:Am .+ hat .+ geschrieben|.+ hat am .+ geschrieben|Op .+ schreef .+|El .+ escribió|Il .+ ha scritto|Em .+ escreveu) ?:)$/iu;
+  /^(?:On .+ wrote:|Am .(?:(?! schrieb ).)* schrieb .+:|.(?:(?! schrieb am ).)* schrieb am .+:|Le .+ a écrit ?:|(?=.*\d:\d\d)(?:Am .(?:(?! hat ).)* hat .+ geschrieben|.(?:(?! hat am ).)* hat am .+ geschrieben|Op .(?:(?! schreef ).)* schreef .+|El .+ escribió|Il .+ ha scritto|Em .+ escreveu) ?:)$/iu;
 
 // Outlook writes a header block instead of an attribution line and quotes without markers.
 // A normalized header starts with one of these letters. Quote markers, whitespace,
@@ -46,10 +47,10 @@ const subjectField = new RegExp(`^(?:${subjectLabel})\\s*:`, "iu");
 // ODP (pl), R/RIF (it), RES (pt), YNT (tr), VÁ (cs), ОТВ (ru). VS is left out: it
 // also marks a forward.
 const replyPrefix =
-  /^\s*(?:re|aw|antw(?:ort)?|sv|odp|r|rif|res|ynt|vá|отв)\s*(?:\[\d+\]|\(\d+\))?\s*:/iu;
+  /^\s*(?:re|aw|antw(?:ort)?|sv|odp|r|rif|res|ynt|vá|отв)\s*(?:(?:\[\d+\]|\(\d+\))\s*)?:/iu;
 
 const forwardPrefix =
-  /^\s*(?:wg|fw|fwd|tr|wtr|rv|reenv|i|enc|doorst|pd|vb|vs|vl)\s*(?:\[\d+\]|\(\d+\))?\s*:/iu;
+  /^\s*(?:wg|fw|fwd|tr|wtr|rv|reenv|i|enc|doorst|pd|vb|vs|vl)\s*(?:(?:\[\d+\]|\(\d+\))\s*)?:/iu;
 
 /** Whether a message's own subject marks it as a reply or a forward. */
 export const subjectKind = (subject: string | undefined) => {

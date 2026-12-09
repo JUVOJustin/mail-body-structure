@@ -67,6 +67,37 @@ for (const [name, row] of Object.entries(pathological)) {
   });
 }
 
+// Attribution words that never close make every split of the row a candidate.
+const aboveQuote = {
+  "attribution words in reverse order": `x${" schrieb am x".repeat(width / 13)}`,
+  "attribution words without a closing": `Am 0:00${" hat x".repeat(width / 6)}`,
+};
+
+for (const [name, row] of Object.entries(aboveQuote)) {
+  test(`${name} above a quote are read in linear time`, () => {
+    const text = `Hi Tom,\n\n${row}\n> Which valve?\n\nKind regards\n${card}\n`;
+    const html = `<p>Hi Tom,</p><p>${row}</p><blockquote><p>Which valve?</p></blockquote>`;
+
+    expect(fastest(() => parseEmailBody(text, { from }))).toBeLessThan(100);
+    expect(
+      fastest(() =>
+        parseMailBody({ format: "markdown", value: text }, { from })
+      )
+    ).toBeLessThan(100);
+    expect(
+      fastest(() => parseMailBody({ format: "html", value: html }, { from }))
+    ).toBeLessThan(100);
+  });
+}
+
+test("a style value with a long blank run is read in linear time", () => {
+  const html = `<p style="color: red${"\t".repeat(width)}x">Hi Tom,</p>`;
+
+  expect(
+    fastest(() => parseMailBody({ format: "html", value: html }, { from }))
+  ).toBeLessThan(100);
+});
+
 const repeat = (count: number, block: string) =>
   Array.from({ length: count }, () => block).join("\n");
 
