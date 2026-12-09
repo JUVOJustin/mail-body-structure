@@ -4,6 +4,7 @@ import { parseMailBody, quoteMailBody, renderMailBody } from "../src/body.ts";
 import { parseHtmlEmailBody } from "../src/html.ts";
 import {
   createMailThreads,
+  isMeetingLink,
   parseEmailBody,
   rowObjection,
 } from "../src/index.ts";
@@ -198,3 +199,95 @@ test.each([
     }
   }
 );
+
+test.each([
+  "https://teams.microsoft.com/meet/38412345678?p=Ab1cD2",
+  "https://teams.live.com/meet/9387654321?p=Ab1cD2",
+  "https://zoom.us/my/quarry.desk",
+  "https://us02web.zoom.us/w/85512345678?tk=abc",
+  "https://meet.jit.si/QuarryValveReview",
+])("%s is a meeting link", (link) => {
+  expect(isMeetingLink(link)).toBe(true);
+});
+
+const signedWithMailbox = `Kind regards\nAda Lind\nQuarry Tools\n+49 211 555 0147\n${from}`;
+const rule = "_".repeat(60);
+
+test.each([
+  [
+    "a bare join link",
+    "https://teams.microsoft.com/meet/38412345678?p=Ab1cD2\n",
+  ],
+  ["a Jitsi line", "\nJoin the call: https://meet.jit.si/QuarryValveReview\n"],
+  [
+    "a ruled Teams block",
+    `\n${rule}\nMicrosoft Teams meeting\nClick here to join the meeting <https://teams.microsoft.com/l/meetup-join/19%3ameeting%40thread.v2/0>\nMeeting ID: 123 456 789 0\nPasscode: Ab1cD2\n${rule}\n`,
+  ],
+])(
+  "%s below a card that the existing rules find stays message",
+  (_, meeting) => {
+    const source = `Please ship the replacement valve.\n\n${signedWithMailbox}\n${meeting}`;
+
+    for (const layout of [true, false]) {
+      const { children } = parseEmailBody(source, { from, layout });
+
+      expect(children.map(({ type }) => type)).toEqual([
+        "message",
+        "signature",
+        "message",
+      ]);
+      expect(children[1].value).toMatch(
+        /^Kind regards\n[^]*@quarry\.example\n/u
+      );
+      expect(children[1].signatureEvidence).toBeUndefined();
+      expect(children[2].value.trim()).toBe(meeting.trim());
+    }
+  }
+);
+
+const lastSection = (body: string) =>
+  parseEmailBody(body, { from, layout: false }).children.at(-1);
+
+test("a signature below a meeting block keeps the evidence it had", () => {
+  const meeting = `${rule}\nMicrosoft Teams meeting\nClick here to join the meeting <https://teams.microsoft.com/l/meetup-join/19%3ameeting%40thread.v2/0>\n${rule}`;
+
+  const notice =
+    "This email is confidential and intended only for the addressee.";
+
+  const source = `Please ship the replacement valve.\n\n${signedWithMailbox}\n\n${meeting}\n${notice}\n`;
+  const withoutMeeting = `Please ship the replacement valve.\n\n${signedWithMailbox}\n\n${notice}\n`;
+
+  expect(lastSection(withoutMeeting)?.signatureEvidence).toBe("position");
+  expect(lastSection(source)).toMatchObject({
+    signatureEvidence: "position",
+    type: "signature",
+    value: `${notice}\n`,
+  });
+});
+
+test("a link into another organization's site below a card stays message", () => {
+  const card =
+    "Kind regards\nAda Lind\nQuarry Tools\nMill Lane 12\n40210 Northport\n+49 211 555 0147";
+
+  const opening = "Please ship the replacement valve.\n\n";
+
+  const portal = `${opening}${card}\nhttps://portal.supplier.example/orders/4711\n`;
+
+  expect(sections(portal, { from })).toEqual([
+    ["message", opening, undefined],
+    ["signature", `${card}\n`, "likely"],
+    ["message", "https://portal.supplier.example/orders/4711\n", undefined],
+  ]);
+
+  for (const own of [
+    "https://www.quarry.example/contact",
+    "https://www.linkedin.com/in/ada-lind",
+  ]) {
+    const source = `${opening}${card}\n${own}\n`;
+
+    expect(sections(source, { from })).toEqual([
+      ["message", opening, undefined],
+      ["signature", `${card}\n${own}\n`, "likely"],
+    ]);
+  }
+});

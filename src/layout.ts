@@ -15,6 +15,7 @@ import type {
   SegmentContext,
 } from "./layout-signature.ts";
 import { organizationRepeats, threadAuthorName } from "./layout-thread.ts";
+import { onDomain } from "./mail-domain.ts";
 import { meetingBlocks } from "./meeting.ts";
 import {
   cardObjection,
@@ -412,6 +413,54 @@ const marksOf = (
   return marks;
 };
 
+const linkAlone =
+  /^(?:<(?<angled>https?:\/\/[^\s<>]+)>|(?<bare>https?:\/\/\S+)|\[[^\][\n]*\]\((?<linked>https?:\/\/[^\s()]+)\))$/iu;
+
+const profileHost =
+  /(?:^|\.)(?:bsky|facebook|github|instagram|linkedin|mastodon|threads|tiktok|twitter|x|xing|youtube)\.[a-z]{2,}$/iu;
+
+// A link alone on its row that leads into another organization's site, such as a portal,
+// a shared document or a booking page, is part of the message even directly below a card.
+const contentLink = (line: string, site: string) => {
+  const groups = linkAlone.exec(plainLine(line))?.groups;
+  const href = groups?.angled ?? groups?.bare ?? groups?.linked;
+
+  if (!(href && URL.canParse(href))) {
+    return false;
+  }
+
+  const { hostname, pathname, search } = new URL(href);
+
+  return (
+    (pathname.length > 1 || search.length > 0) &&
+    !onDomain(hostname, site) &&
+    !profileHost.test(hostname)
+  );
+};
+
+// The signature ends above the first such link.
+const beforeContentLink = (
+  lines: readonly string[],
+  split: LayoutSplit,
+  site?: string
+): LayoutSplit | undefined => {
+  if (!site) {
+    return split;
+  }
+
+  for (let i = split.start; i < split.end; i += 1) {
+    if (contentLink(lines[i], site)) {
+      const end = trimEnd(lines, split.start, i);
+
+      return end > split.start
+        ? { ...split, cardEnd: Math.min(split.cardEnd, end), end }
+        : undefined;
+    }
+  }
+
+  return split;
+};
+
 /** Signatures that the layout of the authored runs shows and no card rule objects to. */
 export const layoutSignatures = (input: LayoutInput) => {
   const { lines } = input;
@@ -432,10 +481,11 @@ export const layoutSignatures = (input: LayoutInput) => {
       ? describeRun(lines, start, end, reach)
       : [];
 
+    const context = segmentContext(input, protect, inHistory);
+    const found = run.length >= 2 ? splitSignature(run, context) : undefined;
+
     const split =
-      run.length >= 2
-        ? splitSignature(run, segmentContext(input, protect, inHistory))
-        : undefined;
+      found && beforeContentLink(lines, found, context.sender?.site);
 
     if (split) {
       marks.push(...marksOf(input, [start, end], split));

@@ -9,6 +9,7 @@ import {
   wrappedAttribution,
 } from "./conventions.ts";
 import { layoutSignatures } from "./layout.ts";
+import { isMeetingLink, meetingBlocks } from "./meeting.ts";
 import { mentionsInText } from "./mentions.ts";
 import type { MailMention } from "./mentions.ts";
 import {
@@ -1037,6 +1038,51 @@ const markLayoutSections = (
   return layout;
 };
 
+// A meeting invitation is content even where a rule put it into a signature: the signature
+// stops before the block and resumes below it with the evidence it had.
+const releaseMeetings = (
+  prose: string[],
+  kinds: SectionKind[],
+  inferred?: Map<number, SignatureEvidence>
+) => {
+  for (const [from, to] of meetingBlocks(prose, 0, prose.length)) {
+    const link = prose
+      .slice(from, to)
+      .findIndex(
+        (line, i) => kinds[from + i] === "signature" && isMeetingLink(line)
+      );
+
+    if (link === -1) {
+      continue;
+    }
+
+    // The evidence of the signature that the block interrupts, read from its first line on.
+    let first = from;
+
+    while (first > 0 && kinds[first - 1] === "signature") {
+      first -= 1;
+    }
+
+    let evidence: SignatureEvidence | undefined;
+
+    for (let i = first; i < to; i += 1) {
+      evidence ??= kinds[i] === "signature" ? inferred?.get(i) : undefined;
+    }
+
+    for (let i = from; i < to; i += 1) {
+      inferred?.delete(i);
+
+      if (kinds[i] === "signature") {
+        kinds[i] = "message";
+      }
+    }
+
+    if (evidence && kinds[to] === "signature" && !inferred?.has(to)) {
+      inferred?.set(to, evidence);
+    }
+  }
+};
+
 /** Parse a decoded message body into contiguous sections without rewriting its source. */
 export const parseProjectedBody = (
   source: string,
@@ -1092,6 +1138,8 @@ export const parseProjectedBody = (
   if (historyStart !== undefined && options.thread) {
     options.refineQuotedFooter?.(prose, kinds, historyStart, options.thread);
   }
+
+  releaseMeetings(prose, kinds, inferred);
 
   const layout = markLayoutSections(lines, prose, kinds, options, structure);
 
