@@ -15,10 +15,15 @@ import {
   identityLine,
   isAuthoredSentence,
   isClosing,
+  rowObjection,
   semanticSignatureRange,
   standaloneImage,
 } from "./signature-evidence.ts";
-import type { SentBefore, SignatureEvidence } from "./signature-evidence.ts";
+import type {
+  CardObjection,
+  SentBefore,
+  SignatureEvidence,
+} from "./signature-evidence.ts";
 import { lineSpan, markRanges, structureRanges } from "./structure.ts";
 import type { MailStructure, MailStructureRange } from "./structure.ts";
 import { knownThreadFooter } from "./thread-footer.ts";
@@ -808,6 +813,26 @@ const keepStructuredMessage = (
 
 // Some senders type into their client's signature container. Sentences at its top stay
 // authored, and the separator above them no longer starts a signature.
+const authoredObjections = new Set<CardObjection>([
+  "first-person",
+  "question",
+  "request",
+  "sentence",
+]);
+
+const listMarker = /^(?:[-*•]|\d{1,2}[.)])\s+/u;
+
+// A question, a request or a sentence that the author typed, list items included.
+const authoredRow = (line: string) => {
+  if (isAuthoredSentence(line)) {
+    return true;
+  }
+
+  const objection = rowObjection(line.replace(listMarker, ""));
+
+  return objection !== undefined && authoredObjections.has(objection);
+};
+
 const authoredSignatureLead = (prose: string[], start: number, end: number) => {
   let from = start;
   let separator = -1;
@@ -817,7 +842,7 @@ const authoredSignatureLead = (prose: string[], start: number, end: number) => {
 
     if (signatureDelimiter.test(line) && separator === -1 && from === start) {
       separator = from;
-    } else if (line && !isAuthoredSentence(line)) {
+    } else if (line && !authoredRow(line)) {
       break;
     }
 

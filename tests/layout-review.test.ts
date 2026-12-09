@@ -1,6 +1,7 @@
 import { expect, test } from "vitest";
 
 import { parseMailBody, quoteMailBody, renderMailBody } from "../src/body.ts";
+import { parseHtmlEmailBody } from "../src/html.ts";
 import {
   createMailThreads,
   parseEmailBody,
@@ -163,3 +164,37 @@ test("senders under the same public suffix are no organization", () => {
   expect(quarry && organizationRepeats(quarry)(card)).toBe(false);
   expect(lathe && organizationRepeats(lathe)(card)).toBe(true);
 });
+
+test.each([
+  [
+    "numbered rows",
+    "<div>1. Delivery date?</div><div>2. Price with shipping?</div>",
+  ],
+  ["a list", "<ol><li>Delivery date?</li><li>Price with shipping?</li></ol>"],
+])(
+  "questions typed as %s into the client's signature block stay visible",
+  (_, questions) => {
+    const authored = [
+      "I will be out of the office next week",
+      "Please call me back on Monday",
+    ];
+
+    const html = `<div>Hello Tom,</div><div>thanks for the offer, some questions:</div><div id="Signature"><div><br></div>${questions}${authored.map((row) => `<div>${row}</div>`).join("")}<div><br></div><div>Kind regards</div><div>Ada Lind</div><div>Quarry Tools</div><div>+49 211 555 0147</div><div>${from}</div></div>`;
+
+    for (const layout of [true, false]) {
+      const { document } = parseHtmlEmailBody(html, { from, layout });
+      const [message, signature] = document.children;
+
+      for (const row of [
+        "Delivery date?",
+        "Price with shipping?",
+        ...authored,
+      ]) {
+        expect(message.value).toContain(row);
+      }
+
+      expect(signature.type).toBe("signature");
+      expect(signature.value).toMatch(/^Kind regards\nAda Lind/u);
+    }
+  }
+);
