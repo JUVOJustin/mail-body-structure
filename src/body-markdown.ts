@@ -45,10 +45,11 @@ const markdown = new Marked({
 
 // Marked opens one container per list or quote marker at the start of a line and reads the
 // rest of the line again inside it, so a row such as " - - - …" costs the cube of its markers.
-// Markers beyond this depth are escaped and read as text; no real mail nests deeper.
+// Markers beyond this depth are read as text; no real mail nests deeper. A private-use
+// character in front of the first such marker makes marked read it as text, on every line, so
+// no guess about code can let a row through; it leaves the tokens afterwards, so code keeps
+// its characters.
 const maxNesting = 32;
-
-const fence = /^ {0,3}(?:`{3,}|~{3,})/u;
 const breakRow = /^[ \t]*(?<mark>[-*_])(?:[ \t]*\k<mark>){2,}[ \t]*$/u;
 const marker = /(?:[-*+]|\d{1,9}[.)])(?=[ \t]|$)|>/uy;
 
@@ -80,34 +81,62 @@ const excessMarker = (line: string) => {
       return;
     }
 
-    // An ordered marker is escaped at its delimiter, since a backslash before a digit is text.
     if (depth === maxNesting) {
-      const [mark] = found;
-
-      return marker.lastIndex - (/^\d/u.test(mark) ? 1 : mark.length);
+      return marker.lastIndex - found[0].length;
     }
 
     at = marker.lastIndex;
   }
 };
 
-const boundNesting = (value: string) => {
-  let fenced = false;
+// A private-use character that the body does not hold.
+const stopFor = (value: string) => {
+  for (let code = 0xe0_00; code <= 0xe0_ff; code += 1) {
+    const stop = String.fromCodePoint(code);
 
-  return value
-    .split("\n")
-    .map((line) => {
-      if (fence.test(line)) {
-        fenced = !fenced;
-      }
+    if (!value.includes(stop)) {
+      return stop;
+    }
+  }
+};
 
-      const at = fenced ? undefined : excessMarker(line);
+// Remove the stop character from the texts of every token, as if it never stood there.
+const removeStop = (tokens: Token[], stop: string) => {
+  markdown.walkTokens(tokens, (token) => {
+    token.raw = token.raw.replaceAll(stop, "");
 
-      return at === undefined
-        ? line
-        : `${line.slice(0, at)}\\${line.slice(at)}`;
-    })
-    .join("\n");
+    if ("text" in token && token.text) {
+      token.text = String(token.text).replaceAll(stop, "");
+    }
+  });
+
+  return tokens;
+};
+
+const lexBounded = (value: string): Token[] => {
+  const lines = value.split("\n");
+  const excess = lines.map((line) => excessMarker(line));
+
+  if (excess.every((at) => at === undefined)) {
+    return markdown.lexer(value);
+  }
+
+  // A body that holds every candidate gets a backslash, which stays in code.
+  const stop = stopFor(value) ?? "\\";
+
+  const tokens = markdown.lexer(
+    lines
+      .map((line, i) => {
+        const at = excess[i];
+
+        return at === undefined
+          ? line
+          : `${line.slice(0, at)}${stop}${line.slice(at)}`;
+      })
+      .join("\n")
+  );
+
+  return stop === "\\" ? tokens : removeStop(tokens, stop);
 };
 
 // Marked has already identified these paragraphs as ordinary prose. Preserve the HTML
@@ -156,7 +185,7 @@ export const parseBodyMarkdown = (
   context?: MailParseContext
 ) => {
   // Lex once so reference definitions remain available across the signature and the quoted reply.
-  const tokens = markdown.lexer(boundNesting(value));
+  const tokens = lexBounded(value);
   const start = tokens.findIndex((token) => token.type === delimiter);
 
   if (start === -1) {

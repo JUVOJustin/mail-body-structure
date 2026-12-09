@@ -153,3 +153,32 @@ test("markers up to the nesting bound keep their Markdown structure", () => {
   expect(lists(markdownToHtml(`Hi Tom.\n\n${"- ".repeat(40)}x\n`))).toBe(32);
   expect(markdownToHtml(`Hi Tom.\n\n${"- ".repeat(40)}x\n`)).toContain("- - x");
 });
+
+const quotes = `${"> ".repeat(40)}x`;
+const dashes = `${"- ".repeat(40)}x`;
+
+test.each([
+  [
+    "a backtick fence around a tilde row",
+    `\`\`\`\n~~~\n${quotes}\n\`\`\`\n`,
+    quotes,
+  ],
+  ["indented code", `Log excerpt:\n\n    ${quotes}\n`, quotes],
+  ["a fence in a quote", `> \`\`\`\n> ${quotes}\n> \`\`\`\n`, quotes],
+  ["a tilde fence", `~~~\n${dashes}\n~~~\n`, dashes],
+])("markers beyond the bound keep their characters in %s", (_, value, row) => {
+  const html = markdownToHtml(value);
+
+  expect(html).toContain(`<code>`);
+  expect(html).toContain(row.replaceAll(">", "&gt;"));
+  expect(html).not.toContain("\\");
+});
+
+// Marked ends this fence with the list item, so the row below it is no code.
+test("a fence that its list item ends shelters no nested row", () => {
+  const value = `- Valve\n  \`\`\`\nThe valve is fixed.\n${"- ".repeat(1500)}x\n\`\`\`\n`;
+
+  expect(
+    fastest(() => parseMailBody({ format: "markdown", value }))
+  ).toBeLessThan(100);
+});
