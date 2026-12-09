@@ -108,7 +108,7 @@ const authoredRuns = (input: LayoutInput) => {
 };
 
 // A forward is content: no signature in a run that carries one, except for the sender's own
-// card directly above it. A pasted reply header ends the authored text above it.
+// card alone above it. A pasted reply header ends the authored text above it.
 const authoredEnd = (lines: readonly string[], start: number, end: number) => {
   for (let i = start; i < end; i += 1) {
     const pasted = lines[i].trim() ? pastedMessage(lines, i) : undefined;
@@ -120,6 +120,12 @@ const authoredEnd = (lines: readonly string[], start: number, end: number) => {
 
   return { end, forward: false };
 };
+
+// Nothing but a sign-off precedes the card in its run.
+const aloneInRun = (lines: readonly string[], start: number, card: number) =>
+  lines
+    .slice(start, card)
+    .every((line) => !line.trim() || isClosing(plainLine(line)));
 
 // Only a card that holds the sender's mailbox can sign a forward.
 const signsForward = (
@@ -407,7 +413,8 @@ const marksOf = (
     previous -= 1;
   }
 
-  const above = lead.length || previous < 0 ? lead : [lines[previous]];
+  const above =
+    lead.length || previous < 0 ? lead : lines.slice(previous, split.start);
 
   if (
     cardObjection(card, above, split.owned.size > 0) ||
@@ -556,10 +563,13 @@ const splitRun = (
 
   const split = found && beforeContentLink(lines, found, site);
 
-  // A card that signs a forward holds the sender's mailbox and ends directly above it.
+  // A card that signs a forward is all the run holds above it, and it holds the sender's
+  // mailbox. With a note above, the card may belong to the note.
   const signs =
     !authored.forward ||
-    (split?.end === trimEnd(lines, start, end) &&
+    (split !== undefined &&
+      aloneInRun(lines, start, split.start) &&
+      split.end === trimEnd(lines, start, end) &&
       signsForward(lines, split.start, split.end, context.sender?.mailbox));
 
   if (split && signs) {

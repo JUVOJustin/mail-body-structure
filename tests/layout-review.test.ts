@@ -469,29 +469,49 @@ describe("the sender's card directly above a forward", () => {
   const card =
     "Ada Lind\nQuarry Tools\nMill Lane 12\n40210 Northport\n+49 211 555 0147";
 
-  test.each(["", "Please take care of this.\n\n"])(
+  test.each(["", "Kind regards\n"])(
     "signs it when the card holds the sender's mailbox (%j above)",
-    (note) => {
-      const signed = `${card}\n${from}\n`;
+    (closing) => {
+      const signed = `${closing}${card}\n${from}\n`;
 
-      const { children } = parseEmailBody(`${note}${signed}\n${forward}`, {
-        from,
-      });
-
+      const { children } = parseEmailBody(`${signed}\n${forward}`, { from });
       const signature = children.find(({ type }) => type === "signature");
 
-      expect(signature?.value).toBe(signed);
+      expect(signature?.value).toMatch(/Ada Lind\n[^]*@quarry\.example\n$/u);
       expect(signature?.signatureEvidence).toBeUndefined();
       expect(children.at(-1)?.value).toContain("The valve leaks again.");
       expect(children.at(-1)?.type).toBe("message");
     }
   );
 
-  test("stays message without the sender's mailbox", () => {
-    const source = `${card}\nwww.quarry.example\n\n${forward}`;
-
-    expect(sections(source, { from })).toEqual([
-      ["message", source, undefined],
-    ]);
+  test.each([
+    [
+      "without the sender's mailbox",
+      `${card}\nwww.quarry.example\n\n${forward}`,
+    ],
+    [
+      "below a note of the author's",
+      `Please take care of this.\n\n${card}\n${from}\n\n${forward}`,
+    ],
+  ])("stays message %s", (_, source) => {
+    expect(hiddenText(source, { from })).toEqual(
+      hiddenText(source, { from, layout: false })
+    );
+    expect(sections(source, { from }).at(-1)?.[1]).toContain(
+      "The valve leaks again."
+    );
   });
+});
+
+test("a question that ends a paragraph above the card does not introduce it", () => {
+  expect(
+    cardObjection(["Ada Lind", from], ["Can you confirm the date?", ""])
+  ).toBeUndefined();
+  expect(
+    cardObjection(["Ada Lind", from], ["> Can you confirm the date?", ""])
+  ).toBeUndefined();
+
+  const source = `The valve is fixed. Can you confirm the date?\n\nAda Lind\nQuarry Tools\nMill Lane 12\n40210 Northport\n+49 211 555 0147\nwww.quarry.example\n`;
+
+  expect(sections(source, { from }).at(-1)?.[0]).toBe("signature");
 });

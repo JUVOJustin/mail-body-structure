@@ -1272,7 +1272,8 @@ const leadsIn = (previous: string) => {
   );
 };
 
-// Contact details directly below a question, or below a quoted line, answer it.
+// Contact details directly below a question, or below a quoted line, answer it. After a blank
+// line, a question ends the message like any other sentence.
 const answers = (previous: string) =>
   /^\s*>/u.test(previous) ||
   /[?？]["”»)]?$/u.test(visibleText(previous).replace(/[:：]$/u, ""));
@@ -1291,7 +1292,13 @@ export const cardObjection = (
   const first = rows.find((row) => row.trim());
   const signedOff = first !== undefined && isClosing(cardLabel(first));
 
-  if (previous && (leadsIn(previous) || (!signedOff && answers(previous)))) {
+  // Only a question or quote without a blank line below it is answered by the block.
+  const adjacent = Boolean(above.at(-1)?.trim());
+
+  if (
+    previous &&
+    (leadsIn(previous) || (adjacent && !signedOff && answers(previous)))
+  ) {
     return "introduced";
   }
 
