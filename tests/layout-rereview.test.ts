@@ -202,3 +202,46 @@ describe("a row the sender sent before only joins the card from below an earlier
     expect(parse(promotion, `Done.\n\n${promotion}\n\n${signed}`)).toEqual([]);
   });
 });
+
+describe("a released meeting invitation holds only its own rows", () => {
+  const signed =
+    "The valve is fixed.\n\nKind regards\n\nAda Lind\n+49 211 555 0147\nada.lind@quarry.example\n";
+
+  const zoom = "Join Zoom Meeting\nhttps://us02web.zoom.us/j/8551234\n";
+
+  test("its headings stop at a blank line below a delimited signature", () => {
+    const source = `Thanks.\n\n-- \nAda Lind\n\n${zoom}____\n`;
+
+    for (const layout of [true, false]) {
+      expect(sections(source, { layout })).toEqual([
+        ["message", "Thanks.\n\n", undefined],
+        ["signature", "-- \nAda Lind\n\n", undefined],
+        ["message", `${zoom}____\n`, undefined],
+      ]);
+    }
+  });
+
+  test("the register rows above it stay in the signature", () => {
+    const legal =
+      "Quarry Tools GmbH\nManaging director: Ada Lind\nRegister court: Northport HRB 1234\n\n";
+
+    expect(
+      sections(`${signed}${legal}${zoom}`, { from, layout: false })
+    ).toEqual([
+      ["message", "The valve is fixed.\n\n", undefined],
+      ["signature", signed.slice(21), undefined],
+      ["signature", legal, "position"],
+      ["message", zoom, undefined],
+    ]);
+  });
+
+  test("rows directly above and below that are no meeting rows stay in the signature", () => {
+    const source = `${signed}Managing director: Ada Lind\n${zoom}Meeting ID: 855 1234\nRegister court: Northport HRB 1234\n`;
+
+    expect(sections(source, { from, layout: false }).slice(2)).toEqual([
+      ["signature", "Managing director: Ada Lind\n", "position"],
+      ["message", `${zoom}Meeting ID: 855 1234\n`, undefined],
+      ["signature", "Register court: Northport HRB 1234\n", "position"],
+    ]);
+  });
+});

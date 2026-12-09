@@ -1077,7 +1077,11 @@ const releaseMeetings = (
   kinds: SectionKind[],
   inferred?: Map<number, SignatureEvidence>
 ) => {
-  for (const [from, to] of meetingBlocks(prose, 0, prose.length)) {
+  // The block's headings do not reach above the signature that it stands in.
+  const opens = (line: number) =>
+    kinds[line] === "signature" && kinds[line - 1] !== "signature";
+
+  for (const [from, to] of meetingBlocks(prose, 0, prose.length, opens)) {
     const link = prose
       .slice(from, to)
       .findIndex(
