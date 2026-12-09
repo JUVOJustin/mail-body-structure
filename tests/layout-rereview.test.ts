@@ -245,3 +245,32 @@ describe("a released meeting invitation holds only its own rows", () => {
     ]);
   });
 });
+
+test("canSplit is asked once, and once more about the earlier split after a veto", () => {
+  const source =
+    "The valve is fixed.\n\nKind regards\n\nAda Lind\nQuarry Tools\nMill Lane 12\n40210 Northport\n+49 211 555 0147\nwww.quarry.example\n\nOn Monday, Tom wrote:\n> Is the delivery there?\n";
+
+  const asked = (verdict: (kinds: readonly string[]) => boolean) => {
+    let calls = 0;
+
+    const types = parseEmailBody(source, {
+      canSplit: (_, kinds) => {
+        calls += 1;
+
+        return verdict(kinds);
+      },
+      from,
+    }).children.map(({ type }) => type);
+
+    return { calls, types };
+  };
+
+  expect(asked(() => true)).toEqual({
+    calls: 1,
+    types: ["message", "signature", "quote"],
+  });
+  expect(asked((kinds) => !kinds.includes("signature"))).toEqual({
+    calls: 2,
+    types: ["message", "quote"],
+  });
+});
