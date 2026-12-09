@@ -6,6 +6,7 @@ import {
   quoted,
   sourceLines,
   signatureDelimiter,
+  wrappedAttribution,
 } from "./conventions.ts";
 import { mentionsInText } from "./mentions.ts";
 import type { MailMention } from "./mentions.ts";
@@ -81,8 +82,9 @@ const codePlaceholder = "\u0000";
 
 const delimiter = signatureDelimiter;
 
+// Fixed lines that mobile clients append, per client language.
 const mobileSignature =
-  /^(?:Sent from my (?:iPhone|iPad)|Von meinem (?:iPhone|iPad) gesendet)\.?$/iu;
+  /^(?:Sent from my (?:iPhone|iPad)|(?:Sent from|Get) Outlook for (?:iOS|Android)|Von meinem (?:iPhone|iPad) gesendet|Von meine[mr] (?:Samsung )?Galaxy(?: Smartphone)? gesendet|Gesendet von Outlook für (?:iOS|Android)|Outlook für (?:iOS|Android) beziehen|Envoyé de mon (?:iPhone|iPad)|(?:Envoyé de|Obtenir) Outlook pour (?:iOS|Android)|Verstuurd vanaf mijn (?:iPhone|iPad)|(?:Verzonden vanuit|Download) Outlook voor (?:iOS|Android)|Enviado desde mi (?:iPhone|iPad)|(?:Enviado desde|Obtener) Outlook para (?:iOS|Android)|Inviato da (?:iPhone|iPad)|Inviato dal mio (?:iPhone|iPad)|(?:Inviato da|Scarica) Outlook per (?:iOS|Android)|Enviado do meu (?:iPhone|iPad)|(?:Enviado do|Obter o) Outlook para (?:iOS|Android))\.?$/iu;
 
 const postscript = /^P\.?\s*S[.:]\s/iu;
 
@@ -121,8 +123,9 @@ const markQuotes = (lines: string[], kinds: SectionKind[]) => {
       introduced !== -1 ||
       isAttribution(lines, start) ||
       (start + 1 < i &&
-        attribution.test(
-          `${plainLine(lines[start])} ${plainLine(lines[start + 1])}`
+        wrappedAttribution(
+          plainLine(lines[start]),
+          plainLine(lines[start + 1])
         ))
     ) {
       kinds.fill("quote", introduced === -1 ? start : introduced, i);
@@ -527,6 +530,48 @@ const priorFooter = (
   };
 };
 
+const canonicalDelimiter = /^\\?-\\?- $/u;
+const linkTargets = /\]\([^()\s]*\)|<?https?:\/\/[^\s<>)]+>?/giu;
+const bareDelimiterLimit = 30;
+
+// RFC 3676 ends the delimiter with a space. Converters drop it, and authors
+// type two hyphens as a divider. Without the space, a question or a long run
+// below it stays authored.
+const delimitsSignature = (
+  lines: string[],
+  kinds: SectionKind[],
+  at: number
+) => {
+  if (!delimiter.test(lines[at]) || at + 1 >= lines.length) {
+    return false;
+  }
+
+  if (canonicalDelimiter.test(lines[at])) {
+    return true;
+  }
+
+  let rows = 0;
+
+  for (let i = at + 1; i < lines.length; i += 1) {
+    if (isFooterBoundary(kinds[i], lines[i])) {
+      break;
+    }
+
+    if (lines[i].trim()) {
+      rows += 1;
+
+      if (
+        rows > bareDelimiterLimit ||
+        /[?？]/u.test(lines[i].replaceAll(linkTargets, ""))
+      ) {
+        return false;
+      }
+    }
+  }
+
+  return true;
+};
+
 // A quote, protected block or postscript closes the authored run.
 const markSignatures = (
   lines: string[],
@@ -624,7 +669,7 @@ const markSignatures = (
       images?.add(trimmed);
     }
 
-    if (!delimited && delimiter.test(line) && i + 1 < lines.length) {
+    if (!delimited && delimitsSignature(lines, kinds, i)) {
       markBeforeDelimiter(i);
       delimited = true;
     }
