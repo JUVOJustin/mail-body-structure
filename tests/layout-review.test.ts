@@ -374,6 +374,11 @@ test("an office row with a postal code and a phone is a contact row", () => {
       "NORTH: Mill Lane 12 l 40210 Northport l Germany l T: +49 211 555 0147"
     )
   ).toBeUndefined();
+  expect(
+    rowObjection(
+      "WEST: 99 Quarry Plaza, Suite 500 l Northport, NY 10001 l USA l T: +1 212 555 0100"
+    )
+  ).toBeUndefined();
   expect(rowObjection("NORTH: Mill Lane 12 l 40210 Northport")).toBe("label");
   expect(rowObjection("Order: 40210 Northport, 0211 555 0147")).toBe("label");
 });

@@ -1135,13 +1135,15 @@ const reachable = (name: string, value: string) => {
 };
 
 // "NORTH: Mill Lane 12 l 40210 Northport l T: +49 211 555 0147": one office of several, named
-// by its region, with a postal code and a phone number in its value.
+// by its region, with a postal code (or a US state and ZIP code) and a phone number.
 const referenceLabel =
   /^(?:(?:order|customer|client|invoice|ticket|ref|reference|case|login|user|account|id|no|nr|number|commande|facture|pedido|factura|ordine|fattura)\b|kunde|bestell|rechnung|auftrag|vorgang|aktenzeichen)/iu;
 
 const officeValue = (name: string, value: string) =>
   !referenceLabel.test(name.trim()) &&
-  /(?:^|[\s,|])(?:\p{Lu}{1,2}[- ])?\d{4,5}\s+\p{Lu}/u.test(value) &&
+  /(?:^|[\s,|])(?:(?:\p{Lu}{1,2}[- ])?\d{4,5}\s+\p{Lu}|\p{Lu}{2} \d{5}(?:-\d{4})?(?!\d))/u.test(
+    value
+  ) &&
   /(?:\+|(?<!\d)0)\d[\d\s()./-]{6,}\d/u.test(value);
 
 // A `Label: value` row passes when the card scan reads it as a contact or legal field, or
