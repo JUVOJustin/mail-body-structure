@@ -520,3 +520,34 @@ test("a question that ends a paragraph above the card does not introduce it", ()
 
   expect(sections(source, { from }).at(-1)?.[0]).toBe("signature");
 });
+
+test("a sentence below the footer ends it without doubting the card", () => {
+  const card =
+    "Kind regards\nAda Lind\nQuarry Tools\nMill Lane 12\n40210 Northport\n+49 211 555 0147\nwww.quarry.example";
+
+  const tail =
+    "\nVAT ID: DE123456789\n\nRead about the ten best valves of the year on our website.\n";
+
+  const body = `Thanks, that works.\n\n${card}\n${tail}`;
+
+  const thread = createMailThreads([
+    {
+      author: "Ada Lind",
+      body: `The offer is attached.\n\n${card}\n${tail}`,
+      from,
+      id: "1",
+    },
+    { author: "Ada Lind", body, from, id: "2" },
+  ]).get("2");
+
+  expect(sections(body, { thread })).toEqual([
+    ["message", "Thanks, that works.\n\n", undefined],
+    ["signature", `${card}\n`, undefined],
+    ["signature", "\nVAT ID: DE123456789\n", "layout"],
+    [
+      "message",
+      "\nRead about the ten best valves of the year on our website.\n",
+      undefined,
+    ],
+  ]);
+});

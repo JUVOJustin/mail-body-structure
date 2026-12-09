@@ -319,7 +319,8 @@ const leadRows = (lines: readonly string[], start: number, at: number) => {
 const structural = new Set<CardObjection>(["label", "link"]);
 
 // A footer row with an objection ends the footer. The card above it keeps its confidence
-// when that row is a field; after a sentence, the author may still be writing.
+// when that row is a field or follows other footer rows; a sentence directly below the card
+// may mean that the author is still writing.
 const footerEnd = (
   lines: readonly string[],
   split: LayoutSplit,
@@ -329,10 +330,9 @@ const footerEnd = (
     const objection = template(lines[i]) ? undefined : rowObjection(lines[i]);
 
     if (objection) {
-      return {
-        end: trimEnd(lines, split.cardEnd, i),
-        field: structural.has(objection),
-      };
+      const end = trimEnd(lines, split.cardEnd, i);
+
+      return { end, field: structural.has(objection) || end > split.cardEnd };
     }
   }
 
