@@ -17,6 +17,18 @@ import type {
   MailBodyDocument,
 } from "./body-document.ts";
 import { attribution } from "./conventions.ts";
+import {
+  isForwardCitation,
+  isGmailForward,
+  isGmailInterleaved,
+  isGmailReplyQuote,
+  isGmailWrapper,
+  isMarkedAttribution,
+  isOutlookDivider,
+  isYahooForward,
+  isYahooQuote,
+  previousElement,
+} from "./html-evidence.ts";
 import { isSignatureElement, isTrailingSignature } from "./html.ts";
 import { isMailCitation } from "./mail-citation.ts";
 import { mentionFromLink } from "./mentions.ts";
@@ -187,6 +199,10 @@ const readCell = (result: BodyAttributes, node: HtmlElement, tag: BodyTag) => {
   }
 };
 
+// A forwarded message keeps its quotation without becoming history.
+const historyCitation = (node: HtmlElement) =>
+  (isMailCitation(node) && !isForwardCitation(node)) || isGmailReplyQuote(node);
+
 const readQuotation = (result: BodyAttributes, node: HtmlElement) => {
   const cite = safeQuoteSource(attr(node, "cite") ?? "");
 
@@ -195,9 +211,10 @@ const readQuotation = (result: BodyAttributes, node: HtmlElement) => {
   }
 
   if (
-    attr(node, "class")?.split(/\s+/u).includes("gmail_quote") ||
-    isMailCitation(node) ||
-    cite?.toLowerCase().startsWith("mid:")
+    isGmailWrapper(node) ||
+    isYahooQuote(node) ||
+    historyCitation(node) ||
+    (cite?.toLowerCase().startsWith("mid:") && !isForwardCitation(node))
   ) {
     result.replyHistory = true;
   }
@@ -337,14 +354,28 @@ const isGmailAttribution = (sibling: HtmlNode) =>
   ("tagName" in sibling &&
     attr(sibling, "class")?.split(/\s+/u).includes("gmail_attr"));
 
+// Gmail and Yahoo wrap the attribution and the quoted reply in one block. A
+// forwarded message in the same wrapper stays an ordinary block.
+const wrapperTag = (node: HtmlElement) => {
+  if (isGmailWrapper(node)) {
+    return isGmailForward(node) || isGmailInterleaved(node)
+      ? "div"
+      : "blockquote";
+  }
+
+  if (isYahooQuote(node)) {
+    return isYahooForward(node) ? "div" : "blockquote";
+  }
+};
+
 const semanticTag = (node: HtmlElement) => {
   // Gmail places the real quotation inside an attributed quote wrapper.
   if (
     node.tagName === "blockquote" &&
     node.parentNode &&
     "tagName" in node.parentNode &&
-    node.parentNode.tagName === "div" &&
-    attr(node.parentNode, "class")?.split(/\s+/u).includes("gmail_quote") &&
+    isGmailWrapper(node.parentNode) &&
+    !isGmailForward(node.parentNode) &&
     node.parentNode.childNodes.every(
       (sibling) => sibling === node || isGmailAttribution(sibling)
     )
@@ -357,8 +388,10 @@ const semanticTag = (node: HtmlElement) => {
       return "signature";
     }
 
-    if (attr(node, "class")?.split(/\s+/u).includes("gmail_quote")) {
-      return "blockquote";
+    const wrapper = wrapperTag(node);
+
+    if (wrapper) {
+      return wrapper;
     }
   }
 
@@ -552,12 +585,33 @@ const isAttributionBlock = (node: BodyNode | undefined) => {
   return attribution.test(text.trim());
 };
 
-const takeAttribution = (siblings: BodyNode[], quote: BodyElement) => {
+// Thunderbird and Gmail mark their attribution blocks, so any language
+// qualifies. A hidden block leaves no output, so it marks nothing.
+const markedAttribution = (quote: HtmlElement) => {
+  const before = previousElement(quote);
+
+  return (
+    before !== undefined &&
+    isMarkedAttribution(before) &&
+    !isHidden(before, cssDeclarations(attr(before, "style")))
+  );
+};
+
+const takeAttribution = (
+  siblings: BodyNode[],
+  quote: BodyElement,
+  marked: boolean
+) => {
   const index = siblings.findLastIndex(
     (sibling) => sibling.type !== "text" || Boolean(sibling.value.trim())
   );
 
-  if (isAttributionBlock(siblings[index])) {
+  const last = siblings[index];
+
+  if (
+    (marked && last?.type === "element" && last.tag === "div") ||
+    isAttributionBlock(last)
+  ) {
     quote.children = siblings.splice(index);
   }
 };
@@ -600,8 +654,8 @@ const appendMarkup = (
       }
     }
 
-    if (result.tag === "blockquote" && isMailCitation(node)) {
-      takeAttribution(output, result);
+    if (result.tag === "blockquote" && historyCitation(node)) {
+      takeAttribution(output, result, markedAttribution(node));
     }
 
     output.push(result);
@@ -637,9 +691,14 @@ const appendText = (entry: Visit, text: string) => {
   output.push({ type: "text", value: text });
 };
 
+// Word-based Outlook wraps its bordered header in a block; the outer one starts the history.
 const isReplyDivider = (node: HtmlElement) =>
-  node.tagName === "div" &&
-  /^(?:x_)*divRplyFwdMsg$/iu.test(attr(node, "id") ?? "");
+  isOutlookDivider(node) &&
+  !(
+    node.parentNode &&
+    "tagName" in node.parentNode &&
+    isOutlookDivider(node.parentNode)
+  );
 
 const endsWord = (tag?: BodyTag) =>
   tag !== undefined && (blockTags.has(tag) || tag === "img" || tag === "code");
