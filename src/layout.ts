@@ -308,9 +308,13 @@ const structural = new Set<CardObjection>(["label", "link"]);
 
 // A footer row with an objection ends the footer. The card above it keeps its confidence
 // when that row is a field; after a sentence, the author may still be writing.
-const footerEnd = (lines: readonly string[], split: LayoutSplit) => {
+const footerEnd = (
+  lines: readonly string[],
+  split: LayoutSplit,
+  template: (line: string) => boolean
+) => {
   for (let i = split.cardEnd; i < split.end; i += 1) {
-    const objection = rowObjection(lines[i]);
+    const objection = template(lines[i]) ? undefined : rowObjection(lines[i]);
 
     if (objection) {
       return {
@@ -351,8 +355,15 @@ const repeatedBelow = (input: LayoutInput, split: LayoutSplit) => {
 };
 
 // The author writes on below the block: a sign-off in the middle of a message is not its end.
-const writesOn = (lines: readonly string[], from: number, to: number) =>
-  lines.slice(from, to).some((line) => rowObjection(line) !== undefined);
+const writesOn = (
+  lines: readonly string[],
+  from: number,
+  to: number,
+  template: (line: string) => boolean
+) =>
+  lines
+    .slice(from, to)
+    .some((line) => !template(line) && rowObjection(line) !== undefined);
 
 const thanks =
   /^(?:many |vielen |merci |muchas |mille )?(?:thanks|thank you|danke|dank|merci|gracias|grazie|bedankt|obrigad[oa])(?:[\s,.!]|$)/iu;
@@ -372,10 +383,15 @@ const closesBelow = (lines: readonly string[], split: LayoutSplit) => {
 const marksOf = (
   input: LayoutInput,
   run: readonly [number, number],
-  split: LayoutSplit
+  split: LayoutSplit,
+  template: (line: string) => boolean
 ): LayoutMark[] => {
   const { lines } = input;
-  const card = lines.slice(split.start, split.cardEnd);
+
+  const card = lines
+    .slice(split.start, split.cardEnd)
+    .map((line) => (template(line) ? "" : line));
+
   const lead = leadRows(lines, run[0], split.start);
 
   // At the top of its run, the block follows whatever ended the run above, such as a quote.
@@ -391,12 +407,12 @@ const marksOf = (
     cardObjection(card, above, split.owned.size > 0) ||
     repeatedBelow(input, split) ||
     closesBelow(lines, split) ||
-    writesOn(lines, split.end, run[1])
+    writesOn(lines, split.end, run[1], template)
   ) {
     return [];
   }
 
-  const { end, field } = footerEnd(lines, split);
+  const { end, field } = footerEnd(lines, split, template);
   const cut = end < split.end;
   const confidence = cut && !field ? "possible" : split.confidence;
 
@@ -470,11 +486,51 @@ const beforeContentLink = (
   return split;
 };
 
+const credentialLabel =
+  /^(?:login|log-?in|user(?:name)?|benutzer|passwor[dt]|kennwort|pin|code|zugang|access|account|konto|token|key|schlüssel|id)\b/iu;
+
+const hrefs =
+  /\]\(<?(?<href>https?:\/\/[^\s()<>]+)>?\)|(?<bare>(?:https?:\/\/|www\.)[^\s()<>[\]]+)/giu;
+
+// A promotion row of the sender's organization, such as "NEW: our [newsletter](…)", is a
+// label row to the card rules. It is footer text when the organization sent it before, every
+// link in it leads to the organization's own site, and it holds no reference number or
+// credential label.
+const templateRow = (input: LayoutInput, site?: string) => {
+  const repeats = input.thread && organizationRepeats(input.thread);
+
+  return (line: string) => {
+    if (!(site && repeats) || /\d{3}/u.test(line)) {
+      return false;
+    }
+
+    const targets = [...line.matchAll(hrefs)].map(({ groups }) => {
+      const href = groups?.href ?? groups?.bare ?? "";
+
+      return /^https?:/iu.test(href) ? href : `https://${href}`;
+    });
+
+    const label = /^[*_\s]*(?<name>[^:：]{1,24})[:：]/u.exec(line)?.groups
+      ?.name;
+
+    return (
+      targets.length > 0 &&
+      targets.every(
+        (href) => URL.canParse(href) && onDomain(new URL(href).hostname, site)
+      ) &&
+      !(label && credentialLabel.test(label.trim())) &&
+      rowObjection(line) === "label" &&
+      repeats(line)
+    );
+  };
+};
+
 /** Signatures that the layout of the authored runs shows and no card rule objects to. */
 export const layoutSignatures = (input: LayoutInput) => {
   const { lines } = input;
   const marks: LayoutMark[] = [];
   const inHistory = historyKeys(input);
+  let template: ((line: string) => boolean) | undefined;
 
   for (const [start, runEnd, reach] of authoredRuns(input)) {
     const protect = new Set<number>();
@@ -497,7 +553,8 @@ export const layoutSignatures = (input: LayoutInput) => {
       found && beforeContentLink(lines, found, context.sender?.site);
 
     if (split) {
-      marks.push(...marksOf(input, [start, end], split));
+      template ??= templateRow(input, context.sender?.site);
+      marks.push(...marksOf(input, [start, end], split, template));
     }
   }
 

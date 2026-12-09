@@ -1,4 +1,4 @@
-import { expect, test } from "vitest";
+import { describe, expect, test } from "vitest";
 
 import { parseMailBody, quoteMailBody, renderMailBody } from "../src/body.ts";
 import { parseHtmlEmailBody } from "../src/html.ts";
@@ -394,4 +394,63 @@ test("a card with one row per office is a signature", () => {
     ["message", opening, undefined],
     ["signature", `${card}\n`, "likely"],
   ]);
+});
+
+describe("a promotion row that the organization sent before", () => {
+  const card =
+    "Quarry Tools\nMill Lane 12\n40210 Northport\n+49 211 555 0147\nwww.quarry.example";
+
+  const promotion =
+    "**NEW: Offers in our [WhatsApp News](https://www.quarry.example/news)**";
+
+  const sign = (row: string, name: string) =>
+    `Kind regards\n${name}\n${card}\n${row}\n`;
+
+  const parse = (row: string, earlier = row) => {
+    const body = `The valve ships on Friday.\n\n${sign(row, "Ada Lind")}`;
+
+    const thread = createMailThreads([
+      {
+        author: "Ben Ward",
+        body: `Done.\n\n${sign(earlier, "Ben Ward")}`,
+        from: "ben.ward@quarry.example",
+        id: "1",
+      },
+      { author: "Ada Lind", body, from, id: "2" },
+    ]).get("2");
+
+    return sections(body, { thread });
+  };
+
+  test("joins the footer", () => {
+    expect(parse(promotion)).toEqual([
+      ["message", "The valve ships on Friday.\n\n", undefined],
+      ["signature", sign(promotion, "Ada Lind"), undefined],
+    ]);
+  });
+
+  test.each([
+    [
+      "a link to another site",
+      "**NEW: Offers in our [WhatsApp News](https://news.other.example/quarry)**",
+    ],
+    [
+      "a reference number",
+      "**NEW: Offers in our [WhatsApp News](https://www.quarry.example/news/4711)**",
+    ],
+    [
+      "a credential label",
+      "Login: [customer portal](https://www.quarry.example/portal)",
+    ],
+  ])("still objects with %s", (_, row) => {
+    expect(parse(row).every(([type]) => type === "message")).toBe(true);
+  });
+
+  test("still objects when it is new to the conversation", () => {
+    expect(
+      parse(promotion, "www.quarry.example").every(
+        ([type]) => type === "message"
+      )
+    ).toBe(true);
+  });
 });
