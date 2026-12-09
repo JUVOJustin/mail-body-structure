@@ -198,6 +198,15 @@ describe("a row the sender sent before only joins the card from below an earlier
     ]);
   });
 
+  test("a company name that starts like a credential word is no access label", () => {
+    const row =
+      "Code Works – Part of [Quarry Group](https://group.example/about/us)";
+
+    expect(parse(row, `Done.\n\n${signed}${row}\n`)).toEqual([
+      ["signature", `${signed}${row}\n`],
+    ]);
+  });
+
   test("a promotion row sent above a card does not", () => {
     expect(parse(promotion, `Done.\n\n${promotion}\n\n${signed}`)).toEqual([]);
   });

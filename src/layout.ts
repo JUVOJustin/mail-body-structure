@@ -582,15 +582,21 @@ const beforeContentLink = (
 const credentialLabel =
   /(?:^|[\s/-])(?:log-?in\p{L}*|benutzer\p{L}*|passw\p{L}*|kennw\p{L}*|zugang\p{L}*|account\p{L}*|konto\p{L}*|schlüssel\p{L}*|(?:user(?:name)?|pin|code|access|token|key|id)(?!\p{L}))/iu;
 
-// The label of a row: the text before its colon, or else its first three words.
+// A field whose label names a login, an access or a reference. The label is the text before
+// the colon from its last separator on, so a company name in front, as in "Code Works GmbH,
+// Registered seat:", is no label.
 const accessRow = (line: string) => {
-  const text = plainLine(line);
+  const name = /^(?<name>[^:：]{1,48})[:：]/u.exec(plainLine(line))?.groups
+    ?.name;
 
-  const label =
-    /^(?<name>[^:：]{1,32})[:：]/u.exec(text)?.groups?.name ??
-    text.split(/\s+/u, 3).join(" ");
+  const label = name
+    ?.split(/[,;|│–—]/u)
+    .at(-1)
+    ?.trim();
 
-  return credentialLabel.test(label) || isReferenceLabel(label);
+  return Boolean(
+    label && (credentialLabel.test(label) || isReferenceLabel(label))
+  );
 };
 
 const hrefs =
