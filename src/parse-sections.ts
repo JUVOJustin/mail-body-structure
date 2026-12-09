@@ -948,21 +948,33 @@ const markLayout = (
     thread: options.thread,
   });
 
+  const marked = new Set<number>();
+
+  // Every line carries its mark's evidence, so a section that starts at a blank line keeps it.
   for (const { start, end, signatureEvidence } of marks) {
     kinds.fill("signature", start, end);
     breaks.add(start);
 
-    if (signatureEvidence) {
-      inferred.set(start, signatureEvidence);
-    }
+    for (let i = start; i < end; i += 1) {
+      marked.add(i);
 
+      if (signatureEvidence) {
+        inferred.set(i, signatureEvidence);
+      }
+    }
+  }
+
+  // A mark ends before the next nonblank line, unless that line belongs to another mark.
+  for (const { end } of marks) {
     let next = end;
 
     while (next < prose.length && !prose[next].trim()) {
       next += 1;
     }
 
-    breaks.add(next);
+    if (!marked.has(next) || marks.some(({ start }) => start === next)) {
+      breaks.add(next);
+    }
   }
 
   return marks.length ? { breaks, inferred } : undefined;

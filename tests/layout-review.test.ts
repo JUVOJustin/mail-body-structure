@@ -1,5 +1,6 @@
 import { expect, test } from "vitest";
 
+import { parseMailBody, quoteMailBody, renderMailBody } from "../src/body.ts";
 import { rowObjection } from "../src/index.ts";
 import { hiddenText } from "./authored.ts";
 
@@ -28,3 +29,32 @@ test.each([
 ])("%s stays a card row", (row) => {
   expect(rowObjection(row)).toBeUndefined();
 });
+
+test.each(["text", "markdown", "html"] as const)(
+  "a footer that the layout found keeps its evidence in %s",
+  (format) => {
+    const rows = [
+      "Please ship the replacement valve.",
+      "Ada Lind",
+      "www.quarry.example",
+      "",
+      "VAT ID: DE123456789",
+      "Follow Us On Social Media For News And Offers Every Week",
+      "This email is confidential and intended only for the addressee.",
+    ];
+
+    const value = {
+      html: `<p>${rows.slice(0, 3).join("<br>")}</p><p>${rows.slice(4).join("<br>")}</p>`,
+      markdown: rows.join("  \n"),
+      text: rows.join("\n"),
+    }[format];
+
+    const quoted = renderMailBody(
+      quoteMailBody(parseMailBody({ format, value }, { from }))
+    );
+
+    for (const row of rows.slice(4)) {
+      expect(quoted).toContain(row);
+    }
+  }
+);
