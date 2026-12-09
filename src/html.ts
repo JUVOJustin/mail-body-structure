@@ -159,7 +159,7 @@ const replaceText = (part: Segment, pattern: RegExp, replacement: string) => {
 };
 
 const normalize = (part: Segment) => {
-  replaceText(part, /[ \t]+(?=\n)/gu, "");
+  replaceText(part, /(?<![ \t])[ \t]+(?=\n)/gu, "");
   replaceText(part, /\n{3,}/gu, "\n\n");
 
   if (part.mentions.length || part.evidence?.length) {

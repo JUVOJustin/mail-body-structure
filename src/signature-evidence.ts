@@ -65,7 +65,7 @@ export const identityLine = (line: string) => {
     return false;
   }
 
-  const [name, role, extra] = line.split(/\s+[│|｜·•]\s+/u, 3);
+  const [name, role, extra] = line.split(/(?<!\s)\s+[│|｜·•]\s+/u, 3);
 
   return (
     role !== undefined &&
@@ -107,7 +107,7 @@ const postalLocality =
   /^(?:\p{Lu}{1,2}-)?\d{4,6}\s+\p{L}[\p{L}\p{M}’'./-]*(?: +\(?\p{L}[\p{L}\p{M}’'./-]*\)?){0,3}$/u;
 
 const streetAndLocality =
-  /^(?:\p{L}[\p{L}\p{M}.'’-]* +){1,6}\d{1,5}[a-z]? +(?:\/\/|[│|·•]) +(?<locality>[^()]+?)(?: +\([\p{L}\p{M} .’'-]{1,48}\))?$/iu;
+  /^(?:\p{L}[\p{L}\p{M}.'’-]* +){1,6}\d{1,5}[a-z]? +(?:\/\/|[│|·•]) +(?<locality>[^() ][^()]*?)(?:(?<! ) +\([\p{L}\p{M} .’'-]{1,48}\))?$/iu;
 
 const horizon = 60;
 const maxLine = 2048;
@@ -345,6 +345,7 @@ const addContact = (card: Candidate, raw: string) => {
     return false;
   }
 
+  // The image pattern backtracks over an unclosed target; rows reach here capped at `maxLine`.
   const visible = contactText(raw).replaceAll(
     /!\[[^\][\n]*\]\([^)\n]*\)/gu,
     ""
@@ -362,7 +363,7 @@ const addContact = (card: Candidate, raw: string) => {
   let tel = false;
   let web = false;
 
-  for (const cell of line.split(/\s+(?:[│|·•]|\/\/|\\\|)\s+/u)) {
+  for (const cell of line.split(/(?<!\s)\s+(?:[│|·•]|\/\/|\\\|)\s+/u)) {
     const field = contactField(cell.trim(), card.profiles);
 
     if (!field) {
@@ -576,7 +577,7 @@ const postscriptStart = /^p\.?\s*s\b/iu;
 
 // Unrecognized reply headers or separators can follow in a rich projection.
 const historyRow =
-  /^(?:(?:von|from|de|da|van|od|an|to|cc|gesendet|sent|date|datum|envoyé|enviado|betreff|subject|objet|asunto)\s*[:：]|[-_*=]{3,}|-{2,}.*-{2,}$)/iu;
+  /^(?:(?:von|from|de|da|van|od|an|to|cc|gesendet|sent|date|datum|envoyé|enviado|betreff|subject|objet|asunto)\s*[:：]|[-_*=]{3,}|--.*--$)/iu;
 
 // A paragraph that is only one link asks the recipient to follow it.
 const actionLink = /^\[[^\][\n]+\]\(<?[^()\s<>]+>?\)$/u;

@@ -11,6 +11,7 @@ export const isProjectedImage = (text: string) =>
 // The visible text and original href stay in the document. Only the destination
 // can provide a mailbox for scoring ownership; an arbitrary link label cannot.
 export const signatureLinkText = (label: string, href: string) => {
+  // The address pattern backtracks over a long run without a mailbox sign, so the label length is capped.
   if (label.length > 2048) {
     return label;
   }
