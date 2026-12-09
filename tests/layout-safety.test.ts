@@ -1,0 +1,100 @@
+import { expect, test } from "vitest";
+
+import { parseMailBody } from "../src/body.ts";
+import { parseEmailBody } from "../src/index.ts";
+
+const from = "ada.lind@quarry.example";
+const card = "Ada Lind\n+49 211 555 0147\nada.lind@quarry.example";
+const width = 20_000;
+
+const elapsed = (run: () => void) => {
+  const started = performance.now();
+
+  run();
+
+  return performance.now() - started;
+};
+
+// Rows that make an ambiguous pattern try every split of the same characters.
+const pathological = {
+  "URL fragments": `${"#".repeat(width)}`,
+  "closing quotes in the middle": `${'"'.repeat(width)}x"`,
+  "dashes after a postal code": `12345 A${"-".repeat(45)}!`,
+  "hyphenated labels without a dot": "a-".repeat(width / 2),
+  "images without a target": "![](".repeat(width / 4),
+  "mailbox characters without a domain": `${"-".repeat(width)}-.-@-.-`,
+  "mailbox signs": `${"@@@".repeat(width / 3)}.\t.@x..`,
+  "repeated Webex hosts": `b${"@.webex.com/f".repeat(width / 13)}\t`,
+  "separators in whitespace": `${"\t".repeat(width)}\t\\\t|\t`,
+  "spaced dashes after a postal code": `12345 A${" -".repeat(width / 2)}!`,
+  "title of capitals": `A.AAaaaA${"AAAAAAAAAAAA".repeat(27)}-`,
+  "web prefix without a mailbox": `${"ww.".repeat(width / 3)}ww.@A@@`,
+};
+
+for (const [name, row] of Object.entries(pathological)) {
+  test(`a row of ${name} is read in linear time`, () => {
+    const bodies = [
+      `Hi Tom,\n\n${row}\n\nKind regards\n${card}\n`,
+      `Hi Tom, the valve is fixed.\n\nKind regards\n${card}\n${row}\n`,
+    ];
+
+    for (const body of bodies) {
+      expect(elapsed(() => parseEmailBody(body, { from }))).toBeLessThan(100);
+    }
+
+    const html = `<p>Hi Tom, the valve is fixed.</p><p>Ada Lind<br>${from}<br>${row}</p>`;
+    const markdown = `Hi Tom, the valve is fixed.\n\nAda Lind  \n${from}  \n${row}\n`;
+
+    expect(
+      elapsed(() => parseMailBody({ format: "html", value: html }, { from }))
+    ).toBeLessThan(100);
+    expect(
+      elapsed(() =>
+        parseMailBody({ format: "markdown", value: markdown }, { from })
+      )
+    ).toBeLessThan(100);
+  });
+}
+
+const repeat = (count: number, block: string) =>
+  Array.from({ length: count }, () => block).join("\n");
+
+// Bodies whose cost grew with the square of their length before.
+const growing = {
+  "answers between quoted questions": (lines: number) =>
+    repeat(lines / 2, "The 40 mm one.\n> Which valve?"),
+  "attributions above authored lines": (lines: number) =>
+    `${repeat(lines, `On 1.2.2024 10:00 ${from} wrote:`)}\n${card}\n`,
+  "dated colon rows between blank lines": (lines: number) =>
+    repeat(lines / 2, "Note: 10:00 tom@supplier.example:\n"),
+  "meeting blocks with text below": (lines: number) =>
+    `${repeat(
+      lines / 4,
+      "Join\nhttps://teams.microsoft.com/meet/123?p=Ab\n----\nAgenda"
+    )}\nKind regards\n${card}\n`,
+  "pasted header blocks": (lines: number) =>
+    repeat(
+      lines / 4,
+      `From: ${from}\nSent: 1.2.2024 10:00\nTo: tom@supplier.example\nSubject: Valve`
+    ),
+};
+
+for (const [name, body] of Object.entries(growing)) {
+  test(`${name} scale linearly up to 80,000 lines`, () => {
+    const small = body(20_000);
+    const large = body(80_000);
+
+    // Warm up, then compare a quarter of the body with the whole: linear is four times.
+    parseEmailBody(small, { from });
+
+    const quarter = Math.max(
+      elapsed(() => parseEmailBody(small, { from })),
+      5
+    );
+
+    const whole = elapsed(() => parseEmailBody(large, { from }));
+
+    expect(whole).toBeLessThan(2000);
+    expect(whole / quarter).toBeLessThan(10);
+  });
+}

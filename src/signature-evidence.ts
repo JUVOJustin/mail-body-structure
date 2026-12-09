@@ -1051,7 +1051,7 @@ const mismatchedLink = (row: string) =>
 
 const contactCells = (row: string) => {
   const visible = contactText(row).replaceAll(
-    /!\[[^\][\n]*\]\([^)\n]*\)/gu,
+    /!\[[^\][\n]*\]\([^()\n]*\)/gu,
     ""
   );
 
@@ -1062,7 +1062,7 @@ const contactCells = (row: string) => {
     : visible;
 
   return line
-    .split(/\s+(?:[│|·•]|\/\/|\\\|)\s+/u)
+    .split(/(?<!\s)\s+(?:[│|·•]|\/\/|\\\|)\s+/u)
     .every((cell) => contactField(cell.trim()) !== undefined);
 };
 
@@ -1123,7 +1123,7 @@ const sentenceObjection = (row: string, text: string) => {
   }
 
   // Mailboxes and web addresses are not words, though "mi@" or ".me" can look like one.
-  const plain = text.replaceAll(/\S*@\S+|\bwww\.\S+/giu, " ").trim();
+  const plain = text.replaceAll(/(?<!\S)\S*@\S+|\bwww\.\S+/giu, " ").trim();
   const words = plain.split(/\s+/u);
 
   if (words.length >= 5 && firstPerson.test(plain)) {

@@ -295,13 +295,16 @@ export const quotedContentLines = (quote: string) => {
 
 const pastedField = /^(?<label>\p{L}[\p{L}\p{M} .-]{0,24}?)\s?[:：]\s*\S/u;
 const timestamp = /\d:\d\d|\d{1,2}[./-]\d{1,2}[./-]\d{2,4}|\d{4}-\d{2}-\d{2}/u;
-const anyMailbox = /\S@\S+\.\S/u;
+const anyMailbox = /\S@[^\s@]+\.\S/u;
+
+// Header rows are short; a long recipient list is cut, which keeps every test on it linear.
+const maxHeaderRow = 400;
 
 const nextRows = (lines: readonly string[], from: number, count: number) => {
   const rows: string[] = [];
 
   for (let k = from; k < lines.length && rows.length < count; k += 1) {
-    const row = plainLine(lines[k]);
+    const row = plainLine(lines[k].slice(0, maxHeaderRow));
 
     if (row) {
       rows.push(row);
@@ -334,29 +337,37 @@ const isHeaderBlock = (rows: readonly string[]) => {
 const forwardHeader = (rows: readonly string[]) =>
   rows.some((row) => forwardSubject.test(row));
 
-/**
- * A message pasted or forwarded into authored text, starting at line `i`: a forwarded-message
- * banner, a mail header block or an attribution with a time and a mailbox above a quote.
- * Forwards are content, and a pasted reply header ends the authored text above it.
- */
 // A dated attribution with a mailbox, followed by quoted lines.
 const pastedAttribution = (
   lines: readonly string[],
   i: number,
   line: string
 ) => {
-  const quote = lines.slice(i + 1).find((next) => next.trim());
+  if (
+    !(
+      /[:：]$/u.test(line) &&
+      line.split(/\s+/u).length <= 30 &&
+      /\d:\d\d|\d{4}/u.test(line) &&
+      anyMailbox.test(line)
+    )
+  ) {
+    return false;
+  }
 
-  return (
-    /[:：]$/u.test(line) &&
-    line.split(/\s+/u).length <= 30 &&
-    /\d:\d\d|\d{4}/u.test(line) &&
-    anyMailbox.test(line) &&
-    quote !== undefined &&
-    quoted.test(quote)
-  );
+  let next = i + 1;
+
+  while (next < lines.length && !lines[next].trim()) {
+    next += 1;
+  }
+
+  return next < lines.length && quoted.test(lines[next]);
 };
 
+/**
+ * A message pasted or forwarded into authored text, starting at line `i`: a forwarded-message
+ * banner, a mail header block or an attribution with a time and a mailbox above a quote.
+ * Forwards are content, and a pasted reply header ends the authored text above it.
+ */
 export const pastedMessage = (lines: readonly string[], i: number) => {
   if (lines[i].length > 400) {
     return;

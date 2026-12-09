@@ -80,12 +80,16 @@ const entities = new Map([
   ["&quot;", '"'],
 ]);
 
-const mailbox = /[\p{L}\p{N}._%+'-]+@[\p{L}\p{N}-]+(?:\.[\p{L}\p{N}-]+)+/gu;
+// Matches start only where a run of mailbox characters starts, so a long run without "@" is
+// scanned once instead of once per character.
+const mailbox =
+  /(?<![\p{L}\p{N}._%+'-])[\p{L}\p{N}._%+'-]+@[\p{L}\p{N}-]+(?:\.[\p{L}\p{N}-]+)+/gu;
+
 const url = /(?:https?:\/\/|www\.)[^\s<>()[\]]+/giu;
 
 // A bare host such as `example.org/path`. The label needs two letters, so `z.B.` is no host.
 const bareHost =
-  /(?<![\p{L}\p{N}@.])(?:[\p{L}\p{N}][\p{L}\p{N}-]+\.)+[a-z]{2,10}(?:\/[^\s<>()[\]]*)?(?![\p{L}\p{N}@])/gu;
+  /(?<![\p{L}\p{N}@.-])(?:[\p{L}\p{N}][\p{L}\p{N}-]+\.)+[a-z]{2,10}(?:\/[^\s<>()[\]]*)?(?![\p{L}\p{N}@])/gu;
 
 const date =
   /(?<!\d)(?:\d{1,2}[./-]\d{1,2}[./-](?:\d{4}|\d{2})|\d{4}-\d{2}-\d{2})(?!\d)/gu;
@@ -95,8 +99,15 @@ const phone = /(?<![#\p{L}\p{N}])(?:\+|00|\(0)?\d[\d\s()./–-]{5,22}\d/gu;
 const word = /[\p{L}\p{M}][\p{L}\p{M}\p{N}'’-]*/gu;
 const cellSeparator = /\s+(?:[│|｜·•‣▪●]|\/\/|[–—-])\s+|\s{3,}|\t/u;
 
+// A postal code and a town of up to five words. Hyphens join words or, with a space before
+// them, separate them; each split has one reading, so the match stays linear.
 const postal =
-  /^(?:\p{Lu}{1,2}[- ])?\d{4,5}(?: ?\p{Lu}{2})?\s+\p{Lu}[\p{L}\p{M}.'’-]*(?:[ /-]+\(?[\p{L}\p{M}.'’-]+\)?){0,4}$/u;
+  /^(?:\p{Lu}{1,2}[- ])?\d{4,5}(?: ?\p{Lu}{2})?\s+\p{Lu}[\p{L}\p{M}.'’]*(?:-[\p{L}\p{M}.'’]+)*(?:(?:\s*\/\s*|\s+-\s*|\s+)\(?[\p{L}\p{M}.'’]+(?:-[\p{L}\p{M}.'’]+)*\)?){0,4}$/u;
+
+const postalLength = 80;
+
+const isPostal = (cell: string) =>
+  cell.length <= postalLength && postal.test(cell);
 
 // A street ends with a house number, or starts with one.
 const street =
@@ -105,8 +116,10 @@ const street =
 const particles =
   /^(?:von|van|de|der|den|del|della|di|da|dos|du|la|le|ten|ter|zu|zur|af|av|y|e|und|and|et|&)$/iu;
 
+// "Dr.", "Dipl.-Ing." or "Prof.Dr.": every part after the first ends at a dot, except the
+// last, so each token has one reading.
 const titleToken =
-  /^(?:\p{Lu}\p{L}{0,5}\.(?:-?\p{Lu}\p{L}{0,5}\.?)*|\p{Lu}\.)$/u;
+  /^(?:\p{Lu}\p{L}{0,5}\.(?:-?\p{Lu}\p{L}{0,5}\.)*(?:-?\p{Lu}\p{L}{0,5})?|\p{Lu}\.)$/u;
 
 const ruleRow = /^(?:[-_=*~─━═·•.]\s*){3,}$/u;
 
@@ -180,7 +193,7 @@ const hostOf = (value: string) =>
   value
     .replace(/^https?:\/\//iu, "")
     .replace(/^www\./iu, "")
-    .replace(/[/?#:].*$/u, "")
+    .split(/[/?#:]/u, 1)[0]
     .toLowerCase();
 
 const emptyFeatures = (index: number, raw: string): LineFeatures => ({
@@ -270,12 +283,7 @@ interface Targets {
 const hrefTargets = (hrefs: readonly string[], found: Targets) => {
   for (const href of hrefs) {
     if (/^mailto:/iu.test(href)) {
-      found.mailboxes.add(
-        href
-          .slice(7)
-          .replace(/[?#].*$/u, "")
-          .toLowerCase()
-      );
+      found.mailboxes.add(href.slice(7).split(/[?#]/u, 1)[0].toLowerCase());
     } else if (/^tel:/iu.test(href)) {
       found.phones += 1;
     } else if (/^https?:\/\//iu.test(href)) {
@@ -355,7 +363,7 @@ const countCase = (f: LineFeatures, tokens: readonly string[]) => {
 };
 
 const punctuation = (f: LineFeatures, rest: string) => {
-  const ending = f.text.replace(/["”»“’')\]]+$/u, "");
+  const ending = f.text.replace(/(?<!["”»“’')\]])["”»“’')\]]+$/u, "");
 
   f.question = /[?？؟]/u.test(rest);
   f.exclamation = /[!！]/u.test(rest);
@@ -415,8 +423,7 @@ const residue = (f: LineFeatures, rest: string, phones: number) => {
 const placeRow = (f: LineFeatures, cells: readonly string[]) => {
   const plain = f.text.replace(/[,;]$/u, "");
 
-  f.postal =
-    cells.some((cell) => postal.test(cell.trim())) || postal.test(plain);
+  f.postal = cells.some((cell) => isPostal(cell.trim())) || isPostal(plain);
 
   f.street =
     !f.endsSentence &&

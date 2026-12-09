@@ -5,14 +5,19 @@
 import { isClosing } from "./signature-evidence.ts";
 import { plainLine } from "./thread.ts";
 
-// Join links by host and path, independent of the interface language.
+// Join links by host and path, independent of the interface language. Each alternative starts
+// with a fixed host and the Webex path has at most four segments, so the test stays linear.
 const joinLink =
-  /(?:teams\.microsoft\.com\/l\/meetup-join|aka\.ms\/JoinTeamsMeeting|(?:^|[/.@])zoom\.us\/j\/|\.webex\.com(?:\/\S*)?\/(?:j\.php|meet\/)|meet\.google\.com\/)/iu;
+  /(?:teams\.microsoft\.com\/(?:l\/meetup-join|meet\/)|teams\.live\.com\/meet\/|aka\.ms\/JoinTeamsMeeting|(?:^|[/.@])zoom\.us\/(?:j|my|w)\/|\.webex\.com\/(?:[^\s/]+\/){0,4}(?:j\.php|meet\/)|meet\.google\.com\/|(?:^|[/.@])meet\.jit\.si\/)/iu;
+
+// Join links with their tracking parameters stay well below this; longer lines are prose.
+const maxMeetingLine = 4096;
 
 const rule = /^[\s>]*(?:[-_=*─━═]\s*){3,}$/u;
 
 /** Whether a source line holds an online-meeting join link. */
-export const isMeetingLink = (line: string) => joinLink.test(line);
+export const isMeetingLink = (line: string) =>
+  line.length <= maxMeetingLine && joinLink.test(line);
 
 const contactRow = /@|https?:\/\/|www\.|\+?\d[\d\s()./-]{6,}\d/u;
 

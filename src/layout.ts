@@ -63,6 +63,17 @@ const authoredRuns = (input: LayoutInput) => {
   const { lines } = input;
   const runs: [number, number, number][] = [];
   const blank = (i: number) => !lines[i].trim();
+  let first = 0;
+
+  while (first < lines.length && blank(first)) {
+    first += 1;
+  }
+
+  let last = lines.length - 1;
+
+  while (last >= 0 && blank(last)) {
+    last -= 1;
+  }
 
   for (let i = 0; i < lines.length; i += 1) {
     if (!input.open(i)) {
@@ -75,18 +86,8 @@ const authoredRuns = (input: LayoutInput) => {
       i += 1;
     }
 
-    let top = true;
-
-    for (let k = 0; k < start && top; k += 1) {
-      top = blank(k);
-    }
-
-    let bottom = true;
-
-    for (let k = i; k < lines.length && bottom; k += 1) {
-      bottom = blank(k);
-    }
-
+    const top = first >= start;
+    const bottom = last < i;
     let next = i;
 
     while (next < lines.length && blank(next)) {
@@ -123,6 +124,16 @@ const authoredEnd = (lines: readonly string[], start: number, end: number) => {
   return end;
 };
 
+const trimEnd = (lines: readonly string[], start: number, end: number) => {
+  let last = end;
+
+  while (last > start && !lines[last - 1].trim()) {
+    last -= 1;
+  }
+
+  return last;
+};
+
 // Meeting blocks are content. One at the end of the run ends it, so a card above it is
 // judged like a card at the end of the message; one inside the run protects its lines.
 const meetingCut = (
@@ -132,16 +143,18 @@ const meetingCut = (
   protect: Set<number>
 ) => {
   let last = end;
+  let closed = false;
 
+  // Once text follows a block, it follows every block above it too, so each gap is read once.
   for (const [from, to] of meetingBlocks(lines, start, end).toReversed()) {
-    const tail = lines.slice(to, last).every((line) => !line.trim());
+    closed ||= trimEnd(lines, to, last) > to;
 
-    if (tail) {
-      last = from;
-    } else {
+    if (closed) {
       for (let i = from; i < to; i += 1) {
         protect.add(i);
       }
+    } else {
+      last = from;
     }
   }
 
@@ -287,16 +300,6 @@ const leadRows = (lines: readonly string[], start: number, at: number) => {
   }
 
   return previous === -1 ? [] : lines.slice(previous, at);
-};
-
-const trimEnd = (lines: readonly string[], start: number, end: number) => {
-  let last = end;
-
-  while (last > start && !lines[last - 1].trim()) {
-    last -= 1;
-  }
-
-  return last;
 };
 
 // Fields that are not the sender's words, such as a register row the card rules do not know.
