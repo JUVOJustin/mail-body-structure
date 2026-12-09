@@ -575,14 +575,18 @@ const scoreLine = (
 
   // The line above a card has the form of a closing whatever it says. It only folds into
   // the signature when it is a known closing, so an unknown sign-off costs one visible line.
-  // A known closing inside a card means the card started too early.
+  // A known closing inside a card means the card started too early. A quoted or protected
+  // closing belongs to the text it closes.
   const known = isClosing(f.text);
 
   blocked(line, known, false);
 
   return {
     card: line.card,
-    closing: f.closingForm && !requestWord.test(f.text) && known ? 0.5 : never,
+    closing:
+      f.closingForm && !content && !requestWord.test(f.text) && known
+        ? 0.5
+        : never,
     f,
     footer: line.footer,
     legal,

@@ -10,7 +10,8 @@ import {
   rowObjection,
 } from "../src/index.ts";
 import type { ParseOptions } from "../src/index.ts";
-import { senderIdentity } from "../src/layout-signature.ts";
+import { lineFeatures } from "../src/layout-features.ts";
+import { senderIdentity, splitSignature } from "../src/layout-signature.ts";
 import { organizationRepeats } from "../src/layout-thread.ts";
 import {
   onDomain,
@@ -310,4 +311,25 @@ test("a sign-off below a question still opens the signature", () => {
       ["Can you call me back today?"]
     )
   ).toBeUndefined();
+});
+
+test("a quoted closing is never the signature's closing", () => {
+  const rows = [
+    "Tom confirmed it.",
+    "> Best",
+    "Ada Lind",
+    "Quarry Tools",
+    "+49 211 555 0147",
+    from,
+  ];
+
+  const split = splitSignature(
+    rows.map((row, index) => lineFeatures(row, index)),
+    {
+      protectedLine: (index) => rows[index].startsWith(">"),
+      sender: senderIdentity(from),
+    }
+  );
+
+  expect(split?.start).toBe(2);
 });
