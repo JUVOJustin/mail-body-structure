@@ -440,8 +440,21 @@ const punctuation = (f: LineFeatures, rest: string) => {
 };
 
 // What remains of the row once contact targets and separators are gone.
+// Some cards separate cells with a lowercase "l", as in "Mill Lane 12 l 40210 Northport l T:
+// +49 …". Two of them make a row of cells; one alone may be a litre.
+const letterSeparator = /\sl\s/gu;
+
+const cellsOf = (rest: string) => {
+  const row =
+    (rest.match(letterSeparator) ?? []).length >= 2
+      ? rest.replaceAll(letterSeparator, " | ")
+      : rest;
+
+  return row.split(cellSeparator).filter((cell) => cell.trim());
+};
+
 const residue = (f: LineFeatures, rest: string, phones: number) => {
-  const cells = rest.split(cellSeparator).filter((cell) => cell.trim());
+  const cells = cellsOf(rest);
   let contactCells = 0;
   let wordyCell = false;
 

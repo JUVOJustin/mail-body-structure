@@ -367,3 +367,31 @@ test.each([
     renderMailBody({ ...body, children: signature ? [signature] : [] })
   ).not.toContain("<img");
 });
+
+test("an office row with a postal code and a phone is a contact row", () => {
+  expect(
+    rowObjection(
+      "NORTH: Mill Lane 12 l 40210 Northport l Germany l T: +49 211 555 0147"
+    )
+  ).toBeUndefined();
+  expect(rowObjection("NORTH: Mill Lane 12 l 40210 Northport")).toBe("label");
+  expect(rowObjection("Order: 40210 Northport, 0211 555 0147")).toBe("label");
+});
+
+test("a card with one row per office is a signature", () => {
+  const card = [
+    "Kind regards",
+    "Ada Lind",
+    "Quarry Tools",
+    "NORTH: Mill Lane 12 l 40210 Northport l Germany l T: +49 211 555 0147",
+    "SOUTH: Quarry Road 3 l 80331 Southport l Germany l T: +49 89 555 0100",
+    "www.quarry.example",
+  ].join("\n");
+
+  const opening = "The valve ships on Friday.\n\n";
+
+  expect(sections(`${opening}${card}\n`, { from })).toEqual([
+    ["message", opening, undefined],
+    ["signature", `${card}\n`, "likely"],
+  ]);
+});

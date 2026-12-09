@@ -1134,6 +1134,16 @@ const reachable = (name: string, value: string) => {
   return mailLabel.test(first) && mailbox.test(` ${value}`);
 };
 
+// "NORTH: Mill Lane 12 l 40210 Northport l T: +49 211 555 0147": one office of several, named
+// by its region, with a postal code and a phone number in its value.
+const referenceLabel =
+  /^(?:(?:order|customer|client|invoice|ticket|ref|reference|case|login|user|account|id|no|nr|number|commande|facture|pedido|factura|ordine|fattura)\b|kunde|bestell|rechnung|auftrag|vorgang|aktenzeichen)/iu;
+
+const officeValue = (name: string, value: string) =>
+  !referenceLabel.test(name.trim()) &&
+  /(?:^|[\s,|])(?:\p{Lu}{1,2}[- ])?\d{4,5}\s+\p{Lu}/u.test(value) &&
+  /(?:\+|(?<!\d)0)\d[\d\s()./-]{6,}\d/u.test(value);
+
 // A `Label: value` row passes when the card scan reads it as a contact or legal field, or
 // when its label names a way to reach someone and its value is one.
 const unknownField = (row: string) => {
@@ -1148,6 +1158,7 @@ const unknownField = (row: string) => {
     socialHeading.test(label) ||
     contactCells(row) ||
     reachable(field.name, field.value) ||
+    officeValue(field.name, field.value) ||
     (registerLabel.test(field.name.trim()) && !legalProse.test(field.value))
   );
 };
