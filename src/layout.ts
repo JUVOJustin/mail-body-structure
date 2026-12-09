@@ -1,6 +1,7 @@
 // The layout pass: a third source of signature evidence after client markup and the card
 // heuristic. It reads only lines both left as message, and it adds a signature only where the
 // card heuristic has no objection to the block.
+import { explainedRow, hasPostalCode } from "./card-rows.ts";
 import { pastedMessage, quoted } from "./conventions.ts";
 import { lineFeatures } from "./layout-features.ts";
 import type { LineFeatures } from "./layout-features.ts";
@@ -392,12 +393,71 @@ const closesBelow = (lines: readonly string[], split: LayoutSplit) => {
   return rows.slice(1).some((row) => isClosing(row) || thanks.test(row));
 };
 
+interface Accounted {
+  cardEnd: number;
+  end: number;
+  /** A row inside the card says nothing about the sender, so the card stays visible. */
+  card: boolean;
+  /** The same for a row of the footer. */
+  footer: boolean;
+}
+
+const channelRow = (line: string) => {
+  const f = lineFeatures(line, 0);
+
+  return f.mailboxes.length + f.hosts.length + f.phones > 0;
+};
+
+// Every row of a hidden card must say what it is. An unexplained row below the last contact
+// row ends the card there; one above it may be the author's, typed into the card, so the
+// whole block stays visible. A footer row that is neither explained nor a sentence keeps the
+// footer visible.
+const accountFor = (
+  lines: readonly string[],
+  split: LayoutSplit,
+  end: number,
+  sentBelowCard: (line: string) => boolean
+): Accounted => {
+  const postal = hasPostalCode(lines.slice(split.start, end));
+
+  const explained = (line: string) =>
+    !line.trim() || sentBelowCard(line) || explainedRow(line, postal);
+
+  let unexplained = -1;
+  let contact = -1;
+
+  for (let i = split.start; i < split.cardEnd; i += 1) {
+    if (!explained(lines[i])) {
+      unexplained = unexplained === -1 ? i : unexplained;
+    } else if (unexplained === -1 && channelRow(lines[i])) {
+      contact = i;
+    }
+  }
+
+  const card = unexplained !== -1;
+
+  if (card && contact !== -1 && unexplained > contact) {
+    const cardEnd = trimEnd(lines, split.start, unexplained);
+
+    return { card: false, cardEnd, end: cardEnd, footer: false };
+  }
+
+  // A footer sentence is template text only by its position, which the footer's own
+  // confidence already weighs.
+  const footer = lines
+    .slice(split.cardEnd, end)
+    .some((line) => !explained(line) && lineFeatures(line, 0).prose < 0.35);
+
+  return { card, cardEnd: split.cardEnd, end, footer };
+};
+
 const marksOf = (
   input: LayoutInput,
   run: readonly [number, number],
   split: LayoutSplit,
-  template: (line: string) => boolean
+  rows: TemplateRows
 ): LayoutMark[] => {
+  const { template } = rows;
   const { lines } = input;
 
   const card = lines
@@ -425,26 +485,43 @@ const marksOf = (
     return [];
   }
 
-  const { end, field } = footerEnd(lines, split, template);
-  const cut = end < split.end;
-  const confidence = cut && !field ? "possible" : split.confidence;
+  const footerRows = footerEnd(lines, split, template);
+
+  const accounted = accountFor(
+    lines,
+    split,
+    footerRows.end,
+    rows.sentBelowCard
+  );
+
+  const { cardEnd, end } = accounted;
+  const cut = footerRows.end < split.end;
+
+  const confidence =
+    accounted.card || (cut && !footerRows.field)
+      ? "possible"
+      : split.confidence;
 
   const marks: LayoutMark[] = [
     {
-      end: split.cardEnd,
+      end: cardEnd,
       signatureEvidence: evidenceOf(confidence),
       start: split.start,
     },
   ];
 
-  if (end > split.cardEnd) {
-    const footer = cut ? "possible" : (split.footerConfidence ?? confidence);
+  if (end > cardEnd) {
+    const footer =
+      cut || accounted.footer
+        ? "possible"
+        : (split.footerConfidence ?? confidence);
+
     const signatureEvidence = evidenceOf(footer);
 
     if (signatureEvidence === marks[0].signatureEvidence) {
       marks[0].end = end;
     } else {
-      marks.push({ end, signatureEvidence, start: split.cardEnd });
+      marks.push({ end, signatureEvidence, start: cardEnd });
     }
   }
 
@@ -509,10 +586,18 @@ const hrefs =
 // label row to the card rules. It is footer text when the organization sent it before, every
 // link in it leads to the organization's own site, and it holds no reference number or
 // credential label.
-const templateRow = (input: LayoutInput, site?: string) => {
-  const repeats = input.thread && organizationRepeats(input.thread);
+interface TemplateRows {
+  /** A promotion row that may stand in the card although the card rules object to it. */
+  template: (line: string) => boolean;
+  /** The sender's organization sent the row before, below a card. */
+  sentBelowCard: (line: string) => boolean;
+}
 
-  return (line: string) => {
+const templateRows = (input: LayoutInput, site?: string): TemplateRows => {
+  const repeats = input.thread && organizationRepeats(input.thread, true);
+  const sentBelowCard = (line: string) => repeats?.(line) ?? false;
+
+  const template = (line: string) => {
     if (!(site && repeats) || /\d{3}/u.test(line)) {
       return false;
     }
@@ -536,6 +621,8 @@ const templateRow = (input: LayoutInput, site?: string) => {
       repeats(line)
     );
   };
+
+  return { sentBelowCard, template };
 };
 
 // The signature of one authored run, read up to its end or to a pasted message in it.
@@ -581,14 +668,14 @@ const splitRun = (
 export const layoutSignatures = (input: LayoutInput) => {
   const marks: LayoutMark[] = [];
   const inHistory = historyKeys(input);
-  let template: ((line: string) => boolean) | undefined;
+  let rows: TemplateRows | undefined;
 
   for (const [start, runEnd, reach] of authoredRuns(input)) {
     const found = splitRun(input, [start, runEnd, reach], inHistory);
 
     if (found) {
-      template ??= templateRow(input, found.site);
-      marks.push(...marksOf(input, [start, found.end], found.split, template));
+      rows ??= templateRows(input, found.site);
+      marks.push(...marksOf(input, [start, found.end], found.split, rows));
     }
   }
 

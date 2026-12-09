@@ -1124,7 +1124,7 @@ const registerLabel =
 const reachable = (name: string, value: string) => {
   const [first] = name.trim().split(/\s+/u);
 
-  if (dialLabel.test(first)) {
+  if (isDialWord(first)) {
     return /^\+?[\d ()./-]{6,}$/u.test(
       visibleText(value).replaceAll(/[[\]]/gu, "")
     );
@@ -1137,8 +1137,7 @@ const reachable = (name: string, value: string) => {
   return mailLabel.test(first) && mailbox.test(` ${value}`);
 };
 
-// "NORTH: Mill Lane 12 l 40210 Northport l T: +49 211 555 0147": one office of several, named
-// by its region, with a postal code (or a US state and ZIP code) and a phone number.
+// Labels of a reference, a delivery or a meeting, which name no office of the sender's.
 const referenceLabel =
   /(?:^|[\s/-])(?:(?:order|customer|client|invoice|ticket|ref|reference|case|login|user|account|id|no|nr|number|commande|facture|pedido|factura|ordine|fattura|address|delivery|deliver|shipping|ship|pickup|pick-up|collection|meeting|venue|destination|site visit)\b|adress|anschrift|liefer|versand|abhol|treffpunkt|termin|kunde|bestell|rechnung|auftrag|vorgang|aktenzeichen|livraison|entrega|consegna|ritiro|retrait)/iu;
 
@@ -1158,12 +1157,36 @@ export const isOfficeLabel = (name: string) => {
   );
 };
 
+// "NORTH: Mill Lane 12 l 40210 Northport l T: +49 211 555 0147": one office of several, named
+// by its region, with a postal code (or a US state and ZIP code) and a phone number.
 const officeValue = (name: string, value: string) =>
   isOfficeLabel(name) &&
   /(?:^|[\s,|])(?:(?:\p{Lu}{1,2}[- ])?\d{4,5}\s+\p{Lu}|\p{Lu}{2} \d{5}(?:-\d{4})?(?!\d))/u.test(
     value
   ) &&
   /(?:\+|(?<!\d)0)\d[\d\s()./-]{6,}\d/u.test(value);
+
+/** A register field, such as "Managing director: Ada Lind" or "Register court: Northport". */
+export const isRegisterField = (name: string, value: string) =>
+  registerLabel.test(name.trim()) && !legalProse.test(value);
+
+/** A label that names a way to reach someone, such as "Tel.", "Mobil", "E-Mail" or "Web". */
+export const isContactLabel = (name: string) => {
+  const label = name.trim();
+
+  return (
+    labelWord.test(label) ||
+    label
+      .split(/[\s/]+/u)
+      .every(
+        (word) =>
+          isDialWord(word) ||
+          phoneWord.test(word) ||
+          webLabel.test(word) ||
+          mailLabel.test(word)
+      )
+  );
+};
 
 // A `Label: value` row passes when the card scan reads it as a contact or legal field, or
 // when its label names a way to reach someone and its value is one.
@@ -1180,7 +1203,7 @@ const unknownField = (row: string) => {
     contactCells(row) ||
     reachable(field.name, field.value) ||
     officeValue(field.name, field.value) ||
-    (registerLabel.test(field.name.trim()) && !legalProse.test(field.value))
+    isRegisterField(field.name, field.value)
   );
 };
 

@@ -1,9 +1,16 @@
-import { expect, test } from "vitest";
+import { describe, expect, test } from "vitest";
 
-import { rowObjection } from "../src/index.ts";
+import { explainedRow } from "../src/card-rows.ts";
+import { parseEmailBody, rowObjection } from "../src/index.ts";
+import type { ParseOptions } from "../src/index.ts";
 import { hiddenText } from "./authored.ts";
 
 const from = "ada.lind@quarry.example";
+
+const sections = (source: string, options?: ParseOptions) =>
+  parseEmailBody(source, options).children.map(
+    ({ type, value, signatureEvidence }) => [type, value, signatureEvidence]
+  );
 
 const card =
   "Kind regards\n\nAda Lind\nQuarry Tools\nMill Lane 12\n40210 Northport\n+49 211 555 0147\nwww.quarry.example\n";
@@ -61,4 +68,93 @@ test.each([
   "Telefon/Fax 0211 555 0147",
 ])("a dial word or its abbreviation, as in %s, still labels a phone", (row) => {
   expect(rowObjection(row)).toBeUndefined();
+});
+
+describe("every row of a hidden card says what it is", () => {
+  const head =
+    "Please check the parcel.\n\nKind regards\n\nAda Lind\nQuarry Tools\nMill Lane 12\n40210 Northport\n";
+
+  const parcel = "Parcel 4711-2233-99 at dock 3";
+  const reach = "+49 211 555 0147\nwww.quarry.example\n";
+
+  test("an unexplained row above the last contact row keeps the card visible", () => {
+    const source = `${head}${parcel}\n${reach}`;
+
+    expect(sections(source, { from })).toEqual([
+      ["message", "Please check the parcel.\n\n", undefined],
+      ["signature", source.slice(26), "layout"],
+    ]);
+  });
+
+  test("an unexplained row below the last contact row ends the card", () => {
+    const footer = "Quarry Tools GmbH, Register court: Northport, HRB 12345";
+    const source = `${head}${reach}${parcel}\n${footer}\n`;
+
+    expect(sections(source, { from })).toEqual([
+      ["message", "Please check the parcel.\n\n", undefined],
+      ["signature", `${head.slice(26)}${reach}`, "likely"],
+      ["message", `${parcel}\n${footer}\n`, undefined],
+    ]);
+  });
+
+  test("register rows and a row of profile links are explained", () => {
+    const footer =
+      "Quarry Tools GmbH, Registered seat: Northport, Commercial register: HRB 12345\n[LinkedIn](https://www.linkedin.com/company/quarry) | [Podcast](https://pod.example/show/1?ref=mail)\n";
+
+    const source = `${head}${reach}${footer}`;
+
+    expect(sections(source, { from })).toEqual([
+      ["message", "Please check the parcel.\n\n", undefined],
+      ["signature", source.slice(26), "likely"],
+    ]);
+  });
+
+  test("a card above a forward with a row the author typed stays visible", () => {
+    const forward =
+      "\n---------- Forwarded message ---------\nFrom: Tom Reed <tom@other.example>\nDate: Mon, 3 Mar 2025 10:00\nSubject: Valve\nTo: Ada Lind <ada.lind@quarry.example>\n\nThe valve ships Friday.\n";
+
+    const source = `Kind regards\nAda Lind\nNew mobile +49 170 1234567\n${from}\n${forward}`;
+
+    expect(hiddenText(source, { from })).toEqual([]);
+    expect(
+      hiddenText(`Ada Lind\n+49 211 555 0147\n${from}\n${forward}`, { from })
+    ).toEqual([["signature", `Ada Lind\n+49 211 555 0147\n${from}\n`]]);
+  });
+
+  test.each([
+    "Ada Lind",
+    "Head of Sales",
+    "Quarry Tools GmbH & Co. KG",
+    "+49 211 555 0147",
+    "Tel. 0211 555 0147",
+    "Fon: + 49 211 555-0147",
+    "T: +49 211 555 0147 | Mobil: 0170 555 0000",
+    "E-Mail: ada.lind@quarry.example",
+    "[www.quarry.example](https://links.example/r/1?u=x)",
+    "Managing director: Ada Lind",
+    "Amtsgericht Northport HRB 12345",
+    "Sitz der Gesellschaft: Northport, Handelsregister: Amtsgericht Northport, HRB 1234",
+    '![logo.png](https://files.example/att/2/logo.png "size=180x60")',
+    "[](https://quarry.example/) | [LinkedIn](https://www.linkedin.com/company/quarry)",
+    "-----",
+  ])("%s is explained", (row) => {
+    expect(explainedRow(row, true)).toBe(true);
+  });
+
+  test.each([
+    "Parcel 4711-2233-99 at dock 3",
+    "New mobile +49 170 1234567",
+    "0211 555 0147",
+    "Order 4711",
+    "[portal](https://quarry.example/portal?u=ada)",
+    "[Download](https://quarry.example/rechnung/ab-cd)",
+    "My Zoom room: https://zoom.us/my/adalind",
+  ])("%s is not explained", (row) => {
+    expect(explainedRow(row, true)).toBe(false);
+  });
+
+  test("a street counts as an address only next to a postal code", () => {
+    expect(explainedRow("Mill Lane 12", true)).toBe(true);
+    expect(explainedRow("Mill Lane 12", false)).toBe(false);
+  });
 });
