@@ -43,6 +43,73 @@ const markdown = new Marked({
   },
 });
 
+// Marked opens one container per list or quote marker at the start of a line and reads the
+// rest of the line again inside it, so a row such as " - - - …" costs the cube of its markers.
+// Markers beyond this depth are escaped and read as text; no real mail nests deeper.
+const maxNesting = 32;
+
+const fence = /^ {0,3}(?:`{3,}|~{3,})/u;
+const breakRow = /^[ \t]*(?<mark>[-*_])(?:[ \t]*\k<mark>){2,}[ \t]*$/u;
+const marker = /(?:[-*+]|\d{1,9}[.)])(?=[ \t]|$)|>/uy;
+
+const skipBlanks = (line: string, from: number) => {
+  let at = from;
+
+  while (line[at] === " " || line[at] === "\t") {
+    at += 1;
+  }
+
+  return at;
+};
+
+// The offset of the first marker beyond `maxNesting` on a line, unless the markers end earlier
+// or a thematic break ends them, as in "> * * *".
+const excessMarker = (line: string) => {
+  let at = 0;
+
+  for (let depth = 0; depth <= maxNesting; depth += 1) {
+    if (breakRow.test(line.slice(at))) {
+      return;
+    }
+
+    marker.lastIndex = skipBlanks(line, at);
+
+    const found = marker.exec(line);
+
+    if (!found) {
+      return;
+    }
+
+    // An ordered marker is escaped at its delimiter, since a backslash before a digit is text.
+    if (depth === maxNesting) {
+      const [mark] = found;
+
+      return marker.lastIndex - (/^\d/u.test(mark) ? 1 : mark.length);
+    }
+
+    at = marker.lastIndex;
+  }
+};
+
+const boundNesting = (value: string) => {
+  let fenced = false;
+
+  return value
+    .split("\n")
+    .map((line) => {
+      if (fence.test(line)) {
+        fenced = !fenced;
+      }
+
+      const at = fenced ? undefined : excessMarker(line);
+
+      return at === undefined
+        ? line
+        : `${line.slice(0, at)}\\${line.slice(at)}`;
+    })
+    .join("\n");
+};
+
 // Marked has already identified these paragraphs as ordinary prose. Preserve the HTML
 // importer's inter-block whitespace and defer character references and mail delimiters to it.
 const proseDocument = (tokens: Token[]): MailBodyDocument | undefined => {
@@ -89,7 +156,7 @@ export const parseBodyMarkdown = (
   context?: MailParseContext
 ) => {
   // Lex once so reference definitions remain available across the signature and the quoted reply.
-  const tokens = markdown.lexer(value);
+  const tokens = markdown.lexer(boundNesting(value));
   const start = tokens.findIndex((token) => token.type === delimiter);
 
   if (start === -1) {

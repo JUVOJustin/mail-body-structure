@@ -1,6 +1,6 @@
 import { expect, test } from "vitest";
 
-import { parseMailBody } from "../src/body.ts";
+import { parseMailBody, renderMailBody } from "../src/body.ts";
 import { parseEmailBody } from "../src/index.ts";
 
 const from = "ada.lind@quarry.example";
@@ -30,6 +30,9 @@ const pathological = {
   "link labels with open targets": "[](<".repeat(width / 4),
   "mailbox characters without a domain": `${"-".repeat(width)}-.-@-.-`,
   "mailbox signs": `${"@@@".repeat(width / 3)}.\t.@x..`,
+  "nested list markers": `${" -".repeat(width / 2)}x`,
+  "nested ordered markers": `${"1. ".repeat(width / 3)}x`,
+  "nested quote markers": `${"> ".repeat(width / 2)}x`,
   "repeated Webex hosts": `b${"@.webex.com/f".repeat(width / 13)}\t`,
   "separators in whitespace": `${"\t".repeat(width)}\t\\\t|\t`,
   "spaced dashes after a postal code": `12345 A${" -".repeat(width / 2)}!`,
@@ -106,3 +109,16 @@ for (const [name, body] of Object.entries(growing)) {
     expect(whole / quarter).toBeLessThan(10);
   });
 }
+
+const markdownToHtml = (value: string) =>
+  renderMailBody(parseMailBody({ format: "markdown", value }), {
+    format: "html",
+  });
+
+const lists = (html: string) => html.match(/<ul>/gu)?.length ?? 0;
+
+test("markers up to the nesting bound keep their Markdown structure", () => {
+  expect(lists(markdownToHtml(`Hi Tom.\n\n${"- ".repeat(32)}x\n`))).toBe(32);
+  expect(lists(markdownToHtml(`Hi Tom.\n\n${"- ".repeat(40)}x\n`))).toBe(32);
+  expect(markdownToHtml(`Hi Tom.\n\n${"- ".repeat(40)}x\n`)).toContain("- - x");
+});
