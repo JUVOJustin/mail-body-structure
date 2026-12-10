@@ -67,7 +67,7 @@ Use `from` on its own for a single message. For a conversation, build `threads` 
 | none | A delimiter, client markup, the card's own contact details or the conversation confirms the signature. | Hidden |
 | `"position"` | Template paragraphs between a card and the history, which only their position attributes to the card. | Hidden |
 | `"sender"` | Only a matching mailbox identifies the card. | Shown |
-| `"layout"` | The layout suggests a signature, and the sender has not shown these rows before. A display can fold them. | Shown |
+| `"layout"` | The layout suggests a signature. Its rows were not shown before, or the sender may be sending known details as an answer. A display can fold them. | Shown |
 
 `keepsAuthoredText(evidence)` returns `true` for `sender` and `layout`. If your code checks `signatureEvidence === "sender"` to keep a signature visible, replace the check with `keepsAuthoredText`; otherwise it drops `layout` rows that nobody has seen yet. Pass `layout: false` in the context to switch the layout pass off.
 

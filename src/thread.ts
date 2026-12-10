@@ -21,7 +21,8 @@ export interface MailParseContext {
   from?: string;
   /** Read the layout of lines the other rules leave as message for a signature (default
    * `true`). Its sections carry `signatureEvidence` `"layout"` and stay visible, except for
-   * rows that an earlier message of the same mailbox showed. Pass `false` to switch it off. */
+   * rows that an earlier message of the same mailbox showed in a signature and that stand in
+   * one again. Pass `false` to switch it off. */
   layout?: boolean;
   thread?: MailThread;
 }

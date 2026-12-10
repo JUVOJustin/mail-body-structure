@@ -535,9 +535,9 @@ const advanceCard = (
  *
  * - `sender`: a mailbox match alone, so the contact details may answer the mail. Keep it in
  *   authored text and quotations, and show it as uncertain.
- * - `layout`: the layout pass found a possible card or footer whose rows the reader has not
- *   been shown before. Treat it exactly like `sender`: keep it in authored text, show it as
- *   uncertain.
+ * - `layout`: the layout pass found a possible card or footer. Its rows were not shown before,
+ *   or known rows may be sent as an answer. Treat it exactly like `sender`: keep it in authored
+ *   text, show it as uncertain.
  * - `position`: template paragraphs between a card and the history, omitted like the card
  *   itself.
  */
