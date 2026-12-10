@@ -83,6 +83,10 @@ export const isAttribution = (lines: string[], i: number) =>
     (i > 0 &&
       wrappedAttribution(plainLine(lines[i - 1]), plainLine(lines[i]))));
 
+/** A rule, an original-message banner or a signature delimiter, which can open a header block. */
+export const isHeaderRule = (line: string) =>
+  separator.test(plainLine(line)) || signatureDelimiter.test(line);
+
 const outlookFrom = (lines: string[], i: number) => {
   const raw = lines[i];
 
@@ -384,7 +388,8 @@ export const pastedMessage = (lines: readonly string[], i: number) => {
     return "forward";
   }
 
-  const ruled = separator.test(line);
+  // The rule above a header is a separator or the two hyphens of a signature delimiter.
+  const ruled = separator.test(line) || signatureDelimiter.test(lines[i]);
 
   // Every header row and every attribution has a colon; most authored lines can stop here.
   if (!(ruled || /[:：]/u.test(line))) {

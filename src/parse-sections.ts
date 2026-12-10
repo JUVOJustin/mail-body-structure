@@ -2,6 +2,7 @@ import {
   attribution,
   datedAttribution,
   isAttribution,
+  isHeaderRule,
   outlookHeader,
   quoted,
   sourceLines,
@@ -1105,12 +1106,36 @@ const markConfirmedHistory = (
   return start;
 };
 
+// The heuristic reads a rule and the header below it as the start of history. Where client
+// markup marks that header as a forward, the rule belongs to the forward as well.
+const withForwardRule = (
+  range: MailStructureRange,
+  lines: readonly string[],
+  kinds: readonly SectionKind[]
+) => {
+  let rule = range.start - 1;
+
+  while (rule >= 0 && !lines[rule].trim()) {
+    rule -= 1;
+  }
+
+  return range.kind === "forward" &&
+    rule >= 0 &&
+    kinds[rule] === "quote" &&
+    kinds[rule - 1] !== "quote" &&
+    isHeaderRule(lines[rule])
+    ? { ...range, start: rule }
+    : range;
+};
+
 // Mark client history and forwards on the sections, over the heuristic's boundaries.
 const markStructureRanges = (
   document: MailDocument,
   source: string,
   offsets: readonly number[],
-  structure: readonly MailStructureRange[]
+  structure: readonly MailStructureRange[],
+  lines: readonly string[],
+  kinds: readonly SectionKind[]
 ) => {
   for (const kind of ["history", "forward"] as const) {
     const ranges = structure.filter((range) => range.kind === kind);
@@ -1119,7 +1144,9 @@ const markStructureRanges = (
       markRanges(
         document,
         source,
-        ranges.map((range) => lineSpan(offsets, source.length, range)),
+        ranges.map((range) =>
+          lineSpan(offsets, source.length, withForwardRule(range, lines, kinds))
+        ),
         kind === "history" ? "quote" : "message"
       );
     }
@@ -1524,7 +1551,7 @@ export const parseProjectedBody = (
     withLayout(inferred, layout?.inferred),
     layout?.breaks
   );
-  markStructureRanges(document, source, offsets, structure);
+  markStructureRanges(document, source, offsets, structure, prose, kinds);
 
   return document;
 };

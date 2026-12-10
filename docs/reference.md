@@ -149,6 +149,8 @@ Pass the message's own subject. After a reply prefix (`RE:`, `AW:`, `SV:`, `ODP:
 
 Client markup outranks the text heuristic in both directions. A heuristic history above the first marked history stays authored, for example a pasted header, unless the client quoted it with `>`; only an attribution line directly above, or an Outlook header up to eight lines above, joins the marked history. Signature containers are trusted with two limits. Some clients keep the signature class on every line typed below the signature, so a container needs authored text above it outside any signature container. Sentences, questions, requests and first-person lines at the top of a container, where the sender typed, stay authored, also as numbered or bulleted list items; legal disclaimers there stay in the signature.
 
+Since 0.8.0 a rule directly above a forwarded header belongs to the forward: where the client markup marks an Outlook header as a `forward`, the `-- `, `---` or `_____` line above it stays visible with it and is no longer a history section of its own.
+
 ## Annotated text
 
 `annotateMailBody(source, sections, options?)` from the main entry point writes the sections of `parseEmailBody(source).children` into the text as CommonMark generic directives, for a display or a model prompt. It finds nothing itself; it serializes the sections it is given.
