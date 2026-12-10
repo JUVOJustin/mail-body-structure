@@ -1,4 +1,6 @@
 import { canonicalAddress } from "./contact-key.ts";
+import { isClosing } from "./signature-evidence.ts";
+import { plainLine } from "./thread.ts";
 import type { MailParseContext, MailThread, ThreadMessage } from "./thread.ts";
 
 const link = /(?<!!)\[(?<label>[^\][\n]*)\]\(<?(?<href>[^()<>\s]*)>?\)/gu;
@@ -123,47 +125,89 @@ export const senderWroteFirst = (thread: MailThread) => {
   };
 };
 
-/** The signature rows that stayed visible in the message that a thread points at. */
-export type VisibleCard = (thread: MailThread) => readonly string[];
+/** A signature that stayed visible in an earlier message. */
+export interface ShownCard {
+  /** The line directly above it, when there is one. */
+  above?: string;
+  rows: readonly string[];
+}
 
-const visibleCards = new WeakMap<ThreadIndex, Map<number, Set<string>>>();
+/** The signatures that stayed visible in the message that a thread points at. */
+export type VisibleCards = (thread: MailThread) => readonly ShownCard[];
 
-const visibleCardKeys = (thread: MailThread, visibleCard: VisibleCard) => {
-  const cards =
-    visibleCards.get(thread.index) ?? new Map<number, Set<string>>();
+interface CardKeys {
+  above?: string;
+  /** The rows from the top. A row that cannot be compared is `undefined`. */
+  rows: readonly (string | undefined)[];
+  known: ReadonlySet<string | undefined>;
+}
 
-  let keys = cards.get(thread.at);
+const cardKeys = new WeakMap<ThreadIndex, Map<number, CardKeys[]>>();
 
-  if (!keys) {
-    keys = new Set();
+const cardsOf = (thread: MailThread, visibleCards: VisibleCards) => {
+  const messages = cardKeys.get(thread.index) ?? new Map<number, CardKeys[]>();
 
-    for (const line of visibleCard(thread)) {
-      const key = rowKey(line, thread.normalizeLine);
+  let cards = messages.get(thread.at);
 
-      if (key !== undefined) {
-        keys.add(key);
-      }
-    }
+  if (!cards) {
+    const key = (line: string) => rowKey(line, thread.normalizeLine);
 
-    cards.set(thread.at, keys);
-    visibleCards.set(thread.index, cards);
+    cards = visibleCards(thread).map(({ above, rows }) => {
+      const keys = rows.filter((row) => row.trim()).map(key);
+
+      return {
+        above: above === undefined ? undefined : key(above),
+        known: new Set(keys),
+        rows: keys,
+      };
+    });
+
+    messages.set(thread.at, cards);
+    cardKeys.set(thread.index, messages);
   }
 
-  return keys;
+  return cards;
 };
 
 // The latest copies decide; older ones are quoted along in them.
 const copies = 4;
 
+// How much of an earlier signature a block has to hold to be that signature again. The rest
+// leaves room for a row that changed.
+const sameCard = 0.75;
+
+const signsOff = (row = "") => isClosing(plainLine(row));
+
+// Whether a block without a sign-off is an earlier signature again: it has the same first row
+// and the rest of that signature. Other known rows directly below text are an answer, such as
+// the address to ship to.
+const repeatsCard = (
+  block: ReadonlySet<string | undefined>,
+  card: CardKeys
+) => {
+  const [first] = block;
+  const rows = signsOff(card.rows[0]) ? card.rows.slice(1) : card.rows;
+
+  return (
+    first !== undefined &&
+    first === rows[0] &&
+    rows.filter((row) => block.has(row)).length >= rows.length * sameCard
+  );
+};
+
+/** The lines of a block that repeat an earlier signature, see `shownInCard`. */
+export type RepeatedRows = (start: number, end: number) => ReadonlySet<number>;
+
 /**
- * Whether the reader was already shown a row in a signature: an earlier message from the same
- * mailbox holds the same row in a signature that stayed visible there.
+ * The rows of a block that the reader was already shown in a signature: an earlier message from
+ * the same mailbox holds the same row in a signature that stayed visible there. They count from
+ * a sign-off on, or when the block repeats an earlier signature from its top.
  */
 export const shownInCard = (
-  rows: readonly string[],
+  lines: readonly string[],
   { from, thread }: MailParseContext,
-  visibleCard: VisibleCard
-) => {
+  visibleCards: VisibleCards
+): RepeatedRows | undefined => {
   if (
     !thread?.from ||
     (from !== undefined && canonicalAddress(from) !== thread.from)
@@ -173,25 +217,66 @@ export const shownInCard = (
 
   const { index } = thread;
 
-  return (line: number) => {
-    const key = rowKey(rows[line], thread.normalizeLine);
-
-    const earlier = key
-      ? (messagesByRow(index).get(key) ?? []).filter(
-          (at) => at < thread.at && index.mailboxes?.[at] === thread.from
+  const earlierCards = (key: string) =>
+    (messagesByRow(index).get(key) ?? [])
+      .filter((at) => at < thread.at && index.mailboxes?.[at] === thread.from)
+      .slice(-copies)
+      .flatMap((at) =>
+        cardsOf(
+          {
+            ...thread,
+            at,
+            normalizeLine: index.messages?.[at].normalizeLine,
+          },
+          visibleCards
         )
-      : [];
+      )
+      .filter(({ known }) => known.has(key));
 
-    return earlier.slice(-copies).some((at) =>
-      visibleCardKeys(
-        {
-          ...thread,
-          at,
-          normalizeLine: index.messages?.[at].normalizeLine,
-        },
-        visibleCard
-      ).has(key ?? "")
-    );
+  return (start, end) => {
+    const keys = new Map<number, string | undefined>();
+    const repeated: number[] = [];
+    const cards = new Set<CardKeys>();
+
+    for (let i = start; i < end; i += 1) {
+      if (lines[i].trim()) {
+        const key = rowKey(lines[i], thread.normalizeLine);
+        const earlier = key === undefined ? [] : earlierCards(key);
+
+        keys.set(i, key);
+
+        for (const card of earlier) {
+          cards.add(card);
+        }
+
+        if (earlier.length) {
+          repeated.push(i);
+        }
+      }
+    }
+
+    // Any line counts as a sign-off that an earlier copy of the signature followed.
+    const signOffs = new Set([...cards].map(({ above }) => above));
+
+    const opens = (line: string) => {
+      const key = rowKey(line, thread.normalizeLine);
+
+      return signsOff(line) || (key !== undefined && signOffs.has(key));
+    };
+
+    const above = lines.slice(0, start).findLast((line) => line.trim());
+    const block = new Set(keys.values());
+
+    if (
+      (above !== undefined && opens(above)) ||
+      [...cards].some((card) => repeatsCard(block, card))
+    ) {
+      return new Set(repeated);
+    }
+
+    const signOff = [...keys.keys()].find((i) => opens(lines[i])) ?? end;
+
+    return new Set(repeated.filter((i) => i >= signOff));
   };
 };
 

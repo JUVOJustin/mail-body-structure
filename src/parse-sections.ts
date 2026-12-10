@@ -9,7 +9,7 @@ import {
   wrappedAttribution,
 } from "./conventions.ts";
 import { shownInCard } from "./layout-thread.ts";
-import type { VisibleCard } from "./layout-thread.ts";
+import type { VisibleCards } from "./layout-thread.ts";
 import { layoutSignatures } from "./layout.ts";
 import type { LayoutInput } from "./layout.ts";
 import { isMeetingLink, meetingBlocks } from "./meeting.ts";
@@ -1147,23 +1147,42 @@ type ParseProjected = (
 ) => MailDocument;
 
 // Read an earlier message like a first one, by the same rules and its own client markup, and
-// keep the signature rows that stayed visible in it.
-const visibleCardOf =
-  (parse: ParseProjected): VisibleCard =>
+// keep the signatures that stayed visible in it, each with the line above it.
+const visibleCardsOf =
+  (parse: ParseProjected): VisibleCards =>
   (thread) => {
     const message = thread.index.messages?.[thread.at];
+    const cards: { above?: string; rows: string[] }[] = [];
 
-    return message
-      ? parse(message.body, {
-          asFirst: true,
-          structure: message.structure,
-          thread,
-        })
-          .children.filter(({ signatureEvidence }) =>
-            keepsAuthoredText(signatureEvidence)
-          )
-          .flatMap(({ value }) => value.split(/\r\n|[\r\n]/u))
-      : [];
+    if (!message) {
+      return cards;
+    }
+
+    const { children } = parse(message.body, {
+      asFirst: true,
+      structure: message.structure,
+      thread,
+    });
+
+    let above: string | undefined;
+    let card: string[] | undefined;
+
+    for (const { signatureEvidence, value } of children) {
+      const rows = value.split(/\r\n|[\r\n]/u);
+
+      if (!keepsAuthoredText(signatureEvidence)) {
+        card = undefined;
+      } else if (card) {
+        card.push(...rows);
+      } else {
+        card = rows;
+        cards.push({ above, rows });
+      }
+
+      above = rows.findLast((row) => row.trim()) ?? above;
+    }
+
+    return cards;
   };
 
 const shownBeforeIn = (
@@ -1176,7 +1195,7 @@ const shownBeforeIn = (
     : shownInCard(
         options.signatureReferenceLines ?? prose,
         options,
-        visibleCardOf(parse)
+        visibleCardsOf(parse)
       );
 
 /** Parse a decoded message body into contiguous sections without rewriting its source. */
@@ -1275,5 +1294,5 @@ export const parseProjectedBody = (
   return document;
 };
 
-/** The signature rows that the reader of an earlier message saw, for `shownInCard`. */
-export const visibleCard = visibleCardOf(parseProjectedBody);
+/** The signatures that the reader of an earlier message saw, for `shownInCard`. */
+export const visibleCards = visibleCardsOf(parseProjectedBody);

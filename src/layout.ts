@@ -13,6 +13,7 @@ import {
 } from "./layout-signature.ts";
 import type { LayoutSplit, SegmentContext } from "./layout-signature.ts";
 import { senderWroteFirst, threadAuthorName } from "./layout-thread.ts";
+import type { RepeatedRows } from "./layout-thread.ts";
 import { onDomain } from "./mail-domain.ts";
 import { meetingBlocks } from "./meeting.ts";
 import {
@@ -41,8 +42,8 @@ export interface LayoutInput {
   history: (line: number) => boolean;
   from?: string;
   thread?: MailThread;
-  /** Whether an earlier signature of the same mailbox showed a line; see `shownInCard`. */
-  shownBefore?: (line: number) => boolean;
+  /** The rows of a block that an earlier signature of the same mailbox showed. */
+  shownBefore?: RepeatedRows;
 }
 
 const placeholder = "\u0000";
@@ -426,13 +427,14 @@ const beforeObjection = (
 // Blank lines between two parts belong to the part above.
 const partsOf = (input: LayoutInput, start: number, end: number) => {
   const marks: LayoutMark[] = [];
+  const shown = input.shownBefore?.(start, end);
 
   for (let i = start; i < end; i += 1) {
     if (!input.lines[i].trim()) {
       continue;
     }
 
-    const signatureEvidence = input.shownBefore?.(i) ? undefined : "layout";
+    const signatureEvidence = shown?.has(i) ? undefined : "layout";
     const last = marks.at(-1);
 
     if (last?.signatureEvidence !== signatureEvidence || !last) {

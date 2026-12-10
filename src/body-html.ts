@@ -34,7 +34,7 @@ import { shownInCard } from "./layout-thread.ts";
 import { layoutSignatures } from "./layout.ts";
 import { isMailCitation } from "./mail-citation.ts";
 import { mentionFromLink } from "./mentions.ts";
-import { visibleCard } from "./parse-sections.ts";
+import { visibleCards } from "./parse-sections.ts";
 import { semanticSignatureStart } from "./signature-evidence.ts";
 import { isProjectedImage, signatureLinkText } from "./signature-links.ts";
 import { knownThreadFooter } from "./thread-footer.ts";
@@ -1158,7 +1158,7 @@ const layoutCandidate = (
     history: () => false,
     lines,
     open: (i) => i >= floor,
-    shownBefore: shownInCard(exact, context, visibleCard),
+    shownBefore: shownInCard(exact, context, visibleCards),
     thread: context.thread,
   });
 

@@ -469,6 +469,72 @@ test("a new row splits the signature, and only that part is visible", () => {
   ]);
 });
 
+describe("known rows that answer a question are no repeated signature", () => {
+  const earlier = `The pump is ready.\n\n${card}`;
+
+  const hidden = (value: string, before = earlier) =>
+    formats.map((format) =>
+      hiddenRows(format, value, threadOf([{ body: before }, { body: value }]))
+    );
+
+  const nothing = [[], [], []];
+
+  test.each([
+    `Ship it to our office.\n\nQuarry Tools\n${address}`,
+    `Ship it to our office.\n\nQuarry Tools\n${address}+49 211 555 0147\n`,
+    `Same address as always.\n\nAda Lind\nQuarry Tools\n${address}`,
+    "Please use this number.\n\n+49 211 555 0147\n\nAda Lind\n",
+    "Call me here.\n+49 211 555 0147\nAda Lind\n",
+    "This one.\n\nwww.quarry.example\n\nAda Lind\n",
+  ])("%j", (value) => {
+    expect(hidden(value)).toEqual(nothing);
+  });
+
+  const unsigned = card.replace("Kind regards\n\n", "");
+
+  test("a signature without a sign-off counts when it is all there again", () => {
+    for (const found of hidden(`${opening}${unsigned}`)) {
+      expect(found).toHaveLength(6);
+    }
+  });
+
+  test("one changed row in it stays visible alone", () => {
+    const value = `${opening}${unsigned.replace("0147", "0199")}`;
+
+    expect(hiddenIn([{ body: earlier }, { body: value }])).toEqual([
+      ["signature", `Ada Lind\nQuarry Tools\n${address}`],
+      ["signature", "www.quarry.example\n"],
+    ]);
+  });
+
+  test.each(["Keep digging,", "Ahoi"])(
+    "%s counts as a sign-off once a signature followed it",
+    (signOff) => {
+      const part = `Ada Lind\nQuarry Tools\n${address}`;
+      const current = { body: `${opening}${signOff}\n\n${part}` };
+
+      expect(
+        hiddenIn([
+          { body: `The pump is ready.\n\n${signOff}\n\n${unsigned}` },
+          current,
+        ])
+      ).toEqual([["signature", part]]);
+      expect(hiddenIn([{ body: earlier }, current])).toEqual([]);
+    }
+  );
+
+  test("another known sign-off counts", () => {
+    expect(
+      hiddenIn([
+        { body: earlier },
+        {
+          body: `${opening}Best regards\n\nAda Lind\nQuarry Tools\n${address}`,
+        },
+      ])
+    ).toEqual([["signature", `Ada Lind\nQuarry Tools\n${address}`]]);
+  });
+});
+
 describe("HTML compares what its text does not spell", () => {
   test("a link target in the text of an HTML mail", () => {
     const value = inFormat("html", `${opening}${linked}`);
