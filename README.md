@@ -74,6 +74,33 @@ Use `from` on its own for a single message. For a conversation, build `threads` 
 
 `keepsAuthoredText(evidence)` returns `true` for `sender`, `layout` and `recurring`. If your code checks `signatureEvidence === "sender"` to keep a signature visible, replace the check with `keepsAuthoredText`; otherwise it drops `layout` and `recurring` rows that nobody has seen yet. Pass `layout: false` in the context to switch the layout pass and the recurrence pass off.
 
+## Read the mails in the history
+
+Every `quote` section carries the mails that it quotes as `quoted`: one entry per mail with its header fields, its own message and signature sections, and the mails that it quotes in turn. The sections of the message stay as they are.
+
+```ts
+import { parseEmailBody } from "mail-body-structure";
+
+const body = [
+  "Thanks, Friday it is.",
+  "",
+  "On Tue, 4 Mar 2025 at 09:12, Pip Ward <pip@harbor.example> wrote:",
+  "> Is Friday fine?",
+  ">",
+  "> -- ",
+  "> Pip Ward",
+].join("\n");
+
+const [, history] = parseEmailBody(body).children;
+const [mail] = history.quoted ?? [];
+
+mail.header?.from; // { name: "Pip Ward", mailbox: "pip@harbor.example" }
+mail.header?.date; // "Tue, 4 Mar 2025 at 09:12"
+mail.children.map((part) => part.type); // ["message", "signature"]
+```
+
+All offsets address the one source string. History is split down to 8 levels and into at most 32 mails; `history: { maxDepth }` sets another depth, and `history: { nested: false }` returns the sections without the tree, as 0.7.0 did. [Nested history](docs/reference.md#nested-history)
+
 ## Mark the sections in the text
 
 `annotateMailBody` writes parsed sections into the body as CommonMark directives. `stripMailAnnotations` returns the body exactly.
@@ -92,7 +119,7 @@ const annotated = annotateMailBody(body, parseEmailBody(body).children);
 stripMailAnnotations(annotated) === body; // true
 ```
 
-Message text stays bare. History becomes a `:::history` block and a signature a `:::signature` block, with `{evidence="layout"}` when it carries evidence. The text inside is unchanged, and each fence is longer than any run of colons that starts a body line. `{ omitHidden: true }` leaves out history and hidden signatures; that text strips to the authored text only. The annotations are a snapshot of one parse for display or a prompt: store the body and its `structure`, not the annotated text. [Annotated text](docs/reference.md#annotated-text)
+Message text stays bare. History becomes a `history` block and a signature a `signature` block, with `{evidence="layout"}` when it carries evidence. Since 0.8.0 each quoted mail is a `mail{from="…"}` block inside its `history` block, with its own `signature` and `history` blocks inside, and a block inside another has one colon less than its parent; `{ nested: false }` writes one flat `history` block as before. The text inside is unchanged, and each fence is longer than any run of colons that starts a body line. `{ omitHidden: true }` leaves out history and hidden signatures; that text strips to the authored text only. The annotations are a snapshot of one parse for display or a prompt: store the body and its `structure`, not the annotated text. [Annotated text](docs/reference.md#annotated-text)
 
 ## Keep the client markup with stored text
 
