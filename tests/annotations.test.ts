@@ -53,6 +53,9 @@ const authored = (sections: readonly MailSection[]) =>
 const roundTrips = (source: string, sections: readonly MailSection[]) => {
   expect(stripMailAnnotations(annotateMailBody(source, sections))).toBe(source);
   expect(
+    stripMailAnnotations(annotateMailBody(source, sections, { nested: false }))
+  ).toBe(source);
+  expect(
     stripMailAnnotations(
       annotateMailBody(source, sections, { omitHidden: true })
     )
@@ -73,8 +76,12 @@ test("marks history and signatures and leaves message text bare", () => {
   const sections = parseEmailBody(reply).children;
 
   expect(sections.map((section) => section.type)).toEqual(["message", "quote"]);
-  expect(annotateMailBody(reply, sections)).toBe(
+  expect(annotateMailBody(reply, sections, { nested: false })).toBe(
     "Thanks, see you there.\n\n:::history\nOn Tue, 4 Mar 2025 at 09:12, Pip Ward <pip@harbor.example> wrote:\n> Is Friday fine?\n:::\n"
+  );
+  // The mail that the history quotes is a block of its own inside it.
+  expect(annotateMailBody(reply, sections)).toBe(
+    'Thanks, see you there.\n\n::::history\n:::mail{from="pip@harbor.example"}\nOn Tue, 4 Mar 2025 at 09:12, Pip Ward <pip@harbor.example> wrote:\n> Is Friday fine?\n:::\n::::\n'
   );
   roundTrips(reply, sections);
 });
