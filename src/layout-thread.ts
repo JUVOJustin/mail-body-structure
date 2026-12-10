@@ -3,14 +3,53 @@ import type { MailParseContext, MailThread, ThreadMessage } from "./thread.ts";
 
 const link = /(?<!!)\[(?<label>[^\][\n]*)\]\(<?(?<href>[^()<>\s]*)>?\)/gu;
 
-const withoutScheme = (value: string) =>
-  value.replace(/^(?:mailto:|tel:|https?:\/\/)/iu, "").replace(/\/$/u, "");
+const image = /!\[[^\][\n]*\]\(<?(?<target>[^()<>\s]*)>?(?:\s[^()\n]*)?\)/gu;
+
+// A target that names the same picture in every message.
+const lastingImage = /^(?:https?:\/\/|data:|\/)/iu;
+
+// The scheme that a bare address stands for when a reader follows it.
+const impliedScheme = (label: string) => {
+  if (label.includes("@")) {
+    return "mailto:";
+  }
+
+  return /^\+?[\d\s()./-]+$/u.test(label) ? "tel:" : "http://";
+};
+
+// Only the root of a site has the same address with and without its slash.
+const withoutRootSlash = (address: string) =>
+  address.replace(/^(?<root>(?:https?:\/\/)?[^/?#]+)\/$/iu, "$<root>");
+
+const showsItsTarget = (label: string, href: string) => {
+  const shown = withoutRootSlash(label);
+  const target = withoutRootSlash(href);
+
+  return shown === target || impliedScheme(shown) + shown === target;
+};
+
+// Text in brackets that is no link is a note or an image that only its own message resolves:
+// "Docs [1]", "[Docs][1]", "[image: image.png]", "[cid:image001.png]", "<image001.png>".
+const localReference =
+  /\[[^\][]*\]|<(?![^<>]*(?:@|:\/\/|tel:))[^<>]+>|\bcid:/iu;
+
+const resolvesOnlyInMessage = (row: string) => {
+  let local = false;
+
+  const rest = row.replaceAll(image, (_, target: string) => {
+    local ||= !lastingImage.test(target);
+
+    return "";
+  });
+
+  return local || localReference.test(rest.replaceAll(link, "$<label>"));
+};
 
 /**
  * What makes two rows the same to a reader: the text with its case, link targets and images.
  * Only a link that shows its own target reads like the bare address. `undefined` when a row
- * cannot be compared: it is blank, or it holds protected content or an image that only a
- * reference within its own message names.
+ * cannot be compared: it is blank, or it holds protected content, or a reference or an image
+ * that only its own message resolves.
  */
 export const rowKey = (
   line: string,
@@ -21,13 +60,14 @@ export const rowKey = (
   }
 
   const row = (normalizeLine ? normalizeLine(line) : line)
-    .replaceAll(link, (match: string, label: string, href: string) =>
-      withoutScheme(label) === withoutScheme(href) ? label : match
-    )
     .replaceAll(/\s+/gu, " ")
     .trim();
 
-  return row && !/\bcid:/iu.test(row) ? row : undefined;
+  return row && !resolvesOnlyInMessage(row)
+    ? row.replaceAll(link, (match: string, label: string, href: string) =>
+        showsItsTarget(label, href) ? label : match
+      )
+    : undefined;
 };
 
 type ThreadIndex = MailThread["index"];

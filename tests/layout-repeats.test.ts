@@ -541,8 +541,57 @@ describe("rows are the same when a reader sees and reaches the same", () => {
       "![logo](https://quarry.example/1.png)",
       "![logo](https://quarry.example/2.png)",
     ],
+    [
+      "[quarry.example](http://quarry.example)",
+      "[quarry.example](https://quarry.example)",
+    ],
+    [
+      "[www.quarry.example](mailto:www.quarry.example)",
+      "[www.quarry.example](http://www.quarry.example)",
+    ],
+    [
+      "[https://quarry.example/a](https://quarry.example/a)",
+      "[https://quarry.example/a](https://quarry.example/a/)",
+    ],
+    ["+49 211 555 0147", "~~+49 211 555 0147~~"],
   ])("but not %s and %s", (a, b) => {
+    expect(rowKey(a)).toBeDefined();
     expect(rowKey(a)).not.toBe(rowKey(b));
+  });
+
+  test.each([
+    "![logo](image001.png)",
+    "![logo](attachment:1)",
+    "[image: image.png]",
+    "[image001.png]",
+    "<image001.png>",
+    "Docs [1]",
+    "Docs \\[1\\]",
+    "[Docs][1]",
+    "[1]: https://quarry.example/a",
+  ])("%s proves nothing outside its own message", (row) => {
+    expect(rowKey(row)).toBeUndefined();
+
+    const current = `${body}${row}\n`;
+
+    expect(
+      hiddenIn([
+        { body: `The pump is ready.\n\n${card}${row}\n` },
+        { body: current },
+      ])
+        .map(([, value]) => value)
+        .join("")
+    ).not.toContain(row);
+  });
+
+  test.each([
+    "![logo](https://quarry.example/1.png)",
+    "![logo](/api/attachments/1)",
+    "Ada Lind <ada.lind@quarry.example>",
+    "Shop <https://quarry.example/shop>",
+    "[![logo](https://quarry.example/1.png)](https://quarry.example)",
+  ])("%s reads the same in every message", (row) => {
+    expect(rowKey(row)).toBeDefined();
   });
 
   test("an image that only its own message names cannot be compared", () => {
