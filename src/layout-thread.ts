@@ -65,6 +65,11 @@ export const rowKey = (
     .replaceAll(/\s+/gu, " ")
     .trim();
 
+  // Most rows hold no link, image or reference.
+  if (row && !/[[<]|cid:/iu.test(row)) {
+    return row;
+  }
+
   return row && !resolvesOnlyInMessage(row)
     ? row.replaceAll(link, (match: string, label: string, href: string) =>
         showsItsTarget(label, href) ? label : match
