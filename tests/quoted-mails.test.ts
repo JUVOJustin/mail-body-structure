@@ -773,6 +773,22 @@ test("a body is split into a limited number of mails", () => {
   expect(third).toBeUndefined();
 });
 
+test("blank lines that open a section stand in the mail above its header", () => {
+  const [mail] = split(
+    "\n>\n\nOn Tue, 4 Mar 2025 at 09:12, Pip Ward <pip@harbor.example> wrote:\n> Is Friday fine?"
+  );
+
+  expect(mail).toMatchObject({ bodyStart: 4, headerStart: 3, start: 0 });
+
+  const [banner] = split(
+    "\n-----Original Message-----\n\nFrom: Pip Ward <pip@harbor.example>\nSent: 4 March 2025 09:12\n\nYes."
+  );
+
+  // The banner is the first row of the header.
+  expect(banner).toMatchObject({ bodyStart: 5, headerStart: 1, start: 0 });
+  expect(split("> Is Friday fine?")[0].headerStart).toBeUndefined();
+});
+
 test("a section without text holds no mail", () => {
   expect(splitQuotedMails(["", "  ", ""], [[0, 3]])).toEqual([undefined]);
 });

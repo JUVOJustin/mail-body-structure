@@ -15,7 +15,8 @@ import type { SplitMail, SplitPart } from "./quoted-mails.ts";
 export interface QuotedMailHeader {
   /** How the boundary is written. A header block under a banner is a `header`. */
   format: "attribution" | "banner" | "header";
-  /** UTF-16 offsets into the source. The header starts where its mail starts. */
+  /** UTF-16 offsets into the source, from the first row of the header to the mail's text.
+   * Blank lines that open a history section stand in the mail above its header. */
   start: number;
   end: number;
   /** The sender: the name as written and the mailbox in lower case. */
@@ -46,7 +47,8 @@ export interface QuotedMail {
   continues?: true;
   /** Quote markers in front of the mail's own lines. `value` keeps them. */
   quoteDepth: number;
-  /** Message, signature and quote sections that cover the mail from the end of its header.
+  /** Message, signature and quote sections that cover the mail from the end of its header,
+   * or from its start without one.
    * A `quote` section holds the next older mails in `quoted`. */
   children: MailSection[];
 }
@@ -285,7 +287,11 @@ class MailBuilder {
     };
 
     if (mail.header) {
-      quoted.header = { ...mail.header, end: this.at(mail.bodyStart), start };
+      quoted.header = {
+        ...mail.header,
+        end: this.at(mail.bodyStart),
+        start: this.at(mail.headerStart ?? mail.start),
+      };
     }
 
     if (mail.continues) {

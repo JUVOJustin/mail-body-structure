@@ -193,7 +193,8 @@ const checkQuoted = (
 
     if (
       mail.start !== at ||
-      body < mail.start ||
+      (mail.header?.start ?? body) < mail.start ||
+      body < (mail.header?.start ?? mail.start) ||
       body > mail.end ||
       mail.value !== source.slice(mail.start, mail.end) ||
       !startsLine(source, mail.start) ||

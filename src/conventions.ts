@@ -199,15 +199,7 @@ export const outlookHeader = (lines: string[], i: number) => {
   // "Von: Hamburg, An: Berlin, Datum: 12.05." is a form the author filled in.
   let mail = from !== i || sender.includes("@");
 
-  const fields: HeaderFieldRows[] = [
-    { end: from + 1, kind: "from", line: from },
-  ];
-
-  for (
-    let k = from + 1;
-    k < Math.min(lines.length, from + headerWindow);
-    k += 1
-  ) {
+  for (let k = from + 1; k < Math.min(lines.length, from + 8); k += 1) {
     const line = plainLine(lines[k]);
 
     if (!line) {
@@ -225,7 +217,6 @@ export const outlookHeader = (lines: string[], i: number) => {
     dated ||= datedField(line, form);
     mail ||= subjectField.test(line);
     end = k;
-    fields.push({ end: k + 1, kind: fieldKind(line), line: k });
   }
 
   const before = lines
@@ -234,7 +225,7 @@ export const outlookHeader = (lines: string[], i: number) => {
     .join(" ");
 
   return dated && mail && !forwardMarker.test(before)
-    ? { end, fields, start: i }
+    ? { end, start: i }
     : null;
 };
 

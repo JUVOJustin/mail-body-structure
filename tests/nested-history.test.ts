@@ -2,8 +2,13 @@ import { expect, test } from "vitest";
 
 import { parseMailBody } from "../src/body.ts";
 import { parseHtmlEmailBody } from "../src/html.ts";
-import { parseEmailBody } from "../src/index.ts";
+import {
+  annotateMailBody,
+  parseEmailBody,
+  stripMailAnnotations,
+} from "../src/index.ts";
 import type { MailSection, ParseOptions, QuotedMail } from "../src/index.ts";
+import { textChecksum } from "../src/structure.ts";
 import { plainLine } from "../src/thread.ts";
 import { testBodies } from "./bodies.ts";
 import { flat, quotedMails, treeProblems } from "./tree.ts";
@@ -331,6 +336,34 @@ test("a mail continues below an inline answer", () => {
   expect(mailsOf(history[1])[0].children[1].value).toBe(
     "> Pip Ward\n> Harbor Ltd\n> +49 40 555 0199\n> pip.ward@harbor.example\n"
   );
+});
+
+test("a header starts at its first row, below the blank lines that open the history", () => {
+  const body = [
+    "Passt, danke.",
+    "________________________________",
+    "",
+    ...outlook("Pip Ward <pip@harbor.example>", "AW: Tor"),
+    "Ist Freitag in Ordnung?",
+    "",
+  ].join("\n");
+
+  const { children } = parseEmailBody(body, {
+    structure: {
+      checksum: textChecksum(body),
+      ranges: [{ end: 9, kind: "history", source: "outlook-header", start: 2 }],
+      version: 1,
+    },
+  });
+
+  const [mail] = mailsOf(children.at(-1));
+
+  expect(treeProblems(body, children)).toEqual([]);
+  // The marked history starts at the blank line; the header starts at its sender row.
+  expect(mail.start).toBe(body.indexOf("\n**Von:**"));
+  expect(mail.header?.start).toBe(body.indexOf("**Von:**"));
+  expect(mail.children[0].start).toBe(mail.header?.end);
+  expect(stripMailAnnotations(annotateMailBody(body, children))).toBe(body);
 });
 
 const chain = (count: number) =>

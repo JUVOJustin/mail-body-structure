@@ -40,6 +40,8 @@ export type SplitPart =
 export interface SplitMail {
   start: number;
   end: number;
+  /** The first row of the header. Blank lines can stand between `start` and it. */
+  headerStart?: number;
   /** The first line below the header, or `start` without one. */
   bodyStart: number;
   header?: SplitHeader;
@@ -569,6 +571,8 @@ class SectionSplitter {
       this.open(start, mark.contentDepth, mark);
 
       if (this.top?.mail) {
+        this.top.mail.headerStart = i;
+
         return mark.end - 1;
       }
     } else {

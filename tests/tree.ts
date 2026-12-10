@@ -65,7 +65,12 @@ export const treeProblems = (
 
     if (
       header &&
-      (header.start !== quoted.start ||
+      (header.start < quoted.start ||
+        /[^>\s]/u.test(source.slice(quoted.start, header.start)) ||
+        !/[^>\s]/u.test(
+          source.slice(header.start, header.end).split(/[\r\n]/u)[0]
+        ) ||
+        !atLineStart(source, header.start) ||
         header.end <= header.start ||
         header.end > quoted.end ||
         !(header.end === source.length || atLineStart(source, header.end)))
