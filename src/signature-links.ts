@@ -4,9 +4,14 @@ import { mentionFromLink } from "./mentions.ts";
 const addressInLabel = /[\p{L}\p{M}\d.!#$%&'*+/=?^_`{|}~-]+@[\p{L}\d.-]+/gu;
 const displayedPhone = /^[\p{Nd}\s+()./-]+$/u;
 
+/** Whether text is an image that the HTML footer projection wrote, with or without a size. */
+export const isProjectedImage = (text: string) =>
+  /^!\[image\]\(cid:image(?:#size=\d+x\d+)?\)$/u.test(text);
+
 // The visible text and original href stay in the document. Only the destination
 // can provide a mailbox for scoring ownership; an arbitrary link label cannot.
 export const signatureLinkText = (label: string, href: string) => {
+  // The address pattern backtracks over a long run without a mailbox sign, so the label length is capped.
   if (label.length > 2048) {
     return label;
   }
@@ -32,7 +37,7 @@ export const signatureLinkText = (label: string, href: string) => {
     return target;
   }
 
-  if (cleanLabel.trim() === "![image](cid:image)") {
+  if (isProjectedImage(cleanLabel.trim())) {
     return /^(?:tel|mailto):/iu.test(href) ? target : cleanLabel;
   }
 

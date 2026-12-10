@@ -1,6 +1,7 @@
 import { expect, test } from "vitest";
 
 import { createMailThreads, parseEmailBody } from "../src/index.ts";
+import { hiddenText, layoutHidesNothing } from "./authored.ts";
 
 const address = "replies@clay.example";
 
@@ -42,10 +43,12 @@ const parts = (
     later ? messages.toReversed() : messages
   ).get("current");
 
-  return parseEmailBody(current, { thread }).children.map(({ type, value }) => [
-    type,
-    value,
-  ]);
+  // The layout pass may label an unconfirmed card as a possible signature, which stays shown.
+  expect(layoutHidesNothing(current, { thread })).toBe(true);
+
+  return parseEmailBody(current, { layout: false, thread }).children.map(
+    ({ type, value }) => [type, value]
+  );
 };
 
 test("a sender’s previously delimited company footer can end a message or precede quoted history", () => {
@@ -131,9 +134,22 @@ test("a repeated mail link confirms the footer even when its label and target ch
   ).toBe("sender");
 });
 
+test("a company card without a separator is hidden only where the layout pass showed it before", () => {
+  const thread = createMailThreads([
+    { author: "Camille", body: original, from: address, id: "1" },
+    { author: "Camille", body: original, from: address, id: "2" },
+  ]);
+
+  const hidden = (id, layout) =>
+    hiddenText(original, { layout, thread: thread.get(id) });
+
+  expect(hidden("1", true)).toEqual([]);
+  expect(hidden("2", false)).toEqual([]);
+  expect(JSON.stringify(hidden("2", true))).toContain("Clay Studio");
+});
+
 test("a company card stays visible without an exact, earlier, same-mailbox signature", () => {
   for (const [current, prior, sender, currentSender, later] of [
-    [original, original],
     [original, marked, "other@clay.example"],
     [original, marked, "", ""],
     [original, marked, address, address, true],
@@ -186,10 +202,14 @@ test.each([
       },
     ];
 
+    const thread = createMailThreads(messages).get("2");
+
     const types = parseEmailBody(current, {
-      thread: createMailThreads(messages).get("2"),
+      layout: false,
+      thread,
     }).children.map(({ type }) => type);
 
     expect(types).toEqual(expected);
+    expect(layoutHidesNothing(current, { thread })).toBe(true);
   }
 );

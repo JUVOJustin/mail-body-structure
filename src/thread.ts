@@ -1,4 +1,5 @@
 import { canonicalAddress } from "./contact-key.ts";
+import type { MailStructure } from "./structure.ts";
 import { delimitedFooterKey } from "./thread-footer.ts";
 
 interface ThreadIndex {
@@ -11,11 +12,18 @@ interface ThreadIndex {
   lengths: ReadonlySet<number>;
   /** Where each line occurs: message and line position. */
   occurrences: ReadonlyMap<string, readonly (readonly [number, number])[]>;
+  /** The indexed messages, to read what an earlier one showed. */
+  messages?: readonly ThreadMessage[];
 }
 
 export interface MailParseContext {
   /** A single From mailbox. The mailbox in the thread is used when omitted. */
   from?: string;
+  /** Read the layout of lines the other rules leave as message for a signature (default
+   * `true`). Its sections carry `signatureEvidence` `"layout"` and stay visible, except for
+   * rows that an earlier message of the same mailbox showed in a signature and that stand in
+   * one again. Pass `false` to switch it off. */
+  layout?: boolean;
   thread?: MailThread;
 }
 
@@ -27,6 +35,8 @@ export interface ThreadMessage {
   author: string;
   /** Replace message-local references with stable identities before line comparison. */
   normalizeLine?: (line: string) => string;
+  /** Client markup evidence for `body`. What it hides was not shown to the reader. */
+  structure?: MailStructure;
 }
 
 export interface MailThread {
@@ -67,8 +77,33 @@ export const comparable = (
     .toLowerCase()
     .replace(labelledMailbox, "$<address>");
 
+// The index reads messages again at parse time, so it keeps its own copy of everything that
+// the caller could still reorder or change.
+const copyMessage = ({
+  author,
+  body,
+  from,
+  id,
+  normalizeLine,
+  structure,
+}: ThreadMessage): ThreadMessage => ({
+  author,
+  body,
+  from,
+  id,
+  normalizeLine,
+  structure: structure && {
+    ...structure,
+    ranges: Array.isArray(structure.ranges)
+      ? structure.ranges.map((range) => ({ ...range }))
+      : [],
+  },
+});
+
 /** Index correspondence in chronological order. Each identifier must be unique. */
-export const createMailThreads = (messages: readonly ThreadMessage[]) => {
+export const createMailThreads = (correspondence: readonly ThreadMessage[]) => {
+  const messages = correspondence.map(copyMessage);
+
   const unquotedTailStarts: number[] = [];
 
   const footers = new Map<string, Map<string, number>>();
@@ -133,6 +168,7 @@ export const createMailThreads = (messages: readonly ThreadMessage[]) => {
     lengths,
     lines,
     mailboxes: senders,
+    messages,
     occurrences,
     unquotedTailStarts,
   };

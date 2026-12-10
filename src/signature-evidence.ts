@@ -65,7 +65,7 @@ export const identityLine = (line: string) => {
     return false;
   }
 
-  const [name, role, extra] = line.split(/\s+[│|｜·•]\s+/u, 3);
+  const [name, role, extra] = line.split(/(?<!\s)\s+[│|｜·•]\s+/u, 3);
 
   return (
     role !== undefined &&
@@ -107,7 +107,7 @@ const postalLocality =
   /^(?:\p{Lu}{1,2}-)?\d{4,6}\s+\p{L}[\p{L}\p{M}’'./-]*(?: +\(?\p{L}[\p{L}\p{M}’'./-]*\)?){0,3}$/u;
 
 const streetAndLocality =
-  /^(?:\p{L}[\p{L}\p{M}.'’-]* +){1,6}\d{1,5}[a-z]? +(?:\/\/|[│|·•]) +(?<locality>[^()]+?)(?: +\([\p{L}\p{M} .’'-]{1,48}\))?$/iu;
+  /^(?:\p{L}[\p{L}\p{M}.'’-]* +){1,6}\d{1,5}[a-z]? +(?:\/\/|[│|·•]) +(?<locality>[^() ][^()]*?)(?:(?<! ) +\([\p{L}\p{M} .’'-]{1,48}\))?$/iu;
 
 const horizon = 60;
 const maxLine = 2048;
@@ -154,9 +154,12 @@ const referral = [
   /(?:对方|對方)的(?:联系方式|聯絡方式)|(?:担当者|先方)の連絡先/u,
 ];
 
-const introducedCard = (line: string) =>
-  /[:：]$/u.test(line) ||
+/** A heading that refers to other people's contact details, as opposed to the sender's own. */
+export const isReferral = (line: string) =>
   referral.some((pattern) => pattern.test(line.slice(-240)));
+
+const introducedCard = (line: string) =>
+  /[:：]$/u.test(line) || isReferral(line);
 
 const findAnchor = (
   raw: string,
@@ -342,6 +345,7 @@ const addContact = (card: Candidate, raw: string) => {
     return false;
   }
 
+  // The image pattern backtracks over an unclosed target; rows reach here capped at `maxLine`.
   const visible = contactText(raw).replaceAll(
     /!\[[^\][\n]*\]\([^)\n]*\)/gu,
     ""
@@ -359,7 +363,7 @@ const addContact = (card: Candidate, raw: string) => {
   let tel = false;
   let web = false;
 
-  for (const cell of line.split(/\s+(?:[│|·•]|\/\/|\\\|)\s+/u)) {
+  for (const cell of line.split(/(?<!\s)\s+(?:[│|·•]|\/\/|\\\|)\s+/u)) {
     const field = contactField(cell.trim(), card.profiles);
 
     if (!field) {
@@ -527,11 +531,21 @@ const advanceCard = (
 };
 
 /**
- * Why a signature is only possible. `sender`: a mailbox match alone, so the
- * contact details may answer the mail and stay authored. `position`: template
- * paragraphs between a card and the history, omitted like the card itself.
+ * How certain a signature section is. A section without evidence is certain.
+ *
+ * - `sender`: a mailbox match alone, so the contact details may answer the mail. Keep it in
+ *   authored text and quotations, and show it as uncertain.
+ * - `layout`: the layout pass found a possible card or footer. Its rows were not shown before,
+ *   or known rows may be sent as an answer. Treat it exactly like `sender`: keep it in authored
+ *   text, show it as uncertain.
+ * - `position`: template paragraphs between a card and the history, omitted like the card
+ *   itself.
  */
-export type SignatureEvidence = "sender" | "position";
+export type SignatureEvidence = "sender" | "layout" | "position";
+
+/** Whether a signature section stays in the authored text of its message. */
+export const keepsAuthoredText = (evidence?: SignatureEvidence) =>
+  evidence === "sender" || evidence === "layout";
 
 interface SignatureRange {
   start: number;
@@ -561,7 +575,7 @@ const postscriptStart = /^p\.?\s*s\b/iu;
 
 // Unrecognized reply headers or separators can follow in a rich projection.
 const historyRow =
-  /^(?:(?:von|from|de|da|van|od|an|to|cc|gesendet|sent|date|datum|envoyé|enviado|betreff|subject|objet|asunto)\s*[:：]|[-_*=]{3,}|-{2,}.*-{2,}$)/iu;
+  /^(?:(?:von|from|de|da|van|od|an|to|cc|gesendet|sent|date|datum|envoyé|enviado|betreff|subject|objet|asunto)\s*[:：]|[-_*=]{3,}|--.*--$)/iu;
 
 // A paragraph that is only one link asks the recipient to follow it.
 const actionLink = /^\[[^\][\n]+\]\(<?[^()\s<>]+>?\)$/u;
@@ -657,7 +671,8 @@ const decorative = (row: string) => {
   return /!\[/u.test(row) && !/[^\s|·•/\\]/u.test(rest);
 };
 
-const isFooterParagraph = (rows: readonly string[]) => {
+/** Legal notices, confidentiality disclaimers and rows of logos, which follow a card at any length. */
+export const isFooterParagraph = (rows: readonly string[]) => {
   const text = rows.join(" ").replaceAll(linkTarget, "]");
 
   return (
@@ -959,5 +974,372 @@ export const semanticSignatureStart = (
           signatureEvidence: range.signatureEvidence ?? "position",
           start: range.start,
         };
+  }
+};
+
+/**
+ * Why a block of rows is not the sender's card, by the rules the card scan applies row by
+ * row. A block the scan merely does not recognize has no objection.
+ *
+ * - `introduced`: the line above ends with a colon or refers to someone's contact details.
+ * - `question`, `request`, `sentence`, `first-person`, `postscript`: a row the sender wrote.
+ * - `label`: a `Label: value` row that is neither a contact field nor a legal field, such as
+ *   an order number, an account or a login.
+ * - `link`: a link whose visible mailbox or phone number differs from its destination.
+ * - `owner`: a compact sign-off continues in a new paragraph, which may introduce another
+ *   person or an instruction, and nothing in the block names the sender.
+ */
+export type CardObjection =
+  | "introduced"
+  | "question"
+  | "request"
+  | "sentence"
+  | "first-person"
+  | "postscript"
+  | "label"
+  | "link"
+  | "owner";
+
+const fieldLabel =
+  /^(?<name>\p{L}[\p{L}\p{M}.\-/ ]{0,24}?)\s?[:：]\s*(?<value>\S.*)$/u;
+
+const visibleText = (row: string) =>
+  row
+    .replaceAll(linkTarget, "]")
+    .replaceAll(/[*_\\]/gu, "")
+    .trim();
+
+const isDecoration = (row: string) =>
+  standaloneImage.test(row) ||
+  decorative(row) ||
+  ornamentalRule.test(row) ||
+  ruleOnly([row]);
+
+const linkedMailbox = /^mailto:(?<address>[^?#]+)/iu;
+const digitsOf = (value: string) => value.replaceAll(/\P{Nd}/gu, "");
+
+// A national number matches its international form: compare without leading zeros.
+const sameNumber = (label: string, href: string) =>
+  !/^[\p{Nd}\s+()./-]{7,}$/u.test(label.trim()) ||
+  digitsOf(href).endsWith(digitsOf(label).replace(/^0+/u, ""));
+
+const sameMailbox = (shown: string, href: string) => {
+  const address = linkedMailbox.exec(href)?.groups?.address;
+
+  return (
+    address !== undefined &&
+    canonicalAddress(address) === canonicalAddress(shown)
+  );
+};
+
+// A link that shows one mailbox or number and leads to another is no card row.
+const mismatchedLink = (row: string) =>
+  [...row.matchAll(markdownLink)].some((match) => {
+    const label = match.groups?.label ?? "";
+    const href = match.groups?.href ?? "";
+
+    const shown = mailbox.exec(` ${label.replaceAll(/[*_\\]/gu, "")}`)?.groups
+      ?.address;
+
+    if (shown) {
+      return !sameMailbox(shown, href);
+    }
+
+    return /^tel:/iu.test(href) && !sameNumber(label, href);
+  });
+
+const contactCells = (row: string) => {
+  const visible = contactText(row).replaceAll(
+    /!\[[^\][\n]*\]\([^()\n]*\)/gu,
+    ""
+  );
+
+  const line = visible.includes("](")
+    ? visible.replaceAll(markdownLink, (_, label: string, href: string) =>
+        signatureLinkText(label, href)
+      )
+    : visible;
+
+  return line
+    .split(/(?<!\s)\s+(?:[│|·•]|\/\/|\\\|)\s+/u)
+    .every((cell) => contactField(cell.trim()) !== undefined);
+};
+
+// Labels of a way to reach someone. The first word decides, so "Website Studio" passes.
+const dialLabel =
+  /^(?:direkt|direct|durchwahl|zentrale|switchboard|mobil|mob|handy|cell|b[üu]ro|office|hotline|fax|telefax|fon|tel|telefon|phone|t[eé]l[eé]phone|mobile)\.?$/iu;
+
+// Exact dial words and their abbreviations: "Telefonrechnung" or "Mobilfunkvertrag" name a
+// bill or a contract, not a line.
+const dialPrefix =
+  /^(?:tel|tele|telef|telefon|telefono|tel[eé]fono|telephone|t[eé]l[eé]phone|telefonnummer|rufnummer|ruf|fon|phone|ph|mob|mobil|mobile|mobiel|mobilnummer|mobiltelefon|handy|handynummer|cell|cellphone|cellulare|fax|faxnummer|telefax|direct|direkt|durchwahl|zentrale|switchboard|hotline|whatsapp|gsm|portable|m[óo]vil|sms|signal|[tfmpdoe])\.?$/iu;
+
+/**
+ * Whether a word labels a phone number, such as "Tel.", "Mobile" or "T". Digits under any
+ * other word, such as "Customer no. 4711 2233", are a reference the author typed.
+ */
+export const isDialWord = (word: string) =>
+  dialLabel.test(word) || dialPrefix.test(word);
+
+// A post office box or a register number carries digits under its own label.
+const numberLabel =
+  /^(?:postfach|pf|po|p\.o\.|box|bp|apartado|casella|postbus|skrytka|hr[ab]|ust|ust-?id|vat|uid|steuer\p{L}*|st\.?-?nr\.?|tax|reg\.?|register\p{L}*|registered|amtsgericht|handelsregister|kvk|siret|siren|rcs|nip|regon|krs|ičo|dič|cvr|abn|acn|company|firmenbuch|fn|zvr|iban|bic|swift|bank\p{L}*|konto\p{L}*|blz|account|sort)$/iu;
+
+// "Customer no. 4711 2233", "Order | 4711-2233-99", "Customer no. – 4711 2233": up to five
+// words and a number, with or without a separator between them.
+const numberedRow =
+  /^(?<name>\p{L}[\p{L}\p{M}'’/-]*\.?(?:\s+[\p{L}\p{M}'’#/-]+\.?){0,4})(?:\s*[:：|│]\s*|\s+[–—-]\s+|\s+)[#№]?\s?(?<number>\d[\d\s()./–-]*\d)$/u;
+
+const numberedRowLength = 80;
+
+// A number under a label that names no way to reach someone looks like a phone number to the
+// card scan, but it is part of the message.
+const referenceNumber = (text: string) => {
+  const groups =
+    text.length <= numberedRowLength
+      ? numberedRow.exec(text)?.groups
+      : undefined;
+
+  if (!groups || digitsOf(groups.number).length < 5) {
+    return false;
+  }
+
+  const words = groups.name.split(/[\s/]+/u);
+
+  return !(
+    isDialWord(words[0]) || words.some((word) => numberLabel.test(word))
+  );
+};
+
+const webLabel =
+  /^(?:bluesky|facebook|github|instagram|internet|linkedin|mastodon|threads|tiktok|twitter|web|website|webseite|homepage|www|xing|youtube)$/iu;
+
+const mailLabel = /^(?:e-?mail|mail|courriel)$/iu;
+
+// Register fields of a company footer, which name people, courts and numbers.
+const registerLabel =
+  /^(?:managing directors?|directors?|ceo|board|executive board|vorstand|aufsichtsrat(?:svorsitz(?:ende[rn]?)?)?|gesch[äa]ftsf[üu]hr(?:er(?:in)?|ende|ung)|inhaber(?:in)?|handelsregister|register(?:gericht| court)?|court of registration|registration(?: court| no\.?| number)?|company (?:no\.?|number|registration)|hr[ab](?: nr\.?)?|ust\.?-?id(?:\.?-?nr\.?)?|vat(?: id| no\.?| number| reg(?:istration)?(?: no\.?)?)?|tax id|steuer-?nr\.?|steuernummer|sitz(?: der gesellschaft)?|gerichtsstand)$/iu;
+
+const reachable = (name: string, value: string) => {
+  const [first] = name.trim().split(/\s+/u);
+
+  if (isDialWord(first)) {
+    return /^\+?[\d ()./-]{6,}$/u.test(
+      visibleText(value).replaceAll(/[[\]]/gu, "")
+    );
+  }
+
+  if (webLabel.test(first)) {
+    return /\]\(|https?:\/\/|www\./iu.test(value);
+  }
+
+  return mailLabel.test(first) && mailbox.test(` ${value}`);
+};
+
+// Labels of a reference, a delivery or a meeting, which name no office of the sender's.
+const referenceLabel =
+  /(?:^|[\s/-])(?:(?:order|customer|client|invoice|ticket|ref|reference|case|login|user|account|id|no|nr|number|commande|facture|pedido|factura|ordine|fattura|address|delivery|deliver|shipping|ship|pickup|pick-up|collection|meeting|venue|destination|site visit)\b|adress|anschrift|liefer|versand|abhol|treffpunkt|termin|kunde|bestell|rechnung|auftrag|vorgang|aktenzeichen|livraison|entrega|consegna|ritiro|retrait)/iu;
+
+/** Whether a label names an order, a customer, a delivery or a meeting place, as "Rechnung" does. */
+export const isReferenceLabel = (label: string) =>
+  referenceLabel.test(label.trim());
+
+const officeWord =
+  /^(?:office|head ?office|headquarters|hq|branch|site|location|studio|plant|warehouse|b[üu]ro|niederlassung|standort|zentrale|hauptsitz|filiale|gesch[äa]ftsstelle|werk|lager|bureau|si[èe]ge|agence|sede|oficina|filial|vestiging|kantoor|ufficio)$/iu;
+
+// A region or an office names the row, as in "NORTH", "Office Berlin" or "Head office": every
+// word is capitalized or an office word, and none names an order, a delivery or a meeting.
+const isOfficeLabel = (name: string) => {
+  const label = name.trim();
+  const words = label.split(/\s+/u);
+
+  return (
+    !referenceLabel.test(label) &&
+    words.length <= 3 &&
+    words.every((word) => officeWord.test(word) || /^\p{Lu}/u.test(word))
+  );
+};
+
+// "NORTH: Mill Lane 12 l 40210 Northport l T: +49 211 555 0147": one office of several, named
+// by its region, with a postal code (or a US state and ZIP code) and a phone number.
+const officeValue = (name: string, value: string) =>
+  isOfficeLabel(name) &&
+  /(?:^|[\s,|])(?:(?:\p{Lu}{1,2}[- ])?\d{4,5}\s+\p{Lu}|\p{Lu}{2} \d{5}(?:-\d{4})?(?!\d))/u.test(
+    value
+  ) &&
+  /(?:\+|(?<!\d)0)\d[\d\s()./-]{6,}\d/u.test(value);
+
+// A register field, such as "Managing director: Ada Lind" or "Register court: Northport".
+const isRegisterField = (name: string, value: string) =>
+  registerLabel.test(name.trim()) && !legalProse.test(value);
+
+// A `Label: value` row passes when the card scan reads it as a contact or legal field, or
+// when its label names a way to reach someone and its value is one.
+const unknownField = (row: string) => {
+  const label = row.replaceAll(/[*_]/gu, "").trim().replace(contactIcon, "");
+  const field = fieldLabel.exec(label)?.groups;
+
+  if (!field || field.name.trim().split(/\s+/u).length > 3) {
+    return false;
+  }
+
+  return !(
+    socialHeading.test(label) ||
+    contactCells(row) ||
+    reachable(field.name, field.value) ||
+    officeValue(field.name, field.value) ||
+    isRegisterField(field.name, field.value)
+  );
+};
+
+const sentenceObjection = (row: string, text: string) => {
+  if (postscriptStart.test(text)) {
+    return "postscript";
+  }
+
+  if (cardRequest.test(text) && !contactCells(row)) {
+    return "request";
+  }
+
+  // Mailboxes and web addresses are not words, though "mi@" or ".me" can look like one.
+  const plain = text.replaceAll(/(?<!\S)\S*@\S+|\bwww\.\S+/giu, " ").trim();
+  const words = plain.split(/\s+/u);
+
+  if (words.length >= 5 && firstPerson.test(plain)) {
+    return "first-person";
+  }
+
+  if (isReferral(text)) {
+    return "introduced";
+  }
+
+  // A row of five or more words, most of them lowercase, reads as a sentence even without
+  // its full stop; names, roles and company rows are capitalized.
+  const lower = words.filter((word) => /^\p{Ll}/u.test(word)).length;
+
+  if (isProse([row]) || (words.length >= 5 && lower * 2 > words.length)) {
+    return "sentence";
+  }
+};
+
+const linkRow = (row: string) =>
+  !/[\p{L}\p{N}]/u.test(
+    row.replaceAll(markdownLink, "").replaceAll(linkTarget, "")
+  ) &&
+  [...row.matchAll(markdownLink)].every(
+    ({ groups }) => (groups?.label.trim().split(/\s+/u).length ?? 0) <= 3
+  );
+
+/** Why one row cannot belong to the sender's card. */
+export const rowObjection = (raw: string): CardObjection | undefined => {
+  const row = raw.trim();
+
+  if (!row || row === "\u0000" || row.length > maxLine || isDecoration(row)) {
+    return;
+  }
+
+  const text = visibleText(row);
+
+  if (/[?？]/u.test(text)) {
+    return "question";
+  }
+
+  // A row of short links alone, such as profile icons, says nothing in its own words.
+  if (linkRow(row)) {
+    return mismatchedLink(row) ? "link" : undefined;
+  }
+
+  if (isFooterParagraph([row])) {
+    return;
+  }
+
+  const objection = sentenceObjection(row, text);
+
+  if (objection) {
+    return objection;
+  }
+
+  if (mismatchedLink(row)) {
+    return "link";
+  }
+
+  if (unknownField(row) || referenceNumber(text)) {
+    return "label";
+  }
+};
+
+const cardLabel = (row: string) => row.replaceAll(/[*_]/gu, "").trim();
+
+// A compact sign-off is a closing with a name directly below it. A new paragraph after it may
+// introduce another person or an instruction, so it needs the sender behind it.
+const continuesCompactSignOff = (rows: readonly string[]) => {
+  const first = rows.findIndex((row) => row.trim());
+  const gap = first + 2;
+
+  if (
+    first === -1 ||
+    !isClosing(cardLabel(rows[first])) ||
+    !identityLine(cardLabel(rows[first + 1] ?? "")) ||
+    rows[gap]?.trim() !== ""
+  ) {
+    return false;
+  }
+
+  const rest = rows.slice(gap).filter((row) => row.trim());
+
+  return rest.length > 0 && !rest.every((row) => isFooterParagraph([row]));
+};
+
+// A line that asks for something and runs on into the block, such as "Please call me at",
+// introduces it like a colon does.
+const leadsIn = (previous: string) => {
+  const text = visibleText(previous);
+
+  return (
+    introducedCard(text) ||
+    (cardRequest.test(text) && !/[.!?。！？]["”»)]?$/u.test(text))
+  );
+};
+
+// Contact details directly below a question, or below a quoted line, answer it. After a blank
+// line, a question ends the message like any other sentence.
+const answers = (previous: string) =>
+  /^\s*>/u.test(previous) ||
+  /[?？]["”»)]?$/u.test(visibleText(previous).replace(/[:：]$/u, ""));
+
+/**
+ * Why a block of source rows, blank rows included, is not the sender's card. `above` holds the
+ * rows above the block from the nearest sign-off on, or at least the nonblank line above it;
+ * `owned` tells whether a row names the sender or the sender's organization sent it before.
+ */
+export const cardObjection = (
+  rows: readonly string[],
+  above: readonly string[] = [],
+  owned = false
+): CardObjection | undefined => {
+  const previous = above.findLast((row) => row.trim());
+  const first = rows.find((row) => row.trim());
+  const signedOff = first !== undefined && isClosing(cardLabel(first));
+
+  // Only a question or quote without a blank line below it is answered by the block.
+  const adjacent = Boolean(above.at(-1)?.trim());
+
+  if (
+    previous &&
+    (leadsIn(previous) || (adjacent && !signedOff && answers(previous)))
+  ) {
+    return "introduced";
+  }
+
+  for (const row of rows) {
+    const objection = rowObjection(row);
+
+    if (objection) {
+      return objection;
+    }
+  }
+
+  if (!owned && continuesCompactSignOff([...above, ...rows])) {
+    return "owner";
   }
 };

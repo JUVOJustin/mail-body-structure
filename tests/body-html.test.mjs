@@ -3,6 +3,7 @@ import { expect, test } from "vitest";
 import { parseBodyHtml } from "../src/body-html.ts";
 import { quoteMailBody } from "../src/body-quote.ts";
 import { renderMailBody } from "../src/body-render.ts";
+import { keepsAuthoredText } from "../src/index.ts";
 
 const elements = (node, tag) => {
   const found = [];
@@ -262,8 +263,16 @@ test("recognizes a divider and icon rows in a formatted card while keeping an au
   expect(
     elements(elements(document, "blockquote")[0], "signature")
   ).toHaveLength(0);
+  // Without a sender the layout pass may label the rendered card as a possible signature,
+  // which stays authored.
+  const rendered = renderMailBody(document);
   expect(
-    elements(parseBodyHtml(renderMailBody(document)), "signature")
+    elements(parseBodyHtml(rendered, { layout: false }), "signature")
+  ).toHaveLength(0);
+  expect(
+    elements(parseBodyHtml(rendered), "signature").filter(
+      ({ attributes }) => !keepsAuthoredText(attributes?.signatureEvidence)
+    )
   ).toHaveLength(0);
 
   const nested = "<div>".repeat(28) + identity + "</div>".repeat(28);
@@ -277,7 +286,18 @@ test("recognizes a divider and icon rows in a formatted card while keeping an au
 
   for (const absentOrOther of [undefined, "workshop@other.example"]) {
     expect(
-      elements(parseBodyHtml(html, { from: absentOrOther }), "signature")
+      elements(
+        parseBodyHtml(html, { from: absentOrOther, layout: false }),
+        "signature"
+      )
+    ).toHaveLength(0);
+    expect(
+      elements(
+        parseBodyHtml(html, { from: absentOrOther }),
+        "signature"
+      ).filter(
+        ({ attributes }) => !keepsAuthoredText(attributes?.signatureEvidence)
+      )
     ).toHaveLength(0);
   }
 

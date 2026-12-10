@@ -5,8 +5,9 @@ export const signatureDelimiter = /^\\?-\\?-[ \t]*$/u;
 export const quoted = /^ {0,3}>/u;
 
 // Webmail attributions that only differ by word order carry a time, which tells them apart from prose.
+// The span before a connecting word stops at its first occurrence, so a row that never closes is read once.
 export const attribution =
-  /^(?:On .+ wrote:|Am .+ schrieb .+:|.+ schrieb am .+:|Le .+ a écrit ?:|(?=.*\d:\d\d)(?:Am .+ hat .+ geschrieben|.+ hat am .+ geschrieben|Op .+ schreef .+|El .+ escribió|Il .+ ha scritto|Em .+ escreveu) ?:)$/iu;
+  /^(?:On .+ wrote:|Am .(?:(?! schrieb ).)* schrieb .+:|.(?:(?! schrieb am ).)* schrieb am .+:|Le .+ a écrit ?:|(?=.*\d:\d\d)(?:Am .(?:(?! hat ).)* hat .+ geschrieben|.(?:(?! hat am ).)* hat am .+ geschrieben|Op .(?:(?! schreef ).)* schreef .+|El .+ escribió|Il .+ ha scritto|Em .+ escreveu) ?:)$/iu;
 
 // Outlook writes a header block instead of an attribution line and quotes without markers.
 // A normalized header starts with one of these letters. Quote markers, whitespace,
@@ -46,10 +47,10 @@ const subjectField = new RegExp(`^(?:${subjectLabel})\\s*:`, "iu");
 // ODP (pl), R/RIF (it), RES (pt), YNT (tr), VÁ (cs), ОТВ (ru). VS is left out: it
 // also marks a forward.
 const replyPrefix =
-  /^\s*(?:re|aw|antw(?:ort)?|sv|odp|r|rif|res|ynt|vá|отв)\s*(?:\[\d+\]|\(\d+\))?\s*:/iu;
+  /^\s*(?:re|aw|antw(?:ort)?|sv|odp|r|rif|res|ynt|vá|отв)\s*(?:(?:\[\d+\]|\(\d+\))\s*)?:/iu;
 
 const forwardPrefix =
-  /^\s*(?:wg|fw|fwd|tr|wtr|rv|reenv|i|enc|doorst|pd|vb|vs|vl)\s*(?:\[\d+\]|\(\d+\))?\s*:/iu;
+  /^\s*(?:wg|fw|fwd|tr|wtr|rv|reenv|i|enc|doorst|pd|vb|vs|vl)\s*(?:(?:\[\d+\]|\(\d+\))\s*)?:/iu;
 
 /** Whether a message's own subject marks it as a reply or a forward. */
 export const subjectKind = (subject: string | undefined) => {
@@ -291,4 +292,121 @@ export const quotedContentLines = (quote: string) => {
     )
     .map(plainLine)
     .filter(Boolean);
+};
+
+const pastedField = /^(?<label>\p{L}[\p{L}\p{M} .-]{0,24}?)\s?[:：]\s*\S/u;
+const timestamp = /\d:\d\d|\d{1,2}[./-]\d{1,2}[./-]\d{2,4}|\d{4}-\d{2}-\d{2}/u;
+const anyMailbox = /\S@[^\s@]+\.\S/u;
+
+// Header rows are short; a long recipient list is cut, which keeps every test on it linear.
+const maxHeaderRow = 400;
+
+const nextRows = (lines: readonly string[], from: number, count: number) => {
+  const rows: string[] = [];
+
+  for (let k = from; k < lines.length && rows.length < count; k += 1) {
+    const row = plainLine(lines[k].slice(0, maxHeaderRow));
+
+    if (row) {
+      rows.push(row);
+    }
+  }
+
+  return rows;
+};
+
+// Three or more `Label: value` rows naming a mailbox and a time: a mail header in any
+// client language, as opposed to a filled-in form.
+const isHeaderBlock = (rows: readonly string[]) => {
+  let fields = 0;
+
+  for (const row of rows) {
+    const label = pastedField.exec(row)?.groups?.label;
+
+    if (!label || label.trim().split(/\s+/u).length > 3) {
+      break;
+    }
+
+    fields += 1;
+  }
+
+  const block = rows.slice(0, fields).join(" ");
+
+  return fields >= 3 && anyMailbox.test(block) && timestamp.test(block);
+};
+
+const forwardHeader = (rows: readonly string[]) =>
+  rows.some((row) => forwardSubject.test(row));
+
+// A dated attribution with a mailbox, followed by quoted lines.
+const pastedAttribution = (
+  lines: readonly string[],
+  i: number,
+  line: string
+) => {
+  if (
+    !(
+      /[:：]$/u.test(line) &&
+      line.split(/\s+/u).length <= 30 &&
+      /\d:\d\d|\d{4}/u.test(line) &&
+      anyMailbox.test(line)
+    )
+  ) {
+    return false;
+  }
+
+  let next = i + 1;
+
+  while (next < lines.length && !lines[next].trim()) {
+    next += 1;
+  }
+
+  return next < lines.length && quoted.test(lines[next]);
+};
+
+/**
+ * A message pasted or forwarded into authored text, starting at line `i`: a forwarded-message
+ * banner, a mail header block or an attribution with a time and a mailbox above a quote.
+ * Forwards are content, and a pasted reply header ends the authored text above it.
+ */
+export const pastedMessage = (lines: readonly string[], i: number) => {
+  if (lines[i].length > 400) {
+    return;
+  }
+
+  const line = plainLine(lines[i]);
+
+  if (!line || line.length > 160) {
+    return;
+  }
+
+  if (forwardMarker.test(line)) {
+    return "forward";
+  }
+
+  const ruled = separator.test(line);
+
+  // Every header row and every attribution has a colon; most authored lines can stop here.
+  if (!(ruled || /[:：]/u.test(line))) {
+    return;
+  }
+
+  const rows = nextRows(lines, ruled ? i + 1 : i, 8);
+
+  if (headerFrom.test(rows[0] ?? "") || isHeaderBlock(rows)) {
+    const fields = rows.filter((row) => headerField.test(row)).length;
+
+    if (forwardHeader(rows)) {
+      return "forward";
+    }
+
+    const block = rows.join(" ");
+
+    return isHeaderBlock(rows) ||
+      (fields >= 3 && anyMailbox.test(block) && /\d/u.test(block))
+      ? "reply"
+      : undefined;
+  }
+
+  return pastedAttribution(lines, i, line) ? "reply" : undefined;
 };

@@ -8,16 +8,27 @@ import {
   signatureDelimiter,
   wrappedAttribution,
 } from "./conventions.ts";
+import { shownInCard } from "./layout-thread.ts";
+import type { VisibleCards } from "./layout-thread.ts";
+import { layoutSignatures } from "./layout.ts";
+import type { LayoutInput } from "./layout.ts";
+import { isMeetingLink, meetingBlocks } from "./meeting.ts";
 import { mentionsInText } from "./mentions.ts";
 import type { MailMention } from "./mentions.ts";
 import {
   identityLine,
   isAuthoredSentence,
   isClosing,
+  keepsAuthoredText,
+  rowObjection,
   semanticSignatureRange,
   standaloneImage,
 } from "./signature-evidence.ts";
-import type { SentBefore, SignatureEvidence } from "./signature-evidence.ts";
+import type {
+  CardObjection,
+  SentBefore,
+  SignatureEvidence,
+} from "./signature-evidence.ts";
 import { lineSpan, markRanges, structureRanges } from "./structure.ts";
 import type { MailStructure, MailStructureRange } from "./structure.ts";
 import { knownThreadFooter } from "./thread-footer.ts";
@@ -53,7 +64,9 @@ export interface ParseOptions extends MailParseContext {
   structure?: MailStructure;
   /** Opaque source lines such as code blocks, zero-based half-open intervals. */
   protectedLines?: readonly (readonly [number, number])[];
-  /** A format adapter may veto boundaries that split a structured block. */
+  /** A format adapter may veto boundaries that split a structured block. It is asked once per
+   * body; when it vetoes a split with layout signatures, it is asked once more about the split
+   * without them. */
   canSplit?: (lines: string[], kinds: SectionKind[]) => boolean;
   isFooterImage?: (line: string) => boolean;
   /** After confirming a signature, extend to an exclusive line index within the authored run.
@@ -82,6 +95,8 @@ interface ProjectionOptions extends ParseOptions {
   confirmedSignatureLines?: readonly (readonly [number, number])[];
   /** Blocks whose literal text can still contain explicit quotation or mail separators. */
   semanticProtectedLines?: readonly (readonly [number, number])[];
+  /** Read the message as a first one: its layout signatures stay visible. */
+  asFirst?: boolean;
 }
 
 const codePlaceholder = "\u0000";
@@ -710,11 +725,44 @@ const assignBlankLines = (lines: string[], kinds: SectionKind[]) => {
   }
 };
 
+// A signature section holds text. Blank lines that the rules left as a signature of their own
+// join the section above, or turn into message text at the top of the body.
+const withoutBlankSignatures = (children: MailSection[]) => {
+  const sections: MailSection[] = [];
+
+  for (const section of children) {
+    const previous = sections.at(-1);
+    const blank = section.type === "signature" && !section.value.trim();
+
+    if (blank && previous) {
+      previous.end = section.end;
+      previous.value += section.value;
+    } else if (
+      previous?.type === "message" &&
+      (blank || section.type === "message")
+    ) {
+      previous.end = section.end;
+      previous.value += section.value;
+    } else if (blank) {
+      sections.push({
+        ...section,
+        signatureEvidence: undefined,
+        type: "message",
+      });
+    } else {
+      sections.push(section);
+    }
+  }
+
+  return sections;
+};
+
 const sectionsFromLines = (
   source: string,
   offsets: number[],
   kinds: SectionKind[],
-  inferred?: Map<number, SignatureEvidence>
+  inferred?: Map<number, SignatureEvidence>,
+  breaks?: ReadonlySet<number>
 ) => {
   const children: MailSection[] = [];
   let first = 0;
@@ -726,7 +774,8 @@ const sectionsFromLines = (
     // A possible signature that continues a confirmed one keeps its own section.
     // A card that must stay authored keeps its tail as well.
     const weakerTail =
-      kinds[i] === "signature" && !evidence && inferred?.has(i);
+      kinds[i] === "signature" &&
+      ((!evidence && inferred?.has(i)) || breaks?.has(i));
 
     if (kinds[i] !== kinds[first] || weakerTail) {
       const start = offsets[first];
@@ -749,7 +798,7 @@ const sectionsFromLines = (
     }
   }
 
-  return children;
+  return withoutBlankSignatures(children);
 };
 
 const outlookHeaderLines = 8;
@@ -805,6 +854,26 @@ const keepStructuredMessage = (
 
 // Some senders type into their client's signature container. Sentences at its top stay
 // authored, and the separator above them no longer starts a signature.
+const authoredObjections = new Set<CardObjection>([
+  "first-person",
+  "question",
+  "request",
+  "sentence",
+]);
+
+const listMarker = /^(?:[-*•]|\d{1,2}[.)])\s+/u;
+
+// A question, a request or a sentence that the author typed, list items included.
+const authoredRow = (line: string) => {
+  if (isAuthoredSentence(line)) {
+    return true;
+  }
+
+  const objection = rowObjection(line.replace(listMarker, ""));
+
+  return objection !== undefined && authoredObjections.has(objection);
+};
+
 const authoredSignatureLead = (prose: string[], start: number, end: number) => {
   let from = start;
   let separator = -1;
@@ -814,7 +883,7 @@ const authoredSignatureLead = (prose: string[], start: number, end: number) => {
 
     if (signatureDelimiter.test(line) && separator === -1 && from === start) {
       separator = from;
-    } else if (line && !isAuthoredSentence(line)) {
+    } else if (line && !authoredRow(line)) {
       break;
     }
 
@@ -902,6 +971,233 @@ const markStructureRanges = (
   }
 };
 
+// Lines that client markup or an adapter already decided.
+const coveredLines = (
+  count: number,
+  options: ProjectionOptions,
+  structure: readonly MailStructureRange[]
+) => {
+  const covered = Array.from({ length: count }, () => false);
+
+  for (const [from, to] of [
+    ...(options.confirmedHistoryLines ?? []),
+    ...(options.confirmedSignatureLines ?? []),
+    ...structure.map((range) => [range.start, range.end] as const),
+  ]) {
+    covered.fill(true, from, to);
+  }
+
+  return covered;
+};
+
+// The layout pass reads what the rules above leave as message and adds signatures with
+// their own sections, so their evidence never mixes with a neighbouring signature's.
+const markLayout = (
+  prose: string[],
+  kinds: SectionKind[],
+  options: ProjectionOptions,
+  structure: readonly MailStructureRange[],
+  shownBefore?: LayoutInput["shownBefore"]
+) => {
+  if (options.layout === false) {
+    return;
+  }
+
+  const covered = coveredLines(prose.length, options, structure);
+  const inferred = new Map<number, SignatureEvidence>();
+  const breaks = new Set<number>();
+
+  const marks = layoutSignatures({
+    from: options.from ?? options.thread?.from,
+    history: (i) => kinds[i] === "quote",
+    lines: signatureLines(prose, options),
+    open: (i) => kinds[i] === "message" && !covered[i],
+    shownBefore,
+    thread: options.thread,
+  });
+
+  const marked = new Set<number>();
+
+  // Every line carries its mark's evidence, so a section that starts at a blank line keeps it.
+  for (const { start, end, signatureEvidence } of marks) {
+    kinds.fill("signature", start, end);
+    breaks.add(start);
+
+    for (let i = start; i < end; i += 1) {
+      marked.add(i);
+
+      if (signatureEvidence) {
+        inferred.set(i, signatureEvidence);
+      }
+    }
+  }
+
+  // A mark ends before the next nonblank line, unless that line belongs to another mark.
+  for (const { end } of marks) {
+    let next = end;
+
+    while (next < prose.length && !prose[next].trim()) {
+      next += 1;
+    }
+
+    if (!marked.has(next) || marks.some(({ start }) => start === next)) {
+      breaks.add(next);
+    }
+  }
+
+  return marks.length ? { breaks, inferred } : undefined;
+};
+
+const withLayout = (
+  inferred?: Map<number, SignatureEvidence>,
+  layout?: Map<number, SignatureEvidence>
+) => (layout ? new Map([...(inferred ?? []), ...layout]) : inferred);
+
+// A caller may veto the layout pass's sections; the earlier rules' sections then stand alone.
+// Blank lines join their neighbours either way.
+const markLayoutSections = (
+  lines: string[],
+  prose: string[],
+  kinds: SectionKind[],
+  options: ProjectionOptions,
+  structure: readonly MailStructureRange[],
+  shownBefore?: LayoutInput["shownBefore"]
+) => {
+  const earlier = options.canSplit ? [...kinds] : undefined;
+  const layout = markLayout(prose, kinds, options, structure, shownBefore);
+
+  assignBlankLines(lines, kinds);
+
+  if (layout && earlier && !options.canSplit?.(lines, kinds)) {
+    for (const [i, kind] of earlier.entries()) {
+      kinds[i] = kind;
+    }
+
+    assignBlankLines(lines, kinds);
+
+    return;
+  }
+
+  return layout;
+};
+
+// A meeting invitation is content even where a rule put it into a signature: the signature
+// stops before the block and resumes below it with the evidence it had.
+const releaseMeetings = (
+  prose: string[],
+  kinds: SectionKind[],
+  inferred?: Map<number, SignatureEvidence>
+) => {
+  // The block's headings do not reach above the signature that it stands in.
+  const opens = (line: number) =>
+    kinds[line] === "signature" && kinds[line - 1] !== "signature";
+
+  for (const [from, to] of meetingBlocks(prose, 0, prose.length, opens)) {
+    const link = prose
+      .slice(from, to)
+      .findIndex(
+        (line, i) => kinds[from + i] === "signature" && isMeetingLink(line)
+      );
+
+    if (link === -1) {
+      continue;
+    }
+
+    // The evidence of the signature that the block interrupts, read from its first line on.
+    let first = from;
+
+    while (first > 0 && kinds[first - 1] === "signature") {
+      first -= 1;
+    }
+
+    let evidence: SignatureEvidence | undefined;
+
+    for (let i = first; i < to; i += 1) {
+      evidence ??= kinds[i] === "signature" ? inferred?.get(i) : undefined;
+    }
+
+    for (let i = from; i < to; i += 1) {
+      inferred?.delete(i);
+
+      if (kinds[i] === "signature") {
+        kinds[i] = "message";
+      }
+    }
+
+    // Blank lines below the block with no signature line after them are no signature.
+    let after = to;
+
+    while (kinds[after] === "signature" && !prose[after].trim()) {
+      after += 1;
+    }
+
+    if (kinds[after] !== "signature") {
+      kinds.fill("message", to, after);
+    }
+
+    if (evidence && kinds[to] === "signature" && !inferred?.has(to)) {
+      inferred?.set(to, evidence);
+    }
+  }
+};
+
+type ParseProjected = (
+  source: string,
+  options: ProjectionOptions
+) => MailDocument;
+
+// Read an earlier message like a first one, by the same rules and its own client markup, and
+// keep the signatures that stayed visible in it, each with the line above it.
+const visibleCardsOf =
+  (parse: ParseProjected): VisibleCards =>
+  (thread) => {
+    const message = thread.index.messages?.[thread.at];
+    const cards: { above?: string; rows: string[] }[] = [];
+
+    if (!message) {
+      return cards;
+    }
+
+    const { children } = parse(message.body, {
+      asFirst: true,
+      structure: message.structure,
+      thread,
+    });
+
+    let above: string | undefined;
+    let card: string[] | undefined;
+
+    for (const { signatureEvidence, value } of children) {
+      const rows = value.split(/\r\n|[\r\n]/u);
+
+      if (!keepsAuthoredText(signatureEvidence)) {
+        card = undefined;
+      } else if (card) {
+        card.push(...rows);
+      } else {
+        card = rows;
+        cards.push({ above, rows });
+      }
+
+      above = rows.findLast((row) => row.trim()) ?? above;
+    }
+
+    return cards;
+  };
+
+const shownBeforeIn = (
+  prose: readonly string[],
+  options: ProjectionOptions,
+  parse: ParseProjected
+) =>
+  options.asFirst
+    ? undefined
+    : shownInCard(
+        options.signatureReferenceLines ?? prose,
+        options,
+        visibleCardsOf(parse)
+      );
+
 /** Parse a decoded message body into contiguous sections without rewriting its source. */
 export const parseProjectedBody = (
   source: string,
@@ -958,10 +1254,21 @@ export const parseProjectedBody = (
     options.refineQuotedFooter?.(prose, kinds, historyStart, options.thread);
   }
 
-  assignBlankLines(lines, kinds);
+  releaseMeetings(prose, kinds, inferred);
 
+  const layout = markLayoutSections(
+    lines,
+    prose,
+    kinds,
+    options,
+    structure,
+    shownBeforeIn(prose, options, parseProjectedBody)
+  );
+
+  // With layout sections, the caller has already accepted the split.
   if (
     options.canSplit &&
+    !layout &&
     kinds.some((kind) => kind !== "message") &&
     !options.canSplit(lines, kinds)
   ) {
@@ -975,8 +1282,17 @@ export const parseProjectedBody = (
     return document;
   }
 
-  document.children = sectionsFromLines(source, offsets, kinds, inferred);
+  document.children = sectionsFromLines(
+    source,
+    offsets,
+    kinds,
+    withLayout(inferred, layout?.inferred),
+    layout?.breaks
+  );
   markStructureRanges(document, source, offsets, structure);
 
   return document;
 };
+
+/** The signatures that the reader of an earlier message saw, for `shownInCard`. */
+export const visibleCards = visibleCardsOf(parseProjectedBody);

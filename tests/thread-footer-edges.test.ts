@@ -1,6 +1,7 @@
 import { expect, test } from "vitest";
 
 import { createMailThreads, parseEmailBody } from "../src/index.ts";
+import { layoutHidesNothing } from "./authored.ts";
 
 const address = "studio@kiln.example";
 
@@ -27,7 +28,11 @@ const footerKind = (
     { author: "Kiln", body, from: currentFrom || undefined, id: "2" },
   ]).get("2");
 
-  return parseEmailBody(body, { from, thread }).children.at(-1)?.type;
+  // The layout pass may label an unconfirmed card as a possible signature, which stays shown.
+  expect(layoutHidesNothing(body, { from, thread })).toBe(true);
+
+  return parseEmailBody(body, { from, layout: false, thread }).children.at(-1)
+    ?.type;
 };
 
 test("a delimited footer with surrounding blank lines confirms the same card later", () => {

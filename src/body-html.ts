@@ -30,10 +30,13 @@ import {
   previousElement,
 } from "./html-evidence.ts";
 import { isSignatureElement, isTrailingSignature } from "./html.ts";
+import { shownInCard } from "./layout-thread.ts";
+import { layoutSignatures } from "./layout.ts";
 import { isMailCitation } from "./mail-citation.ts";
 import { mentionFromLink } from "./mentions.ts";
+import { visibleCards } from "./parse-sections.ts";
 import { semanticSignatureStart } from "./signature-evidence.ts";
-import { signatureLinkText } from "./signature-links.ts";
+import { isProjectedImage, signatureLinkText } from "./signature-links.ts";
 import { knownThreadFooter } from "./thread-footer.ts";
 import type { MailParseContext } from "./thread.ts";
 
@@ -123,7 +126,7 @@ const cssDeclarations = (style: string | undefined) => {
         declaration.slice(0, separator).trim().toLowerCase(),
         declaration
           .slice(separator + 1)
-          .replace(/\s*!important\s*$/iu, "")
+          .replace(/!important\s*$/iu, "")
           .trim()
           .toLowerCase()
       );
@@ -897,7 +900,20 @@ const protectedFooterTags = new Set([
 const whitespaceNode = (node: BodyNode) =>
   node.type === "text" && !node.value.trim();
 
-const footerLabel = (node: BodyElement, label: string, reference: boolean) => {
+interface FooterBudget {
+  nodes: number;
+  explicit: boolean;
+  /** Keep original link targets, and leave out what has no comparable text. */
+  reference?: boolean;
+  /** Also keep the formatting that changes what a row says. */
+  exact?: boolean;
+}
+
+const footerLabel = (
+  node: BodyElement,
+  label: string,
+  { exact, reference }: FooterBudget
+) => {
   if (node.tag === "hr") {
     return "\n────\n";
   }
@@ -908,6 +924,10 @@ const footerLabel = (node: BodyElement, label: string, reference: boolean) => {
 
   if (node.tag === "em") {
     return `*${label}*`;
+  }
+
+  if (node.tag === "s" && exact) {
+    return label.replaceAll(/\S(?:[^\n]*\S)?/gu, "~~$&~~");
   }
 
   if (node.tag === "a") {
@@ -942,7 +962,7 @@ const footerRow = (
 
   if (
     !layout &&
-    values.filter((value) => value !== "![image](cid:image)").length > 1
+    values.filter((value) => !isProjectedImage(value)).length > 1
   ) {
     return;
   }
@@ -950,9 +970,16 @@ const footerRow = (
   return `\n${parts.join("")}\n`;
 };
 
+// An image in the footer text. Its declared size rides along in the target's fragment, so the
+// layout pass can tell a logo from a screenshot.
+const projectedImage = ({ width, height }: BodyAttributes) =>
+  Number.isInteger(width) && Number.isInteger(height)
+    ? `![image](cid:image#size=${width}x${height})`
+    : "![image](cid:image)";
+
 const footerProjection = (
   node: BodyNode,
-  remaining: { nodes: number; explicit: boolean; reference?: boolean },
+  remaining: FooterBudget,
   depth = 0,
   inLayoutTable = false
 ): string | undefined => {
@@ -977,7 +1004,7 @@ const footerProjection = (
       return;
     }
 
-    return node.attributes?.src ? " ![image](cid:image) " : "";
+    return node.attributes?.src ? ` ${projectedImage(node.attributes)} ` : "";
   }
 
   if (node.tag === "br") {
@@ -1003,7 +1030,7 @@ const footerProjection = (
 
   return node.tag === "tr"
     ? footerRow(node, layout, parts)
-    : footerLabel(node, parts.join(""), Boolean(remaining.reference));
+    : footerLabel(node, parts.join(""), remaining);
 };
 
 const footerReference = (
@@ -1036,12 +1063,36 @@ const footerReference = (
   return knownThreadFooter(lines, prefix.length, lines.length, context);
 };
 
+interface FooterProjection {
+  /** The lines with their link targets, as the conversation holds them. */
+  exact: string[];
+  floor: number;
+  lines: string[];
+  starts: (number | undefined)[];
+}
+
+// The pieces of a node with original link targets, one per piece of its footer text. An image,
+// or a link that no text can spell, leaves the node without a comparable row.
+const exactPieces = (node: BodyNode, count: number) => {
+  const pieces = footerProjection(node, {
+    exact: true,
+    explicit: false,
+    nodes: 1024,
+    reference: true,
+  })?.split("\n");
+
+  return pieces?.length === count
+    ? pieces
+    : Array.from({ length: count }, () => "\u0000");
+};
+
 const projectFooterSiblings = (
   nodes: BodyNode[],
   start: number,
   end: number
-) => {
+): FooterProjection | undefined => {
   const lines = [""];
+  const exact = [""];
   const starts: (number | undefined)[] = [];
   let floor = 0;
   const budget = { explicit: false, nodes: 1024 };
@@ -1056,18 +1107,21 @@ const projectFooterSiblings = (
       }
 
       lines.push("");
+      exact.push("");
       floor = lines.length - 1;
       continue;
     }
 
     let first = true;
     const pieces = part.split("\n");
+    const exactParts = exactPieces(node, pieces.length);
 
     for (const [j, piece] of pieces.entries()) {
       // Nested containers can contribute many consecutive visual breaks. One
       // blank line records the paragraph boundary without exhausting the lookback.
       if (j && !(lines.at(-1) === "" && lines.at(-2) === "")) {
         lines.push("");
+        exact.push("");
       }
 
       const line = lines.length - 1;
@@ -1081,10 +1135,49 @@ const projectFooterSiblings = (
       }
 
       lines[line] += piece;
+      exact[line] += exactParts[j];
     }
   }
 
-  return budget.explicit ? undefined : { floor, lines, starts };
+  return budget.explicit ? undefined : { exact, floor, lines, starts };
+};
+
+// The layout pass for rich text that the card rules leave alone: the last marks, when they
+// reach the end of the text, become one signature. It stays visible unless the reader was
+// already shown every row of it.
+const layoutCandidate = (
+  { exact, floor, lines }: FooterProjection,
+  context: MailParseContext
+) => {
+  if (context.layout === false) {
+    return;
+  }
+
+  const marks = layoutSignatures({
+    from: context.from,
+    history: () => false,
+    lines,
+    open: (i) => i >= floor,
+    shownBefore: shownInCard(exact, context, visibleCards),
+    thread: context.thread,
+  });
+
+  let first = marks.length - 1;
+
+  if (first < 0 || lines.slice(marks[first].end).some((line) => line.trim())) {
+    return;
+  }
+
+  while (first > 0 && marks[first - 1].end === marks[first].start) {
+    first -= 1;
+  }
+
+  return {
+    signatureEvidence: marks
+      .slice(first)
+      .find(({ signatureEvidence }) => signatureEvidence)?.signatureEvidence,
+    start: marks[first].start,
+  };
 };
 
 const markFooterSiblings = (
@@ -1115,13 +1208,14 @@ const markFooterSiblings = (
         }
       : undefined;
 
-  const candidate = semanticSignatureStart(
-    lines,
-    lines.findLastIndex((line) => line.trim()) + 1,
-    floor,
-    context.from ?? context.thread?.from,
-    corroborate
-  );
+  const candidate =
+    semanticSignatureStart(
+      lines,
+      lines.findLastIndex((line) => line.trim()) + 1,
+      floor,
+      context.from ?? context.thread?.from,
+      corroborate
+    ) ?? layoutCandidate(projection, context);
 
   const index = candidate && starts[candidate.start];
 

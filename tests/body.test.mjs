@@ -4,7 +4,7 @@ import { test } from "vitest";
 
 import { parseMailBody, quoteMailBody, renderMailBody } from "../src/body.ts";
 import { parseHtmlEmailBody } from "../src/html.ts";
-import { createMailThreads } from "../src/index.ts";
+import { createMailThreads, keepsAuthoredText } from "../src/index.ts";
 
 test("the selected input format controls the meaning of the same visible punctuation", () => {
   const value = "The *blue* kite.";
@@ -351,9 +351,11 @@ test("a prior explicit company card permits omission across formats only while a
     html.replace(site, "#about"),
     html.replace(phone, "tel:+12025550134"),
   ]) {
+    // The layout pass may still label the card as a possible signature, which stays shown.
     assert.ok(
       !parseHtmlEmailBody(changed, context).document.children.some(
-        ({ type }) => type === "signature"
+        ({ type, signatureEvidence }) =>
+          type === "signature" && !keepsAuthoredText(signatureEvidence)
       )
     );
   }

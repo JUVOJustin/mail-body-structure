@@ -118,7 +118,7 @@ export const leadingLines = (node: Element, limit = 12) => {
 
 // Gmail, Thunderbird, Yahoo and Zimbra frame a forward with a dashed banner.
 // Outlook frames its reply separator the same way, so a banner alone is no evidence.
-const banner = /^-{2,}\s*[^-]+?\s*-{2,}$/u;
+const banner = /^-{2,}[^-]+-{2,}$/u;
 
 const forwardWord =
   /forward|weitergeleitet|transféré|réexpédié|doorgestuurd|reenviado|inoltrato|encaminhad|reencaminhad|przekaz|vidarebefordra|videresend|välitet|přeposlan|továbbított|iletilen/iu;

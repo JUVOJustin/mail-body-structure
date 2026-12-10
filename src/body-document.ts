@@ -45,7 +45,7 @@ export const isBodyTag = (tag: string): tag is BodyTag => tagNames.has(tag);
 export interface BodyAttributes {
   /** A quotation taken from a previous message, confirmed by its source or caller. */
   replyHistory?: true;
-  /** Why the signature is only possible; only `sender` keeps it in authored text. */
+  /** How certain the signature is; `sender` and `layout` keep it in authored text. */
   signatureEvidence?: SignatureEvidence;
   cite?: string;
   href?: string;
