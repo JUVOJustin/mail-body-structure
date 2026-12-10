@@ -16,6 +16,17 @@ export const isClosing = (line: string) =>
   line.length <= 80 &&
   (closing.test(line) || namedClosing.test(line) || hasLocalizedClosing(line));
 
+// People mix up the endings, as in "Freundlichen Grüßen" or "Mit freundliche Grüße".
+const looseClosing =
+  /^(?:(?:danke und )?(?:viele|liebe|beste|freundliche|herzliche)[nr]? gr(?:uß|üßen?|uss|üssen?)|mit (?:vielen|lieben?|besten?|freundliche[nm]?|herzliche[nm]?) gr[üu](?:ß|ss)(?:en?)?)[,!.]?$/iu;
+
+/**
+ * A sign-off for the layout pass, which keeps what it finds visible. The card rules hide a card
+ * below a closing, so they only take the exact forms of `isClosing`.
+ */
+export const isSignOff = (line: string) =>
+  isClosing(line) || (line.length <= 80 && looseClosing.test(line));
+
 const legalField =
   /^(?:registergericht|amtsgericht|(?:vertretungsberechtigter? )?geschäftsführ(?:er(?:in)?|ung)|registered office|company registration|confidential(?:ity)?(?: notice| correspondence)|siège social|domicilio social|siedziba)(?<colon>\s*[:：])?(?:[ .,]|$)/iu;
 
@@ -671,6 +682,120 @@ const decorative = (row: string) => {
   return /!\[/u.test(row) && !/[^\s|·•/\\]/u.test(rest);
 };
 
+const thisMail =
+  "(?:(?:this|diese|dieses|cet?|cette|ce|este|esta|questo|questa|deze|dit|esse|essa|detta|denne|dette|tę|tego|tento|tuto) )?(?:e-?mails?|mails?|message|nachricht|courriel|correo(?: electrónico)?|mensaje|messaggio|bericht|mensagem|mejl|wiadomość|zprávu)";
+
+// "Please consider the environment before printing this e-mail", and nothing else. What is
+// printed has to be the mail, so a request about an environment or a print run is no notice.
+const printNotice = new RegExp(
+  `^(?:please |bitte |merci de |por favor,? |per favore,? )?(?:consider|think (?:of|about)|respect|denken sie an|denk(?:e|t)? an|schonen sie|pensez à|piense en|pensa al(?:l['’])?|denk aan|pense no|tänk på|tænk på|pomyśl o) ?(?:the |our |die |unsere |l['’]|el |het |nosso |meio )?(?:environment|umwelt|environnement|medio ?ambiente|ambiente|milieu|miljön|miljøet|środowisku),? (?:before|prior to|bevor|vor dem|avant|antes|prima|voordat|zanim|innan|før|inden) (?:you |sie |du |ihr |u |de |di |d['’])?(?:(?:print(?:ing)?|druck(?:en)?|ausdrucken|imprimer|imprimir|stampare|skriver ut|printer|udskriver|wydrukujesz)(?: ${thisMail})?|${thisMail} (?:aus)?(?:drucken|druckst|afdrukt|print))$`,
+  "iu"
+);
+
+const printPhrase = new RegExp(
+  `^(?:please )?think before (?:you print|printing)$|^bitte (?:prüfen|überlegen) sie,? ob ${thisMail} (?:wirklich |tatsächlich )?(?:aus)?gedruckt werden (?:muss|soll(?:te)?)$`,
+  "iu"
+);
+
+const courtesy =
+  /^(?:thank you|thanks|danke|vielen dank|merci|gracias|grazie)$/iu;
+
+const isNotice = (part: string) =>
+  printNotice.test(part) || printPhrase.test(part);
+
+// Every sentence of the row has to be such a notice, so nothing else hides next to one.
+const isPrintNotice = (row: string) => {
+  if (row.length > 400) {
+    return false;
+  }
+
+  const parts = row
+    .split(/[.!|│\\]+/u)
+    .map((part) => part.trim().replaceAll(/\s+/gu, " "))
+    .filter(Boolean);
+
+  return (
+    parts.some(isNotice) &&
+    parts.every((part) => isNotice(part) || courtesy.test(part))
+  );
+};
+
+// "Wir arbeiten ausschließlich auf Grundlage der ADSp, jeweils neueste Fassung." The terms end
+// the sentence: what applies until Friday, or only after a payment, is news.
+const termsNotice =
+  /^(?:wir arbeiten|we (?:operate|trade|work))(?: (?:ausschließlich|nur|stets|exclusively|only))? (?:auf (?:der )?(?:grundlage|basis)|gemäß|nach|on the basis of|under|according to)(?: (?:der|den|unserer|unseren|our|the))?(?: (?:allgemeinen|deutschen|general|standard)){0,2} (?:ADSp(?: \d{4})?|spediteurbedingungen|geschäftsbedingungen|AGB|terms and conditions)(?:,? (?:(?:in|der|jeweils|neuesten?|aktuellen?|gültigen?|geltenden?) ){1,4}fassung)?$/iu;
+
+// The statutory explanation of the ADSp, which names them and the liability they limit.
+const termsDetail = (part: string) =>
+  /(?<!\p{L})ADSp(?!\p{L})/u.test(part) && /haftung/iu.test(part);
+
+const isTermsNotice = (row: string) => {
+  // An abbreviation, as in "2 Mio. Euro", ends no sentence.
+  const [first, ...rest] = row
+    .replace(/\.$/u, "")
+    .split(
+      /(?<!(?:^|\s)(?:abs|art|bzw|ca|inkl|lit|max|mio|mrd|nr|no|ziff|zzgl))\.\s+/iu
+    );
+
+  return termsNotice.test(first) && rest.every(termsDetail);
+};
+
+/**
+ * A print notice or a reference to general terms. Only the layout pass reads these, because the
+ * card rules would hide them and the rows below them unseen.
+ */
+export const isTemplateNotice = (raw: string) => {
+  const row = raw.replaceAll(/[*_]/gu, "").trim();
+
+  return row.length <= maxLine && (isPrintNotice(row) || isTermsNotice(row));
+};
+
+const disclaimerTerm =
+  /confiden|privileged|vertraulich|vertrouwelijk|riservat|recipient|addressee|adressat|empfänger|destinat|geadresseerde|ontvanger|unauthori[sz]ed|unbefugt|unerlaubt|untersagt|prohibited|forbidden|non autoris|no autorizad|non autorizzat|opinions or advice/iu;
+
+// How the sentences of a disclaimer start. A typed sentence next to them starts otherwise.
+const disclaimerStart =
+  /^(?:(?:this|the (?:information|contents?)(?: \p{L}+){0,3}) |(?:it|access|any|if you|unauthori[sz]ed) |confidential|(?:diese[rs]?|der inhalt(?: dieser)?|die informationen?(?: in dieser)?) (?:e-?mail|mail|nachricht|ist|sind)|die informationen? |(?:sie ist|jeglicher|jede|wenn sie|falls sie|sollten sie|das unerlaubte|die unbefugte|unbefugte) |(?:ce|cet|cette|les informations|si vous|toute) |(?:este|esta|la información|si (?:usted|no)|cualquier) |(?:questo|questa|le informazioni|se (?:non|avete)|qualsiasi) |(?:dit|deze|de informatie|indien|als u) |(?:a informação|se você|qualquer) )/iu;
+
+const mailWord = /(?<!\p{L})(?:e-?mail|mail|message|nachricht)(?!\p{L})/iu;
+const wrappedWidth = 45;
+const endsSentence = (row: string) => /[.!]$/u.test(row);
+
+// A client wraps at the width of the window. A row after a short one, or a capitalized row that
+// speaks of something else, was typed there.
+const continuesRow = (previous: string, row: string) =>
+  previous.length >= wrappedWidth &&
+  (/^\p{Ll}/u.test(row) || disclaimerTerm.test(row) || mailWord.test(row));
+
+/**
+ * A disclaimer that its client wrapped over several rows. Every sentence has to start like one
+ * and speak of confidentiality, the addressee or what is forbidden, so a sentence typed next to
+ * it stays.
+ */
+export const isWrappedDisclaimer = (source: readonly string[]) => {
+  const rows = source.flatMap((line) => {
+    const row = line.replaceAll(/[*_\\]/gu, "").trim();
+
+    return ornamentalRule.test(row) ? [] : [row];
+  });
+
+  const text = rows.join(" ");
+
+  return (
+    !/[\d?？]/u.test(text) &&
+    !firstPerson.test(text) &&
+    endsSentence(text) &&
+    disclaimer.some(([topic, scope]) => topic.test(text) && scope.test(text)) &&
+    rows.every(
+      (row, i) =>
+        i === 0 || endsSentence(rows[i - 1]) || continuesRow(rows[i - 1], row)
+    ) &&
+    text
+      .split(/[.!]\s+/u)
+      .every((part) => disclaimerStart.test(part) && disclaimerTerm.test(part))
+  );
+};
+
 /** Legal notices, confidentiality disclaimers and rows of logos, which follow a card at any length. */
 export const isFooterParagraph = (rows: readonly string[]) => {
   const text = rows.join(" ").replaceAll(linkTarget, "]");
@@ -1019,16 +1144,21 @@ const linkedMailbox = /^mailto:(?<address>[^?#]+)/iu;
 const digitsOf = (value: string) => value.replaceAll(/\P{Nd}/gu, "");
 
 // A national number matches its international form: compare without leading zeros.
+// The digits of an escape such as "%20" are no part of the number.
 const sameNumber = (label: string, href: string) =>
   !/^[\p{Nd}\s+()./-]{7,}$/u.test(label.trim()) ||
-  digitsOf(href).endsWith(digitsOf(label).replace(/^0+/u, ""));
+  digitsOf(href.replaceAll(/%[\da-f]{2}/giu, "")).endsWith(
+    digitsOf(label).replace(/^0+/u, "")
+  );
 
 const sameMailbox = (shown: string, href: string) => {
   const address = linkedMailbox.exec(href)?.groups?.address;
 
+  // A template whose placeholder was never filled in, as in "mailto:{E-mail}", leads nowhere.
   return (
     address !== undefined &&
-    canonicalAddress(address) === canonicalAddress(shown)
+    (!/@|%40/u.test(address) ||
+      canonicalAddress(address) === canonicalAddress(shown))
   );
 };
 
@@ -1120,13 +1250,31 @@ const mailLabel = /^(?:e-?mail|mail|courriel)$/iu;
 const registerLabel =
   /^(?:managing directors?|directors?|ceo|board|executive board|vorstand|aufsichtsrat(?:svorsitz(?:ende[rn]?)?)?|gesch[äa]ftsf[üu]hr(?:er(?:in)?|ende|ung)|inhaber(?:in)?|handelsregister|register(?:gericht| court)?|court of registration|registration(?: court| no\.?| number)?|company (?:no\.?|number|registration)|hr[ab](?: nr\.?)?|ust\.?-?id(?:\.?-?nr\.?)?|vat(?: id| no\.?| number| reg(?:istration)?(?: no\.?)?)?|tax id|steuer-?nr\.?|steuernummer|sitz(?: der gesellschaft)?|gerichtsstand)$/iu;
 
+const dialNumber = /^\+?[\d ()./-]{6,}$/u;
+
+// "+49 211 555 0147, Fax: +49 211 555 0148": each further number has its own dial label.
+const dialNumbers = (value: string) =>
+  value.split(/[,;]\s+/u).every((part, i) => {
+    if (i === 0) {
+      return dialNumber.test(part);
+    }
+
+    const field = /^(?<name>\p{L}+)\.?:?\s*(?<number>\S.*)$/u.exec(
+      part
+    )?.groups;
+
+    return (
+      field !== undefined &&
+      isDialWord(field.name) &&
+      dialNumber.test(field.number)
+    );
+  });
+
 const reachable = (name: string, value: string) => {
   const [first] = name.trim().split(/\s+/u);
 
   if (isDialWord(first)) {
-    return /^\+?[\d ()./-]{6,}$/u.test(
-      visibleText(value).replaceAll(/[[\]]/gu, "")
-    );
+    return dialNumbers(visibleText(value).replaceAll(/[[\]]/gu, ""));
   }
 
   if (webLabel.test(first)) {
@@ -1169,6 +1317,16 @@ const officeValue = (name: string, value: string) =>
   ) &&
   /(?:\+|(?<!\d)0)\d[\d\s()./-]{6,}\d/u.test(value);
 
+// Where the sender's organization sits, as opposed to an address for a delivery.
+const seatLabel =
+  /^(?:postanschrift|hausanschrift|firmenanschrift|besucher(?:adresse|anschrift)|(?:postal|mailing|visiting|visitors?) address|adresse postale|bezoekadres|postadres)$/iu;
+
+const seatValue = (name: string, value: string) =>
+  seatLabel.test(name.trim()) &&
+  value.length <= 100 &&
+  /\d/u.test(value) &&
+  !legalProse.test(value);
+
 // A register field, such as "Managing director: Ada Lind" or "Register court: Northport".
 const isRegisterField = (name: string, value: string) =>
   registerLabel.test(name.trim()) && !legalProse.test(value);
@@ -1188,6 +1346,7 @@ const unknownField = (row: string) => {
     contactCells(row) ||
     reachable(field.name, field.value) ||
     officeValue(field.name, field.value) ||
+    seatValue(field.name, field.value) ||
     isRegisterField(field.name, field.value)
   );
 };
@@ -1249,7 +1408,7 @@ export const rowObjection = (raw: string): CardObjection | undefined => {
     return mismatchedLink(row) ? "link" : undefined;
   }
 
-  if (isFooterParagraph([row])) {
+  if (isFooterParagraph([row]) || isTemplateNotice(row)) {
     return;
   }
 
@@ -1278,7 +1437,7 @@ const continuesCompactSignOff = (rows: readonly string[]) => {
 
   if (
     first === -1 ||
-    !isClosing(cardLabel(rows[first])) ||
+    !isSignOff(cardLabel(rows[first])) ||
     !identityLine(cardLabel(rows[first + 1] ?? "")) ||
     rows[gap]?.trim() !== ""
   ) {
@@ -1319,7 +1478,7 @@ export const cardObjection = (
 ): CardObjection | undefined => {
   const previous = above.findLast((row) => row.trim());
   const first = rows.find((row) => row.trim());
-  const signedOff = first !== undefined && isClosing(cardLabel(first));
+  const signedOff = first !== undefined && isSignOff(cardLabel(first));
 
   // Only a question or quote without a blank line below it is answered by the block.
   const adjacent = Boolean(above.at(-1)?.trim());

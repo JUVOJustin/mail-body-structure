@@ -6,9 +6,10 @@
 import type { LineFeatures } from "./layout-features.ts";
 import { onDomain, organizationDomain } from "./mail-domain.ts";
 import {
-  isClosing,
+  isSignOff,
   isFooterParagraph,
   isReferral,
+  isTemplateNotice,
 } from "./signature-evidence.ts";
 
 export interface SenderIdentity {
@@ -224,7 +225,7 @@ const placements = (run: readonly LineFeatures[]) => {
       rows = 0;
     } else if (
       open &&
-      ((!row && f.prose >= 0.5) || (rows > 0 && isClosing(f.text)))
+      ((!row && f.prose >= 0.5) || (rows > 0 && isSignOff(f.text)))
     ) {
       open = false;
     } else if (open) {
@@ -306,7 +307,7 @@ const isSalutation = (f: LineFeatures) =>
   !f.digits &&
   !targetCount(f) &&
   f.words <= 8 &&
-  !isClosing(f.text);
+  !isSignOff(f.text);
 
 const identityScore = (f: LineFeatures, sender: SenderIdentity | undefined) => {
   const hits = senderNameHits(f, sender);
@@ -321,7 +322,7 @@ const identityScore = (f: LineFeatures, sender: SenderIdentity | undefined) => {
     return { score: weights.senderName - 1, tags: ["sender-name"] };
   }
 
-  if (f.titleLike && !f.postal && !f.street && !isClosing(f.text)) {
+  if (f.titleLike && !f.postal && !f.street && !isSignOff(f.text)) {
     return { score: weights.title, tags: ["title"] };
   }
 
@@ -504,7 +505,10 @@ const isContent = (
 // contact too. It cannot start a signature, only extend one.
 const legalRow = (line: Partial, f: LineFeatures, content: boolean) => {
   const legal =
-    !content && !f.question && !f.image && isFooterParagraph([f.raw]);
+    !content &&
+    !f.question &&
+    !f.image &&
+    (isFooterParagraph([f.raw]) || isTemplateNotice(f.raw));
 
   if (legal) {
     line.footer = Math.max(line.footer, 0) + weights.repeated;
@@ -544,7 +548,7 @@ const scoreLine = (
   // the signature when it is a known closing, so an unknown sign-off costs one visible line.
   // A known closing inside a card means the card started too early. A quoted or protected
   // closing belongs to the text it closes.
-  const known = isClosing(f.text);
+  const known = isSignOff(f.text);
 
   blocked(line, known, false);
 

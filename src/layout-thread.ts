@@ -1,5 +1,5 @@
 import { canonicalAddress } from "./contact-key.ts";
-import { isClosing } from "./signature-evidence.ts";
+import { isSignOff } from "./signature-evidence.ts";
 import { plainLine } from "./thread.ts";
 import type { MailParseContext, MailThread, ThreadMessage } from "./thread.ts";
 
@@ -181,7 +181,7 @@ const copies = 4;
 // leaves room for a row that changed.
 const sameCard = 0.75;
 
-const signsOff = (row = "") => isClosing(plainLine(row));
+const signsOff = (row = "") => isSignOff(plainLine(row));
 
 // Whether a block without a sign-off is an earlier signature again: it has the same first row
 // and the rest of that signature. Other known rows directly below text are an answer, such as
