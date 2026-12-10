@@ -1,3 +1,4 @@
+import { clampBodyDepth } from "./body-document.ts";
 import type { MailBodyDocument } from "./body-document.ts";
 import { parseBodyHtml } from "./body-html.ts";
 import { parseBodyMarkdown } from "./body-markdown.ts";
@@ -25,10 +26,7 @@ export interface MailBodyInput {
   value: string;
 }
 
-export const parseMailBody = (
-  input: MailBodyInput,
-  context?: MailParseContext
-): MailBodyDocument => {
+const parseFormat = (input: MailBodyInput, context?: MailParseContext) => {
   switch (input.format) {
     case "text": {
       return parseBodyText(input.value, context);
@@ -47,3 +45,9 @@ export const parseMailBody = (
     }
   }
 };
+
+/** Parse a body; content nested deeper than the renderer allows continues at that level. */
+export const parseMailBody = (
+  input: MailBodyInput,
+  context?: MailParseContext
+): MailBodyDocument => clampBodyDepth(parseFormat(input, context));

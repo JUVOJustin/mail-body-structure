@@ -138,6 +138,89 @@ test("deep documents report the same nesting limit for HTML, text and reply sele
   assert.throws(() => quoteMailBody(doc), /nesting/u);
 });
 
+// The deepest element level of a document.
+const depth = (nodes) => {
+  let deepest = 0;
+  const pending = nodes.map((node) => [node, 1]);
+
+  while (pending.length) {
+    const [node, level] = pending.pop();
+
+    if (node.type === "element") {
+      deepest = Math.max(deepest, level);
+      pending.push(...node.children.map((child) => [child, level + 1]));
+    }
+  }
+
+  return deepest;
+};
+
+test("parsed bodies nested past the limit continue at the deepest level with their text", () => {
+  const levels = 300;
+
+  const inputs = [
+    {
+      format: "markdown",
+      value: Array.from(
+        { length: levels },
+        (_, i) => `${"  ".repeat(i)}- step ${i}`
+      ).join("\n"),
+    },
+    {
+      format: "html",
+      value: `${Array.from({ length: levels }, (_, i) => `<blockquote><p>step ${i}</p>`).join("")}${"</blockquote>".repeat(levels)}`,
+    },
+    {
+      format: "html",
+      value: `${Array.from({ length: levels / 3 }, (_, i) => `<table><tr><td>step ${i}`).join("")}${"</td></tr></table>".repeat(levels / 3)}`,
+    },
+    {
+      format: "html",
+      value: `<div>${"<span>".repeat(levels)}step<div>tail</div><img alt="chart" src="cid:c@example.test">${"</span>".repeat(levels)}</div>`,
+    },
+  ];
+
+  for (const input of inputs) {
+    const document = parseMailBody(input);
+    assert.ok(depth(document.children) <= 255);
+
+    const html = renderMailBody(document);
+    const text = renderMailBody(document, { format: "text" });
+    const quoted = renderMailBody(quoteMailBody(document), { format: "text" });
+
+    for (const word of input.value.match(/step \d+|tail|chart/gu)) {
+      assert.ok(html.includes(word), word);
+      assert.ok(text.includes(word), word);
+      assert.ok(quoted.includes(word), word);
+    }
+
+    assert.doesNotMatch(text, /steptail|tailchart/u);
+  }
+});
+
+test("wide content near the nesting limit parses and renders in linear time", () => {
+  for (const items of [50_000, 200_000]) {
+    const started = performance.now();
+
+    const lists = parseMailBody({
+      format: "html",
+      value: `${"<div>".repeat(254)}<ul>${"<li>x</li>".repeat(items)}</ul>${"</div>".repeat(254)}`,
+    });
+
+    const spans = parseMailBody({
+      format: "html",
+      value: `${"<div>".repeat(300)}${"<span>y</span>".repeat(items)}${"</div>".repeat(300)}`,
+    });
+
+    assert.equal(
+      renderMailBody(lists, { format: "text" }).match(/x/gu)?.length,
+      items
+    );
+    assert.equal(renderMailBody(spans).match(/y/gu)?.length, items);
+    assert.ok(performance.now() - started < 10_000);
+  }
+});
+
 test("quoting an email containing just a marked signature yields an empty reply selection", () => {
   const doc = parseMailBody({
     format: "html",

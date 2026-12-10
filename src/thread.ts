@@ -20,9 +20,10 @@ export interface MailParseContext {
   /** A single From mailbox. The mailbox in the thread is used when omitted. */
   from?: string;
   /** Read the layout of lines the other rules leave as message for a signature (default
-   * `true`). Its sections carry `signatureEvidence` `"layout"` and stay visible, except for
-   * rows that an earlier message of the same mailbox showed in a signature and that stand in
-   * one again. Pass `false` to switch it off. */
+   * `true`). Its sections carry `signatureEvidence` `"layout"`, or `"recurring"` when another
+   * message of the sender ends with the same block, and stay visible, except for rows that an
+   * earlier message of the same mailbox showed in a signature and that stand in one again.
+   * Pass `false` to switch it off. */
   layout?: boolean;
   thread?: MailThread;
 }

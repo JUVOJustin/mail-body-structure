@@ -113,14 +113,22 @@ const messagesByRow = (index: ThreadIndex) => {
  * contains a row wrote it; later copies are quotations, so a reply that quotes the sender's card
  * does not make that card someone else's.
  */
-export const senderWroteFirst = (thread: MailThread) => {
+export const senderWroteFirst = (
+  thread: MailThread,
+  pasted?: ReadonlySet<number>
+) => {
   const { authors, mailboxes } = thread.index;
 
   return (line: string) => {
     const key = rowKey(line, thread.normalizeLine);
     const first = key && messagesByRow(thread.index).get(key)?.[0];
 
-    if (first === undefined || first === "" || first >= thread.at) {
+    if (
+      first === undefined ||
+      first === "" ||
+      first >= thread.at ||
+      pasted?.has(first)
+    ) {
       return false;
     }
 
@@ -128,6 +136,55 @@ export const senderWroteFirst = (thread: MailThread) => {
       ? mailboxes?.[first] === thread.from
       : authors[first] === authors[thread.at];
   };
+};
+
+const openingIndexes = new WeakMap<ThreadIndex, Map<string, number[]>>();
+
+// The messages that open with each row, oldest first. Built once per conversation.
+const messagesByOpening = (index: ThreadIndex) => {
+  let openings = openingIndexes.get(index);
+
+  if (!openings) {
+    openings = new Map();
+
+    for (const [at, message] of (index.messages ?? []).entries()) {
+      const first = /^.*\S.*$/mu.exec(message.body)?.[0];
+      const key = first && rowKey(first, message.normalizeLine);
+
+      if (key) {
+        openings.set(key, [...(openings.get(key) ?? []), at]);
+      }
+    }
+
+    openingIndexes.set(index, openings);
+  }
+
+  return openings;
+};
+
+/**
+ * The earlier messages that these authored lines hold from their first row on, below the
+ * first line: mails that the author pasted in without a marker. Their rows repeat as text
+ * that somebody typed, not as a template.
+ */
+export const pastedMessages = (
+  thread: MailThread,
+  lines: readonly string[]
+) => {
+  const openings = messagesByOpening(thread.index);
+  const pasted = new Set<number>();
+
+  for (const line of lines.filter((row) => row.trim()).slice(1)) {
+    const key = rowKey(line, thread.normalizeLine);
+
+    for (const at of (key && openings.get(key)) || []) {
+      if (at < thread.at) {
+        pasted.add(at);
+      }
+    }
+  }
+
+  return pasted;
 };
 
 /** A signature that stayed visible in an earlier message. */
@@ -272,16 +329,37 @@ export const shownInCard = (
     const above = lines.slice(0, start).findLast((line) => line.trim());
     const block = new Set(keys.values());
 
+    // A row that stands in the block more often than an earlier signature held it was typed
+    // once more: a name or a number above or below the signature is not the copy in it, and
+    // nothing tells the two apart, so neither counts as shown.
+    const held = (key: string | undefined) =>
+      Math.max(
+        0,
+        ...[...cards].map(
+          ({ rows }) => rows.filter((row) => row === key).length
+        )
+      );
+
+    const times = new Map<string | undefined, number>();
+
+    for (const i of repeated) {
+      times.set(keys.get(i), (times.get(keys.get(i)) ?? 0) + 1);
+    }
+
+    const shown = repeated.filter(
+      (i) => (times.get(keys.get(i)) ?? 0) <= held(keys.get(i))
+    );
+
     if (
       (above !== undefined && opens(above)) ||
       [...cards].some((card) => repeatsCard(block, card))
     ) {
-      return new Set(repeated);
+      return new Set(shown);
     }
 
     const signOff = [...keys.keys()].find((i) => opens(lines[i])) ?? end;
 
-    return new Set(repeated.filter((i) => i >= signOff));
+    return new Set(shown.filter((i) => i >= signOff));
   };
 };
 

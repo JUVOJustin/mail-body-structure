@@ -617,8 +617,52 @@ const project = (
     length += text.length;
   };
 
+  // A line ends with the last chunk that holds text.
+  const atLineEnd = () => {
+    for (let i = chunks.length - 1; i >= 0; i -= 1) {
+      if (chunks[i]) {
+        return chunks[i].endsWith("\n");
+      }
+    }
+
+    return true;
+  };
+
+  // A `pre` ends its last line. That break stands in for the next line break of the source or
+  // of a block, so the text reads as it did before: `<div><pre>a</pre></div><div>b</div>`
+  // and `<pre>a</pre>\n<p>b</p>` stay `a\nb`, and `<pre>a</pre> b` becomes `a\nb`.
+  let preBreak = -1;
+  let preDepth = 0;
+
+  const afterPreBreak = (value: string) => {
+    if (length !== preBreak || preDepth) {
+      return value;
+    }
+
+    const rest = value.replace(/^[ \t]+/u, "");
+    const lineBreak = /^(?:\r\n|\r|\n)/u.exec(rest);
+
+    if (!lineBreak) {
+      return rest;
+    }
+
+    preBreak = -1;
+
+    return rest.slice(lineBreak[0].length);
+  };
+
+  // A block or line break directly after a `pre` uses the line break the `pre` wrote.
+  const takesPreBreak = () => {
+    const taken = length === preBreak;
+    preBreak = -1;
+
+    return taken;
+  };
+
   interface CloseElement {
     block: boolean;
+    /** Preformatted text ends its last line, unless the text already does. */
+    endsLine?: boolean;
     boundary?: Boundary;
     anchor?: AnchorRange;
     literal: boolean;
@@ -645,7 +689,14 @@ const project = (
       previousOpaqueEnd = length;
     }
 
-    if (node.block) {
+    if (node.endsLine) {
+      preDepth -= 1;
+    }
+
+    if (node.endsLine && !atLineEnd()) {
+      append("\n");
+      preBreak = length;
+    } else if (node.block && !takesPreBreak()) {
       append("\n");
     }
 
@@ -660,12 +711,27 @@ const project = (
     }
   };
 
+  // A `br` is a line break of its own; a `pre` counts its depth. True when the tag is done.
+  const openLine = (tag: string) => {
+    if (tag === "pre") {
+      preDepth += 1;
+    }
+
+    if (tag !== "br") {
+      return false;
+    }
+
+    if (!takesPreBreak()) {
+      append("\n");
+    }
+
+    return true;
+  };
+
   const openElement = (node: DefaultTreeAdapterTypes.Element) => {
     const tag = node.tagName;
 
-    if (tag === "br") {
-      append("\n");
-
+    if (openLine(tag)) {
       return;
     }
 
@@ -680,6 +746,7 @@ const project = (
     }
 
     const block = blocks.has(tag);
+    const endsLine = tag === "pre";
 
     const literal = readMentions && opaqueElement(node);
     const protectedContent = protect && (literal || dataTable(node));
@@ -706,11 +773,12 @@ const project = (
       activeAnchor = anchor;
     }
 
-    if (block || marker || anchor || literal || protectedContent) {
+    if (block || endsLine || marker || anchor || literal || protectedContent) {
       pending.push({
         anchor,
         block,
         boundary: marker,
+        endsLine,
         literal,
         protectedContent,
       });
@@ -730,7 +798,7 @@ const project = (
     }
 
     if ("value" in node && node.nodeName === "#text") {
-      const value = node.value.replaceAll("\u00A0", " ");
+      const value = afterPreBreak(node.value.replaceAll("\u00A0", " "));
 
       if (protectedDepth) {
         // One non-whitespace character per source line survives all whitespace normalization.

@@ -2,7 +2,12 @@ import assert from "node:assert/strict";
 
 import { test } from "vitest";
 
-import { parseHtmlEmailBody, plainMailText } from "../src/html.ts";
+import {
+  htmlMailText,
+  htmlToText,
+  parseHtmlEmailBody,
+  plainMailText,
+} from "../src/html.ts";
 
 test("HTML sections address the normalized body text", () => {
   const html = [
@@ -216,4 +221,38 @@ test("a rule or send anchor without an Outlook reply header stays authored", () 
     document.children.map(({ type }) => type),
     ["message"]
   );
+});
+
+test("preformatted text ends its line before the next block", () => {
+  assert.equal(
+    htmlToText("<pre>tide 06:10\nlow 12:40</pre><h2>Moorings</h2>"),
+    "tide 06:10\nlow 12:40\nMoorings"
+  );
+  assert.equal(
+    htmlToText("<pre>bay 4</pre><p>Ready.</p><pre>bay 5\n</pre><h3>Next</h3>"),
+    "bay 4\nReady.\nbay 5\nNext"
+  );
+  assert.equal(
+    htmlMailText("<pre>Hello crew,</pre><pre>see the chart.</pre>"),
+    "Hello crew,\nsee the chart."
+  );
+
+  // The break a `pre` writes replaces the next one, as the text read before it had one.
+  for (const [html, text] of [
+    ["<div><pre>a</pre></div><div>b</div>", "a\nb"],
+    ["<pre>a</pre>\n<p>b</p>", "a\nb"],
+    ["<pre>a</pre>\n\n<p>b</p>", "a\n\nb"],
+    ["<pre>a</pre> b", "a\nb"],
+    ["<pre>a</pre>&nbsp; <span>b</span> c", "a\nb c"],
+    ["<pre>a</pre><br><br>b", "a\n\nb"],
+    ["<blockquote><pre>a</pre></blockquote>c", "a\nc"],
+    ["<pre>a</pre><pre>  b</pre>", "a\n  b"],
+    ["<div><pre>a\n</pre></div><div>b</div>", "a\n\nb"],
+  ]) {
+    assert.equal(htmlToText(html), text, html);
+
+    if (!html.includes("blockquote")) {
+      assert.equal(htmlMailText(html), text, html);
+    }
+  }
 });

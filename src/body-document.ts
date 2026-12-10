@@ -166,8 +166,10 @@ export const safeDimension = (
   }
 };
 
+const maxBodyDepth = 256;
+
 export const assertBodyDepth = (depth: number) => {
-  if (depth > 256) {
+  if (depth > maxBodyDepth) {
     throw new RangeError("Mail body nesting limit exceeded");
   }
 };
@@ -197,4 +199,131 @@ export const assertRenderableDocument = (document: MailBodyDocument) => {
   };
 
   visit(document.children, 1);
+};
+
+// Unwrapping these must not join the words on either side.
+const separatedTags = new Set<BodyTag>([
+  "p",
+  "div",
+  "br",
+  "hr",
+  "blockquote",
+  "signature",
+  "h1",
+  "h2",
+  "h3",
+  "h4",
+  "h5",
+  "h6",
+  "ul",
+  "ol",
+  "li",
+  "pre",
+  "table",
+  "caption",
+  "tr",
+  "th",
+  "td",
+]);
+
+// Push one at a time: spreading a wide element's children overflows the call stack.
+const pushReversed = <T>(target: T[], values: readonly T[]) => {
+  for (let i = values.length - 1; i >= 0; i -= 1) {
+    target.push(values[i]);
+  }
+};
+
+// The text of nodes below the nesting limit, in source order, without their elements.
+const flattenedText = (nodes: readonly BodyNode[], result: BodyNode[] = []) => {
+  const pending: (BodyNode | " ")[] = [];
+  pushReversed(pending, nodes);
+
+  while (pending.length) {
+    const node = pending.pop();
+
+    if (node === " ") {
+      result.push({ type: "text", value: " " });
+    } else if (node?.type === "text") {
+      result.push(node);
+    } else if (node) {
+      const alt = node.tag === "img" ? node.attributes?.alt : undefined;
+
+      if (alt) {
+        pending.push(" ", { type: "text", value: alt }, " ");
+      } else if (separatedTags.has(node.tag)) {
+        pending.push(" ");
+        pushReversed(pending, node.children);
+        pending.push(" ");
+      } else {
+        pushReversed(pending, node.children);
+      }
+    }
+  }
+
+  return result;
+};
+
+// Elements that hold only other elements, with the levels down to one that holds text.
+const containerLevels = new Map<BodyTag, number>([
+  ["ul", 1],
+  ["ol", 1],
+  ["tr", 1],
+  ["thead", 2],
+  ["tbody", 2],
+  ["tfoot", 2],
+  ["table", 3],
+]);
+
+/**
+ * Keep a parsed document within the nesting limit, with one level to spare for the reply
+ * quotation. Elements nested deeper are left out and their text continues in the deepest
+ * element that holds text, so rendering and quoting a parsed body never reach the limit.
+ */
+export const clampBodyDepth = (document: MailBodyDocument) => {
+  const limit = maxBodyDepth - 1;
+  const pending: [{ children: BodyNode[] }, number][] = [[document, 1]];
+
+  while (pending.length) {
+    const entry = pending.pop();
+
+    if (!entry) {
+      continue;
+    }
+
+    const [parent, depth] = entry;
+    let children: BodyNode[] | undefined;
+
+    for (const [i, node] of parent.children.entries()) {
+      // A list or table that cannot reach its items leaves its text to the parent.
+      const unreachable =
+        node.type === "element" &&
+        depth + (containerLevels.get(node.tag) ?? 0) > limit;
+
+      if (unreachable && !children) {
+        children = parent.children.slice(0, i);
+      }
+
+      if (unreachable) {
+        flattenedText([node], children);
+      } else {
+        children?.push(node);
+      }
+
+      if (node.type !== "element" || unreachable) {
+        continue;
+      }
+
+      if (depth < limit) {
+        pending.push([node, depth + 1]);
+      } else if (node.children.some((child) => child.type === "element")) {
+        node.children = flattenedText(node.children);
+      }
+    }
+
+    if (children) {
+      parent.children = children;
+    }
+  }
+
+  return document;
 };

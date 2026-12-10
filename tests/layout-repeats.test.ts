@@ -620,9 +620,10 @@ describe("a known row that is now struck through stays visible", () => {
       ["message", undefined],
       ["signature", undefined],
     ]);
+    // The block recurs, so it is a signature, and it stays visible.
     expect(sections(html.replace(number, `<s>${number}</s>`))).toEqual([
       ["message", undefined],
-      ["signature", "layout"],
+      ["signature", "recurring"],
     ]);
   });
 });

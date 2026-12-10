@@ -8,10 +8,12 @@ import {
   signatureDelimiter,
   wrappedAttribution,
 } from "./conventions.ts";
+import { recurringSignatures, tailsOfSections } from "./layout-recurrence.ts";
+import type { MessageTails } from "./layout-recurrence.ts";
 import { shownInCard } from "./layout-thread.ts";
 import type { VisibleCards } from "./layout-thread.ts";
 import { layoutSignatures } from "./layout.ts";
-import type { LayoutInput } from "./layout.ts";
+import type { LayoutInput, LayoutMark } from "./layout.ts";
 import { isMeetingLink, meetingBlocks } from "./meeting.ts";
 import { mentionsInText } from "./mentions.ts";
 import type { MailMention } from "./mentions.ts";
@@ -97,6 +99,8 @@ interface ProjectionOptions extends ParseOptions {
   semanticProtectedLines?: readonly (readonly [number, number])[];
   /** Read the message as a first one: its layout signatures stay visible. */
   asFirst?: boolean;
+  /** Leave the recurrence pass out: only what the other rules find counts. */
+  recurrence?: false;
 }
 
 const codePlaceholder = "\u0000";
@@ -997,7 +1001,8 @@ const markLayout = (
   kinds: SectionKind[],
   options: ProjectionOptions,
   structure: readonly MailStructureRange[],
-  shownBefore?: LayoutInput["shownBefore"]
+  shownBefore?: LayoutInput["shownBefore"],
+  tails?: MessageTails
 ) => {
   if (options.layout === false) {
     return;
@@ -1006,12 +1011,14 @@ const markLayout = (
   const covered = coveredLines(prose.length, options, structure);
   const inferred = new Map<number, SignatureEvidence>();
   const breaks = new Set<number>();
+  const lines = signatureLines(prose, options);
+  const open = (i: number) => kinds[i] === "message" && !covered[i];
 
   const marks = layoutSignatures({
     from: options.from ?? options.thread?.from,
     history: (i) => kinds[i] === "quote",
-    lines: signatureLines(prose, options),
-    open: (i) => kinds[i] === "message" && !covered[i],
+    lines,
+    open,
     shownBefore,
     thread: options.thread,
   });
@@ -1019,20 +1026,56 @@ const markLayout = (
   const marked = new Set<number>();
 
   // Every line carries its mark's evidence, so a section that starts at a blank line keeps it.
-  for (const { start, end, signatureEvidence } of marks) {
-    kinds.fill("signature", start, end);
-    breaks.add(start);
+  const apply = (found: readonly LayoutMark[]) => {
+    for (const { start, end, signatureEvidence } of found) {
+      kinds.fill("signature", start, end);
+      breaks.add(start);
 
-    for (let i = start; i < end; i += 1) {
-      marked.add(i);
+      for (let i = start; i < end; i += 1) {
+        marked.add(i);
 
-      if (signatureEvidence) {
-        inferred.set(i, signatureEvidence);
+        if (signatureEvidence) {
+          inferred.set(i, signatureEvidence);
+        } else {
+          inferred.delete(i);
+        }
       }
     }
+  };
+
+  apply(marks);
+
+  // The recurrence pass reads what is left, with the layout signatures in place.
+  if (tails && options.thread && options.recurrence !== false) {
+    const revisable = new Set<number>();
+
+    for (const { start, end, signatureEvidence, typedBelow } of marks) {
+      const last = signatureEvidence && !typedBelow ? end : start;
+
+      for (let i = start; i < last; i += 1) {
+        revisable.add(i);
+      }
+    }
+
+    const recurring = recurringSignatures({
+      from: options.from,
+      // A line that client markup or an adapter decided bounds a block like history does.
+      kind: (i) => (kinds[i] === "message" && covered[i] ? "quote" : kinds[i]),
+      lines,
+      open,
+      revisable: (i) => revisable.has(i),
+      shownBefore,
+      tails,
+      thread: options.thread,
+    });
+
+    apply(recurring);
+    marks.push(...recurring);
   }
 
-  // A mark ends before the next nonblank line, unless that line belongs to another mark.
+  // A mark ends before the next nonblank line, unless that line belongs to another mark. It
+  // also ends where the evidence changes: the recurrence pass can confirm the upper rows of
+  // a layout signature and leave the rest as the layout pass found it.
   for (const { end } of marks) {
     let next = end;
 
@@ -1040,7 +1083,11 @@ const markLayout = (
       next += 1;
     }
 
-    if (!marked.has(next) || marks.some(({ start }) => start === next)) {
+    if (
+      !marked.has(next) ||
+      marks.some(({ start }) => start === next) ||
+      inferred.get(next) !== inferred.get(end - 1)
+    ) {
       breaks.add(next);
     }
   }
@@ -1061,10 +1108,19 @@ const markLayoutSections = (
   kinds: SectionKind[],
   options: ProjectionOptions,
   structure: readonly MailStructureRange[],
-  shownBefore?: LayoutInput["shownBefore"]
+  shownBefore?: LayoutInput["shownBefore"],
+  tails?: MessageTails
 ) => {
   const earlier = options.canSplit ? [...kinds] : undefined;
-  const layout = markLayout(prose, kinds, options, structure, shownBefore);
+
+  const layout = markLayout(
+    prose,
+    kinds,
+    options,
+    structure,
+    shownBefore,
+    tails
+  );
 
   assignBlankLines(lines, kinds);
 
@@ -1147,7 +1203,9 @@ type ParseProjected = (
 ) => MailDocument;
 
 // Read an earlier message like a first one, by the same rules and its own client markup, and
-// keep the signatures that stayed visible in it, each with the line above it.
+// keep the signatures that stayed visible in it, each with the line above it. What only the
+// recurrence pass would call a signature there is no proof that the reader saw one: a line
+// that somebody typed twice recurs as well, and a later message must never hide it.
 const visibleCardsOf =
   (parse: ParseProjected): VisibleCards =>
   (thread) => {
@@ -1160,6 +1218,7 @@ const visibleCardsOf =
 
     const { children } = parse(message.body, {
       asFirst: true,
+      recurrence: false,
       structure: message.structure,
       thread,
     });
@@ -1197,6 +1256,25 @@ const shownBeforeIn = (
         options,
         visibleCardsOf(parse)
       );
+
+// The authored parts of another message of the conversation, read by the rules that need no
+// other message: its history and the signatures that the card rules find.
+const messageTails: MessageTails = (thread) => {
+  const message = thread.index.messages?.[thread.at];
+
+  return message
+    ? tailsOfSections(
+        // oxlint-disable-next-line no-use-before-define -- the parser reads its own peers
+        parseProjectedBody(message.body, {
+          asFirst: true,
+          layout: false,
+          structure: message.structure,
+          thread,
+        }).children,
+        message.normalizeLine
+      )
+    : [];
+};
 
 /** Parse a decoded message body into contiguous sections without rewriting its source. */
 export const parseProjectedBody = (
@@ -1262,7 +1340,8 @@ export const parseProjectedBody = (
     kinds,
     options,
     structure,
-    shownBeforeIn(prose, options, parseProjectedBody)
+    shownBeforeIn(prose, options, parseProjectedBody),
+    messageTails
   );
 
   // With layout sections, the caller has already accepted the split.

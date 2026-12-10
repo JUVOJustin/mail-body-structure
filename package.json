@@ -1,7 +1,7 @@
 {
   "name": "mail-body-structure",
-  "version": "0.6.1",
-  "description": "Parse, quote and render email bodies as HTML and plain text, with Markdown input and source-addressable mail sections.",
+  "version": "0.7.0",
+  "description": "Parse, quote and render email bodies as HTML and plain text, convert received mail to Markdown, with source-addressable mail sections.",
   "license": "MIT",
   "repository": {
     "type": "git",
@@ -9,6 +9,7 @@
   },
   "files": [
     "dist",
+    "docs/markdown.md",
     "docs/reference.md",
     "README.md"
   ],
@@ -29,6 +30,10 @@
     "./body": {
       "types": "./dist/body.d.ts",
       "import": "./dist/body.js"
+    },
+    "./markdown": {
+      "types": "./dist/markdown.d.ts",
+      "import": "./dist/markdown.js"
     }
   },
   "publishConfig": {
@@ -45,6 +50,7 @@
     "test:changed": "vitest run --passWithNoTests --changed"
   },
   "dependencies": {
+    "@mdream/js": "2.2.1",
     "marked": "18.4.0",
     "parse5": "8.1.1"
   },

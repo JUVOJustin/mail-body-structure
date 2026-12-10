@@ -8,6 +8,8 @@ Find what someone wrote in an email. Quote it in a reply, with the old signature
 - **Keep formatting** such as bold, italic, lists, links, inline images and tables.
 - **Find @mentions** in Gmail, Outlook and Zammad messages.
 - **Convert a body** from plain text, HTML or Markdown to HTML or plain text.
+- **Store received mail as Markdown**, without layout tables, tracking pixels or broken inline images.
+- **Mark the sections in the text** for a display or a model prompt, and strip the marks again.
 
 ```sh
 npm install mail-body-structure
@@ -68,8 +70,29 @@ Use `from` on its own for a single message. For a conversation, build `threads` 
 | `"position"` | Template paragraphs between a card and the history, which only their position attributes to the card. | Hidden |
 | `"sender"` | Only a matching mailbox identifies the card. | Shown |
 | `"layout"` | The layout suggests a signature. Its rows were not shown before, or the sender may be sending known details as an answer. A display can fold them. | Shown |
+| `"recurring"` | Another mail of the same sender ends with the same block, it holds signature elements and it is tied to the sender, not to somebody whose card the sender passes on. It stays `recurring` in every mail unless an earlier mail showed the same rows in a signature that another rule found. More likely a signature than `layout`, but still inferred: a display can fold it. | Shown |
 
-`keepsAuthoredText(evidence)` returns `true` for `sender` and `layout`. If your code checks `signatureEvidence === "sender"` to keep a signature visible, replace the check with `keepsAuthoredText`; otherwise it drops `layout` rows that nobody has seen yet. Pass `layout: false` in the context to switch the layout pass off.
+`keepsAuthoredText(evidence)` returns `true` for `sender`, `layout` and `recurring`. If your code checks `signatureEvidence === "sender"` to keep a signature visible, replace the check with `keepsAuthoredText`; otherwise it drops `layout` and `recurring` rows that nobody has seen yet. Pass `layout: false` in the context to switch the layout pass and the recurrence pass off.
+
+## Mark the sections in the text
+
+`annotateMailBody` writes parsed sections into the body as CommonMark directives. `stripMailAnnotations` returns the body exactly.
+
+```ts
+import {
+  annotateMailBody,
+  parseEmailBody,
+  stripMailAnnotations,
+} from "mail-body-structure";
+
+const body = "Approved.\n-- \nHarbor desk";
+const annotated = annotateMailBody(body, parseEmailBody(body).children);
+// "Approved.\n:::signature\n-- \nHarbor desk\n:::"
+
+stripMailAnnotations(annotated) === body; // true
+```
+
+Message text stays bare. History becomes a `:::history` block and a signature a `:::signature` block, with `{evidence="layout"}` when it carries evidence. The text inside is unchanged, and each fence is longer than any run of colons that starts a body line. `{ omitHidden: true }` leaves out history and hidden signatures; that text strips to the authored text only. The annotations are a snapshot of one parse for display or a prompt: store the body and its `structure`, not the annotated text. [Annotated text](docs/reference.md#annotated-text)
 
 ## Keep the client markup with stored text
 
@@ -87,6 +110,27 @@ parseEmailBody(plainAlternative, { structure: stored });
 ```
 
 The structure is a small JSON value with line ranges and the client marker behind each one. It applies only to the exact text it was made for. See [client markup evidence](docs/reference.md#client-markup-evidence).
+
+## Store received mail as Markdown
+
+The `/markdown` entry point converts a received HTML or plain-text body to Markdown with [mdream](https://github.com/harlan-zw/mdream). Layout tables become paragraphs, tracking pixels disappear, `cid:` images point where your app serves the attachment, and addresses written as text stay links.
+
+```ts
+import {
+  htmlMailMarkdown,
+  textMailMarkdown,
+} from "mail-body-structure/markdown";
+
+htmlMailMarkdown(
+  '<table><tr><td><b>Kit Moss</b><br>kit_moss@dock.example</td></tr></table><img src="cid:plan@example.test" alt="Plan">',
+  { contentImage: (id) => attachmentUrls.get(id) }
+);
+// "**Kit Moss**  \nkit_moss@dock.example\n\n![Plan](/files/7)"
+
+textMailMarkdown("Ready.\n> *quoted*"); // "Ready.\n\n> \\*quoted\\*"
+```
+
+Invalid HTML, megabyte bodies and deep nesting convert in linear time without throwing. Every rule is an exported mdream plugin or step and can be switched off, for example `{ layoutBlocks: false }`. Pass more mdream plugins as `plugins` and overrides as `tagOverrides`; link pills, mention cards and similar display belong there or in your renderer. Transfer stored client markup to the Markdown with `alignMailStructure`. [Rules, client results and limits](docs/markdown.md)
 
 ## Email client features
 

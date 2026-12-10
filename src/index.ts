@@ -18,6 +18,10 @@ export {
 
 export { isMeetingLink } from "./meeting.ts";
 
+export { annotateMailBody, stripMailAnnotations } from "./annotations.ts";
+
+export type { MailAnnotationOptions } from "./annotations.ts";
+
 export { alignMailStructure } from "./structure.ts";
 
 export type {

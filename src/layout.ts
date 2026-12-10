@@ -16,7 +16,11 @@ import type {
   SegmentContext,
   SenderIdentity,
 } from "./layout-signature.ts";
-import { senderWroteFirst, threadAuthorName } from "./layout-thread.ts";
+import {
+  pastedMessages,
+  senderWroteFirst,
+  threadAuthorName,
+} from "./layout-thread.ts";
 import type { RepeatedRows } from "./layout-thread.ts";
 import { onDomain } from "./mail-domain.ts";
 import { meetingBlocks } from "./meeting.ts";
@@ -36,7 +40,9 @@ export interface LayoutMark {
   start: number;
   end: number;
   /** The rows stay visible; without it, the reader was already shown each of them. */
-  signatureEvidence?: "layout";
+  signatureEvidence?: "layout" | "recurring";
+  /** Typed text follows the card and may refer to it, so its rows stay visible for good. */
+  typedBelow?: true;
 }
 
 export interface LayoutInput {
@@ -272,10 +278,11 @@ const historyKeys = (input: LayoutInput) => {
 const segmentContext = (
   input: LayoutInput,
   protect: ReadonlySet<number>,
-  inHistory: (line: string) => boolean
+  inHistory: (line: string) => boolean,
+  pasted?: ReadonlySet<number>
 ): SegmentContext => {
   const { lines, thread } = input;
-  const repeats = thread && senderWroteFirst(thread);
+  const repeats = thread && senderWroteFirst(thread, pasted);
 
   return {
     protectedLine: (i) =>
@@ -363,7 +370,7 @@ const closesBelow = (lines: readonly string[], split: LayoutSplit) => {
   return rows.slice(1).some((row) => isSignOff(row) || thanks.test(row));
 };
 
-const channelRow = (line: string) => {
+export const channelRow = (line: string) => {
   const f = lineFeatures(line, 0);
 
   return f.mailboxes.length + f.hosts.length + f.phones > 0;
@@ -392,7 +399,8 @@ const accessRow = (line: string) => {
 };
 
 // A number, a code or a credential, which the recipient may need.
-const identifierLike = (line: string) => /\p{N}/u.test(line) || accessRow(line);
+export const identifierLike = (line: string) =>
+  /\p{N}/u.test(line) || accessRow(line);
 
 const noticeRows = 40;
 
@@ -715,7 +723,14 @@ const marksOf = (
 
   // The typed text can refer to the card, so all of it stays visible, also when it was shown.
   return own && !isObjected(input, start, own)
-    ? [{ end: own.end, signatureEvidence: "layout", start: own.start }]
+    ? [
+        {
+          end: own.end,
+          signatureEvidence: "layout",
+          start: own.start,
+          typedBelow: true,
+        },
+      ]
     : [];
 };
 
@@ -727,7 +742,7 @@ const profileHost =
 
 // A link alone on its row that leads into another organization's site, such as a portal,
 // a shared document or a booking page, is part of the message even directly below a card.
-const contentLink = (line: string, site: string) => {
+export const contentLink = (line: string, site: string) => {
   const groups = linkAlone.exec(plainLine(line))?.groups;
   const href = groups?.angled ?? groups?.bare ?? groups?.linked;
 
@@ -771,12 +786,13 @@ const beforeContentLink = (
 const splitRun = (
   input: LayoutInput,
   [start, runEnd, reach]: readonly [number, number, number],
-  inHistory: (line: string) => boolean
+  inHistory: (line: string) => boolean,
+  pasted?: ReadonlySet<number>
 ) => {
   const { lines } = input;
   const protect = new Set<number>();
   const authored = authoredEnd(lines, start, runEnd);
-  const context = segmentContext(input, protect, inHistory);
+  const context = segmentContext(input, protect, inHistory, pasted);
   const site = context.sender?.site;
 
   const end = meetingCut(lines, start, authored.end, protect);
@@ -807,12 +823,12 @@ const splitRun = (
 };
 
 /** Signatures that the layout of the authored runs shows and no card rule objects to. */
-export const layoutSignatures = (input: LayoutInput) => {
+const signaturesOf = (input: LayoutInput, pasted?: ReadonlySet<number>) => {
   const marks: LayoutMark[] = [];
   const inHistory = historyKeys(input);
 
   for (const [start, runEnd, reach] of authoredRuns(input)) {
-    const found = splitRun(input, [start, runEnd, reach], inHistory);
+    const found = splitRun(input, [start, runEnd, reach], inHistory, pasted);
 
     if (found) {
       marks.push(
@@ -822,4 +838,74 @@ export const layoutSignatures = (input: LayoutInput) => {
   }
 
   return marks;
+};
+
+// The marks of one reading, cut down to what another reading allows: a line stays a signature
+// only when both call it one, and stays hidden only when both hide it.
+const agreed = (
+  lines: readonly string[],
+  marks: readonly LayoutMark[],
+  other: readonly LayoutMark[]
+) => {
+  const allowed = new Map<number, LayoutMark>();
+
+  for (const mark of other) {
+    for (let i = mark.start; i < mark.end; i += 1) {
+      allowed.set(i, mark);
+    }
+  }
+
+  const kept: LayoutMark[] = [];
+
+  for (const mark of marks) {
+    let last: LayoutMark | undefined;
+
+    for (let i = mark.start; i < mark.end; i += 1) {
+      const also = allowed.get(i);
+
+      if (!lines[i].trim()) {
+        continue;
+      }
+
+      if (!also) {
+        last = undefined;
+        continue;
+      }
+
+      const signatureEvidence =
+        mark.signatureEvidence ?? also.signatureEvidence;
+
+      if (last && last.signatureEvidence === signatureEvidence) {
+        last.end = i + 1;
+      } else {
+        last = { ...mark, end: i + 1, signatureEvidence, start: i };
+        kept.push(last);
+      }
+    }
+  }
+
+  return kept;
+};
+
+/**
+ * The signatures that the layout of the authored lines shows. A mail that the author pasted
+ * in without a marker repeats rows as text, not as a template, so its rows do not count as
+ * the sender's own. That reading may only take a signature away: it never adds one and never
+ * hides a row that stays visible without it, because a sentence that opens an earlier mail
+ * can also simply be typed again.
+ */
+export const layoutSignatures = (input: LayoutInput) => {
+  const marks = signaturesOf(input);
+
+  const pasted =
+    input.thread && marks.length
+      ? pastedMessages(
+          input.thread,
+          input.lines.filter((_, i) => input.open(i))
+        )
+      : undefined;
+
+  return pasted?.size
+    ? agreed(input.lines, signaturesOf(input, pasted), marks)
+    : marks;
 };
