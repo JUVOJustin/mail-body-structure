@@ -11,15 +11,21 @@ import {
   senderIdentity,
   splitSignature,
 } from "./layout-signature.ts";
-import type { LayoutSplit, SegmentContext } from "./layout-signature.ts";
+import type {
+  LayoutSplit,
+  SegmentContext,
+  SenderIdentity,
+} from "./layout-signature.ts";
 import { senderWroteFirst, threadAuthorName } from "./layout-thread.ts";
 import type { RepeatedRows } from "./layout-thread.ts";
 import { onDomain } from "./mail-domain.ts";
 import { meetingBlocks } from "./meeting.ts";
 import {
   cardObjection,
-  isClosing,
+  isSignOff,
   isReferenceLabel,
+  isTemplateNotice,
+  isWrappedDisclaimer,
   rowObjection,
 } from "./signature-evidence.ts";
 import { comparable, plainLine } from "./thread.ts";
@@ -117,7 +123,7 @@ const authoredEnd = (lines: readonly string[], start: number, end: number) => {
 const aloneInRun = (lines: readonly string[], start: number, card: number) =>
   lines
     .slice(start, card)
-    .every((line) => !line.trim() || isClosing(plainLine(line)));
+    .every((line) => !line.trim() || isSignOff(plainLine(line)));
 
 // Only a card that holds the sender's mailbox can sign a forward.
 const signsForward = (
@@ -184,7 +190,7 @@ const mayHoldCard = (
     if (line.trim()) {
       rows += 1;
 
-      if (reachRow.test(line) || isClosing(plainLine(line))) {
+      if (reachRow.test(line) || isSignOff(plainLine(line))) {
         return true;
       }
     }
@@ -299,7 +305,7 @@ const leadRows = (lines: readonly string[], start: number, at: number) => {
     previous = previous === -1 ? i : previous;
     rows += 1;
 
-    if (isClosing(row)) {
+    if (isSignOff(row)) {
       return lines.slice(i, at);
     }
   }
@@ -354,7 +360,7 @@ const closesBelow = (lines: readonly string[], split: LayoutSplit) => {
     return row ? [row] : [];
   });
 
-  return rows.slice(1).some((row) => isClosing(row) || thanks.test(row));
+  return rows.slice(1).some((row) => isSignOff(row) || thanks.test(row));
 };
 
 const channelRow = (line: string) => {
@@ -387,6 +393,207 @@ const accessRow = (line: string) => {
 
 // A number, a code or a credential, which the recipient may need.
 const identifierLike = (line: string) => /\p{N}/u.test(line) || accessRow(line);
+
+const noticeRows = 40;
+
+// A disclaimer that its client wrapped reads as a notice only as a whole paragraph. Such
+// paragraphs directly below a signature belong to its footer.
+const throughNotices = (
+  lines: readonly string[],
+  split: LayoutSplit,
+  runEnd: number
+): LayoutSplit => {
+  let { end } = split;
+
+  for (let start = end; start < runEnd;) {
+    if (!lines[start].trim()) {
+      start += 1;
+      continue;
+    }
+
+    let stop = start;
+
+    while (stop < runEnd && lines[stop].trim() && stop - start < noticeRows) {
+      stop += 1;
+    }
+
+    const rows = lines.slice(start, stop);
+
+    const notice =
+      rows.length === 1
+        ? isTemplateNotice(rows[0])
+        : rows.every((row) => !quoted.test(row)) && isWrappedDisclaimer(rows);
+
+    if (!notice) {
+      break;
+    }
+
+    end = stop;
+    start = stop;
+  }
+
+  return end === split.end ? split : { ...split, end };
+};
+
+const shortClosing = /^(?:br|kr|lg|mfg|vg)[,.!]?$/iu;
+
+const signsOff = (line: string) => {
+  const row = plainLine(line);
+
+  return (
+    isSignOff(row) ||
+    shortClosing.test(row) ||
+    (row.length <= 40 && thanks.test(row) && !rowObjection(line))
+  );
+};
+
+// The sender signed off, at most a name or a logo follows, and the rows below hold their own
+// mailbox. Whatever they typed further down, this is their signature.
+const signedCard = (
+  lines: readonly string[],
+  split: LayoutSplit,
+  runStart: number,
+  mailbox?: string
+) => {
+  if (!signsForward(lines, split.start, split.cardEnd, mailbox)) {
+    return false;
+  }
+
+  if (signsOff(lines[split.start])) {
+    return true;
+  }
+
+  let rows = 0;
+
+  for (let i = split.start - 1; i >= runStart && rows < 4; i -= 1) {
+    if (!lines[i].trim()) {
+      continue;
+    }
+
+    if (signsOff(lines[i])) {
+      return true;
+    }
+
+    const f = lineFeatures(lines[i], i);
+
+    if (!(f.nameLike || (f.image && !f.largeImage) || f.rule)) {
+      return false;
+    }
+
+    rows += 1;
+  }
+
+  return false;
+};
+
+// "Best, Ada" or "Viele Grüße Ada Lind": a sign-off with up to two names on its row.
+const signsOffByName = (line: string) => {
+  const words = plainLine(line).split(/\s+/u);
+
+  return (
+    words.length <= 7 &&
+    [1, 2].some(
+      (names) =>
+        words.length > names &&
+        words.slice(-names).every((word) => /^\p{Lu}/u.test(word)) &&
+        signsOff(words.slice(0, -names).join(" "))
+    )
+  );
+};
+
+// The message ends further down, with a sign-off or the sender's name alone on the last row.
+const closesMessage = (rows: readonly string[], sender: SenderIdentity) => {
+  const last = rows.findLast((row) => row.trim());
+
+  const named =
+    last !== undefined &&
+    lineFeatures(last, 0).nameLike &&
+    plainLine(last)
+      .toLowerCase()
+      .split(/[^\p{L}]+/u)
+      .some((word) => sender.nameTokens.has(word));
+
+  return named || rows.some((row) => signsOff(row) || signsOffByName(row));
+};
+
+const linkPath = /[\p{L}\d-]+\.[a-z]{2,}(?::\d+)?\/[^\s<>()[\]\\|]|[?#]\S/iu;
+
+// A contact row with no mailbox but the sender's, and no link into a site.
+const plainContact = (line: string, sender: SenderIdentity) => {
+  const f = lineFeatures(line, 0);
+
+  return (
+    f.contactOnly &&
+    !f.image &&
+    !rowObjection(line) &&
+    !linkPath.test(line) &&
+    f.mailboxes.every((mailbox) => mailbox === sender.mailbox)
+  );
+};
+
+const ownHomepage = (line: string, sender: SenderIdentity) => {
+  const f = lineFeatures(line, 0);
+
+  return (
+    f.hosts.length > 0 &&
+    !f.phones &&
+    f.hosts.every((host) => sender.site && onDomain(host, sender.site)) &&
+    plainContact(line, sender)
+  );
+};
+
+// A signed card with typed text below it ends at the sender's mailbox, with the contact rows
+// directly below and the homepage. Rows further down can belong to what was typed, such as an
+// address above "Please deliver it there" or a colleague above "Please call him".
+const ownRows = (
+  lines: readonly string[],
+  split: LayoutSplit,
+  runEnd: number,
+  sender: SenderIdentity
+): LayoutSplit | undefined => {
+  let end = split.start;
+
+  while (
+    end < split.cardEnd &&
+    !lineFeatures(lines[end], end).mailboxes.includes(sender.mailbox ?? "")
+  ) {
+    end += 1;
+  }
+
+  if (end >= split.cardEnd) {
+    return;
+  }
+
+  end += 1;
+
+  while (
+    end < runEnd &&
+    lines[end].trim() &&
+    plainContact(lines[end], sender)
+  ) {
+    end += 1;
+  }
+
+  let next = end;
+
+  while (next < runEnd && !lines[next].trim()) {
+    next += 1;
+  }
+
+  if (
+    next > end &&
+    next < runEnd &&
+    !lines[next + 1]?.trim() &&
+    ownHomepage(lines[next], sender)
+  ) {
+    end = next + 1;
+  }
+
+  // A message that closes further down has this block in its middle.
+  return closesMessage(lines.slice(end, runEnd), sender)
+    ? undefined
+    : { ...split, cardEnd: end, end };
+};
 
 // A label row below the card's last contact row, such as a promotion "NEW: our newsletter",
 // ends the signature above it instead of vetoing it, unless it holds an identifier. So does any
@@ -449,17 +656,17 @@ const partsOf = (input: LayoutInput, start: number, end: number) => {
   return marks;
 };
 
-const marksOf = (
+// Why the block is not the sender's signature.
+const isObjected = (
   input: LayoutInput,
-  run: readonly [number, number],
-  found: LayoutSplit
-): LayoutMark[] => {
+  runStart: number,
+  split: LayoutSplit
+) => {
   const { lines } = input;
-  const split = beforeObjection(lines, found);
-  const lead = leadRows(lines, run[0], split.start);
+  const lead = leadRows(lines, runStart, split.start);
 
   // At the top of its run, the block follows whatever ended the run above, such as a quote.
-  let previous = run[0] - 1;
+  let previous = runStart - 1;
 
   while (previous >= 0 && !lines[previous].trim()) {
     previous -= 1;
@@ -468,17 +675,48 @@ const marksOf = (
   const above =
     lead.length || previous < 0 ? lead : lines.slice(previous, split.start);
 
-  const objected =
+  return (
     cardObjection(
       lines.slice(split.start, split.cardEnd),
       above,
       split.owned.size > 0
-    ) ||
+    ) !== undefined ||
     repeatedBelow(input, split) ||
-    closesBelow(lines, split) ||
-    writesOn(lines, found.end, run[1]);
+    closesBelow(lines, split)
+  );
+};
 
-  return objected ? [] : partsOf(input, split.start, split.end);
+const marksOf = (
+  input: LayoutInput,
+  [start, runEnd]: readonly [number, number],
+  found: LayoutSplit,
+  sender?: SenderIdentity
+): LayoutMark[] => {
+  const { lines } = input;
+  const bounded = beforeObjection(lines, found);
+
+  // Only a signature that kept its whole footer can continue into further notices.
+  const split =
+    bounded.end === found.end
+      ? throughNotices(lines, bounded, runEnd)
+      : bounded;
+
+  if (
+    !isObjected(input, start, split) &&
+    !writesOn(lines, Math.max(found.end, split.end), runEnd)
+  ) {
+    return partsOf(input, split.start, split.end);
+  }
+
+  const own =
+    sender && signedCard(lines, found, start, sender.mailbox)
+      ? ownRows(lines, found, runEnd, sender)
+      : undefined;
+
+  // The typed text can refer to the card, so all of it stays visible, also when it was shown.
+  return own && !isObjected(input, start, own)
+    ? [{ end: own.end, signatureEvidence: "layout", start: own.start }]
+    : [];
 };
 
 const linkAlone =
@@ -564,7 +802,7 @@ const splitRun = (
       signsForward(lines, split.start, split.end, context.sender?.mailbox));
 
   if (split && signs) {
-    return { end, split };
+    return { end, sender: context.sender, split };
   }
 };
 
@@ -577,7 +815,9 @@ export const layoutSignatures = (input: LayoutInput) => {
     const found = splitRun(input, [start, runEnd, reach], inHistory);
 
     if (found) {
-      marks.push(...marksOf(input, [start, found.end], found.split));
+      marks.push(
+        ...marksOf(input, [start, found.end], found.split, found.sender)
+      );
     }
   }
 
