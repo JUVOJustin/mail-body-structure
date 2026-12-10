@@ -21,6 +21,8 @@ import type { MailMention } from "./mentions.ts";
 import { ownerOf } from "./sender-words.ts";
 import type { Owner } from "./sender-words.ts";
 import { certainEnd, closedEnd } from "./signature-core.ts";
+import { nestHistory } from "./nested-history.ts";
+import type { QuotedMail, ReadQuotedMail } from "./nested-history.ts";
 import {
   identityLine,
   isAuthoredSentence,
@@ -56,6 +58,9 @@ export interface MailSection {
   start: number;
   end: number;
   value: string;
+  /** The mails that a `quote` section quotes, in source order. They cover the section. Absent
+   * with `history: { nested: false }`, for history beyond the caps and on other sections. */
+  quoted?: QuotedMail[];
 }
 
 export interface MailDocument {
@@ -110,6 +115,9 @@ interface ProjectionOptions extends ParseOptions {
    * in view only because they can be typed are no such signature.
    */
   forCards?: boolean;
+  /** The text is one quoted mail, whose history `confirmedHistoryLines` already holds: no
+   * rule looks for history in it. */
+  quotedMail?: true;
 }
 
 const codePlaceholder = "\u0000";
@@ -1455,6 +1463,44 @@ const messageTails: MessageTails = (thread) => {
     : [];
 };
 
+const unsplitText = (source: string, { quotedMail }: ProjectionOptions) =>
+  quotedMail ? "" : source;
+
+// A quoted mail is read like a first message from the sender that its header names, by the
+// rules that need no other message. The caller's callbacks and its thread are not applied.
+const readQuotedMail =
+  (layout?: boolean): ReadQuotedMail =>
+  (text, { evidence, from, history }) =>
+    // oxlint-disable-next-line no-use-before-define -- the parser reads the mails it quotes
+    parseProjectedBody(text, {
+      asFirst: true,
+      confirmedHistoryLines: history,
+      from,
+      layout,
+      quotedMail: true,
+      signatureEvidenceLines: evidence,
+    }).children;
+
+// With `history.nested`, each history section gets the mails that it quotes.
+const nestQuotedMails = (
+  document: MailDocument,
+  source: string,
+  lines: readonly string[],
+  offsets: readonly number[],
+  options: ProjectionOptions
+) => {
+  if (options.history?.nested) {
+    nestHistory(document, {
+      evidence: options.signatureEvidenceLines,
+      lines,
+      maxDepth: options.history.maxDepth,
+      offsets,
+      read: readQuotedMail(options.layout),
+      source,
+    });
+  }
+};
+
 /** Parse a decoded message body into contiguous sections without rewriting its source. */
 export const parseProjectedBody = (
   source: string,
@@ -1490,7 +1536,10 @@ export const parseProjectedBody = (
 
   markConfirmedSignatures(prose, kinds, options, structure);
 
-  if (source.includes(">")) {
+  // In a quoted mail no rule looks for history: the splitter found it.
+  const unsplit = unsplitText(source, options);
+
+  if (unsplit.includes(">")) {
     markQuotes(prose, kinds);
   }
 
@@ -1499,7 +1548,7 @@ export const parseProjectedBody = (
     kinds,
     options,
     structure,
-    source.includes(":")
+    unsplit.includes(":")
       ? markOutlookHistory(prose, kinds, options.thread, options.isFooterImage)
       : undefined
   );
@@ -1552,6 +1601,8 @@ export const parseProjectedBody = (
     layout?.breaks
   );
   markStructureRanges(document, source, offsets, structure, prose, kinds);
+
+  nestQuotedMails(document, source, prose, offsets, options);
 
   return document;
 };

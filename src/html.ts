@@ -21,6 +21,7 @@ import { markTextSignature, startsWithHistory } from "./index.ts";
 import { isMailCitation } from "./mail-citation.ts";
 import { mentionFromLink } from "./mentions.ts";
 import type { MailMention } from "./mentions.ts";
+import { withNestedHistory } from "./nested-history.ts";
 import { parseProjectedBody } from "./parse-sections.ts";
 import { signatureLinkText } from "./signature-links.ts";
 import { lineRanges, textChecksum } from "./structure.ts";
@@ -1266,7 +1267,7 @@ export const parseHtmlEmailBody = (
       : signature.signatureReferenceLines;
 
   const document = parseProjectedBody(text, {
-    ...parseContext,
+    ...withNestedHistory(parseContext),
     ...signature,
     // The text does not show which words are struck through, so no row counts as repeated.
     asFirst: /<(?:s|del|strike)\b|line-through/iu.test(html),

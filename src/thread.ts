@@ -16,6 +16,18 @@ interface ThreadIndex {
   messages?: readonly ThreadMessage[];
 }
 
+/** How reply history is returned. */
+export interface MailHistoryOptions {
+  /** Split each history section into the mails that it quotes and return them as `quoted` on
+   * the section, each with its header fields and its own message, signature and history
+   * sections (default `true`). The sections themselves are the same either way. Pass `false`
+   * for the output of 0.7.0, without `quoted`. */
+  nested?: boolean;
+  /** The deepest level of quoted mails that is split (default 8, at most 32). History below
+   * it stays one `quote` section without `quoted`. */
+  maxDepth?: number;
+}
+
 export interface MailParseContext {
   /** A single From mailbox. The mailbox in the thread is used when omitted. */
   from?: string;
@@ -26,6 +38,8 @@ export interface MailParseContext {
    * Pass `false` to switch it off. */
   layout?: boolean;
   thread?: MailThread;
+  /** Reply history is split into its quoted mails unless `nested` is `false`. */
+  history?: MailHistoryOptions;
 }
 
 export interface ThreadMessage {
