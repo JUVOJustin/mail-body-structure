@@ -535,15 +535,13 @@ const advanceCard = (
  *
  * - `sender`: a mailbox match alone, so the contact details may answer the mail. Keep it in
  *   authored text and quotations, and show it as uncertain.
- * - `layout`: the layout pass found a possible card or footer that no other rule confirms.
- *   Treat it exactly like `sender`: keep it in authored text, show it as uncertain.
+ * - `layout`: the layout pass found a possible card or footer whose rows the reader has not
+ *   been shown before. Treat it exactly like `sender`: keep it in authored text, show it as
+ *   uncertain.
  * - `position`: template paragraphs between a card and the history, omitted like the card
  *   itself.
- * - `likely`: the layout pass found a card that names the sender in person or holds the
- *   sender's mailbox, but nothing confirms it. Omit it like a certain signature, but label it
- *   as uncertain.
  */
-export type SignatureEvidence = "sender" | "layout" | "position" | "likely";
+export type SignatureEvidence = "sender" | "layout" | "position";
 
 /** Whether a signature section stays in the authored text of its message. */
 export const keepsAuthoredText = (evidence?: SignatureEvidence) =>
@@ -1151,7 +1149,7 @@ const officeWord =
 
 // A region or an office names the row, as in "NORTH", "Office Berlin" or "Head office": every
 // word is capitalized or an office word, and none names an order, a delivery or a meeting.
-export const isOfficeLabel = (name: string) => {
+const isOfficeLabel = (name: string) => {
   const label = name.trim();
   const words = label.split(/\s+/u);
 
@@ -1171,27 +1169,9 @@ const officeValue = (name: string, value: string) =>
   ) &&
   /(?:\+|(?<!\d)0)\d[\d\s()./-]{6,}\d/u.test(value);
 
-/** A register field, such as "Managing director: Ada Lind" or "Register court: Northport". */
-export const isRegisterField = (name: string, value: string) =>
+// A register field, such as "Managing director: Ada Lind" or "Register court: Northport".
+const isRegisterField = (name: string, value: string) =>
   registerLabel.test(name.trim()) && !legalProse.test(value);
-
-/** A label that names a way to reach someone, such as "Tel.", "Mobil", "E-Mail" or "Web". */
-export const isContactLabel = (name: string) => {
-  const label = name.trim();
-
-  return (
-    labelWord.test(label) ||
-    label
-      .split(/[\s/]+/u)
-      .every(
-        (word) =>
-          isDialWord(word) ||
-          phoneWord.test(word) ||
-          webLabel.test(word) ||
-          mailLabel.test(word)
-      )
-  );
-};
 
 // A `Label: value` row passes when the card scan reads it as a contact or legal field, or
 // when its label names a way to reach someone and its value is one.

@@ -4,8 +4,8 @@ import { createMailThreads, parseEmailBody } from "../src/index.ts";
 import type { MailSection, ParseOptions } from "../src/index.ts";
 import { shown } from "./authored.ts";
 
-// The confidence of a signature section: no evidence is confirmed, `likely` is hidden but
-// uncertain, and `layout` is a possible signature that agents still read.
+// The confidence of a signature section: no evidence is confirmed, and `layout` is a possible
+// signature that agents still read.
 const tier = ({ type, signatureEvidence }: MailSection) => {
   if (type !== "signature") {
     return "";

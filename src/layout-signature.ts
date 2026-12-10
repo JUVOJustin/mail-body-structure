@@ -2,7 +2,7 @@
 // scored for how well it fits a closing, a contact card, a footer or prose; a left-to-right
 // dynamic program then picks the best split of the run into message → closing → card →
 // footer (→ text after). The run only gets a signature when that split beats "everything is
-// authored", and the margin and the kind of evidence set the confidence.
+// authored".
 import type { LineFeatures } from "./layout-features.ts";
 import { onDomain, organizationDomain } from "./mail-domain.ts";
 import {
@@ -11,14 +11,10 @@ import {
   isReferral,
 } from "./signature-evidence.ts";
 
-export type LayoutConfidence = "confirmed" | "likely" | "possible";
-
 export interface SenderIdentity {
   mailbox?: string;
   /** Lowercase tokens of the display name, the local part and the organization. */
   nameTokens: ReadonlySet<string>;
-  /** The tokens that name the person: display name and local part. */
-  personTokens: ReadonlySet<string>;
   /** The organization's label in the sender's domain, unless it is a public mail provider. */
   domain?: string;
   /** The sender's registrable domain, such as `quarry.co.uk`, with the same exception. */
@@ -47,16 +43,8 @@ export interface LayoutSplit {
   cardEnd: number;
   /** Source line after the footer; equals `cardEnd` without one. */
   end: number;
-  confidence: LayoutConfidence;
-  /** Confidence of the footer paragraphs, which only their position attributes to the card. */
-  footerConfidence?: LayoutConfidence;
-  /** Score of the best split over "everything is authored". */
-  margin: number;
-  evidence: string[];
   /** The card rows that name the sender or were sent before, by source line. */
   owned: ReadonlySet<number>;
-  /** Text follows the signature in the same run. */
-  continues: boolean;
 }
 
 const weights = {
@@ -69,7 +57,6 @@ const weights = {
   horizon: 40,
   leaveToMessage: -3,
   legalField: 1,
-  likely: 2.5,
   looseContact: 1.5,
   name: -0.1,
   nameAfterClosing: 1.5,
@@ -127,15 +114,10 @@ const wordsOf = (f: LineFeatures) => {
   return tokens;
 };
 
-const withoutGeneric = (tokens: Iterable<string>, domain?: string) =>
-  new Set(
-    [...tokens].filter((token) => !genericTokens.has(token) && token !== domain)
-  );
+const withoutGeneric = (tokens: readonly string[]) =>
+  new Set(tokens.filter((token) => !genericTokens.has(token)));
 
-/**
- * The sender's identity tokens from the From mailbox and display name. A local part names a
- * person only when it joins several parts, as in `ada.lind`; `studio@` names a role.
- */
+/** The sender's identity tokens from the From mailbox and display name. */
 export const senderIdentity = (
   address?: string,
   displayName?: string
@@ -150,11 +132,10 @@ export const senderIdentity = (
   const site = organizationDomain(host);
   const domain = site && fold(site.split(".")[0]);
 
-  const display = tokensOf(displayName ?? "");
-  const parts = tokensOf(local);
-  const personal = /[._-]/u.test(local) ? [...display, ...parts] : display;
-  const personTokens = withoutGeneric(personal, domain);
-  const nameTokens = withoutGeneric([...display, ...parts]);
+  const nameTokens = withoutGeneric([
+    ...tokensOf(displayName ?? ""),
+    ...tokensOf(local),
+  ]);
 
   if (domain) {
     nameTokens.add(domain);
@@ -164,7 +145,7 @@ export const senderIdentity = (
     return;
   }
 
-  return { domain, mailbox, nameTokens, personTokens, site };
+  return { domain, mailbox, nameTokens, site };
 };
 
 const senderNameHits = (f: LineFeatures, sender?: SenderIdentity) => {
@@ -198,8 +179,6 @@ interface Scored {
   closing: number;
   tags: string[];
   repeated: boolean;
-  /** The library's vocabulary knows the line as legal or disclaimer text. */
-  legal: boolean;
 }
 
 interface Placement {
@@ -329,26 +308,17 @@ const isSalutation = (f: LineFeatures) =>
   f.words <= 8 &&
   !isClosing(f.text);
 
-const personHits = (f: LineFeatures, sender?: SenderIdentity) =>
-  sender?.personTokens.size
-    ? wordsOf(f).some((token) => sender.personTokens.has(token))
-    : false;
-
-// The sender's name: a personal token, or the organization, which only names the company.
-const senderTags = (f: LineFeatures, sender?: SenderIdentity) =>
-  personHits(f, sender) ? ["sender-name", "sender-person"] : ["sender-name"];
-
 const identityScore = (f: LineFeatures, sender: SenderIdentity | undefined) => {
   const hits = senderNameHits(f, sender);
 
   if (f.nameLike) {
     return hits
-      ? { score: weights.senderName, tags: senderTags(f, sender) }
+      ? { score: weights.senderName, tags: ["sender-name"] }
       : { score: weights.name, tags: ["name"] };
   }
 
   if (hits && f.words <= 9 && f.prose < 0.5) {
-    return { score: weights.senderName - 1, tags: senderTags(f, sender) };
+    return { score: weights.senderName - 1, tags: ["sender-name"] };
   }
 
   if (f.titleLike && !f.postal && !f.street && !isClosing(f.text)) {
@@ -421,8 +391,7 @@ const repetition = (line: Partial, f: LineFeatures, kind: string) => {
   }
 };
 
-// Prose below a card is usually template text. Nothing but its position says so, which is
-// why a footer of unrepeated prose never gets more than "possible".
+// Prose below a card is usually template text, though nothing but its position says so.
 const proseCost = (line: Partial, f: LineFeatures) => {
   const penalty = compactRow(f) ? 0 : prosePenalty(f.prose);
 
@@ -448,7 +417,7 @@ const vetoes = (line: Partial, f: LineFeatures) => {
   }
 
   // A long paragraph below a card that says "please" is far more often a disclaimer than a
-  // request, and a footer of unrepeated prose stays "possible" anyway.
+  // request.
   if (requestWord.test(f.text) && !f.contactOnly && !f.linkOnly) {
     line.card -= 8;
     line.footer -= f.chars >= 200 ? 0 : 6;
@@ -490,7 +459,6 @@ const evidenceScore = (
 
   if (fieldRow(f)) {
     card += weights.legalField;
-    tags.push("field");
   }
 
   return card;
@@ -542,8 +510,6 @@ const legalRow = (line: Partial, f: LineFeatures, content: boolean) => {
     line.footer = Math.max(line.footer, 0) + weights.repeated;
     line.card = Math.max(line.card, weights.legalField);
   }
-
-  return legal;
 };
 
 const scoreLine = (
@@ -556,10 +522,6 @@ const scoreLine = (
   const repeated = kind === "repeated";
   const card = evidenceScore(f, context.sender, repeated, tags);
   const line: Partial = { card, footer: Math.min(card, 2) };
-
-  if (kind) {
-    tags.push(kind);
-  }
 
   repetition(line, f, kind ?? "");
 
@@ -576,11 +538,7 @@ const scoreLine = (
     line.footer = weights.unknown;
   }
 
-  const legal = legalRow(line, f, content);
-
-  if (legal) {
-    tags.push("legal");
-  }
+  legalRow(line, f, content);
 
   // The line above a card has the form of a closing whatever it says. It only folds into
   // the signature when it is a known closing, so an unknown sign-off costs one visible line.
@@ -598,7 +556,6 @@ const scoreLine = (
         : never,
     f,
     footer: line.footer,
-    legal,
     repeated,
     tags,
   };
@@ -743,9 +700,7 @@ const decode = (lattice: Lattice) => {
     }
   }
 
-  const margin = last[state];
-
-  if (state === body || margin <= 0) {
+  if (state === body || last[state] <= 0) {
     return;
   }
 
@@ -756,7 +711,7 @@ const decode = (lattice: Lattice) => {
     state = back[t][state];
   }
 
-  return { margin, path };
+  return path;
 };
 
 // The sender's own name anchors the card. Rows above it belong to the card only when the
@@ -794,7 +749,6 @@ interface Verdict {
   card: readonly Scored[];
   closing: boolean;
   continues: boolean;
-  margin: number;
   sender?: SenderIdentity;
 }
 
@@ -827,62 +781,6 @@ const cardShown = (verdict: Verdict, tags: ReadonlySet<string>) => {
   }
 
   return reachable(tags) ? describesSomeone(tags) : verdict.closing;
-};
-
-const confirmedCard = (verdict: Verdict, tags: ReadonlySet<string>) => {
-  const repeated = verdict.card.filter((line) => line.repeated).length;
-
-  return (
-    (repeated >= 2 && repeated * 2 >= verdict.card.length) ||
-    (tags.has("sender-mailbox") &&
-      (verdict.closing || tags.has("sender-name") || channelCount(tags) >= 2))
-  );
-};
-
-const likelyCard = (verdict: Verdict, tags: ReadonlySet<string>) =>
-  verdict.margin >= weights.likely &&
-  (channelCount(tags) >= 2 ||
-    tags.has("sender-name") ||
-    tags.has("sender-mailbox") ||
-    verdict.card.some((line) => line.repeated));
-
-// Three conditions cap a section at "possible" whatever it scores. A sign-off without any
-// way to reach the sender is also what a quoted extract looks like. Text below the block
-// means the author kept writing, so the block may be pasted. And a card that names neither
-// the sender's mailbox nor the person is a company card, which may hold the details of a
-// colleague, a branch or a supplier; without a mailbox, the display name can name a company.
-const cardConfidence = (
-  verdict: Verdict,
-  tags: ReadonlySet<string>
-): LayoutConfidence => {
-  const personal =
-    Boolean(verdict.sender?.mailbox) &&
-    (tags.has("sender-mailbox") || tags.has("sender-person"));
-
-  if (!reachable(tags) || verdict.continues || !personal) {
-    return "possible";
-  }
-
-  if (confirmedCard(verdict, tags)) {
-    return "confirmed";
-  }
-
-  return likelyCard(verdict, tags) ? "likely" : "possible";
-};
-
-const footerConfidence = (
-  footer: readonly Scored[],
-  confidence: LayoutConfidence
-) => {
-  const unproven = footer.some(
-    (line) =>
-      !line.repeated &&
-      !line.legal &&
-      line.f.prose >= 0.35 &&
-      !line.tags.includes("field")
-  );
-
-  return unproven ? "possible" : confidence;
 };
 
 // A signature needs a message above it. A name above the card is the top of the card
@@ -928,9 +826,7 @@ const splitOf = (
     return;
   }
 
-  const confidence = cardConfidence({ ...verdict, card }, tags);
   const end = (footerLast === -1 ? cardLast : footerLast) + 1;
-  const evidence = verdict.closing ? [...tags, "closing"] : [...tags];
 
   const owned = new Set(
     card.flatMap((line) =>
@@ -942,18 +838,7 @@ const splitOf = (
 
   return {
     cardEnd: lines[cardLast].f.index + 1,
-    confidence,
-    continues: verdict.continues,
     end: lines[end - 1].f.index + 1,
-    evidence,
-    footerConfidence:
-      footerLast === -1
-        ? undefined
-        : footerConfidence(
-            lines.slice(cardLast + 1, footerLast + 1),
-            confidence
-          ),
-    margin: verdict.margin,
     owned,
     start: lines[first].f.index,
   };
@@ -976,18 +861,17 @@ export const splitSignature = (
   const gaps = lines.filter(({ f }) => f.gap > 0).length;
 
   // In a loose document every line is its own paragraph, so a gap says nothing.
-  const decoded = decode({
+  const path = decode({
     lines,
     loose: gaps * 10 >= lines.length * 7,
     previousLine: run[offset - 1],
     top: offset === 0 && !context.aboveForward,
   });
 
-  if (!decoded) {
+  if (!path) {
     return;
   }
 
-  const { margin, path } = decoded;
   const first = path.findIndex((state) => state !== body);
 
   if (!(context.aboveForward || saidBefore(lines, first, offset))) {
@@ -997,7 +881,6 @@ export const splitSignature = (
   return splitOf(lines, path, {
     closing: path[first] === closingState,
     continues: path.includes(after),
-    margin,
     sender: context.sender,
   });
 };
