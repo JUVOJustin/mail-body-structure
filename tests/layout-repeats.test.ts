@@ -388,6 +388,67 @@ describe("the earlier copy must have been visible in a signature", () => {
   });
 });
 
+const markedCard = (text: string): MailStructure => ({
+  checksum: textChecksum(text),
+  ranges: [
+    { end: 11, kind: "signature", source: "signature-container", start: 2 },
+  ],
+  version: 1,
+});
+
+describe("what the caller changes after building the threads does not count", () => {
+  const current = `${body}Gate Code Changed\n`;
+
+  const mails = (): ThreadMessage[] => {
+    const earlier = `The pump is ready.\n\n${card}Gate Code Changed\n`;
+
+    return [
+      {
+        author: "Ada Lind",
+        body: earlier,
+        from,
+        id: "1",
+        structure: markedCard(earlier),
+      },
+      { author: "Ada Lind", body: current, from, id: "2" },
+    ];
+  };
+
+  test.each<[string, (messages: ThreadMessage[]) => void]>([
+    [
+      "the order",
+      (messages) => {
+        messages.push(messages.shift() ?? messages[0]);
+      },
+    ],
+    [
+      "a body",
+      ([first]) => {
+        first.body = current;
+      },
+    ],
+    [
+      "the client markup evidence",
+      ([first]) => {
+        first.structure?.ranges.splice(0);
+      },
+    ],
+    [
+      "a range of it",
+      ([first]) => {
+        Object.assign(first.structure?.ranges[0] ?? {}, { end: 99 });
+      },
+    ],
+  ])("%s", (_, change) => {
+    const messages = mails();
+    const threads = createMailThreads(messages);
+
+    change(messages);
+
+    expect(hiddenText(current, { thread: threads.get("2") })).toEqual([]);
+  });
+});
+
 test("a new row splits the signature, and only that part is visible", () => {
   const current = `${opening}${top}Gate Code Changed\n${address}${contact}`;
 

@@ -76,8 +76,33 @@ export const comparable = (
     .toLowerCase()
     .replace(labelledMailbox, "$<address>");
 
+// The index reads messages again at parse time, so it keeps its own copy of everything that
+// the caller could still reorder or change.
+const copyMessage = ({
+  author,
+  body,
+  from,
+  id,
+  normalizeLine,
+  structure,
+}: ThreadMessage): ThreadMessage => ({
+  author,
+  body,
+  from,
+  id,
+  normalizeLine,
+  structure: structure && {
+    ...structure,
+    ranges: Array.isArray(structure.ranges)
+      ? structure.ranges.map((range) => ({ ...range }))
+      : [],
+  },
+});
+
 /** Index correspondence in chronological order. Each identifier must be unique. */
-export const createMailThreads = (messages: readonly ThreadMessage[]) => {
+export const createMailThreads = (correspondence: readonly ThreadMessage[]) => {
+  const messages = correspondence.map(copyMessage);
+
   const unquotedTailStarts: number[] = [];
 
   const footers = new Map<string, Map<string, number>>();
