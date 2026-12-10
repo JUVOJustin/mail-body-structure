@@ -1,7 +1,7 @@
 import { expect, test } from "vitest";
 
 import { createMailThreads, parseEmailBody } from "../src/index.ts";
-import { layoutHidesNothing } from "./authored.ts";
+import { hiddenText, layoutHidesNothing } from "./authored.ts";
 
 const address = "replies@clay.example";
 
@@ -134,9 +134,22 @@ test("a repeated mail link confirms the footer even when its label and target ch
   ).toBe("sender");
 });
 
+test("a company card without a separator is hidden only where the layout pass showed it before", () => {
+  const thread = createMailThreads([
+    { author: "Camille", body: original, from: address, id: "1" },
+    { author: "Camille", body: original, from: address, id: "2" },
+  ]);
+
+  const hidden = (id, layout) =>
+    hiddenText(original, { layout, thread: thread.get(id) });
+
+  expect(hidden("1", true)).toEqual([]);
+  expect(hidden("2", false)).toEqual([]);
+  expect(JSON.stringify(hidden("2", true))).toContain("Clay Studio");
+});
+
 test("a company card stays visible without an exact, earlier, same-mailbox signature", () => {
   for (const [current, prior, sender, currentSender, later] of [
-    [original, original],
     [original, marked, "other@clay.example"],
     [original, marked, "", ""],
     [original, marked, address, address, true],

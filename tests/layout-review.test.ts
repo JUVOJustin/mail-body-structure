@@ -12,7 +12,7 @@ import {
 import type { ParseOptions } from "../src/index.ts";
 import { lineFeatures } from "../src/layout-features.ts";
 import { senderIdentity, splitSignature } from "../src/layout-signature.ts";
-import { organizationRepeats } from "../src/layout-thread.ts";
+import { senderWroteFirst } from "../src/layout-thread.ts";
 import {
   onDomain,
   organizationDomain,
@@ -152,20 +152,34 @@ test("a sender on a second-level country domain is named by the organization", (
   }
 });
 
-test("senders under the same public suffix are no organization", () => {
+test("only the mailbox that wrote a row first repeats it", () => {
   const card = "Lathe Works Ltd, Mill Lane 12, Northport";
 
-  const thread = createMailThreads([
-    { body: `Done.\n\n${card}`, from: "tom.reed@lathe.co.uk", id: "1" },
-    { body: `Thanks.\n\n${card}`, from: "ada.lind@quarry.co.uk", id: "2" },
-    { body: `Fine.\n\n${card}`, from: "eve.hart@lathe.co.uk", id: "3" },
+  const threads = createMailThreads([
+    {
+      author: "",
+      body: `Done.\n\n${card}`,
+      from: "tom@lathe.example",
+      id: "1",
+    },
+    { author: "", body: `Thanks.\n\n${card}`, from, id: "2" },
+    {
+      author: "",
+      body: `Fine.\n\n${card}`,
+      from: "eve@lathe.example",
+      id: "3",
+    },
+    {
+      author: "",
+      body: `Sent.\n\n${card}`,
+      from: "tom@lathe.example",
+      id: "4",
+    },
   ]);
 
-  const quarry = thread.get("2");
-  const lathe = thread.get("3");
-
-  expect(quarry && organizationRepeats(quarry)(card)).toBe(false);
-  expect(lathe && organizationRepeats(lathe)(card)).toBe(true);
+  expect(
+    [...threads.values()].map((thread) => senderWroteFirst(thread)(card))
+  ).toEqual([false, false, false, true]);
 });
 
 test.each([
@@ -277,7 +291,7 @@ test("a link into another organization's site below a card stays message", () =>
 
   expect(sections(portal, { from })).toEqual([
     ["message", opening, undefined],
-    ["signature", `${card}\n`, "likely"],
+    ["signature", `${card}\n`, "layout"],
     ["message", "https://portal.supplier.example/orders/4711\n", undefined],
   ]);
 
@@ -289,7 +303,7 @@ test("a link into another organization's site below a card stays message", () =>
 
     expect(sections(source, { from })).toEqual([
       ["message", opening, undefined],
-      ["signature", `${card}\n${own}\n`, "likely"],
+      ["signature", `${card}\n${own}\n`, "layout"],
     ]);
   }
 });
@@ -349,10 +363,11 @@ test.each([
 
   const source = `Please look at the error below.\n\nThanks\nAda\n\n${screenshot}\n\n${logo}\n\n${officeCard}\n`;
 
-  const hidden = hiddenText(source, { from }).map(([, value]) => value);
+  const signature = sections(source, { from }).at(-1);
 
-  expect(hidden.join("")).not.toContain("image.png");
-  expect(hidden.join("")).toContain("Mill Lane 12");
+  expect(signature?.[0]).toBe("signature");
+  expect(signature?.[1]).not.toContain("image.png");
+  expect(signature?.[1]).toContain("Mill Lane 12");
 });
 
 test.each([
@@ -397,73 +412,8 @@ test("a card with one row per office is a signature", () => {
 
   expect(sections(`${opening}${card}\n`, { from })).toEqual([
     ["message", opening, undefined],
-    ["signature", `${card}\n`, "likely"],
+    ["signature", `${card}\n`, "layout"],
   ]);
-});
-
-describe("a promotion row that the organization sent before", () => {
-  const card =
-    "Quarry Tools\nMill Lane 12\n40210 Northport\n+49 211 555 0147\nwww.quarry.example";
-
-  const promotion =
-    "**NEW: Offers in our [WhatsApp News](https://www.quarry.example/news)**";
-
-  const sign = (row: string, name: string) =>
-    `Kind regards\n${name}\n${card}\n${row}\n`;
-
-  const parse = (row: string, earlier = row) => {
-    const body = `The valve ships on Friday.\n\n${sign(row, "Ada Lind")}`;
-
-    const thread = createMailThreads([
-      {
-        author: "Ben Ward",
-        body: `Done.\n\n${sign(earlier, "Ben Ward")}`,
-        from: "ben.ward@quarry.example",
-        id: "1",
-      },
-      { author: "Ada Lind", body, from, id: "2" },
-    ]).get("2");
-
-    return sections(body, { thread });
-  };
-
-  test("joins the footer", () => {
-    expect(parse(promotion)).toEqual([
-      ["message", "The valve ships on Friday.\n\n", undefined],
-      ["signature", sign(promotion, "Ada Lind"), undefined],
-    ]);
-  });
-
-  // The row ends the card above it; it never joins the card.
-  const ended = (row: string) => [
-    ["message", "The valve ships on Friday.\n\n", undefined],
-    ["signature", sign("", "Ada Lind").slice(0, -1), undefined],
-    ["message", `${row}\n`, undefined],
-  ];
-
-  test("ends the card when it links to another site", () => {
-    const row =
-      "**NEW: Offers in our [WhatsApp News](https://news.other.example/quarry)**";
-
-    expect(parse(row)).toEqual(ended(row));
-  });
-
-  test.each([
-    [
-      "a reference number",
-      "**NEW: Offers in our [WhatsApp News](https://www.quarry.example/news/4711)**",
-    ],
-    [
-      "a credential label",
-      "Login: [customer portal](https://www.quarry.example/portal)",
-    ],
-  ])("still objects with %s", (_, row) => {
-    expect(parse(row).every(([type]) => type === "message")).toBe(true);
-  });
-
-  test("ends the card when it is new to the conversation", () => {
-    expect(parse(promotion, "www.quarry.example")).toEqual(ended(promotion));
-  });
 });
 
 describe("the sender's card directly above a forward", () => {
@@ -489,7 +439,7 @@ describe("the sender's card directly above a forward", () => {
       const signature = children.find(({ type }) => type === "signature");
 
       expect(signature?.value).toMatch(/Ada Lind\n[^]*@quarry\.example\n$/u);
-      expect(signature?.signatureEvidence).toBeUndefined();
+      expect(signature?.signatureEvidence).toBe("layout");
       expect(children.at(-1)?.value).toContain("The valve leaks again.");
       expect(children.at(-1)?.type).toBe("message");
     }
@@ -535,27 +485,30 @@ test("a sentence below the footer ends it without doubting the card", () => {
     "\nVAT ID: DE123456789\n\nRead about the ten best valves of the year on our website.\n";
 
   const body = `Thanks, that works.\n\n${card}\n${tail}`;
+  const mail = { author: "Ada Lind", from };
 
-  const thread = createMailThreads([
-    {
-      author: "Ada Lind",
-      body: `The offer is attached.\n\n${card}\n${tail}`,
-      from,
-      id: "1",
-    },
-    { author: "Ada Lind", body, from, id: "2" },
-  ]).get("2");
-
-  expect(sections(body, { thread })).toEqual([
-    ["message", "Thanks, that works.\n\n", undefined],
-    ["signature", `${card}\n`, undefined],
-    ["signature", "\nVAT ID: DE123456789\n", "layout"],
-    [
-      "message",
-      "\nRead about the ten best valves of the year on our website.\n",
-      undefined,
-    ],
+  const threads = createMailThreads([
+    { ...mail, body: `The offer is attached.\n\n${card}\n${tail}`, id: "1" },
+    { ...mail, body, id: "2" },
+    { ...mail, body, id: "3" },
   ]);
+
+  // In the first mail the author may be writing on, so the second is the first to show a
+  // signature, and the third repeats it.
+  for (const [id, evidence] of [
+    ["2", "layout"],
+    ["3", undefined],
+  ] as const) {
+    expect(sections(body, { thread: threads.get(id) })).toEqual([
+      ["message", "Thanks, that works.\n\n", undefined],
+      ["signature", `${card}\n\nVAT ID: DE123456789\n`, evidence],
+      [
+        "message",
+        "\nRead about the ten best valves of the year on our website.\n",
+        undefined,
+      ],
+    ]);
+  }
 });
 
 const imageUrl = "/api/attachments/12345678-9012-4345-8678-901234567890";
@@ -595,13 +548,15 @@ describe("an image without an alternative text", () => {
   test.each(["", ' "size=180x60"', ' "size=1280x720"'])(
     "is read like the same image with a file name (%j)",
     (size) => {
-      const [first, repeated] = imageSections("", size, imageBytes);
+      for (const normalizeLine of [imageBytes, undefined]) {
+        const [first, repeated] = imageSections("", size, normalizeLine);
 
-      expect([first, repeated]).toEqual(
-        imageSections("logo.png", size, imageBytes)
-      );
-      expect(repeated[1][0]).toBe("signature");
-      expect(repeated[1][1]).toContain(imageUrl);
+        expect([first, repeated]).toEqual(
+          imageSections("logo.png", size, normalizeLine)
+        );
+        expect(repeated[1][0]).toBe("signature");
+        expect(repeated[1][1]).toContain(imageUrl);
+      }
     }
   );
 

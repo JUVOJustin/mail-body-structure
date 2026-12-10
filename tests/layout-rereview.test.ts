@@ -1,6 +1,5 @@
 import { describe, expect, test } from "vitest";
 
-import { explainedRow } from "../src/card-rows.ts";
 import {
   createMailThreads,
   parseEmailBody,
@@ -74,144 +73,21 @@ test.each([
   expect(rowObjection(row)).toBeUndefined();
 });
 
-describe("every row of a hidden card says what it is", () => {
-  const head =
-    "Please check the parcel.\n\nKind regards\n\nAda Lind\nQuarry Tools\nMill Lane 12\n40210 Northport\n";
+test.each([
+  "Benutzername: [ada.lind](https://quarry.example/login)",
+  "Zugangsdaten: [hier](https://quarry.example/zugang)",
+  "Your access: [portal](https://quarry.example/portal?u=ada)",
+  "Rechnung: [Download](https://quarry.example/rechnung/ab-cd)",
+])("%s stays message with its card, however often it was sent", (row) => {
+  const body = `As requested, again.\n\n${card}${row}\n`;
+  const earlier = `Here are your details.\n\n${card}${row}\n`;
 
-  const parcel = "Parcel 4711-2233-99 at dock 3";
-  const reach = "+49 211 555 0147\nwww.quarry.example\n";
+  const thread = createMailThreads([
+    { author: "Ada Lind", body: earlier, from, id: "1" },
+    { author: "Ada Lind", body, from, id: "2" },
+  ]).get("2");
 
-  test("an unexplained row above the last contact row keeps the card visible", () => {
-    const source = `${head}${parcel}\n${reach}`;
-
-    expect(sections(source, { from })).toEqual([
-      ["message", "Please check the parcel.\n\n", undefined],
-      ["signature", source.slice(26), "layout"],
-    ]);
-  });
-
-  test("an unexplained row below the last contact row ends the card", () => {
-    const footer = "Quarry Tools GmbH, Register court: Northport, HRB 12345";
-    const source = `${head}${reach}${parcel}\n${footer}\n`;
-
-    expect(sections(source, { from })).toEqual([
-      ["message", "Please check the parcel.\n\n", undefined],
-      ["signature", `${head.slice(26)}${reach}`, "likely"],
-      ["message", `${parcel}\n${footer}\n`, undefined],
-    ]);
-  });
-
-  test("register rows and a row of profile links are explained", () => {
-    const footer =
-      "Quarry Tools GmbH, Registered seat: Northport, Commercial register: HRB 12345\n[LinkedIn](https://www.linkedin.com/company/quarry) | [Podcast](https://pod.example/show/1?ref=mail)\n";
-
-    const source = `${head}${reach}${footer}`;
-
-    expect(sections(source, { from })).toEqual([
-      ["message", "Please check the parcel.\n\n", undefined],
-      ["signature", source.slice(26), "likely"],
-    ]);
-  });
-
-  test("a card above a forward with a row the author typed stays visible", () => {
-    const forward =
-      "\n---------- Forwarded message ---------\nFrom: Tom Reed <tom@other.example>\nDate: Mon, 3 Mar 2025 10:00\nSubject: Valve\nTo: Ada Lind <ada.lind@quarry.example>\n\nThe valve ships Friday.\n";
-
-    const source = `Kind regards\nAda Lind\nNew mobile +49 170 1234567\n${from}\n${forward}`;
-
-    expect(hiddenText(source, { from })).toEqual([]);
-    expect(
-      hiddenText(`Ada Lind\n+49 211 555 0147\n${from}\n${forward}`, { from })
-    ).toEqual([["signature", `Ada Lind\n+49 211 555 0147\n${from}\n`]]);
-  });
-
-  test.each([
-    "Ada Lind",
-    "Head of Sales",
-    "Quarry Tools GmbH & Co. KG",
-    "+49 211 555 0147",
-    "Tel. 0211 555 0147",
-    "Fon: + 49 211 555-0147",
-    "T: +49 211 555 0147 | Mobil: 0170 555 0000",
-    "E-Mail: ada.lind@quarry.example",
-    "[www.quarry.example](https://links.example/r/1?u=x)",
-    "Managing director: Ada Lind",
-    "Amtsgericht Northport HRB 12345",
-    "Sitz der Gesellschaft: Northport, Handelsregister: Amtsgericht Northport, HRB 1234",
-    '![logo.png](https://files.example/att/2/logo.png "size=180x60")',
-    "[](https://quarry.example/) | [LinkedIn](https://www.linkedin.com/company/quarry)",
-    "-----",
-  ])("%s is explained", (row) => {
-    expect(explainedRow(row, true)).toBe(true);
-  });
-
-  test.each([
-    "Parcel 4711-2233-99 at dock 3",
-    "New mobile +49 170 1234567",
-    "0211 555 0147",
-    "Order 4711",
-    "[portal](https://quarry.example/portal?u=ada)",
-    "[Download](https://quarry.example/rechnung/ab-cd)",
-    "My Zoom room: https://zoom.us/my/adalind",
-  ])("%s is not explained", (row) => {
-    expect(explainedRow(row, true)).toBe(false);
-  });
-
-  test("a street counts as an address only next to a postal code", () => {
-    expect(explainedRow("Mill Lane 12", true)).toBe(true);
-    expect(explainedRow("Mill Lane 12", false)).toBe(false);
-  });
-});
-
-describe("a row the sender sent before only joins the card from below an earlier card", () => {
-  const signed =
-    "Kind regards\n\nAda Lind\nQuarry Tools\nMill Lane 12\n40210 Northport\n+49 211 555 0147\nwww.quarry.example\n";
-
-  const parse = (row: string, earlier: string) => {
-    const body = `As requested, again.\n\n${signed}${row}\n`;
-
-    const thread = createMailThreads([
-      { author: "Ada Lind", body: earlier, from, id: "1" },
-      { author: "Ada Lind", body, from, id: "2" },
-    ]).get("2");
-
-    return hiddenText(body, { thread });
-  };
-
-  test.each([
-    "Benutzername: [ada.lind](https://quarry.example/login)",
-    "Zugangsdaten: [hier](https://quarry.example/zugang)",
-    "Your access: [portal](https://quarry.example/portal?u=ada)",
-    "Rechnung: [Download](https://quarry.example/rechnung/ab-cd)",
-  ])("%s stays message", (row) => {
-    expect(parse(row, `Here are your details.\n\n${signed}${row}\n`)).toEqual(
-      []
-    );
-  });
-
-  const promotion =
-    "**NEW: Offers in our [WhatsApp News](https://www.quarry.example/news)**";
-
-  test("a promotion row sent below a card joins the footer", () => {
-    expect(parse(promotion, `Done.\n\n${signed}${promotion}\n`)).toEqual([
-      ["signature", `${signed}${promotion}\n`],
-    ]);
-  });
-
-  test("a company name that starts like a credential word is no access label", () => {
-    const row =
-      "Code Works – Part of [Quarry Group](https://group.example/about/us)";
-
-    expect(parse(row, `Done.\n\n${signed}${row}\n`)).toEqual([
-      ["signature", `${signed}${row}\n`],
-    ]);
-  });
-
-  test("a promotion row sent above a card does not, and ends this card", () => {
-    expect(parse(promotion, `Done.\n\n${promotion}\n\n${signed}`)).toEqual([
-      ["signature", signed],
-    ]);
-  });
+  expect(hiddenText(body, { thread })).toEqual([]);
 });
 
 describe("a released meeting invitation holds only its own rows", () => {

@@ -1,8 +1,8 @@
 // The layout pass: a third source of signature evidence after client markup and the card
 // heuristic. It reads only lines both left as message, and it adds a signature only where the
-// card heuristic has no objection to the block.
-import { blankCardRow, cardRow, hasPostalCode } from "./card-rows.ts";
-import type { CardRow, CardSites } from "./card-rows.ts";
+// card heuristic has no objection to the block. What a block looks like cannot tell a card row
+// from one the author typed, so the signature stays visible, except for the rows that the
+// reader was already shown in an earlier signature of the same mailbox.
 import { pastedMessage, quoted } from "./conventions.ts";
 import { lineFeatures } from "./layout-features.ts";
 import type { LineFeatures } from "./layout-features.ts";
@@ -11,13 +11,9 @@ import {
   senderIdentity,
   splitSignature,
 } from "./layout-signature.ts";
-import type {
-  LayoutConfidence,
-  LayoutSplit,
-  SegmentContext,
-} from "./layout-signature.ts";
-import { organizationRepeats, threadAuthorName } from "./layout-thread.ts";
-import { onDomain, registrableDomain } from "./mail-domain.ts";
+import type { LayoutSplit, SegmentContext } from "./layout-signature.ts";
+import { senderWroteFirst, threadAuthorName } from "./layout-thread.ts";
+import { onDomain } from "./mail-domain.ts";
 import { meetingBlocks } from "./meeting.ts";
 import {
   cardObjection,
@@ -25,7 +21,6 @@ import {
   isReferenceLabel,
   rowObjection,
 } from "./signature-evidence.ts";
-import type { CardObjection, SignatureEvidence } from "./signature-evidence.ts";
 import { comparable, plainLine } from "./thread.ts";
 import type { MailThread } from "./thread.ts";
 
@@ -33,7 +28,8 @@ import type { MailThread } from "./thread.ts";
 export interface LayoutMark {
   start: number;
   end: number;
-  signatureEvidence?: SignatureEvidence;
+  /** The rows stay visible; without it, the reader was already shown each of them. */
+  signatureEvidence?: "layout";
 }
 
 export interface LayoutInput {
@@ -45,19 +41,11 @@ export interface LayoutInput {
   history: (line: number) => boolean;
   from?: string;
   thread?: MailThread;
+  /** Whether an earlier signature of the same mailbox showed a line; see `shownInCard`. */
+  shownBefore?: (line: number) => boolean;
 }
 
 const placeholder = "\u0000";
-
-const evidenceOf = (
-  confidence: LayoutConfidence
-): SignatureEvidence | undefined => {
-  if (confidence === "likely") {
-    return "likely";
-  }
-
-  return confidence === "possible" ? "layout" : undefined;
-};
 
 const signedReach = 24;
 
@@ -280,7 +268,7 @@ const segmentContext = (
   inHistory: (line: string) => boolean
 ): SegmentContext => {
   const { lines, thread } = input;
-  const repeats = thread && organizationRepeats(thread);
+  const repeats = thread && senderWroteFirst(thread);
 
   return {
     protectedLine: (i) =>
@@ -318,30 +306,6 @@ const leadRows = (lines: readonly string[], start: number, at: number) => {
   return previous === -1 ? [] : lines.slice(previous, at);
 };
 
-// Fields that are not the sender's words, such as a register row the card rules do not know.
-const structural = new Set<CardObjection>(["label", "link"]);
-
-// A footer row with an objection ends the footer. The card above it keeps its confidence
-// when that row is a field or follows other footer rows; a sentence directly below the card
-// may mean that the author is still writing.
-const footerEnd = (
-  lines: readonly string[],
-  split: LayoutSplit,
-  template: (line: string) => boolean
-) => {
-  for (let i = split.cardEnd; i < split.end; i += 1) {
-    const objection = template(lines[i]) ? undefined : rowObjection(lines[i]);
-
-    if (objection) {
-      const end = trimEnd(lines, split.cardEnd, i);
-
-      return { end, field: structural.has(objection) || end > split.cardEnd };
-    }
-  }
-
-  return { end: split.end, field: false };
-};
-
 const contactRow = /@|\+?\d[\d\s()./-]{6,}\d/u;
 
 // A mail has one signature at its end. Contact rows that the authored text repeats further
@@ -374,15 +338,8 @@ const repeatedBelow = (input: LayoutInput, split: LayoutSplit) => {
 };
 
 // The author writes on below the block: a sign-off in the middle of a message is not its end.
-const writesOn = (
-  lines: readonly string[],
-  from: number,
-  to: number,
-  template: (line: string) => boolean
-) =>
-  lines
-    .slice(from, to)
-    .some((line) => !template(line) && rowObjection(line) !== undefined);
+const writesOn = (lines: readonly string[], from: number, to: number) =>
+  lines.slice(from, to).some((line) => rowObjection(line) !== undefined);
 
 const thanks =
   /^(?:many |vielen |merci |muchas |mille )?(?:thanks|thank you|danke|dank|merci|gracias|grazie|bedankt|obrigad[oa])(?:[\s,.!]|$)/iu;
@@ -397,229 +354,6 @@ const closesBelow = (lines: readonly string[], split: LayoutSplit) => {
   });
 
   return rows.slice(1).some((row) => isClosing(row) || thanks.test(row));
-};
-
-interface Accounted {
-  cardEnd: number;
-  end: number;
-  /** A row inside the card says nothing about the sender, so the card stays visible. */
-  card: boolean;
-}
-
-// The rows that may stand under the name: the name, a role and a company or department.
-const headRows = 4;
-
-// A role directly under the name may be any short row; rows further down must be
-// capitalized words, as names, roles and companies are.
-const looseHeadRows = 2;
-
-// The card's own sites: the sender's domain and the first website and mailbox in the card.
-const cardSites = (
-  lines: readonly string[],
-  split: LayoutSplit,
-  site?: string
-) => {
-  const sites = new Set<string>(site ? [site] : []);
-  let web: string | undefined;
-  let mail: string | undefined;
-
-  for (let i = split.start; i < split.cardEnd && !(web && mail); i += 1) {
-    const f = lineFeatures(lines[i], 0);
-
-    web ??= f.hosts.map((host) => registrableDomain(host)).find(Boolean);
-    mail ??= f.mailboxes
-      .map((mailbox) =>
-        registrableDomain(mailbox.slice(mailbox.indexOf("@") + 1))
-      )
-      .find(Boolean);
-  }
-
-  for (const domain of [web, mail]) {
-    if (domain) {
-      sites.add(domain);
-    }
-  }
-
-  return sites;
-};
-
-const onlyKinds = (row: CardRow, kinds: readonly string[]) =>
-  row.kinds.size > 0 && [...row.kinds].every((kind) => kinds.includes(kind));
-
-const isAddressRow = (row: CardRow | undefined) =>
-  row !== undefined && row.kinds.has("place") && !row.office;
-
-// How far the rows of a card have come: its head of identity rows, its address and numbers.
-interface CardWalk {
-  addresses: number;
-  head: boolean;
-  identities: number;
-  inAddress: boolean;
-  numbers: number;
-  streetAbove: boolean;
-}
-
-// One address per card, with one street.
-const addressFits = (walk: CardWalk, row: CardRow) => {
-  if (!walk.inAddress) {
-    walk.addresses += 1;
-    walk.streetAbove = false;
-  }
-
-  if (walk.addresses > 1 || (row.street && walk.streetAbove)) {
-    return false;
-  }
-
-  walk.inAddress = true;
-  walk.streetAbove ||= row.street;
-
-  return true;
-};
-
-// Whether a row fits the card at its place; `below` once the last contact row is above it.
-const rowFits = (
-  walk: CardWalk,
-  row: CardRow,
-  following: () => CardRow | undefined,
-  below: boolean
-) => {
-  if (!row.kinds.size) {
-    return true;
-  }
-
-  const identityRow = onlyKinds(row, ["identity", "legal"]);
-
-  if (identityRow && walk.head && !below) {
-    walk.identities += 1;
-
-    return (
-      walk.identities <= headRows &&
-      (walk.identities <= looseHeadRows || !row.looseIdentity)
-    );
-  }
-
-  walk.inAddress &&= row.kinds.has("place");
-  walk.head &&= identityRow;
-
-  if (row.kinds.has("legal")) {
-    return true;
-  }
-
-  if (identityRow) {
-    const after = following();
-
-    // A company above the card's only address or above its legal rows.
-    return (
-      !row.looseIdentity &&
-      ((walk.addresses === 0 && isAddressRow(after)) ||
-        Boolean(after?.kinds.has("legal")))
-    );
-  }
-
-  if (isAddressRow(row)) {
-    return addressFits(walk, row);
-  }
-
-  walk.inAddress = false;
-
-  if (below) {
-    return onlyKinds(row, ["contact"]) && !row.phone && !row.foreignMail;
-  }
-
-  walk.numbers += row.bareNumber ? 1 : 0;
-
-  return walk.numbers <= 1;
-};
-
-// Every row of a hidden card must say what it is, in its place. Under the name stand a few
-// rows of identity; then contact channels, one address and the legal rows. An unexplained
-// row above the first contact row may be the author's, typed into the card, so the whole
-// block stays visible. Below a contact row, an unexplained row, a list of names, a second
-// address or a second bare number ends the card, and that row and the rest stay message.
-// Below the last contact row, only legal rows, own links and the card's one address follow.
-const accountFor = (
-  lines: readonly string[],
-  split: LayoutSplit,
-  end: number,
-  sentBelowCard: (line: string) => boolean,
-  sites: CardSites
-): Accounted => {
-  const postal = hasPostalCode(lines.slice(split.start, end));
-  const rows = new Map<number, CardRow | undefined>();
-
-  const describe = (i: number) => {
-    if (!rows.has(i)) {
-      const line = lines[i];
-
-      rows.set(
-        i,
-        !line.trim() || sentBelowCard(line)
-          ? blankCardRow()
-          : cardRow(line, postal, sites)
-      );
-    }
-
-    return rows.get(i);
-  };
-
-  const nextRow = (i: number) => {
-    let next = i + 1;
-
-    while (next < end && !lines[next].trim()) {
-      next += 1;
-    }
-
-    return next < end ? describe(next) : undefined;
-  };
-
-  const walk: CardWalk = {
-    addresses: 0,
-    head: true,
-    identities: 0,
-    inAddress: false,
-    numbers: 0,
-    streetAbove: false,
-  };
-
-  let contact = -1;
-
-  const last = (() => {
-    let found = -1;
-
-    for (let i = split.start; i < split.cardEnd; i += 1) {
-      if (describe(i)?.kinds.has("contact")) {
-        found = i;
-      }
-    }
-
-    return found;
-  })();
-
-  for (let i = split.start; i < end; i += 1) {
-    const row = describe(i);
-
-    const below = last !== -1 && i > last;
-
-    if (!(row && rowFits(walk, row, () => nextRow(i), below))) {
-      if (contact === -1) {
-        return { card: true, cardEnd: split.cardEnd, end };
-      }
-
-      const cardEnd = trimEnd(lines, split.start, i);
-
-      return {
-        card: false,
-        cardEnd: Math.min(cardEnd, split.cardEnd),
-        end: cardEnd,
-      };
-    }
-
-    if (row.kinds.has("contact")) {
-      contact = i;
-    }
-  }
-
-  return { card: false, cardEnd: split.cardEnd, end };
 };
 
 const channelRow = (line: string) => {
@@ -654,59 +388,72 @@ const accessRow = (line: string) => {
 const identifierLike = (line: string) => /\p{N}/u.test(line) || accessRow(line);
 
 // A label row below the card's last contact row, such as a promotion "NEW: our newsletter",
-// ends the card above it instead of vetoing it, unless it holds an identifier.
+// ends the signature above it instead of vetoing it, unless it holds an identifier. So does any
+// row with an objection below the card, in its footer.
 const beforeObjection = (
   lines: readonly string[],
-  split: LayoutSplit,
-  template: (line: string) => boolean
-) => {
-  let contact = -1;
+  split: LayoutSplit
+): LayoutSplit => {
+  let below = split.cardEnd;
 
   for (let i = split.start; i < split.cardEnd; i += 1) {
     if (channelRow(lines[i]) && !rowObjection(lines[i])) {
-      contact = i;
+      below = i + 1;
     }
   }
 
-  if (contact === -1) {
-    return split;
-  }
-
-  for (let i = contact + 1; i < split.cardEnd; i += 1) {
-    const line = lines[i];
-
-    const objection = template(line) ? undefined : rowObjection(line);
+  for (let i = below; i < split.end; i += 1) {
+    const objection = rowObjection(lines[i]);
 
     if (objection) {
+      const inCard = i < split.cardEnd;
+
       // A link whose text and target disagree, a question or a request keeps its veto.
-      if (objection !== "label" || identifierLike(line)) {
+      if (inCard && (objection !== "label" || identifierLike(lines[i]))) {
         return split;
       }
 
       const end = trimEnd(lines, split.start, i);
 
-      return { ...split, cardEnd: end, end };
+      return { ...split, cardEnd: Math.min(split.cardEnd, end), end };
     }
   }
 
   return split;
 };
 
+// The signature in parts: rows that the reader was already shown, and rows that stay visible.
+// Blank lines between two parts belong to the part above.
+const partsOf = (input: LayoutInput, start: number, end: number) => {
+  const marks: LayoutMark[] = [];
+
+  for (let i = start; i < end; i += 1) {
+    if (!input.lines[i].trim()) {
+      continue;
+    }
+
+    const signatureEvidence = input.shownBefore?.(i) ? undefined : "layout";
+    const last = marks.at(-1);
+
+    if (last?.signatureEvidence !== signatureEvidence || !last) {
+      marks.push({ end, signatureEvidence, start: i });
+
+      if (last) {
+        last.end = i;
+      }
+    }
+  }
+
+  return marks;
+};
+
 const marksOf = (
   input: LayoutInput,
   run: readonly [number, number],
-  found: LayoutSplit,
-  rows: TemplateRows,
-  site?: string
+  found: LayoutSplit
 ): LayoutMark[] => {
-  const { template } = rows;
   const { lines } = input;
-  const split = beforeObjection(lines, found, template);
-
-  const card = lines
-    .slice(split.start, split.cardEnd)
-    .map((line) => (template(line) ? "" : line));
-
+  const split = beforeObjection(lines, found);
   const lead = leadRows(lines, run[0], split.start);
 
   // At the top of its run, the block follows whatever ended the run above, such as a quote.
@@ -719,54 +466,17 @@ const marksOf = (
   const above =
     lead.length || previous < 0 ? lead : lines.slice(previous, split.start);
 
-  if (
-    cardObjection(card, above, split.owned.size > 0) ||
+  const objected =
+    cardObjection(
+      lines.slice(split.start, split.cardEnd),
+      above,
+      split.owned.size > 0
+    ) ||
     repeatedBelow(input, split) ||
     closesBelow(lines, split) ||
-    writesOn(lines, found.end, run[1], template)
-  ) {
-    return [];
-  }
+    writesOn(lines, found.end, run[1]);
 
-  const footerRows = footerEnd(lines, split, template);
-
-  const accounted = accountFor(
-    lines,
-    split,
-    footerRows.end,
-    rows.sentBelowCard,
-    cardSites(lines, split, site)
-  );
-
-  const { cardEnd, end } = accounted;
-  const cut = footerRows.end < split.end;
-
-  const confidence =
-    accounted.card || (cut && !footerRows.field)
-      ? "possible"
-      : split.confidence;
-
-  const marks: LayoutMark[] = [
-    {
-      end: cardEnd,
-      signatureEvidence: evidenceOf(confidence),
-      start: split.start,
-    },
-  ];
-
-  if (end > cardEnd) {
-    const footer = cut ? "possible" : (split.footerConfidence ?? confidence);
-
-    const signatureEvidence = evidenceOf(footer);
-
-    if (signatureEvidence === marks[0].signatureEvidence) {
-      marks[0].end = end;
-    } else {
-      marks.push({ end, signatureEvidence, start: cardEnd });
-    }
-  }
-
-  return marks;
+  return objected ? [] : partsOf(input, split.start, split.end);
 };
 
 const linkAlone =
@@ -817,51 +527,6 @@ const beforeContentLink = (
   return split;
 };
 
-const hrefs =
-  /\]\(<?(?<href>https?:\/\/[^\s()<>]+)>?\)|(?<bare>(?:https?:\/\/|www\.)[^\s()<>[\]]+)/giu;
-
-// A promotion row of the sender's organization, such as "NEW: our [newsletter](…)", is a
-// label row to the card rules. It is footer text when the organization sent it before, every
-// link in it leads to the organization's own site, and it holds no reference number or
-// credential label.
-interface TemplateRows {
-  /** A promotion row that may stand in the card although the card rules object to it. */
-  template: (line: string) => boolean;
-  /** The sender's organization sent the row before, below a card. */
-  sentBelowCard: (line: string) => boolean;
-}
-
-const templateRows = (input: LayoutInput, site?: string): TemplateRows => {
-  const repeats = input.thread && organizationRepeats(input.thread, true);
-
-  // A login, an access or an order number is the recipient's, however often it was sent.
-  const sentBelowCard = (line: string) =>
-    repeats !== undefined && !accessRow(line) && repeats(line);
-
-  const template = (line: string) => {
-    if (!(site && repeats) || /\d{3}/u.test(line)) {
-      return false;
-    }
-
-    const targets = [...line.matchAll(hrefs)].map(({ groups }) => {
-      const href = groups?.href ?? groups?.bare ?? "";
-
-      return /^https?:/iu.test(href) ? href : `https://${href}`;
-    });
-
-    return (
-      targets.length > 0 &&
-      targets.every(
-        (href) => URL.canParse(href) && onDomain(new URL(href).hostname, site)
-      ) &&
-      rowObjection(line) === "label" &&
-      sentBelowCard(line)
-    );
-  };
-
-  return { sentBelowCard, template };
-};
-
 // The signature of one authored run, read up to its end or to a pasted message in it.
 const splitRun = (
   input: LayoutInput,
@@ -897,7 +562,7 @@ const splitRun = (
       signsForward(lines, split.start, split.end, context.sender?.mailbox));
 
   if (split && signs) {
-    return { end, site, split };
+    return { end, split };
   }
 };
 
@@ -905,16 +570,12 @@ const splitRun = (
 export const layoutSignatures = (input: LayoutInput) => {
   const marks: LayoutMark[] = [];
   const inHistory = historyKeys(input);
-  let rows: TemplateRows | undefined;
 
   for (const [start, runEnd, reach] of authoredRuns(input)) {
     const found = splitRun(input, [start, runEnd, reach], inHistory);
 
     if (found) {
-      rows ??= templateRows(input, found.site);
-      marks.push(
-        ...marksOf(input, [start, found.end], found.split, rows, found.site)
-      );
+      marks.push(...marksOf(input, [start, found.end], found.split));
     }
   }
 

@@ -30,11 +30,12 @@ import {
   previousElement,
 } from "./html-evidence.ts";
 import { isSignatureElement, isTrailingSignature } from "./html.ts";
+import { shownInCard } from "./layout-thread.ts";
 import { layoutSignatures } from "./layout.ts";
 import { isMailCitation } from "./mail-citation.ts";
 import { mentionFromLink } from "./mentions.ts";
+import { visibleCard } from "./parse-sections.ts";
 import { semanticSignatureStart } from "./signature-evidence.ts";
-import type { SignatureEvidence } from "./signature-evidence.ts";
 import { isProjectedImage, signatureLinkText } from "./signature-links.ts";
 import { knownThreadFooter } from "./thread-footer.ts";
 import type { MailParseContext } from "./thread.ts";
@@ -1045,12 +1046,35 @@ const footerReference = (
   return knownThreadFooter(lines, prefix.length, lines.length, context);
 };
 
+interface FooterProjection {
+  /** The lines with their link targets, as the conversation holds them. */
+  exact: string[];
+  floor: number;
+  lines: string[];
+  starts: (number | undefined)[];
+}
+
+// The pieces of a node with original link targets, one per piece of its footer text. An image,
+// or a link that no text can spell, leaves the node without a comparable row.
+const exactPieces = (node: BodyNode, count: number) => {
+  const pieces = footerProjection(node, {
+    explicit: false,
+    nodes: 1024,
+    reference: true,
+  })?.split("\n");
+
+  return pieces?.length === count
+    ? pieces
+    : Array.from({ length: count }, () => "\u0000");
+};
+
 const projectFooterSiblings = (
   nodes: BodyNode[],
   start: number,
   end: number
-) => {
+): FooterProjection | undefined => {
   const lines = [""];
+  const exact = [""];
   const starts: (number | undefined)[] = [];
   let floor = 0;
   const budget = { explicit: false, nodes: 1024 };
@@ -1065,18 +1089,21 @@ const projectFooterSiblings = (
       }
 
       lines.push("");
+      exact.push("");
       floor = lines.length - 1;
       continue;
     }
 
     let first = true;
     const pieces = part.split("\n");
+    const exactParts = exactPieces(node, pieces.length);
 
     for (const [j, piece] of pieces.entries()) {
       // Nested containers can contribute many consecutive visual breaks. One
       // blank line records the paragraph boundary without exhausting the lookback.
       if (j && !(lines.at(-1) === "" && lines.at(-2) === "")) {
         lines.push("");
+        exact.push("");
       }
 
       const line = lines.length - 1;
@@ -1090,21 +1117,18 @@ const projectFooterSiblings = (
       }
 
       lines[line] += piece;
+      exact[line] += exactParts[j];
     }
   }
 
-  return budget.explicit ? undefined : { floor, lines, starts };
+  return budget.explicit ? undefined : { exact, floor, lines, starts };
 };
 
-// Visible evidence outranks hidden evidence when one element holds several layout marks.
-const evidenceRank = (evidence?: SignatureEvidence) =>
-  evidence ? ["likely", "layout"].indexOf(evidence) + 1 : 0;
-
 // The layout pass for rich text that the card rules leave alone: the last marks, when they
-// reach the end of the text, become one signature with the weakest of their evidence.
+// reach the end of the text, become one signature. It stays visible unless the reader was
+// already shown every row of it.
 const layoutCandidate = (
-  lines: readonly string[],
-  floor: number,
+  { exact, floor, lines }: FooterProjection,
   context: MailParseContext
 ) => {
   if (context.layout === false) {
@@ -1116,6 +1140,7 @@ const layoutCandidate = (
     history: () => false,
     lines,
     open: (i) => i >= floor,
+    shownBefore: shownInCard(exact, context, visibleCard),
     thread: context.thread,
   });
 
@@ -1129,17 +1154,12 @@ const layoutCandidate = (
     first -= 1;
   }
 
-  let { signatureEvidence } = marks[first];
-
-  for (const mark of marks.slice(first + 1)) {
-    if (
-      evidenceRank(mark.signatureEvidence) > evidenceRank(signatureEvidence)
-    ) {
-      ({ signatureEvidence } = mark);
-    }
-  }
-
-  return { signatureEvidence, start: marks[first].start };
+  return {
+    signatureEvidence: marks
+      .slice(first)
+      .find(({ signatureEvidence }) => signatureEvidence)?.signatureEvidence,
+    start: marks[first].start,
+  };
 };
 
 const markFooterSiblings = (
@@ -1177,7 +1197,7 @@ const markFooterSiblings = (
       floor,
       context.from ?? context.thread?.from,
       corroborate
-    ) ?? layoutCandidate(lines, floor, context);
+    ) ?? layoutCandidate(projection, context);
 
   const index = candidate && starts[candidate.start];
 

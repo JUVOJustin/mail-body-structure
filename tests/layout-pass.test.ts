@@ -41,19 +41,14 @@ const hidden = (source: string, options?: ParseOptions) =>
 const authored = (source: string, options?: ParseOptions) =>
   expect(sections(source, options)).toEqual([["message", source, undefined]]);
 
-test("a card that names the sender is a likely signature, hidden but labelled uncertain", () => {
-  expect(sections(opening + signed, { from })).toEqual([
-    ["message", opening, undefined],
-    ["signature", signed, "likely"],
-  ]);
-});
-
-test("without a sender the card is only a possible signature, which stays authored", () => {
-  expect(sections(opening + signed)).toEqual([
-    ["message", opening, undefined],
-    ["signature", signed, "layout"],
-  ]);
-  expect(hidden(opening + signed)).toBe("");
+test("a card in a first mail is a possible signature, which stays authored", () => {
+  for (const options of [{ from }, {}]) {
+    expect(sections(opening + signed, options)).toEqual([
+      ["message", opening, undefined],
+      ["signature", signed, "layout"],
+    ]);
+    expect(hidden(opening + signed, options)).toBe("");
+  }
 });
 
 test("the sender's earlier mail confirms a card that the layout found", () => {
@@ -175,8 +170,7 @@ test.each([
     expect(hidden(source, options)).toBe("");
     expect(
       parseEmailBody(source, options).children.filter(
-        ({ signatureEvidence }) =>
-          signatureEvidence === "layout" || signatureEvidence === "likely"
+        ({ signatureEvidence }) => signatureEvidence === "layout"
       )
     ).toEqual([]);
   }
@@ -286,17 +280,22 @@ test("a possible signature stays in the quote, the rendered body and the text", 
   }
 });
 
-test("a likely signature leaves the quote like a certain one", () => {
-  const body = parseMailBody(
-    { format: "text", value: opening + signed },
-    { from }
-  );
+test("a card that the sender showed before leaves the quote like a certain one", () => {
+  const value = opening + signed;
+  const mail = { author: "Ada Lind", from };
 
+  const thread = createMailThreads([
+    { ...mail, body: `The pump is ready.\n\n${signed}`, id: "1" },
+    { ...mail, body: value, id: "2" },
+  ]).get("2");
+
+  const body = parseMailBody({ format: "text", value }, { thread });
   const mark = body.children.find(({ tag }) => tag === "signature");
 
-  expect(mark?.attributes?.signatureEvidence).toBe("likely");
+  expect(mark).toBeDefined();
+  expect(mark?.attributes?.signatureEvidence).toBeUndefined();
   expect(renderMailBody(quoteMailBody(body))).not.toMatch(/Ada Lind/u);
-  expect(keepsAuthoredText("likely")).toBe(false);
+  expect(keepsAuthoredText("position")).toBe(false);
   expect(keepsAuthoredText("layout")).toBe(true);
   expect(keepsAuthoredText("sender")).toBe(true);
   expect(keepsAuthoredText(undefined)).toBe(false);

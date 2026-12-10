@@ -8,7 +8,10 @@ import {
   signatureDelimiter,
   wrappedAttribution,
 } from "./conventions.ts";
+import { shownInCard } from "./layout-thread.ts";
+import type { VisibleCard } from "./layout-thread.ts";
 import { layoutSignatures } from "./layout.ts";
+import type { LayoutInput } from "./layout.ts";
 import { isMeetingLink, meetingBlocks } from "./meeting.ts";
 import { mentionsInText } from "./mentions.ts";
 import type { MailMention } from "./mentions.ts";
@@ -16,6 +19,7 @@ import {
   identityLine,
   isAuthoredSentence,
   isClosing,
+  keepsAuthoredText,
   rowObjection,
   semanticSignatureRange,
   standaloneImage,
@@ -91,6 +95,8 @@ interface ProjectionOptions extends ParseOptions {
   confirmedSignatureLines?: readonly (readonly [number, number])[];
   /** Blocks whose literal text can still contain explicit quotation or mail separators. */
   semanticProtectedLines?: readonly (readonly [number, number])[];
+  /** Read an earlier message as a first one: its layout signatures stay visible. */
+  asFirst?: boolean;
 }
 
 const codePlaceholder = "\u0000";
@@ -990,7 +996,8 @@ const markLayout = (
   prose: string[],
   kinds: SectionKind[],
   options: ProjectionOptions,
-  structure: readonly MailStructureRange[]
+  structure: readonly MailStructureRange[],
+  shownBefore?: LayoutInput["shownBefore"]
 ) => {
   if (options.layout === false) {
     return;
@@ -1005,6 +1012,7 @@ const markLayout = (
     history: (i) => kinds[i] === "quote",
     lines: signatureLines(prose, options),
     open: (i) => kinds[i] === "message" && !covered[i],
+    shownBefore,
     thread: options.thread,
   });
 
@@ -1052,10 +1060,11 @@ const markLayoutSections = (
   prose: string[],
   kinds: SectionKind[],
   options: ProjectionOptions,
-  structure: readonly MailStructureRange[]
+  structure: readonly MailStructureRange[],
+  shownBefore?: LayoutInput["shownBefore"]
 ) => {
   const earlier = options.canSplit ? [...kinds] : undefined;
-  const layout = markLayout(prose, kinds, options, structure);
+  const layout = markLayout(prose, kinds, options, structure, shownBefore);
 
   assignBlankLines(lines, kinds);
 
@@ -1132,6 +1141,44 @@ const releaseMeetings = (
   }
 };
 
+type ParseProjected = (
+  source: string,
+  options: ProjectionOptions
+) => MailDocument;
+
+// Read an earlier message like a first one, by the same rules and its own client markup, and
+// keep the signature rows that stayed visible in it.
+const visibleCardOf =
+  (parse: ParseProjected): VisibleCard =>
+  (thread) => {
+    const message = thread.index.messages?.[thread.at];
+
+    return message
+      ? parse(message.body, {
+          asFirst: true,
+          structure: message.structure,
+          thread,
+        })
+          .children.filter(({ signatureEvidence }) =>
+            keepsAuthoredText(signatureEvidence)
+          )
+          .flatMap(({ value }) => value.split(/\r\n|[\r\n]/u))
+      : [];
+  };
+
+const shownBeforeIn = (
+  prose: readonly string[],
+  options: ProjectionOptions,
+  parse: ParseProjected
+) =>
+  options.asFirst
+    ? undefined
+    : shownInCard(
+        options.signatureReferenceLines ?? prose,
+        options,
+        visibleCardOf(parse)
+      );
+
 /** Parse a decoded message body into contiguous sections without rewriting its source. */
 export const parseProjectedBody = (
   source: string,
@@ -1190,7 +1237,14 @@ export const parseProjectedBody = (
 
   releaseMeetings(prose, kinds, inferred);
 
-  const layout = markLayoutSections(lines, prose, kinds, options, structure);
+  const layout = markLayoutSections(
+    lines,
+    prose,
+    kinds,
+    options,
+    structure,
+    shownBeforeIn(prose, options, parseProjectedBody)
+  );
 
   // With layout sections, the caller has already accepted the split.
   if (
@@ -1220,3 +1274,6 @@ export const parseProjectedBody = (
 
   return document;
 };
+
+/** The signature rows that the reader of an earlier message saw, for `shownInCard`. */
+export const visibleCard = visibleCardOf(parseProjectedBody);
