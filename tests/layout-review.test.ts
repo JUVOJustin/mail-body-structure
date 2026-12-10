@@ -493,10 +493,21 @@ test("a sentence below the footer ends it without doubting the card", () => {
     { ...mail, body, id: "3" },
   ]);
 
-  // In the first mail the author may be writing on, so the second is the first to show a
-  // signature, and the third repeats it.
+  // The later mails end in the same block, so the first one shows the signature as well. Only
+  // the layout pass's own signature in the second mail proves that the reader saw one, so the
+  // third is the first to hide it.
+  expect(
+    sections(`The offer is attached.\n\n${card}\n${tail}`, {
+      thread: threads.get("1"),
+    }).map(([type, , evidence]) => [type, evidence])
+  ).toEqual([
+    ["message", undefined],
+    ["signature", "recurring"],
+    ["message", undefined],
+  ]);
+
   for (const [id, evidence] of [
-    ["2", "layout"],
+    ["2", "recurring"],
     ["3", undefined],
   ] as const) {
     expect(sections(body, { thread: threads.get(id) })).toEqual([

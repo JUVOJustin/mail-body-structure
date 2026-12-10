@@ -551,12 +551,16 @@ const advanceCard = (
  *   text, show it as uncertain.
  * - `position`: template paragraphs between a card and the history, omitted like the card
  *   itself.
+ * - `recurring`: another message of the same sender ends with the same block, it holds
+ *   signature elements and it is tied to the sender. Its rows were not shown before, so keep it
+ *   in authored text like `layout`. It is more likely a signature than `layout`, and still
+ *   inferred.
  */
-export type SignatureEvidence = "sender" | "layout" | "position";
+export type SignatureEvidence = "sender" | "layout" | "position" | "recurring";
 
 /** Whether a signature section stays in the authored text of its message. */
 export const keepsAuthoredText = (evidence?: SignatureEvidence) =>
-  evidence === "sender" || evidence === "layout";
+  evidence === "sender" || evidence === "layout" || evidence === "recurring";
 
 interface SignatureRange {
   start: number;

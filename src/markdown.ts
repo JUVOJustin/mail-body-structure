@@ -1,0 +1,973 @@
+import { ELEMENT_NODE, htmlToMarkdown } from "@mdream/js";
+import type {
+  CleanOptions,
+  ElementNode,
+  Node,
+  Plugin,
+  TagOverride,
+  TextNode,
+} from "@mdream/js";
+import { clean } from "@mdream/js/clean";
+import { createPlugin } from "@mdream/js/plugins";
+import { Marked } from "marked";
+import type { Token } from "marked";
+import { parseFragment } from "parse5";
+import type { DefaultTreeAdapterTypes } from "parse5";
+
+import { htmlToText } from "./html.ts";
+
+export type {
+  Plugin as MarkdownPlugin,
+  TagOverride as MarkdownTagOverride,
+} from "@mdream/js";
+
+/** Rules for converting a received mail body to Markdown. Every rule is on unless noted. */
+export interface MailMarkdownOptions {
+  /** Tables, definition lists and similar layout elements become paragraphs. */
+  layoutBlocks?: boolean;
+  /** `u`, `ins`, `mark`, `sub` and `sup` keep their text without markup. */
+  inlineSpans?: boolean;
+  /** Images the reader cannot see, such as 1×1 tracking pixels, are left out. */
+  trackingPixels?: boolean;
+  /** Whitespace in alt text collapses to single spaces, so the image stays one Markdown image. */
+  imageAlt?: boolean;
+  /** Web and mail addresses written as text stay unescaped, so they remain links. */
+  textAddresses?: boolean;
+  /** Consecutive preformatted blocks join into one code block, and blank lines collapse. */
+  preformattedLines?: boolean;
+  /**
+   * The URL a `cid:` image shows, for a Content-ID without angle brackets. An image without
+   * one gets an empty target, which leaves its alt text as caption.
+   */
+  contentImage?: (contentId: string) => string | undefined;
+  /** Elements hidden with inline `display:none`, `visibility:hidden` or `hidden` are left out. Off by default. */
+  hiddenContent?: boolean;
+  /** Lists and quotations nested deeper continue at this level. Defaults to 32. */
+  maxNesting?: number;
+  /**
+   * mdream cleanup rules, merged over `{ emptyLinks: true, emptyLinkText: true }`: `#` links
+   * become their text, and links without text or image disappear. `javascript:`, `vbscript:`
+   * and `data:` targets never reach the Markdown, whatever this sets.
+   */
+  clean?: CleanOptions;
+  /** More mdream plugins, run after the rules above. */
+  plugins?: readonly Plugin[];
+  /** More mdream tag overrides, applied after the rules' overrides, so they can replace them. */
+  tagOverrides?: Readonly<Record<string, TagOverride | string>>;
+}
+
+/**
+ * Mail layout is not data: tables only position the text. Block elements keep their paragraph
+ * boundaries.
+ */
+const layoutTags = [
+  "address",
+  "caption",
+  "dd",
+  "details",
+  "dl",
+  "dt",
+  "summary",
+  "table",
+  "tbody",
+  "td",
+  "tfoot",
+  "th",
+  "thead",
+  "tr",
+];
+
+/** Markup that Markdown cannot express, which a Markdown renderer would print literally. */
+const spanTags = ["ins", "mark", "sub", "sup", "u"];
+
+/** mdream tag overrides that turn layout tables and similar elements into paragraphs. */
+export const layoutBlockOverrides: Readonly<Record<string, string>> =
+  Object.fromEntries(layoutTags.map((tag) => [tag, "div"]));
+
+/** mdream tag overrides that keep the text of `u`, `ins`, `mark`, `sub` and `sup`. */
+export const inlineSpanOverrides: Readonly<Record<string, string>> =
+  Object.fromEntries(spanTags.map((tag) => [tag, "span"]));
+
+/** A Content-ID header value or `cid:` target without its angle brackets. */
+export const contentId = (value: string) =>
+  value
+    .trim()
+    .replace(/^<(?<id>.*)>$/u, "$<id>")
+    .trim();
+
+/** RFC 2392 `cid:` URLs are percent-encoded Content-IDs. */
+const cidTarget = (src: string) => {
+  try {
+    return contentId(decodeURIComponent(src.slice("cid:".length)));
+  } catch {
+    return contentId(src.slice("cid:".length));
+  }
+};
+
+const isElement = (node: Node): node is ElementNode =>
+  node.type === ELEMENT_NODE;
+
+/** Inline CSS declarations, by lowercase property name. */
+const declarations = (style = "") =>
+  new Map(
+    style.split(";").flatMap((declaration) => {
+      const colon = declaration.indexOf(":");
+
+      return colon > 0
+        ? [
+            [
+              declaration.slice(0, colon).trim().toLowerCase(),
+              declaration
+                .slice(colon + 1)
+                .replace(/!important/iu, "")
+                .trim()
+                .toLowerCase(),
+            ] as const,
+          ]
+        : [];
+    })
+  );
+
+const tinyLength = /^(?:0|1)(?:\.0+)?(?:px)?$/u;
+
+/**
+ * `mso-hide:all` hides content from Outlook only, which usually reads a VML copy of it instead.
+ * That copy is in a conditional comment, which the conversion drops, so the content stays.
+ */
+const invisibleStyle = (style: ReadonlyMap<string, string>) =>
+  style.get("display") === "none" || style.get("visibility") === "hidden";
+
+/**
+ * An image the reader cannot see only reports the reading to its sender: one or zero pixels wide
+ * or high, by attribute or inline style, or hidden by inline style.
+ */
+export const isTrackingPixel = (node: ElementNode) => {
+  if (node.name !== "img") {
+    return false;
+  }
+
+  const { width, height } = node.attributes;
+  const style = declarations(node.attributes.style);
+
+  return (
+    [width, height, style.get("width"), style.get("height")].some((length) =>
+      tinyLength.test(length?.trim().toLowerCase() ?? "")
+    ) || invisibleStyle(style)
+  );
+};
+
+/** Leaves out images the reader cannot see, see `isTrackingPixel`. */
+export const trackingPixelPlugin = () =>
+  createPlugin({
+    beforeNodeProcess: ({ node }) =>
+      isElement(node) && isTrackingPixel(node) ? { skip: true } : undefined,
+  });
+
+const codeTags = new Set(["code", "pre"]);
+
+/**
+ * Collapses whitespace in alt text. Outlook's generated descriptions contain a blank line, which
+ * would end the Markdown image. Code cannot hold an image, so an image in `pre` or `code` shows
+ * its alt text there.
+ */
+export const imageAltPlugin = () =>
+  createPlugin(() => {
+    const code = new WeakSet<Node>();
+
+    const inCode = (node: Node) =>
+      node.parent !== undefined &&
+      node.parent !== null &&
+      code.has(node.parent);
+
+    return {
+      beforeNodeProcess: ({ node }) => {
+        if (isElement(node) && (codeTags.has(node.name) || inCode(node))) {
+          code.add(node);
+        }
+      },
+      onNodeEnter: (node) =>
+        node.name === "img" && inCode(node)
+          ? (node.attributes.alt ?? "")
+          : undefined,
+      processAttributes(node) {
+        if (node.name === "img" && node.attributes.alt) {
+          node.attributes.alt = node.attributes.alt
+            .replaceAll(/\s+/gu, " ")
+            .trim();
+        }
+      },
+    };
+  });
+
+/**
+ * Points each `cid:` image at the URL `resolve` returns for its Content-ID. Without one the
+ * target is empty, so a Markdown renderer leaves its alt text as caption.
+ */
+export const contentImagePlugin = (
+  resolve?: (contentId: string) => string | undefined
+) =>
+  createPlugin({
+    processAttributes(node) {
+      if (node.name !== "img") {
+        return;
+      }
+
+      const src = node.attributes.src?.trim() ?? "";
+
+      if (/^cid:/iu.test(src)) {
+        node.attributes.src = resolve?.(cidTarget(src)) ?? "";
+      }
+    },
+  });
+
+/** Whether an element is hidden by an inline style or the `hidden` attribute. */
+// Browsers ignore whitespace and control characters in a scheme, so `java\tscript:` runs too.
+const ignoredInScheme = /[\p{Cc}\s]/gu;
+const unsafeScheme = /^(?:javascript|vbscript|data):/iu;
+const decodingRounds = 4;
+
+// The value an HTML attribute holds when `value` is its source text, decoded as a browser does.
+const decodeReferences = (value: string) => {
+  const [element] = parseFragment(
+    `<a title="${value.replaceAll('"', "&quot;")}">`
+  ).childNodes;
+
+  return element && "attrs" in element ? (element.attrs[0]?.value ?? "") : "";
+};
+
+const unsafeText = (target: string) =>
+  unsafeScheme.test(target.replaceAll(ignoredInScheme, ""));
+
+/**
+ * Whether a link or image target runs script or embeds a document when opened. mdream leaves
+ * some character references in attributes, and `&amp;colon;` writes one, so the target counts
+ * as unsafe when it is, or when decoding its references up to four times makes it so.
+ */
+export const isUnsafeTarget = (target: string) => {
+  let value = target;
+
+  for (let round = 0; round <= decodingRounds; round += 1) {
+    if (unsafeText(value)) {
+      return true;
+    }
+
+    if (!value.includes("&")) {
+      return false;
+    }
+
+    const decoded = decodeReferences(value);
+
+    if (decoded === value) {
+      return false;
+    }
+
+    value = decoded;
+  }
+
+  return true;
+};
+
+// Browsers remove tabs and line breaks from a URL. Any other space, control character or angle
+// bracket would end or reopen a Markdown destination, so it is percent-encoded, as a browser
+// does with a space.
+const destinationBreak = /[\t\n\r]/gu;
+const destinationSpace = /[\p{Cc}\p{Z}\s<>]/gu;
+
+/** A link or image target as one Markdown destination, with the URL a browser would open. */
+export const destinationTarget = (target: string) =>
+  target
+    .replaceAll(destinationBreak, "")
+    .replaceAll(destinationSpace, (character) => encodeURIComponent(character));
+
+/**
+ * Drops `javascript:`, `vbscript:` and `data:` targets from the `href` and `src` of every
+ * element, whatever a tag override renders it as, and writes every other target as one
+ * destination with `destinationTarget`. A link keeps its text and an image its alt text. The
+ * conversion always runs it, after the plugins you pass.
+ */
+export const unsafeTargetPlugin = () =>
+  createPlugin({
+    processAttributes(node) {
+      const { href, src } = node.attributes;
+
+      if (href !== undefined) {
+        if (isUnsafeTarget(href)) {
+          delete node.attributes.href;
+        } else {
+          node.attributes.href = destinationTarget(href);
+        }
+      }
+
+      if (src !== undefined) {
+        node.attributes.src = isUnsafeTarget(src) ? "" : destinationTarget(src);
+      }
+    },
+  });
+
+// An ampersand that starts something a Markdown renderer would read as a character reference.
+const referenceStart = /&(?=#\d{1,7};|#x[\da-f]{1,6};|[a-z][\da-z]{0,31};)/giu;
+
+/**
+ * Cleanup rules whose URL rewrite also escapes each `&` that starts a character reference in a
+ * link or image destination. A Markdown renderer decodes references there, so without the
+ * escape `?a=1&amp;colon;b` would come back as `?a=1:b`; `?a=1&b=2` stays as it is.
+ */
+const destinationRules = (options?: CleanOptions) => {
+  const rules = clean({ emptyLinkText: true, emptyLinks: true, ...options });
+  const rewrite = rules.url;
+
+  return {
+    ...rules,
+    url: (url: string) =>
+      destinationTarget(rewrite ? rewrite(url) : url).replaceAll(
+        referenceStart,
+        "&amp;"
+      ),
+  };
+};
+
+export const isHiddenElement = (node: ElementNode) =>
+  (node.attributes.hidden !== undefined &&
+    node.attributes.hidden.toLowerCase() !== "until-found") ||
+  invisibleStyle(declarations(node.attributes.style));
+
+/**
+ * Leaves out elements the reader cannot see, such as a newsletter's preheader. Content shown only
+ * by a stylesheet, such as a mobile-only block, is left out as well.
+ */
+export const hiddenContentPlugin = () =>
+  createPlugin(() => {
+    const hidden = new WeakSet<Node>();
+
+    const skips = (node: Node) =>
+      (node.parent !== undefined &&
+        node.parent !== null &&
+        hidden.has(node.parent)) ||
+      (isElement(node) && isHiddenElement(node));
+
+    return {
+      beforeNodeProcess: ({ node }) => {
+        if (!skips(node)) {
+          return;
+        }
+
+        hidden.add(node);
+
+        return { skip: true };
+      },
+    };
+  });
+
+const privateUseCharacter = /\p{Co}/gu;
+const numericReference = /&#(?:x(?<hex>[\da-f]+)|(?<decimal>\d+))/giu;
+
+/**
+ * Two private-use characters that neither `source` nor its character references hold, to mark
+ * placeholders in the converted text. Throws if every pair is taken.
+ */
+const markers = (source: string) => {
+  const used = new Set<number>();
+
+  for (const [character] of source.matchAll(privateUseCharacter)) {
+    used.add(character.codePointAt(0) ?? 0);
+  }
+
+  for (const { groups } of source.matchAll(numericReference)) {
+    used.add(
+      groups?.hex ? Number.parseInt(groups.hex, 16) : Number(groups?.decimal)
+    );
+  }
+
+  for (let code = 0xe0_00; code < 0xf8_ff; code += 1) {
+    if (!(used.has(code) || used.has(code + 1))) {
+      return {
+        close: String.fromCodePoint(code + 1),
+        open: String.fromCodePoint(code),
+      };
+    }
+  }
+
+  throw new RangeError("The body uses every private-use character.");
+};
+
+// mdream's tag ids of the elements it writes as code, where `<` stays as written, and of `a`.
+const codeTagIds = [23, 34, 46, 82, 92];
+const linkTagId = 26;
+
+const inCode = (node: TextNode) => {
+  const parent =
+    node.parent && isElement(node.parent) ? node.parent : undefined;
+
+  return codeTagIds.some((id) => (parent?.depthMap[id] ?? 0) > 0);
+};
+
+/** Whether a text node is code or link text, where a renderer finds no addresses. */
+const inCodeOrLink = (node: TextNode) =>
+  (node.parent && isElement(node.parent)
+    ? (node.parent.depthMap[linkTagId] ?? 0) > 0
+    : false) || inCode(node);
+
+// A web address ends at whitespace, `<`, `>`, `"`, an unmatched `]` and any punctuation outside
+// ASCII, such as typographic quotes and CJK full stops; one level of brackets inside it stays.
+// A mail address starts where its run of address characters starts, so a long run without an at
+// sign is read once.
+const addressCharacter = String.raw`(?:[!#-;=?-Z\\^-~]|(?![\p{P}\s])[^\0-\x7F])`;
+
+const address = new RegExp(
+  String.raw`(?:(?:https?|ftp):\/\/|(?<![\p{L}\p{N}.-])www\.)(?:${addressCharacter}|\[${addressCharacter}*\])*|(?<![\w.+-])[\w.+-]+@[\w-]+(?:\.[\w-]+)+`,
+  "giu"
+);
+
+const addressStart = /^(?:(?:https?|ftp):\/\/|www\.)/iu;
+const trailingPunctuation = new Set("?!.,:;*_~'\"");
+const trailingReference = /&[\da-z]+;$/iu;
+
+/** The address without the trailing punctuation that GFM leaves out of an extended autolink. */
+const addressEnd = (text: string) => {
+  let opens = 0;
+  let closes = 0;
+
+  for (const character of text) {
+    opens += character === "(" ? 1 : 0;
+    closes += character === ")" ? 1 : 0;
+  }
+
+  let end = text.length;
+
+  while (end > 0) {
+    const last = text[end - 1] ?? "";
+
+    const reference =
+      last === ";"
+        ? trailingReference.exec(text.slice(Math.max(0, end - 40), end))
+        : null;
+
+    if (reference) {
+      end -= reference[0].length;
+    } else if (
+      trailingPunctuation.has(last) ||
+      (last === ")" && closes > opens)
+    ) {
+      closes -= last === ")" ? 1 : 0;
+      end -= 1;
+    } else {
+      break;
+    }
+  }
+
+  return text.slice(0, end);
+};
+
+const labelPunctuation = /[\\`*_[\]~&!|]/gu;
+const destinationPunctuation = /[()\\|]/gu;
+
+const percent = (character: string) =>
+  `%${(character.codePointAt(0) ?? 0).toString(16).toUpperCase().padStart(2, "0")}`;
+
+/**
+ * A web address as an explicit link, which every CommonMark renderer reads the same and which
+ * ends where the address ends. A `www.` address gets the `http:` target that GFM gives it and
+ * keeps its text.
+ */
+const explicitLink = (url: string) => {
+  if (!url.toLowerCase().startsWith("www.")) {
+    return `<${url}>`;
+  }
+
+  const target = destinationTarget(`http://${url}`)
+    .replaceAll(destinationPunctuation, percent)
+    .replaceAll(referenceStart, "&amp;");
+
+  return `[${url.replaceAll(labelPunctuation, String.raw`\$&`)}](${target})`;
+};
+
+/**
+ * Writes web addresses in text as explicit links and keeps mail addresses as written, so every
+ * Markdown renderer links the web address it shows, and a GFM renderer still links
+ * `ada_x@example.test`. An address ends before `<`, `>`, quotes, closing typographic or CJK
+ * punctuation, an unmatched `]` and the trailing punctuation GFM leaves out; that text stays text
+ * and keeps its escaping. Link text and code keep theirs. Pass `plugin` to one conversion before
+ * plugins that change text and its Markdown to `restore`. Pass the input as `source` so the
+ * placeholders cannot match text in it.
+ */
+export const textAddresses = (source = "") => {
+  const addresses: string[] = [];
+  const { close, open } = markers(source);
+  const placeholder = new RegExp(`${open}(\\d+)${close}`, "gu");
+
+  const store = (markdown: string) =>
+    `${open}${addresses.push(markdown) - 1}${close}`;
+
+  const write = (match: string) => {
+    if (!addressStart.test(match)) {
+      return store(match);
+    }
+
+    // mdream has already escaped each `&` that starts a character reference.
+    const plain = match.replaceAll("\\&", "&");
+    const url = addressEnd(plain);
+
+    // A `www.` that loses its dot, or an address prefix alone, is no address: it stays text.
+    if (!addressStart.test(url) || url.replace(addressStart, "") === "") {
+      return match;
+    }
+
+    const rest = plain
+      .slice(url.length)
+      .replaceAll(referenceStart, String.raw`\&`);
+
+    return `${store(explicitLink(url))}${rest}`;
+  };
+
+  const plugin = createPlugin({
+    processTextNode(node) {
+      const found = address.test(node.value);
+
+      address.lastIndex = 0;
+
+      if (!found || inCodeOrLink(node)) {
+        return;
+      }
+
+      return { content: node.value.replaceAll(address, write), skip: false };
+    },
+  });
+
+  const restore = (markdown: string) =>
+    markdown.replaceAll(
+      placeholder,
+      (match, index: string) => addresses[Number(index)] ?? match
+    );
+
+  return { plugin, restore };
+};
+
+/**
+ * Writes `<` in text and alt text as `&lt;`. mdream escapes it as `\<`, but after a bare URL a
+ * GFM renderer reads the backslash as part of the link, and the `<` then opens raw HTML. Code
+ * keeps its `<`. Pass `plugin` to one conversion after all other plugins and its Markdown to
+ * `restore`.
+ */
+export const textAngleBrackets = (source = "") => {
+  const { close, open } = markers(source);
+  const placeholder = `${open}${close}`;
+
+  const plugin = createPlugin({
+    processAttributes(node) {
+      if (node.attributes.alt?.includes("<")) {
+        node.attributes.alt = node.attributes.alt.replaceAll("<", placeholder);
+      }
+    },
+    processTextNode(node) {
+      if (!node.value.includes("<") || inCode(node)) {
+        return;
+      }
+
+      return { content: node.value.replaceAll("<", placeholder), skip: false };
+    },
+  });
+
+  const restore = (markdown: string) =>
+    markdown.replaceAll(placeholder, "&lt;");
+
+  return { plugin, restore };
+};
+
+const nestingTags = new Set(["blockquote", "ol", "ul"]);
+
+/**
+ * Lists and quotations nested deeper than `max` levels continue at that level: deeper markers
+ * are left out and their text joins the deepest item or quotation. Markdown that nests deeper
+ * costs a parser more than linear time, and no mail client nests so deep.
+ */
+export const nestingLimitPlugin = (max: number) =>
+  createPlugin(() => {
+    const levels = new WeakMap<Node, number>();
+
+    return {
+      beforeNodeProcess: ({ node }) => {
+        if (!isElement(node)) {
+          return;
+        }
+
+        let level = levels.get(node);
+
+        if (level === undefined) {
+          level =
+            (node.parent ? (levels.get(node.parent) ?? 0) : 0) +
+            (nestingTags.has(node.name) ? 1 : 0);
+          levels.set(node, level);
+        }
+
+        if (level > max && (nestingTags.has(node.name) || node.name === "li")) {
+          return { skip: true };
+        }
+      },
+    };
+  });
+
+const fence = /^(?<marker>`{3,}|~{3,})(?<info>.*)$/u;
+
+/**
+ * Joins consecutive code blocks into one. Outlook writes each line of a plain-text mail as its
+ * own `pre`, which reads as one block in the mail client. Outside code, a line of whitespace is a
+ * blank line, and one blank line separates blocks.
+ */
+export const joinPreformattedLines = (markdown: string) => {
+  const lines = markdown.split("\n");
+  const kept: string[] = [];
+  let open: string | undefined;
+
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i];
+    const marker = fence.exec(line)?.groups;
+
+    if (open === undefined) {
+      if (marker) {
+        open = marker.marker;
+        kept.push(line);
+      } else if (line.trim() || kept.at(-1)) {
+        kept.push(line.trim() ? line : "");
+      }
+
+      continue;
+    }
+
+    if (line !== open) {
+      kept.push(line);
+      continue;
+    }
+
+    let next = i + 1;
+
+    while (next < lines.length && !lines[next].trim()) {
+      next += 1;
+    }
+
+    if (lines[next] === open) {
+      // The closing fence, the blank lines and the next opening fence disappear.
+      i = next;
+    } else {
+      open = undefined;
+      kept.push(line);
+    }
+  }
+
+  return kept.join("\n").trim();
+};
+
+// C0 controls other than whitespace and DEL show nothing in a mail client. NUL in stored text
+// breaks some databases.
+// oxlint-disable-next-line eslint/no-control-regex -- the rule removes exactly these characters
+const control = /[\0-\b\v\u000E-\u001F\u007F]/gu;
+
+/**
+ * Text without lone surrogates, which UTF-8 cannot encode, and without invisible controls, with
+ * line breaks normalized as an HTML parser does.
+ */
+const wellFormed = (text: string) =>
+  text
+    .toWellFormed()
+    .replaceAll(/\r\n?/gu, "\n")
+    .replaceAll("\f", " ")
+    .replaceAll(control, "");
+
+const markdownPunctuation = /[\\`*_[\]<>|~&]/gu;
+const blockMarker = /^(?<marker>[#=+-])/u;
+const orderedMarker = /^(?<number>\d+)(?<delimiter>[.)])/u;
+
+/**
+ * Plain text as Markdown that shows it as written: punctuation that Markdown would read is
+ * escaped, one line break stays a line break and blank lines separate paragraphs.
+ */
+const plainMarkdown = (text: string) =>
+  text
+    .split(/\n[ \t]*\n\s*/u)
+    .map((paragraph) =>
+      paragraph
+        .split("\n")
+        .map((line) =>
+          line
+            .trim()
+            .replaceAll(markdownPunctuation, (character) =>
+              character === "<" ? "&lt;" : `\\${character}`
+            )
+            .replace(blockMarker, String.raw`\$<marker>`)
+            .replace(orderedMarker, String.raw`$<number>\$<delimiter>`)
+        )
+        .filter(Boolean)
+        .join("  \n")
+    )
+    .filter(Boolean)
+    .join("\n\n");
+
+const convert = (html: string, options: MailMarkdownOptions) => {
+  const addresses =
+    options.textAddresses === false ? undefined : textAddresses(html);
+
+  const angles = textAngleBrackets(html);
+
+  const plugins: Plugin[] = [
+    nestingLimitPlugin(options.maxNesting ?? 32),
+    ...(options.hiddenContent ? [hiddenContentPlugin()] : []),
+    ...(options.trackingPixels === false ? [] : [trackingPixelPlugin()]),
+    ...(options.imageAlt === false ? [] : [imageAltPlugin()]),
+    contentImagePlugin(options.contentImage),
+    ...(addresses ? [addresses.plugin] : []),
+    ...(options.plugins ?? []),
+    unsafeTargetPlugin(),
+    angles.plugin,
+  ];
+
+  const tagOverrides: Record<string, TagOverride | string> = {};
+
+  if (options.layoutBlocks !== false) {
+    Object.assign(tagOverrides, layoutBlockOverrides);
+  }
+
+  if (options.inlineSpans !== false) {
+    Object.assign(tagOverrides, inlineSpanOverrides);
+  }
+
+  Object.assign(tagOverrides, options.tagOverrides);
+
+  const markdown = htmlToMarkdown(html, {
+    clean: destinationRules(options.clean),
+    plugins,
+    tagOverrides,
+  });
+
+  const restored = angles.restore(
+    addresses ? addresses.restore(markdown) : markdown
+  );
+
+  return options.preformattedLines === false
+    ? restored.trim()
+    : joinPreformattedLines(restored);
+};
+
+// GFM and plain CommonMark read some text differently, such as a bare address; both must be safe.
+const readers = [new Marked({ gfm: true }), new Marked({ gfm: false })];
+
+// Elements and attributes that mdream writes as HTML inside Markdown, such as a list in a table
+// cell, and that carry nothing a browser runs.
+const htmlElements = new Set([
+  "a",
+  "b",
+  "blockquote",
+  "br",
+  "caption",
+  "code",
+  "del",
+  "details",
+  "div",
+  "em",
+  "h1",
+  "h2",
+  "h3",
+  "h4",
+  "h5",
+  "h6",
+  "hr",
+  "i",
+  "img",
+  "ins",
+  "li",
+  "mark",
+  "ol",
+  "p",
+  "pre",
+  "s",
+  "span",
+  "strong",
+  "sub",
+  "summary",
+  "sup",
+  "table",
+  "tbody",
+  "td",
+  "tfoot",
+  "th",
+  "thead",
+  "tr",
+  "u",
+  "ul",
+]);
+
+const htmlAttributes = new Set([
+  "align",
+  "alt",
+  "class",
+  "colspan",
+  "href",
+  "src",
+  "start",
+  "title",
+]);
+
+// A start or end tag as the browser's tokenizer reads it. parse5's fragment parser drops `html`,
+// `head` and `body` tags with their attributes, which a page that inserts the HTML keeps.
+const rawTag = /<\/?(?<name>[a-z][^\s/>]*)/giu;
+
+const safeHtml = (html: string) => {
+  for (const { groups } of html.matchAll(rawTag)) {
+    if (!htmlElements.has(groups?.name?.toLowerCase() ?? "")) {
+      return false;
+    }
+  }
+
+  const pending: DefaultTreeAdapterTypes.ChildNode[] = [
+    ...parseFragment(html).childNodes,
+  ];
+
+  while (pending.length) {
+    const node = pending.pop();
+
+    if (node && "tagName" in node) {
+      if (
+        !htmlElements.has(node.tagName) ||
+        node.attrs.some(
+          ({ name, value }) =>
+            !htmlAttributes.has(name) ||
+            ((name === "href" || name === "src") && isUnsafeTarget(value))
+        )
+      ) {
+        return false;
+      }
+
+      pending.push(...node.childNodes);
+    }
+  }
+
+  return true;
+};
+
+const safeToken = (token: Token) => {
+  if (token.type === "html") {
+    return safeHtml(token.raw);
+  }
+
+  return !(
+    (token.type === "link" || token.type === "image") &&
+    isUnsafeTarget(token.href)
+  );
+};
+
+const readsSafely = (reader: Marked, markdown: string) => {
+  let safe = true;
+
+  reader.walkTokens(reader.lexer(markdown), (token) => {
+    safe &&= safeToken(token);
+  });
+
+  return safe;
+};
+
+/**
+ * Whether marked, with GFM on and off, reads `markdown` without script targets and without HTML
+ * beyond the plain elements mdream writes. It is the last check of every conversion. Markdown
+ * that marked cannot read, such as thousands of nested quotation markers, counts as unsafe.
+ */
+export const isSafeMarkdown = (markdown: string) => {
+  try {
+    return readers.every((reader) => readsSafely(reader, markdown));
+  } catch {
+    return false;
+  }
+};
+
+/**
+ * The Markdown of a received HTML mail body. If the conversion throws, including in a plugin
+ * passed in `options`, or writes Markdown that `isSafeMarkdown` rejects, the result is the
+ * body's text from `htmlToText`, escaped as Markdown.
+ */
+export const htmlMailMarkdown = (
+  html: string,
+  options: MailMarkdownOptions = {}
+) => {
+  const input = wellFormed(html);
+  const fallback = () => wellFormed(plainMarkdown(htmlToText(input)));
+
+  // Character references can write controls again, so the output is cleaned as well.
+  try {
+    const markdown = wellFormed(convert(input, options));
+
+    return isSafeMarkdown(markdown) ? markdown : fallback();
+  } catch {
+    return fallback();
+  }
+};
+
+const escapeHtml = (text: string) =>
+  text.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
+
+const quoteMarker = /[ \t]*>[ \t]?/uy;
+
+/** How many `>` markers a line starts with, and the line after them. */
+const quoteLevel = (line: string) => {
+  let level = 0;
+  let at = 0;
+
+  quoteMarker.lastIndex = 0;
+
+  while (quoteMarker.test(line)) {
+    level += 1;
+    at = quoteMarker.lastIndex;
+  }
+
+  return { level, rest: line.slice(at) };
+};
+
+/**
+ * Text as HTML that shows it as written: blank lines separate paragraphs, every other line break
+ * stays, and lines starting with `>` are a quotation, nested by their number of markers. Nothing
+ * else is interpreted, so a reply typed between quoted lines stays the author's text.
+ */
+const textHtml = (lines: readonly string[]) => {
+  let html = "";
+  let block: string[] = [];
+  let depth = 0;
+
+  const flush = () => {
+    if (block.length) {
+      html += `<p>${block.map(escapeHtml).join("<br>")}</p>`;
+      block = [];
+    }
+  };
+
+  for (const line of lines) {
+    const { level, rest } = quoteLevel(line);
+
+    if (level !== depth) {
+      flush();
+      html +=
+        level > depth
+          ? "<blockquote>".repeat(level - depth)
+          : "</blockquote>".repeat(depth - level);
+      depth = level;
+    }
+
+    if (rest.trim()) {
+      block.push(rest);
+    } else {
+      flush();
+    }
+  }
+
+  flush();
+
+  return html + "</blockquote>".repeat(depth);
+};
+
+/**
+ * The Markdown of a received plain-text mail body, converted like an HTML mail of the same text.
+ * Markdown punctuation in it stays text.
+ */
+export const textMailMarkdown = (
+  text: string,
+  options: MailMarkdownOptions = {}
+) =>
+  htmlMailMarkdown(
+    textHtml(text.replaceAll(/\r\n?/gu, "\n").split("\n")),
+    options
+  );

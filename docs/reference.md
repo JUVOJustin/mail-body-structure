@@ -48,6 +48,10 @@ The look of a row cannot tell whether it belongs to a card or whether the author
 - The row stood in a signature there that stayed visible, marked `layout` or `sender`. A copy in quoted history, in the message text or in a signature that a delimiter or client markup hid does not count. The parser reads the earlier body by the same rules to find out. If you store client markup evidence, pass it as `structure` on that message to `createMailThreads`, not only when you parse the message. Without it, the parser reads the earlier body as if the markup had hidden nothing, and a row that nobody saw can count as shown. The parser's own callbacks, such as `contactExtensionEnd`, are not applied to earlier messages.
 - The row stands in a signature again. It follows a sign-off, which is a known one or any line that an earlier copy of the signature followed. Without a sign-off, the block has to begin with the first row of an earlier signature, not counting its sign-off, and hold at least three quarters of its rows. Known rows directly below text are otherwise an answer: after `Ship it to our office.`, the company and its address stay visible.
 
+A row that stands in the block more often than the earlier signature held it was typed once more: a name or a phone number above or below the signature is not the copy in it. Nothing tells the two copies apart, so both stay visible.
+
+When the authored lines hold an earlier message of the conversation from its first row on, the author may have pasted that mail in without a marker, and its rows then repeat as text. The pass reads the lines a second time without counting that message's rows as the sender's own, and keeps a signature only where both readings find one, and hides a row only where both hide it. The second reading can take a signature away and never adds one: a sentence that opens an earlier mail can also simply be typed again.
+
 Rows of fewer than four characters follow the same rule, because a row is compared with the rows of an earlier signature and not with any line of the conversation. The pass looks at the latest four messages from the mailbox that hold the row. `createMailThreads` copies the messages, so later changes to the array or to a message have no effect.
 
 Every other row of the signature carries `signatureEvidence: "layout"`. Treat it like `sender`: it stays in authored text, in quotes, and renders as plain content instead of a `moz-signature` block. A new row in a known card splits the signature into sections, so the known rows above and below it are hidden and the new one is not. Rich bodies (`parseMailBody` with Markdown or HTML) hold one signature element, which is hidden only when every row of it was shown before. An image in it cannot be compared with the conversation and keeps it visible. Rich bodies also only take a layout signature that reaches the end of the text.
@@ -55,6 +59,37 @@ Every other row of the signature carries `signatureEvidence: "layout"`. Treat it
 In a first mail, without a `thread` or without a From mailbox, the pass hides nothing.
 
 A card that names a different sender, and a card followed by more text that does not name the sender, gets no section at all.
+
+### Recurring blocks
+
+With a `thread`, a recurrence pass reads what the layout pass leaves as message or marks `layout`. A block is recurring when the rows that end an authored part of this message, above its history or below it, also end an authored part of another message from the same sender. Rows are compared as `comparable` does, without link targets and letter case, and any two images count as the same. Earlier and later messages both count, so the second mail of a conversation confirms the first one the next time it is parsed. The pass compares the eight nearest messages of the sender.
+
+The sender is the same `from` mailbox. When one of the two messages has no mailbox, the same author label counts instead. A colleague on the same domain proves nothing.
+
+Repetition tells a template from typing, and nothing else: a venue, a supplier's card, `Approved` or `Will do` above a card recur as well. So the pass asks whose block it is, and it never hides anything on its own word (see the end of this section). Two terms carry the first part:
+
+- The sender's **name words** are the words of the `author` label and of the local part of the `from` mailbox. Words of one letter, legal forms such as `GmbH` or `Ltd`, words that name a function such as `info`, `support`, `team` or `billing`, and the words of the sender's domain are no name words. The words of the domain are the **company words**. A sender at a public mail provider has no company words and no site.
+- An **identity row** holds two different name words and nothing else that says something: beside them only further name words, company words, legal forms, name particles such as `von`, single letters with a period as in `i. A.`, and the sender's own initials as in `AL`. It holds no digit and no other word in lower case. `Ada Lind`, `i. A. Ada Lind` and `Lind, Ada` are identity rows of Ada Lind at `quarry.example`. One name word alone is none, whether `Ada`, `LG Ada` or `Lang` for Peter Lang, and neither are the company (`Quarry Ltd`), the sender's mailbox or the sender's site: each of them can be an answer. `Will do` is none for Will Young, `Approved by Ada Lind` is none because of `Approved by`, and `Ada and Lind` or `ada lind` are none either. One row with a link counts: a logo or an empty label that links to the root of the sender's site.
+
+A recurring block becomes a signature only in one of these ways:
+
+- **A signature of its own**, where no other rule found one. The rows hold at least two kinds of signature elements: a sign-off, a mailbox, a phone number, a link, a postal row, a register or legal row, and a logo. And the block is tied to the sender: by a sign-off, an identity row, the sender's own mailbox, a link to the sender's site, or a role mailbox on that site. A block that holds somebody else's mailbox and not the sender's own is treated as that person's card: a supplier's closing that the sender pastes in, or the colleague the sender refers to. This pass takes it only when one of its rows holds two of the sender's name words outside a mailbox, as `Ada Lind // Sales` below a sign-off does; a sign-off, a first name, a company row or a link to the site do not tie it. The same holds for a block whose links all lead to another organization. What the layout pass decides about such a card is not changed by this: it can still mark a colleague's card that follows no introducing line.
+- **In front of a signature of another rule.** A sign-off opens the signature. Without one, rows join only when each of them is an identity row or holds nothing but images, or when they are a signature of their own as above. Any other line is not taken by this pass, in any language: `Approved`, `Any update`, `Ada`, `Quarry Ltd` or `Budget Quarry 5000 EUR`. The earlier rules still apply to it as they did: the layout pass can read a link or a mailbox alone above a sign-off as part of the signature.
+- **Directly below a signature of another rule**, recurring rows continue it when they hold a signature element, the sender's full name or images. The continuation ends below the last such row, so `Thanks` or `Call me` below a card is not taken.
+
+These limits apply to every block:
+
+- A message that recurs as a whole is a mail that holds nothing but a card, or one that was sent again. When a whole other message that opens with typed text stands at the end of this one, it was pasted in without a marker, and the pass leaves the part alone. A block also ends below the first row of another message, below quoted rows and below a meeting invitation; a pasted or forwarded message ends the part.
+- The block starts at its first sign-off. Without one it starts at the first row that holds two of the sender's name words and does not read like typed text, so that whatever stands above the name on a card is left out: `Room 204`, somebody's mailbox, a phone number. Without such a row it starts at the first row that holds a signature element and does not read like typed text: a sentence, a question, a line that ends with a comma or a colon, thanks. It never starts at a row of images, at a link to a page alone on its row, at somebody else's mailbox, or at a word with a number that only reads like a street, such as `Order 4711`.
+- The block ends below its last row that holds a contact, a logo or the sender's full name. A block without any contact, such as a sign-off with a name and a title, ends above rows that read like typed text.
+- A row with a `rowObjection` ends the block when it stands below the last contact row, and with it everything after. When it stands anywhere else, or when it is a labelled number, login or reference, the pass adds nothing in this part, and every row stays as the other rules left it. A link alone on its row into another organization's site counts like such a row. More than three short sentences end the block above the first of them.
+- Rows below a line that introduces them, such as `Ship it to:`, are an answer.
+
+The pass does not apply the layout pass's scoring, so it can take rows that the layout pass would leave alone. What it cannot tell apart stays possible. This pass then folds it and does not hide it on its own word; it is hidden in a later mail only if the other rules also read it as a signature in an earlier one, as the layout pass can for a line directly below a card. The cases: the sender's own postal address sent twice as an answer reads like the sender's card. A line with a phone number below a card (`Call back 0171 5550100`) reads like a row of it. A short line between a sign-off and the contact rows reads like a name or a title. And a row with the sender's first and last name reads like a signature even when both are everyday words.
+
+What the pass finds carries `signatureEvidence: "recurring"`. Like `layout`, it stays in authored text and in quotes, and `keepsAuthoredText` returns `true` for it. It says more than `layout`: two mails of the sender end with the block, and it is tied to the sender. It is still an inference, so treat it as a likely signature, not a confirmed one.
+
+Recurrence alone never hides a row. A row of a recurring block is hidden, and then its section carries no evidence, only when an earlier message of the same mailbox showed that row in a signature that the other rules found there and left visible (`layout` or `sender`). A row that only this pass calls a signature is `recurring` in every mail of the conversation, however often it repeats. A later message never hides anything in an earlier one.
 
 ## Client markup evidence
 
@@ -64,17 +99,49 @@ Mail clients mark reply history, forwards and signatures in HTML: Gmail's `gmail
 
 When you store another rendering of the message, such as the plain-text alternative or a Markdown conversion, transfer the ranges with `alignMailStructure(structure, text, storedText)`. Lines are matched by their words, so link targets, escapes and different line breaks do not matter. A line takes a range only when all its matched words come from that range; a line that joins words from a message and a signature stays in the message. Lines without matched words, such as images, belong to a range only between two of its lines or after its last one. The result returns `undefined` when the texts differ too much to align. A structure whose checksum does not match the text, for example after an edit, is ignored.
 
+Since 0.7.0 the HTML text ends a `pre` element's last line when content follows it. Earlier versions joined that line with the next block, so `<pre>a</pre><h2>b</h2>` read `ab` and now reads `a\nb`. Where the source or a following block already broke the line, the text is unchanged, so `<div><pre>a</pre></div><div>b</div>` still reads `a\nb`. For a body with such a `pre`, `htmlMailText`, `htmlMailStructure` and `parseHtmlEmailBody` return a different text and checksum than 0.6.1, so a structure stored by 0.6.1 does not match the text 0.7.0 derives again from the same HTML and is ignored with it. Keep storing the text and its structure together, and use the stored pair; when you derive the text from the HTML again, derive the structure with it.
+
 Pass the message's own subject. After a reply prefix (`RE:`, `AW:`, `SV:`, `ODP:` and others), every Outlook header starts history, also one whose quoted subject is a forward. After a forward prefix (`FW:`, `WG:`, `TR:`, `I:`, `RV:`, `ENC:` and others), the first Outlook header introduces the forwarded message, which stays visible. Without a subject, the quoted subject decides. Outlook on iOS, Android and Mac writes the header rule as longhand `border-style: solid none none` with an `rgb()` colour; it is recognized like the desktop rule.
 
 Client markup outranks the text heuristic in both directions. A heuristic history above the first marked history stays authored, for example a pasted header, unless the client quoted it with `>`; only an attribution line directly above, or an Outlook header up to eight lines above, joins the marked history. Signature containers are trusted with two limits. Some clients keep the signature class on every line typed below the signature, so a container needs authored text above it outside any signature container. Sentences, questions, requests and first-person lines at the top of a container, where the sender typed, stay authored, also as numbered or bulleted list items; legal disclaimers there stay in the signature.
+
+## Annotated text
+
+`annotateMailBody(source, sections, options?)` from the main entry point writes the sections of `parseEmailBody(source).children` into the text as CommonMark generic directives, for a display or a model prompt. It finds nothing itself; it serializes the sections it is given.
+
+```
+Thanks, see you there.
+
+:::history
+On Tue, 4 Mar 2025 at 09:12, Pip Ward <pip@harbor.example> wrote:
+> Is Friday fine?
+:::
+```
+
+- Message text stays bare. A `quote` section becomes a `history` block. A `signature` section becomes a `signature` block, with `{evidence="sender"}`, `"layout"`, `"recurring"` or `"position"` when it carries `signatureEvidence`. Adjacent sections keep separate blocks.
+- Between its fences, a block holds the section's value byte for byte, without escaping, also with CRLF or CR line endings. The fence lines end with LF.
+- Every fence has one colon more than the longest run of colons that starts a line of the body, after up to three spaces, and at least three, so no body line can open or close a block. All fences of one text have that length. Blocks are flat; when a later version nests signatures and history inside history, the outer fences will be the longer ones and this rule still holds for the outermost.
+- A section without a final line ending can only end the body. A line ending is then added before its closing fence, and the closing fence has none, so the annotated text ends with a line ending exactly when the body does.
+- A body of message text alone comes back unchanged, unless one of its lines starts with three or more colons. Then the whole body becomes one `message` block, so stripping cannot take that line for a fence.
+- The sections must cover `source` in order without gaps, as parsed sections do, and history and signature sections must start and end at line boundaries. Otherwise the function throws a `RangeError`.
+
+`stripMailAnnotations(text)` removes the fence lines and the line ending added before a final closing fence, so `stripMailAnnotations(annotateMailBody(source, sections))` returns `source` for every body. It reads the lines with the longest leading colon run as the fences and removes them only when they all form valid pairs; any other text comes back unchanged.
+
+`{ omitHidden: true }` leaves out the sections that authored text hides: history, and signatures for which `keepsAuthoredText` is false. Stripping that text returns the message text and visible signatures joined. The left-out sections cannot be restored, so the exact round trip holds only without `omitHidden`.
+
+The annotated text is a snapshot of one parse, valid for the thread state and library version that produced it: a later mail of the same sender can turn a block into a recurring signature, and a new version can find other sections. Do not store it; store the body as text or Markdown with its `structure`, and annotate again when needed.
 
 ## Quoting and rendering
 
 `parseMailBody({ format, value })` accepts decoded text, HTML or GitHub Flavored Markdown. Markdown supports pipe tables and treats raw HTML as literal text. The result is a JSON-compatible tree of text and elements.
 
-`quoteMailBody(document)` copies the selected content into a new quotation. By default it keeps nested quotes and omits recognized signatures. Use `includeQuotes: false` for a short reply or `includeSignatures: true` to quote a signature. Rendering and quoting allow up to 256 element levels.
+`quoteMailBody(document)` copies the selected content into a new quotation. By default it keeps nested quotes and omits recognized signatures. Use `includeQuotes: false` for a short reply or `includeSignatures: true` to quote a signature. Rendering and quoting allow up to 256 element levels. `parseMailBody` keeps a body within 255, one level fewer for the reply quotation: deeper elements are left out and their text continues in the deepest element that holds text, as `maxNesting` does in the Markdown conversion. A document you build yourself that nests deeper makes rendering and quoting throw a `RangeError`.
 
 `renderMailBody(document)` returns a portable HTML fragment. The same HTML can be sent to every recipient. Pass `{ format: "text" }` for a plain-text alternative. Your transport supplies the MIME envelope, reply headers and attachment bytes for `cid:` images. [MIME alternatives](https://datatracker.ietf.org/doc/html/rfc2046#section-5.1.4) · [Content-ID URLs](https://www.rfc-editor.org/rfc/rfc2392)
+
+## Markdown from received mail
+
+`htmlMailMarkdown(html, options?)` and `textMailMarkdown(text, options?)` from `mail-body-structure/markdown` return the Markdown of a received body. The options switch the mail rules on or off: `layoutBlocks`, `inlineSpans`, `trackingPixels`, `imageAlt`, `textAddresses` and `preformattedLines` are on, `hiddenContent` is off, and `maxNesting` (32) caps lists and quotations. `contentImage(contentId)` returns the URL of a `cid:` image, `clean` merges mdream's cleanup rules over the default, and `plugins` and `tagOverrides` extend mdream at its pinned version. Link and image targets with the scheme `javascript:`, `vbscript:` or `data:` are left out, also when character references or a tag override hide the scheme; the link text and alt text stay. Targets lose tab, CR and LF and have other whitespace, `<` and `>` percent-encoded, and an `&` that starts a character reference in a target is escaped, so the rendered link matches the source. `<` in text is written as `&lt;`, except in code, and web addresses in text become explicit links that end before angle brackets, `"`, punctuation outside ASCII and an unmatched `]`. The output is checked with marked with GFM on and off. `textMailMarkdown` collapses runs of spaces, so plain-text columns are lost. Any input, including invalid HTML, returns Markdown without throwing; if mdream fails or the result fails `isSafeMarkdown`, the result is the escaped text of `htmlToText`. Sanitize the HTML your Markdown renderer makes all the same. Each rule is also exported on its own, with `contentId(value)` to normalize a Content-ID header. The Markdown is for storage and display; parse the original HTML or text to find history and signatures, or transfer stored client markup with `alignMailStructure`. [Rules, client results and limits](markdown.md)
 
 ## Email client features
 
