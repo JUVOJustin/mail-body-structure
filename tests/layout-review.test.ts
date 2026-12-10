@@ -557,3 +557,61 @@ test("a sentence below the footer ends it without doubting the card", () => {
     ],
   ]);
 });
+
+const imageUrl = "/api/attachments/12345678-9012-4345-8678-901234567890";
+
+const withImage = (text: string, image: string) =>
+  `${text}\n\nKind regards\n\n${image}\n\n${officeCard}\n\nVAT ID: DE123456789\n`;
+
+// A caller that names an image by its stored bytes.
+const imageBytes = (line: string) =>
+  line.replaceAll(/!\[[^\]]*\]\([^)]*\)/gu, "\u0000image:1\u0000");
+
+// The sections of a first and of a second mail with the same image above the card.
+const imageSections = (
+  alt: string,
+  size: string,
+  normalizeLine?: (line: string) => string
+) => {
+  const image = `![${alt}](${imageUrl}${size})`;
+  const body = withImage("The valve is fixed.", image);
+  const mail = { author: "Ada Lind", from, normalizeLine };
+
+  const thread = createMailThreads([
+    { ...mail, body: withImage("Done.", image), id: "1" },
+    { ...mail, body, id: "2" },
+  ]).get("2");
+
+  return [sections(body, { from }), sections(body, { thread })].map((found) =>
+    found.map(([type, value, evidence]) => [
+      type,
+      value?.replace("logo.png", ""),
+      evidence,
+    ])
+  );
+};
+
+describe("an image without an alternative text", () => {
+  test.each(["", ' "size=180x60"', ' "size=1280x720"'])(
+    "is read like the same image with a file name (%j)",
+    (size) => {
+      const [first, repeated] = imageSections("", size, imageBytes);
+
+      expect([first, repeated]).toEqual(
+        imageSections("logo.png", size, imageBytes)
+      );
+      expect(repeated[1][0]).toBe("signature");
+      expect(repeated[1][1]).toContain(imageUrl);
+    }
+  );
+
+  test.each(["", ' "size=1280x720"'])(
+    "stays content when it is new and large or without a size (%j)",
+    (size) => {
+      const [[message]] = imageSections("", size);
+
+      expect(message[0]).toBe("message");
+      expect(message[1]).toContain(imageUrl);
+    }
+  );
+});

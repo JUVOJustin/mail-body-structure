@@ -351,8 +351,12 @@ const repeatedBelow = (input: LayoutInput, split: LayoutSplit) => {
   const rows = new Set<string>();
 
   for (let i = split.start; i < split.cardEnd; i += 1) {
-    if (contactRow.test(lines[i])) {
-      rows.add(comparable(lines[i]));
+    // The digits in an image's target are no phone number, and without an alternative text
+    // nothing of the row is left to compare.
+    const row = comparable(lines[i]);
+
+    if (contactRow.test(row)) {
+      rows.add(row);
     }
   }
 
