@@ -900,7 +900,20 @@ const protectedFooterTags = new Set([
 const whitespaceNode = (node: BodyNode) =>
   node.type === "text" && !node.value.trim();
 
-const footerLabel = (node: BodyElement, label: string, reference: boolean) => {
+interface FooterBudget {
+  nodes: number;
+  explicit: boolean;
+  /** Keep original link targets, and leave out what has no comparable text. */
+  reference?: boolean;
+  /** Also keep the formatting that changes what a row says. */
+  exact?: boolean;
+}
+
+const footerLabel = (
+  node: BodyElement,
+  label: string,
+  { exact, reference }: FooterBudget
+) => {
   if (node.tag === "hr") {
     return "\n────\n";
   }
@@ -911,6 +924,10 @@ const footerLabel = (node: BodyElement, label: string, reference: boolean) => {
 
   if (node.tag === "em") {
     return `*${label}*`;
+  }
+
+  if (node.tag === "s" && exact) {
+    return label.replaceAll(/\S(?:[^\n]*\S)?/gu, "~~$&~~");
   }
 
   if (node.tag === "a") {
@@ -962,7 +979,7 @@ const projectedImage = ({ width, height }: BodyAttributes) =>
 
 const footerProjection = (
   node: BodyNode,
-  remaining: { nodes: number; explicit: boolean; reference?: boolean },
+  remaining: FooterBudget,
   depth = 0,
   inLayoutTable = false
 ): string | undefined => {
@@ -1013,7 +1030,7 @@ const footerProjection = (
 
   return node.tag === "tr"
     ? footerRow(node, layout, parts)
-    : footerLabel(node, parts.join(""), Boolean(remaining.reference));
+    : footerLabel(node, parts.join(""), remaining);
 };
 
 const footerReference = (
@@ -1058,6 +1075,7 @@ interface FooterProjection {
 // or a link that no text can spell, leaves the node without a comparable row.
 const exactPieces = (node: BodyNode, count: number) => {
   const pieces = footerProjection(node, {
+    exact: true,
     explicit: false,
     nodes: 1024,
     reference: true,

@@ -95,7 +95,7 @@ interface ProjectionOptions extends ParseOptions {
   confirmedSignatureLines?: readonly (readonly [number, number])[];
   /** Blocks whose literal text can still contain explicit quotation or mail separators. */
   semanticProtectedLines?: readonly (readonly [number, number])[];
-  /** Read an earlier message as a first one: its layout signatures stay visible. */
+  /** Read the message as a first one: its layout signatures stay visible. */
   asFirst?: boolean;
 }
 

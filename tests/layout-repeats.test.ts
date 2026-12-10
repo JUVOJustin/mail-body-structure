@@ -520,6 +520,47 @@ describe("HTML compares what its text does not spell", () => {
   });
 });
 
+describe("a known row that is now struck through stays visible", () => {
+  const number = "+49 211 555 0147";
+  const earlier = { body: `The pump is ready.\n\n${card}` };
+  const thread = threadOf([earlier, { body }]);
+  const html = inFormat("html", body);
+
+  const sections = (value: string) =>
+    parseHtmlEmailBody(value, { thread }).document.children.map(
+      ({ signatureEvidence, type }) => [type, signatureEvidence]
+    );
+
+  const quoted = (format: "html" | "markdown", value: string) =>
+    renderMailBody(quoteMailBody(parseMailBody({ format, value }, { thread })));
+
+  test.each([
+    ["markdown", inFormat("markdown", body), `~~${number}~~`],
+    ["html", html, `<s>${number}</s>`],
+    ["html", html, `<del>${number}</del>`],
+    [
+      "html",
+      html,
+      `<span style="text-decoration: line-through">${number}</span>`,
+    ],
+    ["html", html, `<s><div>${number}</div></s>`],
+  ] as const)("%s", (format, value, struck) => {
+    expect(quoted(format, value)).not.toContain(number);
+    expect(quoted(format, value.replace(number, struck))).toContain(number);
+  });
+
+  test("in HTML read as text", () => {
+    expect(sections(html)).toEqual([
+      ["message", undefined],
+      ["signature", undefined],
+    ]);
+    expect(sections(html.replace(number, `<s>${number}</s>`))).toEqual([
+      ["message", undefined],
+      ["signature", "layout"],
+    ]);
+  });
+});
+
 describe("rows are the same when a reader sees and reaches the same", () => {
   test.each([
     ["[www.quarry.example](http://www.quarry.example/)", "www.quarry.example"],

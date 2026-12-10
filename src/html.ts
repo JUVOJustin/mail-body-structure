@@ -1200,6 +1200,8 @@ export const parseHtmlEmailBody = (
   const document = parseProjectedBody(text, {
     ...parseContext,
     ...signature,
+    // The text does not show which words are struck through, so no row counts as repeated.
+    asFirst: /<(?:s|del|strike)\b|line-through/iu.test(html),
     signatureReferenceLines: refs,
     structure,
   });
