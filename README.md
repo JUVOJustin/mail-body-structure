@@ -4,7 +4,7 @@ Find what someone wrote in an email. Quote it in a reply, with the old signature
 
 - **Split a message** into new text, earlier replies and signatures.
 - **Recognize unmarked signatures** from a closing, name and contact details. Pass the sender’s email to recognize a card without a closing.
-- **Read the layout** of what the other rules leave as new text, to find the remaining contact cards and company footers. It hides a row only when the same mailbox already showed it in an earlier message.
+- **Read the layout** of what the other rules leave as new text, to find the remaining contact cards and company footers. It hides a row only when the same mailbox already showed it in the signature of an earlier message.
 - **Keep formatting** such as bold, italic, lists, links, inline images and tables.
 - **Find @mentions** in Gmail, Outlook and Zammad messages.
 - **Convert a body** from plain text, HTML or Markdown to HTML or plain text.
@@ -58,7 +58,7 @@ const context = { from: "robin@example.org", thread: threads.get(messageId) };
 const document = parseMailBody({ format: "html", value: html }, context);
 ```
 
-Use `from` on its own for a single message. For a conversation, build `threads` once with `createMailThreads(messages)`, in chronological order and with the `from` mailbox of each message. Without a thread, the layout pass hides nothing. A card matched only by mailbox carries `signatureEvidence: "sender"` and stays in the default reply quote.
+Use `from` on its own for a single message. For a conversation, build `threads` once with `createMailThreads(messages)`, in chronological order and with the `from` mailbox of each message. If you pass a `structure` when you parse a message, also pass it on that message to `createMailThreads`. Otherwise a row that client markup hid in an earlier message can count as shown, and the layout pass hides it. Without a thread, the layout pass hides nothing. A card matched only by mailbox carries `signatureEvidence: "sender"` and stays in the default reply quote.
 
 `signatureEvidence` says how certain a signature is:
 
@@ -69,7 +69,7 @@ Use `from` on its own for a single message. For a conversation, build `threads` 
 | `"sender"` | Only a matching mailbox identifies the card. | Shown |
 | `"layout"` | The layout suggests a signature, and the sender has not shown these rows before. A display can fold them. | Shown |
 
-`keepsAuthoredText(evidence)` returns `true` for `sender` and `layout`. Pass `layout: false` in the context to switch the layout pass off.
+`keepsAuthoredText(evidence)` returns `true` for `sender` and `layout`. If your code checks `signatureEvidence === "sender"` to keep a signature visible, replace the check with `keepsAuthoredText`; otherwise it drops `layout` rows that nobody has seen yet. Pass `layout: false` in the context to switch the layout pass off.
 
 ## Keep the client markup with stored text
 
