@@ -233,7 +233,7 @@ body.slice(note.start, mail.start); // the author's note
 
 Against `history: { nested: false }`, the sections of the message differ in one way only: rows of the message can become a visible `recurring` signature through a mail that the message quotes from its own sender. No row of the message is hidden that was visible, no signature row turns into message text, and history is folded as a whole as before. On a set of 8,650 real messages this changed 3 messages.
 
-On the same set the default costs about 0.6 ms more per message than the flat sections, 1.5 ms instead of 1.0 ms on average: about 0.35 ms for the tree and the rest for reading quoted mails with what was shown before them. The 99th percentile is about 14 ms. A 2,000-line body with 32 quoted mails at 32 levels takes about 20 ms, and about 30 ms when two senders take turns in it. With a `thread`, the readings of quoted mails are kept with the thread's index and reused by the later messages that quote the same mails.
+On the same set the default takes about 1.8 times as long per message as the flat sections on average, for the tree and for reading quoted mails with what was shown before them; the median grows by about a tenth, and the 99th percentile about doubles, to about 20 ms. Absolute times depend on the machine. A 2,000-line body with 32 quoted mails at 32 levels takes about 20 ms, and about 30 ms when two senders take turns in it. With a `thread`, the readings of quoted mails are kept with the thread's index and reused by the later messages that quote the same mails.
 
 ### Known limits
 
