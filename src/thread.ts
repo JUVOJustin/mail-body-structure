@@ -26,6 +26,11 @@ export interface MailHistoryOptions {
   /** The deepest level of quoted mails that is split (default 8, at most 32). History below
    * it stays one `quote` section without `quoted`. */
   maxDepth?: number;
+  /** Let quoted mails confirm signatures (default `true`): a block that the message and a
+   * mail that it quotes from its sender end with is a `recurring` signature, and a quoted
+   * mail is read with the mails before it. Pass `false` to read the message as 0.7.0 does
+   * and every quoted mail on its own. */
+  evidence?: boolean;
 }
 
 export interface MailParseContext {

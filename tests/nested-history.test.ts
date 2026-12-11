@@ -11,7 +11,13 @@ import type { MailSection, ParseOptions, QuotedMail } from "../src/index.ts";
 import { textChecksum } from "../src/structure.ts";
 import { plainLine } from "../src/thread.ts";
 import { testBodies } from "./bodies.ts";
-import { flat, flatProblems, quotedMails, treeProblems } from "./tree.ts";
+import {
+  evidenceProblems,
+  flat,
+  flatProblems,
+  quotedMails,
+  treeProblems,
+} from "./tree.ts";
 
 // All names, companies and addresses below are invented.
 const ada = "ada.lind@quarry.example";
@@ -46,6 +52,18 @@ const problems = (body: string) =>
 
     found.push(...flatProblems(body, children, off));
 
+    // Read on their own, the quoted mails stand where they stand with the mails before them.
+    const alone = parseEmailBody(body, {
+      ...options,
+      history: { ...options.history, evidence: false },
+    }).children;
+
+    if (JSON.stringify(flat(alone)) !== JSON.stringify(off)) {
+      found.push("sections differ from the flat parse without evidence");
+    }
+
+    found.push(...evidenceProblems(body, children, alone));
+
     if (off.some((section) => section.quoted)) {
       found.push("quoted mails without the option");
     }
@@ -61,10 +79,10 @@ const problems = (body: string) =>
       }
     }
 
-    for (const mail of quotedMails(children)) {
+    for (const mail of quotedMails(alone)) {
       for (const section of mail.children) {
         if (section.signatureEvidence === "recurring") {
-          found.push("thread evidence inside a quoted mail");
+          found.push("evidence of other mails in a mail that was read alone");
         }
       }
     }

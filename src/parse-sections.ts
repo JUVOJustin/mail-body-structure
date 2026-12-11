@@ -1479,18 +1479,20 @@ const unsplitText = (source: string, { quotedMail }: ProjectionOptions) =>
   quotedMail ? "" : source;
 
 // A quoted mail is read like a first message from the sender that its header names, by the
-// rules that need no other message. The caller's callbacks and its thread are not applied.
+// rules that need no other message, or with the thread of the mails that were shown before
+// it. The caller's callbacks and its own thread are not applied.
 const readQuotedMail =
   (layout?: boolean): ReadQuotedMail =>
-  (text, { evidence, from, history }) =>
+  (text, { evidence, from, history, thread }) =>
     // oxlint-disable-next-line no-use-before-define -- the parser reads the mails it quotes
     parseProjectedBody(text, {
-      asFirst: true,
+      asFirst: !thread,
       confirmedHistoryLines: history,
       from,
       layout,
       quotedMail: true,
       signatureEvidenceLines: evidence,
+      thread,
     }).children;
 
 // With `history.nested`, each history section gets the mails that it quotes.
@@ -1504,9 +1506,11 @@ const nestQuotedMails = (
   if (options.history?.nested) {
     nestHistory(document, {
       evidence: options.signatureEvidenceLines,
+      layout: options.layout,
       lines,
       maxDepth: options.history.maxDepth,
       offsets,
+      peers: options.history.evidence !== false,
       read: readQuotedMail(options.layout),
       source,
       thread: options.thread,

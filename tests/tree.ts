@@ -172,3 +172,63 @@ export const flatProblems = (
 
   return found;
 };
+
+// The innermost ranges of a tree in source order: a mail's header, and every section that
+// holds no mails.
+const leaves = (
+  children: readonly MailSection[]
+): { end: number; kind: string }[] =>
+  children.flatMap((section) =>
+    section.quoted
+      ? section.quoted.flatMap((mail) => [
+          ...(mail.header ? [{ end: mail.header.end, kind: "header" }] : []),
+          ...leaves(mail.children),
+        ])
+      : [
+          {
+            end: section.end,
+            kind: `${section.type} ${section.signatureEvidence ?? ""}`.trim(),
+          },
+        ]
+  );
+
+/** What each line of a body is at the innermost level: a header, or a section's kind. */
+export const deepKinds = (source: string, children: readonly MailSection[]) => {
+  const kinds: string[] = [];
+  let at = 0;
+
+  for (const { end, kind } of leaves(children)) {
+    for (; at < end; at = source.indexOf("\n", at) + 1 || source.length) {
+      kinds.push(kind);
+    }
+  }
+
+  return kinds;
+};
+
+/**
+ * What reading quoted mails with the mails before them takes away: it may add signatures and
+ * certainty, but a signature never turns into message and no mail moves.
+ */
+export const evidenceProblems = (
+  source: string,
+  informed: readonly MailSection[],
+  alone: readonly MailSection[]
+) => {
+  const before = deepKinds(source, alone);
+  const found: string[] = [];
+
+  for (const [i, kind] of deepKinds(source, informed).entries()) {
+    const was = before[i];
+
+    const moved =
+      kind.split(" ")[0] !== was.split(" ")[0] &&
+      !(was === "message" && kind.startsWith("signature"));
+
+    if (moved) {
+      found.push(`line ${i}: ${was} became ${kind}`);
+    }
+  }
+
+  return found;
+};

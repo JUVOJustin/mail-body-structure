@@ -5,6 +5,7 @@
 import { canonicalAddress } from "./contact-key.ts";
 import { tailKey } from "./layout-recurrence.ts";
 import type { Tail } from "./layout-recurrence.ts";
+import { threadAuthorName } from "./layout-thread.ts";
 import {
   defaultHistoryDepth,
   everyMail,
@@ -118,8 +119,8 @@ export const quotedTails = (
 
 /**
  * The mails that a message quotes from its own sender, as peers for the recurrence pass, or
- * nothing where quoted mails are not read: without `history.nested`, without a sender mailbox
- * and without history. They are read once, when the pass first asks.
+ * nothing where quoted mails are not read or are no evidence, without a sender mailbox and
+ * without history. They are read once, when the pass first asks.
  */
 export const quotedPeers = (
   lines: readonly string[],
@@ -128,7 +129,14 @@ export const quotedPeers = (
 ) => {
   const mailbox = from ? canonicalAddress(from) : thread?.from;
 
-  if (!(history?.nested && mailbox && kinds.includes("quote"))) {
+  if (
+    !(
+      history?.nested &&
+      history.evidence !== false &&
+      mailbox &&
+      kinds.includes("quote")
+    )
+  ) {
     return;
   }
 
@@ -148,12 +156,10 @@ export const quotedPeers = (
 const copy = {
   /** Characters from which one row alone tells a mail apart. */
   alone: 24,
-  /** Characters from which a row is compared. */
-  length: 8,
+  /** Rows by which a quoted mail and the message must begin alike. */
+  opening: 4,
   /** Rows of a quoted mail that are compared. */
-  rows: 6,
-  /** The share of the compared rows that the message must hold. */
-  share: 0.8,
+  rows: 24,
   /** The row of the message by which the quoted mail must begin. */
   top: 1,
 };
@@ -169,7 +175,7 @@ const firstRows = (
   for (const part of mail.parts) {
     for (
       let i = part.start;
-      part.type === "own" && i < part.end && rows.length < copy.rows * 4;
+      part.type === "own" && i < part.end && rows.length < copy.rows;
       i += 1
     ) {
       const row = comparable(
@@ -187,44 +193,90 @@ const firstRows = (
 };
 
 /**
- * The identifier of the earlier message of the conversation that a quoted mail copies: the
- * first one that begins with the mail's first row and holds the rows that follow it. A
- * header that names another mailbox than the message's rules it out.
+ * The position of the earlier message of the conversation that a quoted mail copies: the
+ * one that begins with the most rows of the mail, in their order, and with its first four
+ * at least. A greeting and a footer that the sender's other mails share do not make a copy.
+ * A header that names another mailbox than the message's rules it out.
  */
 export const copiedMessage = (
   lines: readonly string[],
   mail: SplitMail,
   thread: MailThread
 ) => {
-  const { mailboxes, messages, occurrences } = thread.index;
+  const { index } = thread;
   const rows = firstRows(lines, mail, thread.normalizeLine);
-  const long = rows.filter((row) => row.length >= copy.length);
-  const compared = (long.length ? long : rows).slice(0, copy.rows);
+  const sender = mail.sender?.mailbox;
+  let best: number | undefined;
+  let most = Math.min(copy.opening, rows.length) - 1;
 
-  if (
-    !messages ||
-    compared.length === 0 ||
-    (compared.length === 1 && compared[0].length < copy.alone)
-  ) {
+  if (rows.length === 0 || (rows.length === 1 && rows[0].length < copy.alone)) {
     return;
   }
 
-  const holds = (row: string, at: number) =>
-    occurrences.get(row)?.some(([message]) => message === at) ?? false;
+  for (const [at, position] of index.occurrences.get(rows[0]) ?? []) {
+    const theirs = index.mailboxes?.[at];
+    const held = index.lines[at];
+    let same = 0;
 
-  const sender = mail.sender?.mailbox;
-
-  for (const [at, position] of occurrences.get(rows[0]) ?? []) {
-    const theirs = mailboxes?.[at];
+    while (same < rows.length && held[position + same] === rows[same]) {
+      same += 1;
+    }
 
     if (
       at < thread.at &&
       position <= copy.top &&
       !(sender && theirs && sender !== theirs) &&
-      compared.filter((row) => holds(row, at)).length >=
-        Math.ceil(compared.length * copy.share)
+      same > most
     ) {
-      return messages[at].id;
+      best = at;
+      most = same;
     }
   }
+
+  return best;
+};
+
+// A name by its words, in any order: "Lind, Ada" is "Ada Lind".
+const nameKey = (name: string) => {
+  const words = name.toLowerCase().match(/[\p{L}\p{M}\d]+/gu) ?? [];
+
+  return words.length > 1 ? words.toSorted().join(" ") : undefined;
+};
+
+/**
+ * Who a name in a quoted header belongs to: the mailbox of the one participant that carries
+ * it. Participants are the authors of the conversation and the quoted headers of the body
+ * that give a name and a mailbox. A name that two mailboxes carry belongs to nobody, and so
+ * does a single word.
+ */
+export const namedMailboxes = (
+  mails: readonly SplitMail[],
+  thread?: MailThread
+) => {
+  const found = new Map<string, string>();
+
+  const add = (name: string | undefined, mailbox: string | undefined) => {
+    const key = name && mailbox ? nameKey(name) : undefined;
+
+    if (key !== undefined && mailbox) {
+      found.set(key, (found.get(key) ?? mailbox) === mailbox ? mailbox : "");
+    }
+  };
+
+  for (const [at] of thread?.index.authors.entries() ?? []) {
+    add(
+      threadAuthorName(thread && { ...thread, at }),
+      thread?.index.mailboxes?.[at]
+    );
+  }
+
+  for (const { sender } of mails) {
+    add(sender?.name, sender?.mailbox);
+  }
+
+  return (name?: string) => {
+    const key = name ? nameKey(name) : undefined;
+
+    return (key !== undefined && found.get(key)) || undefined;
+  };
 };
