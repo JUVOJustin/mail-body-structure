@@ -22,7 +22,7 @@ import {
   threadAuthorName,
 } from "./layout-thread.ts";
 import type { RepeatedRows } from "./layout-thread.ts";
-import { onDomain } from "./mail-domain.ts";
+import { onDomain, profileHost } from "./mail-domain.ts";
 import { meetingBlocks } from "./meeting.ts";
 import {
   cardObjection,
@@ -736,9 +736,6 @@ const marksOf = (
 
 const linkAlone =
   /^(?:<(?<angled>https?:\/\/[^\s<>]+)>|(?<bare>https?:\/\/\S+)|\[[^\][\n]*\]\((?<linked>https?:\/\/[^\s()]+)\))$/iu;
-
-const profileHost =
-  /(?:^|\.)(?:bsky|facebook|github|instagram|linkedin|mastodon|threads|tiktok|twitter|x|xing|youtube)\.[a-z]{2,}$/iu;
 
 // A link alone on its row that leads into another organization's site, such as a portal,
 // a shared document or a booking page, is part of the message even directly below a card.

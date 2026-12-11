@@ -4,7 +4,7 @@ Find what someone wrote in an email. Quote it in a reply, with the old signature
 
 - **Split a message** into new text, earlier replies and signatures.
 - **Recognize unmarked signatures** from a closing, name and contact details. Pass the sender’s email to recognize a card without a closing.
-- **Read the layout** of what the other rules leave as new text, to find the remaining contact cards and company footers. It hides a row only when the same mailbox already showed it in the signature of an earlier message.
+- **Read the layout** of what the other rules leave as new text, to find the remaining contact cards and company footers. It hides a row only when the same mailbox already showed it in the signature of an earlier message, and only between the sign-off or the sender's name and the last contact, address, notice, logo or rule. A line that someone typed above or below a card stays visible, unless it is itself a contact, an address or a notice directly below the card; the [known limits](docs/reference.md#known-limits) list the cases.
 - **Keep formatting** such as bold, italic, lists, links, inline images and tables.
 - **Find @mentions** in Gmail, Outlook and Zammad messages.
 - **Convert a body** from plain text, HTML or Markdown to HTML or plain text.
@@ -67,9 +67,9 @@ Use `from` on its own for a single message. For a conversation, build `threads` 
 | Value | Meaning | Authored text |
 | --- | --- | --- |
 | none | A delimiter, client markup, the card's own contact details or the conversation confirms the signature. | Hidden |
-| `"position"` | Template paragraphs between a card and the history, which only their position attributes to the card. | Hidden |
+| `"position"` | Legal notices, address blocks, logos and rules between a card and the history, which only their position attributes to the card, together with a slogan or campaign line that stands above a later notice, logo or rule. | Hidden |
 | `"sender"` | Only a matching mailbox identifies the card. | Shown |
-| `"layout"` | The layout suggests a signature. Its rows were not shown before, or the sender may be sending known details as an answer. A display can fold them. | Shown |
+| `"layout"` | The layout suggests a signature. Its rows were not shown before, they stand below the last contact of a card or of a delimited signature where a line can be typed, such as a slogan, a campaign line or a one-row address in a paragraph of its own, or the sender may be sending known details as an answer. A display can fold them. | Shown |
 | `"recurring"` | Another mail of the same sender ends with the same block, it holds signature elements and it is tied to the sender, not to somebody whose card the sender passes on. It stays `recurring` in every mail unless an earlier mail showed the same rows in a signature that another rule found. More likely a signature than `layout`, but still inferred: a display can fold it. | Shown |
 
 `keepsAuthoredText(evidence)` returns `true` for `sender`, `layout` and `recurring`. If your code checks `signatureEvidence === "sender"` to keep a signature visible, replace the check with `keepsAuthoredText`; otherwise it drops `layout` and `recurring` rows that nobody has seen yet. Pass `layout: false` in the context to switch the layout pass and the recurrence pass off.

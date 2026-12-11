@@ -281,6 +281,8 @@ test.each([
   }
 );
 
+// The closing and the name are the signature. The row below them can be a short answer, so
+// it stays in view as a possible signature.
 test("same-sender repeated closings identify a short contact-free signature in either message", () => {
   const author = "Noé";
   const footer = "Cordialement,\nNoé Laurent\nAtelier Boréal";
@@ -298,10 +300,15 @@ test("same-sender repeated closings identify a short contact-free signature in e
   for (const { body, id } of messages) {
     const { children } = parseEmailBody(body, { thread: threads.get(id) });
     assert.deepEqual(
-      children.map(({ type }) => type),
-      ["message", "signature"]
+      children.map(({ type, signatureEvidence }) => [type, signatureEvidence]),
+      [
+        ["message", undefined],
+        ["signature", undefined],
+        ["signature", "layout"],
+      ]
     );
-    assert.equal(children[1].value, footer);
+    assert.equal(children[1].value, "Cordialement,\nNoé Laurent\n");
+    assert.equal(children[2].value, "Atelier Boréal");
     assert.equal(children.map(({ value }) => value).join(""), body);
   }
 });

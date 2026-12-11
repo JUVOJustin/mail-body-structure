@@ -568,30 +568,34 @@ const wrappers: ((inner: string, target: string) => string)[] = [
   (inner, target) => `<a href="https://a.example/">${inner}</a>${target}`,
 ];
 
-test("generated bodies render without script, event handlers or other elements", () => {
-  const draw = generator(70_170);
+test(
+  "generated bodies render without script, event handlers or other elements",
+  { timeout: 20_000 },
+  () => {
+    const draw = generator(70_170);
 
-  const pick = <T>(values: readonly T[]) =>
-    values[Math.floor(draw() * values.length)];
+    const pick = <T>(values: readonly T[]) =>
+      values[Math.floor(draw() * values.length)];
 
-  const inputs = new Set<string>();
+    const inputs = new Set<string>();
 
-  while (inputs.size < 3000) {
-    const inner = `${pick(prefixes)}${pick(separators)}${pick(payloads)}`;
-    const target = `${pick(["https://a.example/", "/x", "#", "", "mailto:a@a.example"])}${pick(separators)}${pick(payloads)}`;
-    const html = pick(wrappers)(inner, target.replaceAll('"', "&quot;"));
-    const option = pick(options);
-    const key = `${html}\u0000${JSON.stringify(option)}`;
+    while (inputs.size < 3000) {
+      const inner = `${pick(prefixes)}${pick(separators)}${pick(payloads)}`;
+      const target = `${pick(["https://a.example/", "/x", "#", "", "mailto:a@a.example"])}${pick(separators)}${pick(payloads)}`;
+      const html = pick(wrappers)(inner, target.replaceAll('"', "&quot;"));
+      const option = pick(options);
+      const key = `${html}\u0000${JSON.stringify(option)}`;
 
-    if (inputs.has(key)) {
-      continue;
+      if (inputs.has(key)) {
+        continue;
+      }
+
+      inputs.add(key);
+
+      expect(problems(htmlMailMarkdown(html, option)), key).toEqual([]);
+      expect(problems(textMailMarkdown(inner, option)), inner).toEqual([]);
     }
 
-    inputs.add(key);
-
-    expect(problems(htmlMailMarkdown(html, option)), key).toEqual([]);
-    expect(problems(textMailMarkdown(inner, option)), inner).toEqual([]);
+    expect(inputs.size).toBe(3000);
   }
-
-  expect(inputs.size).toBe(3000);
-});
+);

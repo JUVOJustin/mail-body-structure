@@ -10,13 +10,16 @@ import {
 } from "./conventions.ts";
 import { recurringSignatures, tailsOfSections } from "./layout-recurrence.ts";
 import type { MessageTails } from "./layout-recurrence.ts";
-import { shownInCard } from "./layout-thread.ts";
+import { shownInCard, threadAuthorName } from "./layout-thread.ts";
 import type { VisibleCards } from "./layout-thread.ts";
 import { layoutSignatures } from "./layout.ts";
 import type { LayoutInput, LayoutMark } from "./layout.ts";
 import { isMeetingLink, meetingBlocks } from "./meeting.ts";
 import { mentionsInText } from "./mentions.ts";
 import type { MailMention } from "./mentions.ts";
+import { ownerOf } from "./sender-words.ts";
+import type { Owner } from "./sender-words.ts";
+import { certainEnd, closedEnd } from "./signature-core.ts";
 import {
   identityLine,
   isAuthoredSentence,
@@ -101,6 +104,11 @@ interface ProjectionOptions extends ParseOptions {
   asFirst?: boolean;
   /** Leave the recurrence pass out: only what the other rules find counts. */
   recurrence?: false;
+  /**
+   * Read the message for the signatures that stayed visible in it. Rows that a rule keeps
+   * in view only because they can be typed are no such signature.
+   */
+  forCards?: boolean;
 }
 
 const codePlaceholder = "\u0000";
@@ -386,8 +394,23 @@ const sentBeforeBy =
       );
     });
 
+// Where the same sender ended an earlier message with these lines, outside its quotes.
+const earlierCopies = (thread: MailThread, candidate: readonly string[]) => {
+  const { lines: others, occurrences } = thread.index;
+
+  return (occurrences.get(candidate[0]) ?? []).filter(
+    ([m, at]) =>
+      sameSignatureAuthor(thread, m) &&
+      at > 0 &&
+      at >= (thread.index.unquotedTailStarts?.[m] ?? Infinity) &&
+      at + candidate.length === others[m].length &&
+      candidate.every((entry, k) => others[m][at + k] === entry)
+  );
+};
+
 // A recurring closing and sender label can identify a short signature without contacts.
-// A thread may also repeat a supplier's address or an entire set of instructions.
+// A thread may also repeat a supplier's address or an entire set of instructions. Returns
+// the line below the closing and the name: what follows them stays visible.
 const markRepeatedSignature = (
   lines: string[],
   kinds: SectionKind[],
@@ -404,7 +427,7 @@ const markRepeatedSignature = (
     end -= 1;
   }
 
-  const { authors, lines: others, occurrences } = thread.index;
+  const { authors, lines: others } = thread.index;
   const author = authors[thread.at];
 
   for (let start = Math.max(1, end - 4); start <= end - 3; start += 1) {
@@ -459,24 +482,40 @@ const markRepeatedSignature = (
       .slice(start, end)
       .map((line) => comparable(line, thread.normalizeLine));
 
-    const repeated = occurrences
-      .get(candidate[0])
-      ?.some(
-        ([m, at]) =>
-          sameSignatureAuthor(thread, m) &&
-          at > 0 &&
-          at >= (thread.index.unquotedTailStarts?.[m] ?? Infinity) &&
-          (!needsDelimiter || delimiter.test(others[m][at - 1])) &&
-          at + candidate.length === others[m].length &&
-          candidate.every((entry, k) => others[m][at + k] === entry)
-      );
+    const delimited = earlierCopies(thread, candidate).map(([m, at]) =>
+      delimiter.test(others[m][at - 1])
+    );
 
-    if (repeated) {
+    if (delimited.some((marked) => marked || !needsDelimiter)) {
       kinds.fill("signature", start, end);
 
-      return;
+      // The closing and the name are the signature. A row below the name looks like a
+      // title and can as well be a short answer, so it stays visible with them, unless
+      // the sender marked the whole block as a signature before.
+      return delimited.some(Boolean) ? undefined : start + 2;
     }
   }
+};
+
+// The rows below the closing and the name of a repeated signature keep it in view.
+const withRepeatedSignature = (
+  lines: string[],
+  kinds: SectionKind[],
+  { forCards, thread }: ProjectionOptions,
+  inferred?: Map<number, SignatureEvidence>
+) => {
+  const below = markRepeatedSignature(lines, kinds, thread);
+
+  if (
+    forCards ||
+    below === undefined ||
+    kinds[below] !== "signature" ||
+    !lines[below].trim()
+  ) {
+    return inferred;
+  }
+
+  return new Map([...(inferred ?? []), [below, "layout" as const]]);
 };
 
 const isFooterBoundary = (kind: SectionKind, line: string) =>
@@ -597,6 +636,42 @@ const delimitsSignature = (
   return true;
 };
 
+// The words that name the sender, read once and only when a card asks for them.
+const senderOf = (from?: string, thread?: MailThread) => {
+  let sender: Owner | undefined;
+
+  return () => {
+    if (from) {
+      sender ??= ownerOf(from, threadAuthorName(thread));
+    }
+
+    return sender;
+  };
+};
+
+// What the card scan reads besides the lines.
+const scanInput = (
+  lines: string[],
+  kinds: SectionKind[],
+  options: ProjectionOptions
+) => {
+  const from = options.from ?? options.thread?.from;
+  const extend = options.contactExtensionEnd;
+
+  return {
+    extension: extend ? (at: number) => extend(lines, at, kinds) : undefined,
+    from,
+    images: options.isFooterImage ? new Set<string>() : undefined,
+    owner: senderOf(from, options.thread),
+    // The rows with their link targets, where the text does not spell them.
+    reference: options.signatureReferenceLines ?? lines,
+    semantic: signatureLines(lines, options),
+    sentBefore: options.thread && sentBeforeBy(lines, options.thread),
+  };
+};
+
+const delimitedRuns = 64;
+
 // A quote, protected block or postscript closes the authored run.
 const markSignatures = (
   lines: string[],
@@ -604,19 +679,48 @@ const markSignatures = (
   options: ProjectionOptions
 ) => {
   let start = 0;
-  let inferred: Map<number, SignatureEvidence> | undefined;
-  const from = options.from ?? options.thread?.from;
+  const inferred = new Map<number, SignatureEvidence>();
   let explicit = false;
   let delimited = false;
-  const images = options.isFooterImage ? new Set<string>() : undefined;
-  const semantic = signatureLines(lines, options);
-  const extend = options.contactExtensionEnd;
 
-  const extension = extend
-    ? (at: number) => extend(lines, at, kinds)
-    : undefined;
+  const { extension, from, images, owner, reference, semantic, sentBefore } =
+    scanInput(lines, kinds, options);
 
-  const sentBefore = options.thread && sentBeforeBy(lines, options.thread);
+  // The rows from `certain` on stay a signature that the reader can open.
+  const foldBelow = (certainOf: () => number, limit: number) => {
+    // A reading for the visible signatures of a message leaves these rows hidden.
+    if (options.forCards) {
+      return;
+    }
+
+    const certain = certainOf();
+
+    let below = certain;
+
+    while (below < limit && !lines[below].trim()) {
+      below += 1;
+    }
+
+    if (below < limit) {
+      inferred.set(below, "layout");
+    }
+  };
+
+  // Below a hidden card, the paragraphs up to the last notice, address or logo are hidden
+  // with it. What follows stays a signature that the reader can open.
+  const foldTail = (tail: number, tailEnd: number, noticeEnd: number) =>
+    foldBelow(() => {
+      // The rows at the end of the last notice paragraph can be typed as well.
+      const rowsEnd =
+        noticeEnd > tail
+          ? closedEnd(reference, tail, noticeEnd, owner(), true)
+          : tail;
+
+      return Math.max(
+        rowsEnd === tail ? noticeEnd : rowsEnd,
+        closedEnd(reference, tail, tailEnd, owner(), true)
+      );
+    }, tailEnd);
 
   const markRun = (runStart: number, boundary: number) => {
     let end = boundary;
@@ -636,23 +740,41 @@ const markSignatures = (
       sentBefore
     );
 
-    if (range) {
-      kinds.fill("signature", range.start, range.tailEnd ?? range.end);
+    if (!range) {
+      return;
+    }
 
-      if (range.signatureEvidence) {
-        inferred ??= new Map();
-        inferred.set(range.start, range.signatureEvidence);
+    // A card that is hidden ends at its last contact, address, notice or logo: a short
+    // line below it can be typed. A card that stays visible keeps what the scan found.
+    const certain = range.signatureEvidence
+      ? range.end
+      : certainEnd(reference, range.start, range.end, owner());
+
+    if (certain < range.end) {
+      kinds.fill("signature", range.start, certain);
+
+      return;
+    }
+
+    const { tailEnd } = range;
+
+    kinds.fill("signature", range.start, tailEnd ?? range.end);
+
+    if (range.signatureEvidence) {
+      inferred.set(range.start, range.signatureEvidence);
+    }
+
+    if (tailEnd !== undefined) {
+      let tail = range.end;
+
+      while (!lines[tail].trim()) {
+        tail += 1;
       }
 
-      if (range.tailEnd !== undefined) {
-        let tail = range.end;
+      inferred.set(tail, "position");
 
-        while (!lines[tail].trim()) {
-          tail += 1;
-        }
-
-        inferred ??= new Map();
-        inferred.set(tail, "position");
+      if (!range.signatureEvidence) {
+        foldTail(range.end, tailEnd, range.noticeEnd ?? range.end);
       }
     }
   };
@@ -670,10 +792,34 @@ const markSignatures = (
     }
   };
 
+  // Below a delimiter, the card ends at its last contact, address, notice or logo as well.
+  // What follows stays a signature, and it stays visible: a line below it can be typed.
+  // A message holds a few delimiters. Beyond that the rows below one are not read for their
+  // core any more, and all of them stay visible.
+  let readRuns = delimitedRuns;
+
+  const markBelowDelimiter = (at: number, boundary: number) => {
+    readRuns -= 1;
+
+    foldBelow(
+      () =>
+        readRuns < 0
+          ? at + 1
+          : certainEnd(reference, at + 1, boundary, owner()),
+      boundary
+    );
+  };
+
+  let delimiterAt = -1;
+
   for (let i = 0; i <= lines.length; i += 1) {
     const line = lines[i];
 
     if (line === undefined || isFooterBoundary(kinds[i], line)) {
+      if (delimited) {
+        markBelowDelimiter(delimiterAt, i);
+      }
+
       if (
         !explicit &&
         i - start >= 3 &&
@@ -697,6 +843,7 @@ const markSignatures = (
     if (!delimited && delimitsSignature(lines, kinds, i)) {
       markBeforeDelimiter(i);
       delimited = true;
+      delimiterAt = i;
     }
 
     if (delimited || mobileSignature.test(trimmed)) {
@@ -705,7 +852,7 @@ const markSignatures = (
     }
   }
 
-  return inferred;
+  return inferred.size ? inferred : undefined;
 };
 
 // A gap between structural sections belongs to its preceding section. Preserve
@@ -775,11 +922,15 @@ const sectionsFromLines = (
   for (let i = 1; i <= kinds.length; i += 1) {
     evidence ??= inferred?.get(i - 1);
 
-    // A possible signature that continues a confirmed one keeps its own section.
-    // A card that must stay authored keeps its tail as well.
+    // A possible signature that continues a confirmed one keeps its own section, and so
+    // does one below a hidden tail. A card that must stay authored keeps its tail as well.
+    const next = inferred?.get(i);
+
     const weakerTail =
       kinds[i] === "signature" &&
-      ((!evidence && inferred?.has(i)) || breaks?.has(i));
+      ((next &&
+        (!evidence || (evidence === "position" && next !== evidence))) ||
+        breaks?.has(i));
 
     if (kinds[i] !== kinds[first] || weakerTail) {
       const start = offsets[first];
@@ -1218,6 +1369,7 @@ const visibleCardsOf =
 
     const { children } = parse(message.body, {
       asFirst: true,
+      forCards: true,
       recurrence: false,
       structure: message.structure,
       thread,
@@ -1325,8 +1477,12 @@ export const parseProjectedBody = (
       : undefined
   );
 
-  const inferred = markSignatures(prose, kinds, options);
-  markRepeatedSignature(prose, kinds, options.thread);
+  const inferred = withRepeatedSignature(
+    prose,
+    kinds,
+    options,
+    markSignatures(prose, kinds, options)
+  );
 
   if (historyStart !== undefined && options.thread) {
     options.refineQuotedFooter?.(prose, kinds, historyStart, options.thread);

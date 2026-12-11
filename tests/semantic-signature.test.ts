@@ -231,7 +231,9 @@ const templateSections = (
 // A card without its legal notice: position alone still attributes the tail.
 const personalCard = templateCard.split("\n").slice(0, -1).join("\n");
 
-test("template paragraphs between a card and the history are a positional signature", () => {
+// A paragraph that the sender sent before below the card can still be typed twice, so it
+// stays in view as a possible signature.
+test("template paragraphs between a card and the history are a signature that stays visible", () => {
   for (const footer of [templateCard, personalCard]) {
     for (const tail of [
       "\\#OffeneWerkstatt (OffeneWerkstatt) ist eine Aktion unseres Teams: Jeden ersten Freitag im Monat zeigen wir Gästen die Fertigung. Details unter [Offene Werkstatt](https://week.example/?utm_source=signature)",
@@ -243,7 +245,7 @@ test("template paragraphs between a card and the history are a positional signat
       assert.deepEqual(templateSections(tail, footer), [
         ["message", templateOpening.trim(), undefined],
         ["signature", footer, undefined],
-        ["signature", tail, "position"],
+        ["signature", tail, "layout"],
         ["quote", templateHistory, undefined],
       ]);
     }
@@ -283,7 +285,7 @@ test("template paragraphs join the signature only up to the first authored parag
 
   assert.deepEqual(templateSections(`${note}\n\n${question}`).slice(1, -1), [
     ["signature", templateCard, undefined],
-    ["signature", note, "position"],
+    ["signature", note, "layout"],
     ["message", question, undefined],
   ]);
 });

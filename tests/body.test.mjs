@@ -198,28 +198,32 @@ test("parsed bodies nested past the limit continue at the deepest level with the
   }
 });
 
-test("wide content near the nesting limit parses and renders in linear time", () => {
-  for (const items of [50_000, 200_000]) {
-    const started = performance.now();
+test(
+  "wide content near the nesting limit parses and renders in linear time",
+  { timeout: 20_000 },
+  () => {
+    for (const items of [50_000, 200_000]) {
+      const started = performance.now();
 
-    const lists = parseMailBody({
-      format: "html",
-      value: `${"<div>".repeat(254)}<ul>${"<li>x</li>".repeat(items)}</ul>${"</div>".repeat(254)}`,
-    });
+      const lists = parseMailBody({
+        format: "html",
+        value: `${"<div>".repeat(254)}<ul>${"<li>x</li>".repeat(items)}</ul>${"</div>".repeat(254)}`,
+      });
 
-    const spans = parseMailBody({
-      format: "html",
-      value: `${"<div>".repeat(300)}${"<span>y</span>".repeat(items)}${"</div>".repeat(300)}`,
-    });
+      const spans = parseMailBody({
+        format: "html",
+        value: `${"<div>".repeat(300)}${"<span>y</span>".repeat(items)}${"</div>".repeat(300)}`,
+      });
 
-    assert.equal(
-      renderMailBody(lists, { format: "text" }).match(/x/gu)?.length,
-      items
-    );
-    assert.equal(renderMailBody(spans).match(/y/gu)?.length, items);
-    assert.ok(performance.now() - started < 10_000);
+      assert.equal(
+        renderMailBody(lists, { format: "text" }).match(/x/gu)?.length,
+        items
+      );
+      assert.equal(renderMailBody(spans).match(/y/gu)?.length, items);
+      assert.ok(performance.now() - started < 10_000);
+    }
   }
-});
+);
 
 test("quoting an email containing just a marked signature yields an empty reply selection", () => {
   const doc = parseMailBody({

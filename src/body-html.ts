@@ -30,11 +30,13 @@ import {
   previousElement,
 } from "./html-evidence.ts";
 import { isSignatureElement, isTrailingSignature } from "./html.ts";
-import { shownInCard } from "./layout-thread.ts";
+import { shownInCard, threadAuthorName } from "./layout-thread.ts";
 import { layoutSignatures } from "./layout.ts";
 import { isMailCitation } from "./mail-citation.ts";
 import { mentionFromLink } from "./mentions.ts";
 import { visibleCards } from "./parse-sections.ts";
+import { ownerOf } from "./sender-words.ts";
+import { certainEnd } from "./signature-core.ts";
 import { semanticSignatureStart } from "./signature-evidence.ts";
 import { isProjectedImage, signatureLinkText } from "./signature-links.ts";
 import { knownThreadFooter } from "./thread-footer.ts";
@@ -1180,6 +1182,30 @@ const layoutCandidate = (
   };
 };
 
+// A rich body holds one signature element. When rows below the card's last contact, address,
+// notice or logo belong to it, one of them can be typed, so the element stays visible.
+const certainCard = <
+  T extends { start: number; end: number; signatureEvidence?: string },
+>(
+  lines: readonly string[],
+  card: T | undefined,
+  context: MailParseContext
+) => {
+  const from = context.from ?? context.thread?.from;
+
+  if (!card || card.signatureEvidence) {
+    return card;
+  }
+
+  const owner = from
+    ? ownerOf(from, threadAuthorName(context.thread))
+    : undefined;
+
+  return certainEnd(lines, card.start, card.end, owner) < card.end
+    ? { ...card, signatureEvidence: "layout" as const }
+    : card;
+};
+
 const markFooterSiblings = (
   nodes: BodyNode[],
   start: number,
@@ -1192,7 +1218,7 @@ const markFooterSiblings = (
     return;
   }
 
-  const { floor, lines, starts } = projection;
+  const { exact, floor, lines, starts } = projection;
 
   const corroborate =
     !floor &&
@@ -1209,12 +1235,17 @@ const markFooterSiblings = (
       : undefined;
 
   const candidate =
-    semanticSignatureStart(
-      lines,
-      lines.findLastIndex((line) => line.trim()) + 1,
-      floor,
-      context.from ?? context.thread?.from,
-      corroborate
+    certainCard(
+      // The rows with their link targets, where a row has comparable ones.
+      lines.map((line, i) => (exact[i]?.includes("\u0000") ? line : exact[i])),
+      semanticSignatureStart(
+        lines,
+        lines.findLastIndex((line) => line.trim()) + 1,
+        floor,
+        context.from ?? context.thread?.from,
+        corroborate
+      ),
+      context
     ) ?? layoutCandidate(projection, context);
 
   const index = candidate && starts[candidate.start];
