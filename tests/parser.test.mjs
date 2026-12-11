@@ -8,6 +8,7 @@ import {
   singleSignatureSeparator,
 } from "../src/index.ts";
 import { layoutHidesNothing } from "./authored.ts";
+import { flat } from "./tree.ts";
 
 test("a document retains the precise source span of every reply, quotation and signature", () => {
   const lines = [
@@ -138,7 +139,8 @@ test("formatted Outlook headers retain the separator and original UTF-16 spans",
     "---\r\n\r\n**Fr\\om**: Iris\r\n[Sent](https://example.org): Monday\r\nPhotograph attached.";
 
   const { children } = parseEmailBody(authored + history);
-  assert.deepEqual(children, [
+  // The sections, without the mail that the history quotes.
+  assert.deepEqual(flat(children), [
     { end: authored.length, start: 0, type: "message", value: authored },
     {
       end: authored.length + history.length,

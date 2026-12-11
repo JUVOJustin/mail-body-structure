@@ -54,6 +54,9 @@ export interface RecurrenceInput {
   thread?: MailThread;
   shownBefore?: RepeatedRows;
   tails: MessageTails;
+  /** The authored parts of the mails that this message quotes from its own sender. They
+   * confirm a block like another message does, also without a thread. */
+  quoted?: () => readonly Tail[];
 }
 
 // What the pass reads from a row, read once per pass however often a rule asks.
@@ -114,7 +117,10 @@ const withoutImageIdentity = (row: string) =>
     .join("")
     .replaceAll(markdownImage, imageKey);
 
-const tailKey = (line: string, normalizeLine?: (line: string) => string) =>
+export const tailKey = (
+  line: string,
+  normalizeLine?: (line: string) => string
+) =>
   line.trim()
     ? comparable(
         withoutImageIdentity(normalizeLine ? normalizeLine(line) : line)
@@ -342,13 +348,20 @@ const typed = (line: string) => {
 const sharedRows = (
   input: RecurrenceInput,
   rows: readonly Row[],
-  thread: MailThread,
+  thread: MailThread | undefined,
   others: readonly number[]
 ) => {
   let best = 0;
 
-  for (const at of others) {
-    for (const tail of cachedTails(thread, at, input.tails)) {
+  const peers = [
+    ...(thread
+      ? others.map((at) => () => cachedTails(thread, at, input.tails))
+      : []),
+    () => input.quoted?.() ?? [],
+  ];
+
+  for (const tails of peers) {
+    for (const tail of tails()) {
       let k = 0;
 
       while (
@@ -794,13 +807,13 @@ export const recurringSignatures = (input: RecurrenceInput): LayoutMark[] => {
   const { thread } = input;
   const others = thread ? sameSender(thread, input.from) : [];
 
-  if (!(thread && others.length)) {
+  if (!(others.length || input.quoted)) {
     return [];
   }
 
   const marks: LayoutMark[] = [];
 
-  const owner = ownerOf(input.from ?? thread.from, threadAuthorName(thread));
+  const owner = ownerOf(input.from ?? thread?.from, threadAuthorName(thread));
 
   for (const read of [featuresOf, objectionOf, signOffs]) {
     read.clear();
@@ -808,7 +821,7 @@ export const recurringSignatures = (input: RecurrenceInput): LayoutMark[] => {
 
   let openings: ((key: string) => boolean) | undefined;
 
-  for (const rows of partsOf(input.lines, input.kind, thread.normalizeLine)) {
+  for (const rows of partsOf(input.lines, input.kind, thread?.normalizeLine)) {
     const shared = rows.some(({ line }) => input.open(line))
       ? sharedRows(input, rows, thread, others)
       : 0;
@@ -817,7 +830,7 @@ export const recurringSignatures = (input: RecurrenceInput): LayoutMark[] => {
       continue;
     }
 
-    openings ??= openingRows(thread, input.tails);
+    openings ??= thread ? openingRows(thread, input.tails) : () => false;
 
     const kept = bounded(input.lines, rows.slice(-shared), openings).length;
 

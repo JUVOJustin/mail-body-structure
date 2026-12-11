@@ -5,6 +5,7 @@ import { test } from "vitest";
 import { createMailThreads, parseEmailBody } from "../src/index.ts";
 import type { ParseOptions } from "../src/index.ts";
 import { layoutHidesNothing } from "./authored.ts";
+import { flat } from "./tree.ts";
 
 const name = "Mira Linden";
 const organization = "Prism Supply Ltd";
@@ -50,7 +51,8 @@ test("a spaced contact signature before history preserves the exact UTF-16 bound
   ].join("\r\n\r\n")}\r\n\r\n`;
 
   const source = message + signature + quoted;
-  assert.deepEqual(parseEmailBody(source).children, [
+  // The sections, without the mail that the history quotes.
+  assert.deepEqual(flat(parseEmailBody(source).children), [
     { end: message.length, start: 0, type: "message", value: message },
     {
       end: message.length + signature.length,

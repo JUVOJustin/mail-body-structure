@@ -66,8 +66,34 @@ export const subjectKind = (subject: string | undefined) => {
 const forwardMarker =
   /forwarded message|weitergeleitete nachricht|anfang der weitergeleiteten|message transféré|message réexpédié|mensaje reenviado|messaggio inoltrato|mensagem encaminhada|mensagem reencaminhada|doorgestuurd bericht|wiadomość przekazana|przekazana wiadomość|przekazywanej wiadomości|vidarebefordrat meddelande|videresendt meddelelse/iu;
 
-const separator =
-  /^(?:[-_*=]{3,}|-{2,}\s*(?:original message|ursprüngliche nachricht|originalnachricht|message d'origine|messaggio originale|mensaje original|mensagem original|oorspronkelijk bericht|původní zpráva|oryginalna wiadomość|ursprungligt meddelande|oprindelig meddelelse)\s*-{2,})$/iu;
+const originalMessage =
+  "original message|ursprüngliche nachricht|originalnachricht|message d'origine|messaggio originale|mensaje original|mensagem original|oorspronkelijk bericht|původní zpráva|oryginalna wiadomość|ursprungligt meddelande|oprindelig meddelelse";
+
+const originalBanner = new RegExp(
+  `^-{2,}\\s*(?:${originalMessage})\\s*-{2,}$`,
+  "iu"
+);
+
+const separator = new RegExp(
+  `^(?:[-_*=]{3,}|-{2,}\\s*(?:${originalMessage})\\s*-{2,})$`,
+  "iu"
+);
+
+// A forwarded-message heading on its own line: between dashes, or a short line that ends with
+// a colon, as in "Begin forwarded message:".
+const forwardBanner = (line: string) =>
+  line.length <= 100 &&
+  forwardMarker.test(line) &&
+  (/^-{2,}.*-{2,}$/u.test(line) || /^[^.!?]{0,60}[:：]$/u.test(line));
+
+/** The worded banner that a normalized line is: of an original or of a forwarded message. */
+export const messageBanner = (line: string) => {
+  if (originalBanner.test(line)) {
+    return "original";
+  }
+
+  return forwardBanner(line) ? "forwarded" : undefined;
+};
 
 // A client wraps a long attribution after its date or mailbox. A sentence
 // that ends before a lead-in such as "Er schrieb:" is authored.
@@ -82,6 +108,10 @@ export const isAttribution = (lines: string[], i: number) =>
   (attribution.test(plainLine(lines[i])) ||
     (i > 0 &&
       wrappedAttribution(plainLine(lines[i - 1]), plainLine(lines[i]))));
+
+/** A rule, an original-message banner or a signature delimiter, which can open a header block. */
+export const isHeaderRule = (line: string) =>
+  separator.test(plainLine(line)) || signatureDelimiter.test(line);
 
 const outlookFrom = (lines: string[], i: number) => {
   const raw = lines[i];
@@ -111,6 +141,47 @@ const outlookFrom = (lines: string[], i: number) => {
     return from;
   }
 };
+
+export type HeaderFieldKind =
+  | "cc"
+  | "date"
+  | "from"
+  | "other"
+  | "subject"
+  | "to";
+
+/** One field of a header block: its first row and the row after its last one. */
+export interface HeaderFieldRows {
+  kind: HeaderFieldKind;
+  line: number;
+  end: number;
+}
+
+const headerTo = /^(?:an|bis|empfänger|to|à|a|para|aan|do|komu|till|til)\s*:/iu;
+
+const headerCopy = /^(?:cc|dw|kopie)\s*:/iu;
+
+const fieldKind = (line: string): HeaderFieldKind => {
+  if (headerFrom.test(line)) {
+    return "from";
+  }
+
+  if (subjectField.test(line)) {
+    return "subject";
+  }
+
+  if (headerDate.test(line)) {
+    return "date";
+  }
+
+  if (headerTo.test(line)) {
+    return "to";
+  }
+
+  return headerCopy.test(line) ? "cc" : "other";
+};
+
+const headerWindow = 8;
 
 /** The Outlook header block starting at `i`, unless it introduces a forwarded message. */
 export const outlookHeader = (lines: string[], i: number) => {
@@ -384,7 +455,8 @@ export const pastedMessage = (lines: readonly string[], i: number) => {
     return "forward";
   }
 
-  const ruled = separator.test(line);
+  // The rule above a header is a separator or the two hyphens of a signature delimiter.
+  const ruled = separator.test(line) || signatureDelimiter.test(lines[i]);
 
   // Every header row and every attribution has a colon; most authored lines can stop here.
   if (!(ruled || /[:：]/u.test(line))) {
@@ -409,4 +481,119 @@ export const pastedMessage = (lines: readonly string[], i: number) => {
   }
 
   return pastedAttribution(lines, i, line) ? "reply" : undefined;
+};
+
+const listEnd = /[;,]$/u;
+const maxRecipientRows = 8;
+
+// A recipient list wraps onto rows that hold a mailbox or follow a row ending with a separator.
+const continuesRecipients = (
+  field: HeaderFieldRows | undefined,
+  row: string,
+  above: string
+): field is HeaderFieldRows =>
+  field !== undefined &&
+  (field.kind === "to" || field.kind === "cc") &&
+  field.end - field.line <= maxRecipientRows &&
+  (row.includes("@") || listEnd.test(row) || listEnd.test(above));
+
+const nextRow = (lines: readonly string[], from: number, limit: number) => {
+  let row = from;
+
+  while (row < limit && !plainLine(lines[row])) {
+    row += 1;
+  }
+
+  return row;
+};
+
+// The field rows of a header block from line `first` on, with the last row of the block.
+const fieldRows = (lines: readonly string[], first: number, limit: number) => {
+  const fields: HeaderFieldRows[] = [];
+  let end = first;
+  let window = first + headerWindow;
+  let above = "";
+
+  for (let k = first; k < Math.min(limit, window); k += 1) {
+    const row = plainLine(lines[k].slice(0, maxHeaderRow));
+
+    if (!row) {
+      // A header with a blank line between its rows is as long as one without.
+      window += above ? 1 : 0;
+      above = "";
+      continue;
+    }
+
+    const last = fields.at(-1);
+
+    if (headerField.test(row)) {
+      const kind = fieldKind(row);
+
+      // A second sender row starts the next header.
+      if (kind === "from" && fields.some((field) => field.kind === "from")) {
+        break;
+      }
+
+      fields.push({ end: k + 1, kind, line: k });
+    } else if (above && continuesRecipients(last, row, above)) {
+      last.end = k + 1;
+      window += 1;
+    } else {
+      break;
+    }
+
+    end = k;
+    above = row;
+  }
+
+  return { end, fields };
+};
+
+// A rule of characters that also mark formatting, which `plainLine` therefore drops.
+export const formattingRule = /^[\s>]*[_*]{3,}\s*$/u;
+
+/**
+ * A mail header block inside reply history, starting at line `i` and ending before `limit`.
+ * It is read to split history into its mails only, so it is wider than `outlookHeader`: the
+ * fields can stand in any order, a forward subject and a forwarded-message banner are part of
+ * the block, and a recipient list can wrap. `end` is the last row of the block.
+ */
+export const quotedHeader = (
+  lines: readonly string[],
+  i: number,
+  limit = lines.length
+) => {
+  const opening = plainLine(lines[i].slice(0, maxHeaderRow));
+
+  const ruled = isHeaderRule(lines[i]) || formattingRule.test(lines[i]);
+  const banner = messageBanner(opening) ?? (ruled ? "rule" : undefined);
+
+  if (!(banner || opening.includes(":"))) {
+    return null;
+  }
+
+  const first = banner ? nextRow(lines, i + 1, limit) : i;
+  const { end, fields } = fieldRows(lines, first, limit);
+  const sender = fields.find((field) => field.kind === "from");
+
+  if (!sender) {
+    return null;
+  }
+
+  const from = plainLine(lines[sender.line]);
+  const form = formLabel.test(from);
+
+  const dated = fields.some(
+    (field) =>
+      field.kind === "date" && datedField(plainLine(lines[field.line]), form)
+  );
+
+  // As for `outlookHeader`: a mail header follows a banner or a rule, or names a mailbox or a
+  // subject. A filled-in form does neither.
+  const mail =
+    banner !== undefined ||
+    from.includes("@") ||
+    fields.some((field) => field.kind === "subject");
+
+  return dated && mail ? { banner, end, fields, start: i } : null;
 };

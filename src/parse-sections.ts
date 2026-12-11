@@ -2,6 +2,7 @@ import {
   attribution,
   datedAttribution,
   isAttribution,
+  isHeaderRule,
   outlookHeader,
   quoted,
   sourceLines,
@@ -17,6 +18,9 @@ import type { LayoutInput, LayoutMark } from "./layout.ts";
 import { isMeetingLink, meetingBlocks } from "./meeting.ts";
 import { mentionsInText } from "./mentions.ts";
 import type { MailMention } from "./mentions.ts";
+import { nestHistory } from "./nested-history.ts";
+import type { QuotedMail, ReadQuotedMail } from "./nested-history.ts";
+import { quotedPeers } from "./quoted-evidence.ts";
 import { ownerOf } from "./sender-words.ts";
 import type { Owner } from "./sender-words.ts";
 import { certainEnd, closedEnd } from "./signature-core.ts";
@@ -55,6 +59,12 @@ export interface MailSection {
   start: number;
   end: number;
   value: string;
+  /** The mails that the section holds, in source order. Those of a `quote` section cover it.
+   * In a `message` section they are forwarded mails of kind `forward`: they run from the
+   * start of the first one to the end of the section, and the text above is the author's
+   * note. Absent with `history: { nested: false }`, for history beyond the caps and on
+   * sections without mails. */
+  quoted?: QuotedMail[];
 }
 
 export interface MailDocument {
@@ -109,6 +119,9 @@ interface ProjectionOptions extends ParseOptions {
    * in view only because they can be typed are no such signature.
    */
   forCards?: boolean;
+  /** The text is one quoted mail, whose history `confirmedHistoryLines` already holds: no
+   * rule looks for history in it. */
+  quotedMail?: true;
 }
 
 const codePlaceholder = "\u0000";
@@ -1105,12 +1118,36 @@ const markConfirmedHistory = (
   return start;
 };
 
+// The heuristic reads a rule and the header below it as the start of history. Where client
+// markup marks that header as a forward, the rule belongs to the forward as well.
+const withForwardRule = (
+  range: MailStructureRange,
+  lines: readonly string[],
+  kinds: readonly SectionKind[]
+) => {
+  let rule = range.start - 1;
+
+  while (rule >= 0 && !lines[rule].trim()) {
+    rule -= 1;
+  }
+
+  return range.kind === "forward" &&
+    rule >= 0 &&
+    kinds[rule] === "quote" &&
+    kinds[rule - 1] !== "quote" &&
+    isHeaderRule(lines[rule])
+    ? { ...range, start: rule }
+    : range;
+};
+
 // Mark client history and forwards on the sections, over the heuristic's boundaries.
 const markStructureRanges = (
   document: MailDocument,
   source: string,
   offsets: readonly number[],
-  structure: readonly MailStructureRange[]
+  structure: readonly MailStructureRange[],
+  lines: readonly string[],
+  kinds: readonly SectionKind[]
 ) => {
   for (const kind of ["history", "forward"] as const) {
     const ranges = structure.filter((range) => range.kind === kind);
@@ -1119,7 +1156,9 @@ const markStructureRanges = (
       markRanges(
         document,
         source,
-        ranges.map((range) => lineSpan(offsets, source.length, range)),
+        ranges.map((range) =>
+          lineSpan(offsets, source.length, withForwardRule(range, lines, kinds))
+        ),
         kind === "history" ? "quote" : "message"
       );
     }
@@ -1196,8 +1235,18 @@ const markLayout = (
 
   apply(marks);
 
+  // The mails that the message quotes from its own sender confirm a block as well. A quoted
+  // mail and the peers that the parser reads on its own have none.
+  const quotedTails = options.quotedMail
+    ? undefined
+    : quotedPeers(prose, kinds, options);
+
   // The recurrence pass reads what is left, with the layout signatures in place.
-  if (tails && options.thread && options.recurrence !== false) {
+  if (
+    tails &&
+    (options.thread || quotedTails) &&
+    options.recurrence !== false
+  ) {
     const revisable = new Set<number>();
 
     for (const { start, end, signatureEvidence, typedBelow } of marks) {
@@ -1214,6 +1263,7 @@ const markLayout = (
       kind: (i) => (kinds[i] === "message" && covered[i] ? "quote" : kinds[i]),
       lines,
       open,
+      quoted: quotedTails,
       revisable: (i) => revisable.has(i),
       shownBefore,
       tails,
@@ -1428,6 +1478,52 @@ const messageTails: MessageTails = (thread) => {
     : [];
 };
 
+const unsplitText = (source: string, { quotedMail }: ProjectionOptions) =>
+  quotedMail ? "" : source;
+
+// A quoted mail is read like a first message from the sender that its header names, by the
+// rules that need no other message, or with the thread of the mails that were shown before
+// it. The caller's callbacks and its own thread are not applied.
+const readQuotedMail =
+  (layout?: boolean): ReadQuotedMail =>
+  (text, { evidence, from, history, thread }) =>
+    // oxlint-disable-next-line no-use-before-define -- the parser reads the mails it quotes
+    parseProjectedBody(text, {
+      asFirst: !thread,
+      confirmedHistoryLines: history,
+      from,
+      layout,
+      quotedMail: true,
+      signatureEvidenceLines: evidence,
+      thread,
+    }).children;
+
+// With `history.nested`, each history section gets the mails that it quotes, and a message
+// section the mails that it forwards.
+const nestQuotedMails = (
+  document: MailDocument,
+  source: string,
+  lines: readonly string[],
+  offsets: readonly number[],
+  options: ProjectionOptions,
+  forwards: readonly MailStructureRange[]
+) => {
+  if (options.history?.nested) {
+    nestHistory(document, {
+      evidence: options.signatureEvidenceLines,
+      forwards: forwards.map(({ start, end }) => [start, end]),
+      layout: options.layout,
+      lines,
+      maxDepth: options.history.maxDepth,
+      offsets,
+      peers: options.history.evidence !== false,
+      read: readQuotedMail(options.layout),
+      source,
+      thread: options.thread,
+    });
+  }
+};
+
 /** Parse a decoded message body into contiguous sections without rewriting its source. */
 export const parseProjectedBody = (
   source: string,
@@ -1463,7 +1559,10 @@ export const parseProjectedBody = (
 
   markConfirmedSignatures(prose, kinds, options, structure);
 
-  if (source.includes(">")) {
+  // In a quoted mail no rule looks for history: the splitter found it.
+  const unsplit = unsplitText(source, options);
+
+  if (unsplit.includes(">")) {
     markQuotes(prose, kinds);
   }
 
@@ -1472,7 +1571,7 @@ export const parseProjectedBody = (
     kinds,
     options,
     structure,
-    source.includes(":")
+    unsplit.includes(":")
       ? markOutlookHistory(prose, kinds, options.thread, options.isFooterImage)
       : undefined
   );
@@ -1524,7 +1623,18 @@ export const parseProjectedBody = (
     withLayout(inferred, layout?.inferred),
     layout?.breaks
   );
-  markStructureRanges(document, source, offsets, structure);
+  markStructureRanges(document, source, offsets, structure, prose, kinds);
+
+  nestQuotedMails(
+    document,
+    source,
+    prose,
+    offsets,
+    options,
+    structure.flatMap((range) =>
+      range.kind === "forward" ? [withForwardRule(range, prose, kinds)] : []
+    )
+  );
 
   return document;
 };

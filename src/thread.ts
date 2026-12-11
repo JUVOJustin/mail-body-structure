@@ -16,6 +16,24 @@ interface ThreadIndex {
   messages?: readonly ThreadMessage[];
 }
 
+/** How reply history is returned. */
+export interface MailHistoryOptions {
+  /** Split each history section into the mails that it quotes and return them as `quoted` on
+   * the section, each with its header fields and its own message, signature and history
+   * sections (default `true`). A message section that forwards a mail holds that mail the
+   * same way. The ranges of the sections themselves are the same either way. Pass `false`
+   * for the output of 0.7.0, without `quoted`. */
+  nested?: boolean;
+  /** The deepest level of quoted mails that is split (default 8, at most 32). History below
+   * it stays one `quote` section without `quoted`. */
+  maxDepth?: number;
+  /** Let quoted mails confirm signatures (default `true`): a block that the message and a
+   * mail that it quotes from its sender end with is a `recurring` signature, and a quoted
+   * mail is read with the mails before it. Pass `false` to read the message as 0.7.0 does
+   * and every quoted mail on its own. */
+  evidence?: boolean;
+}
+
 export interface MailParseContext {
   /** A single From mailbox. The mailbox in the thread is used when omitted. */
   from?: string;
@@ -26,6 +44,8 @@ export interface MailParseContext {
    * Pass `false` to switch it off. */
   layout?: boolean;
   thread?: MailThread;
+  /** Reply history is split into its quoted mails unless `nested` is `false`. */
+  history?: MailHistoryOptions;
 }
 
 export interface ThreadMessage {

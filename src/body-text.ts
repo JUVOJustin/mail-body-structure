@@ -122,7 +122,12 @@ export const parseBodyText = (
 ): MailBodyDocument => {
   const children: BodyNode[] = [];
 
-  const document = parseEmailBody(value, context);
+  // A rich body does not hold the quoted mails of its history yet.
+  const document = parseEmailBody(value, {
+    ...context,
+    history: { nested: false },
+  });
+
   const appendText = textWriter(value, document.mentions);
 
   for (const section of document.children) {

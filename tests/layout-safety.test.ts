@@ -262,3 +262,67 @@ test("a fence that its list item ends shelters no nested row", () => {
     fastest(() => parseMailBody({ format: "markdown", value }))
   ).toBeLessThan(100);
 });
+
+// A sender field or an attribution row of up to 64 KiB inside history, in the three shapes
+// that introduce a quoted mail.
+const longValue = "ab".repeat(31_000);
+
+test.each([
+  [
+    "a header block",
+    `Thanks.\n\nFrom: ${longValue}\nSent: Tuesday, March 4, 2025 9:12 AM\nTo: Ada Lind\nSubject: Crane\n\nFriday works.\n`,
+  ],
+  [
+    "a quoted header block",
+    `Thanks.\n\nOn Tue, 4 Mar 2025 at 09:10, Ada Lind <ada@quarry.example> wrote:\n> From: ${longValue}\n> Sent: Tuesday, March 4, 2025 9:12 AM\n> Subject: Crane\n>\n> Friday works.\n`,
+  ],
+  [
+    "a wrapped attribution",
+    `Thanks.\n\nOn Tue, 4 Mar 2025 at 09:11,\n${longValue} wrote:\n> Friday works.\n`,
+  ],
+  [
+    "a wrapped attribution inside history",
+    `Thanks.\n\nOn Tue, 4 Mar 2025 at 09:10, Ada Lind <ada@quarry.example> wrote:\n> On Tue, 4 Mar 2025 at 09:11,\n> Pip Ward\n> ${longValue} wrote:\n> > Friday works.\n`,
+  ],
+  [
+    "a header block of at signs",
+    `Thanks.\n\nFrom: ${"a@".repeat(31_000)}\nSent: Tuesday, March 4, 2025 9:12 AM\nTo: Ada Lind\nSubject: Crane\n\nFriday works.\n`,
+  ],
+  [
+    "a date of digits",
+    `Thanks.\n\nOn ${"1".repeat(62_000)} Pip Ward wrote:\n> Friday works.\n`,
+  ],
+])("a long row in %s is read in linear time", (_, body) => {
+  expect(fastest(() => parseEmailBody(body))).toBeLessThan(200);
+  expect(fastest(() => parseEmailBody(body, { from }))).toBeLessThan(200);
+});
+
+// Many rows that each read like an attribution of the longest kind, inside a quoted mail.
+const attributionRows = (row: string) => {
+  const rows = [
+    "Thanks.",
+    "",
+    "On Tue, 4 Mar 2025 at 09:10, Ada Lind <ada@quarry.example> wrote:",
+  ];
+
+  for (let size = 0; size < 63_000; size += row.length + 1) {
+    rows.push(row);
+  }
+
+  return rows.join("\n");
+};
+
+test.each([
+  ["a date of digits", `> On ${"1".repeat(388)} wrote:`],
+  ["a French date of digits", `> Le ${"1".repeat(385)} a écrit :`],
+  ["digits after a time", `> On 1:11, ${"1".repeat(380)} wrote:`],
+  ["numbers after a time", `> On 1:11 ${"1 ".repeat(190)}wrote:`],
+  ["times after a time", `> On 1:11 ${"1:1 ".repeat(95)}wrote:`],
+  ["at signs after a time", `> Am 1:11 schrieb ${"a@".repeat(190)}:`],
+  ["dotted digits before a date", `> ${"1.".repeat(190)} schrieb am 1:11:`],
+])("64 KiB of attribution rows with %s are read in linear time", (_, row) => {
+  const body = attributionRows(row);
+
+  expect(fastest(() => parseEmailBody(body))).toBeLessThan(100);
+  expect(fastest(() => parseEmailBody(body, { from }))).toBeLessThan(100);
+});
