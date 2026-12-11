@@ -194,12 +194,15 @@ const afterDate = (rest: string) => {
     }
   }
 
-  if (split === -1) {
+  const stamped = split !== -1;
+
+  if (!stamped) {
     split = rest.lastIndexOf(",") + 1;
   }
 
   return {
     date: rest.slice(0, split).replace(/[\s,;]+$/u, ""),
+    stamped,
     who: rest.slice(split),
   };
 };
@@ -333,6 +336,35 @@ const namesSender = (line: string, sender?: QuotedSender) =>
   (sender?.mailbox !== undefined ||
     (sender?.name !== undefined && looksLikeName(sender.name)));
 
+// Rows that the reply's own sections class as history, at the very start of a history section
+// and directly above a quote block, introduce the mail in that block also in a wording that
+// `attribution` does not know: Gmail writes "2026-03-02 10:00 Robin <robin@prism.example>:".
+// They need a time of day, so that a typed line is no header. The sender follows the date: a
+// mailbox, or a name that reads like one. Anything else there is left out, not guessed, as
+// the word after the name in "pon., 3 mar 2025 o 10:00 Wren Holt napisał(a):".
+const leadHeader = (raw: string, text: string): SplitHeader | undefined => {
+  const { date, stamped, who } = afterDate(text.replace(/\s*[:：]$/u, ""));
+
+  if (!(stamped && /\d:\d\d/u.test(date))) {
+    return;
+  }
+
+  const header: SplitHeader = { date, format: "attribution" };
+  const sender = who ? senderOf(raw, who) : undefined;
+  const named = sender?.name !== undefined && looksLikeName(sender.name);
+
+  if (sender?.mailbox !== undefined) {
+    header.from = named ? sender : { mailbox: sender.mailbox };
+  } else if (sender && named) {
+    header.from = sender;
+  }
+
+  // Without a sender, a day has to stand beside the time: "Kam gestern um 10:30:" is typed.
+  return header.from || /\d{4}|\d[./-]\d/u.test(date) ? header : undefined;
+};
+
+const maxLeadRows = 3;
+
 class SectionSplitter {
   readonly mails: SplitMail[] = [];
   count: number;
@@ -344,13 +376,15 @@ class SectionSplitter {
   private readonly depths: number[];
   private readonly stack: Open[] = [];
   private readonly carry: Carry;
+  /** Whether rows at the start of the section can introduce the quote block below them. */
+  private readonly lead: boolean;
   /** Blank lines from here on belong to the mail that opens next. */
   private pending: number | undefined;
 
   constructor(
     lines: readonly string[],
     [start, end]: readonly [number, number],
-    options: { carry: Carry; count: number; maxDepth: number }
+    options: { carry: Carry; count: number; lead: boolean; maxDepth: number }
   ) {
     this.lines = lines;
     this.start = start;
@@ -358,6 +392,7 @@ class SectionSplitter {
     this.maxDepth = options.maxDepth;
     this.count = options.count;
     this.carry = options.carry;
+    this.lead = options.lead;
     this.pending = start;
     this.texts = [];
     this.depths = [];
@@ -571,6 +606,53 @@ class SectionSplitter {
     };
   }
 
+  // The first rows of a history section, up to three that end with a colon, directly above
+  // lines that are quoted more deeply. See `leadHeader`.
+  private leadAt(at: number, depth: number): Mark | undefined {
+    const closes = (k: number) => /[:：]$/u.test(this.text(k));
+    const limit = Math.min(this.end, at + maxLeadRows);
+    let end = at;
+
+    while (
+      end < limit &&
+      !(end > at && closes(end - 1)) &&
+      this.depth(end) === depth &&
+      this.text(end) &&
+      this.text(end).length <= maxAttributionRow
+    ) {
+      end += 1;
+    }
+
+    if (end === at || !closes(end - 1)) {
+      return;
+    }
+
+    // A wrapped row goes on in the next one: it ends no sentence, and no row below the first
+    // introduces a mail by itself.
+    for (let k = at; k < end - 1; k += 1) {
+      if (/[.!?。]$/u.test(this.text(k)) || this.boundaryAt(k + 1, depth)) {
+        return;
+      }
+    }
+
+    let below = end;
+
+    while (below < this.end && !this.text(below)) {
+      below += 1;
+    }
+
+    if (below >= this.end || this.depth(below) <= depth) {
+      return;
+    }
+
+    const header = leadHeader(
+      this.lines.slice(at, end).join(" "),
+      this.texts.slice(at - this.start, end - this.start).join(" ")
+    );
+
+    return header && { contentDepth: this.depth(below), end, header };
+  }
+
   // What introduces a quoted mail at a line: a header block, an attribution, or the banner of
   // an original or a forwarded message with either of them or alone.
   private boundaryAt(i: number, depth: number): Mark | undefined {
@@ -672,7 +754,10 @@ class SectionSplitter {
     }
 
     const start = this.pending ?? i;
-    const mark = this.boundaryAt(i, depth);
+    const first = this.lead && !this.top && this.mails.length === 0;
+
+    const mark =
+      this.boundaryAt(i, depth) ?? (first ? this.leadAt(i, depth) : undefined);
 
     if (mark) {
       this.pending = undefined;
@@ -762,6 +847,7 @@ export const splitQuotedMails = (
     const splitter = new SectionSplitter(lines, [start, end], {
       carry: kind ? [] : carry,
       count,
+      lead: !kind,
       maxDepth,
     });
 

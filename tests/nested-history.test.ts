@@ -662,3 +662,176 @@ test("formatted bodies and HTML mail", () => {
   );
   expect(flat(parsed.document.children)).toEqual(off.document.children);
 });
+
+// A Gmail reply as its Markdown and the history range that the HTML marks: the attribution
+// block and the quotation below it.
+const marked = (
+  attribution: readonly string[],
+  rest: readonly string[] = []
+) => {
+  const lines = [
+    String.raw`Passt, danke\!`,
+    "",
+    ...attribution,
+    "",
+    "> Termin ist am Freitag.",
+    ...rest,
+  ];
+
+  const body = lines.join("\n");
+
+  const { children } = parseEmailBody(body, {
+    structure: {
+      checksum: textChecksum(body),
+      ranges: [
+        { end: lines.length, kind: "history", source: "gmail-quote", start: 2 },
+      ],
+      version: 1,
+    },
+  });
+
+  expect(treeProblems(body, children)).toEqual([]);
+  expect(stripMailAnnotations(annotateMailBody(body, children))).toBe(body);
+  expect(children.map(({ type }) => type)).toEqual(["message", "quote"]);
+  expect(children[1].start).toBe(body.indexOf(attribution[0]));
+
+  return mailsOf(children[1]);
+};
+
+test("rows that the client marks as history above a quotation are its header", () => {
+  const mails = marked([
+    String.raw`2026-03-02 10:00 Robin \<robin@prism.example\>:`,
+  ]);
+
+  expect(mails).toHaveLength(1);
+  expect(mails[0]).toMatchObject({ depth: 1, quoteDepth: 1 });
+  expect(mails[0].header).toMatchObject({
+    date: "2026-03-02 10:00",
+    format: "attribution",
+    from: { mailbox: "robin@prism.example", name: "Robin" },
+  });
+  expect(
+    mails[0].children.map(({ type, value }) => [type, value.trim()])
+  ).toEqual([["message", "> Termin ist am Freitag."]]);
+});
+
+test.each([
+  [
+    "a wrapped row",
+    ["2026-03-02 10:00 Robin", String.raw`\<robin@prism.example\>:`],
+    { mailbox: "robin@prism.example", name: "Robin" },
+  ],
+  [
+    "a name in a script without case",
+    [String.raw`2026年3月2日(月) 10:00 田中 太郎 \<taro@prism.example\>:`],
+    { mailbox: "taro@prism.example", name: "田中 太郎" },
+  ],
+  ["a name alone", ["2026-03-02 10:00 Robin Prism:"], { name: "Robin Prism" }],
+  [
+    "a wording that is not known",
+    ["pon., 3 mar 2025 o 10:00 Robin Prism napisał(a):"],
+    undefined,
+  ],
+])("%s above a marked quotation is its header", (_name, rows, from) => {
+  const mails = marked(rows);
+
+  expect(mails).toHaveLength(1);
+  expect(mails[0]).toMatchObject({ depth: 1, quoteDepth: 1 });
+  expect(mails[0].header?.format).toBe("attribution");
+  expect(mails[0].header?.date).toMatch(/10:00$/u);
+  expect(mails[0].header?.from).toEqual(from);
+});
+
+test.each([
+  ["a typed line", ["Das hier kam gestern:"]],
+  ["a typed line with a time", ["Kam gestern um 10:30:"]],
+  ["a line without a colon", ["2026-03-02 10:00 Robin"]],
+  [
+    "a sentence above the dated row",
+    ["Siehe unten.", "2026-03-02 10:00 Robin:"],
+  ],
+  [
+    "four rows",
+    [
+      "2026-03-02 10:00",
+      "Robin",
+      "Prism",
+      String.raw`\<robin@prism.example\>:`,
+    ],
+  ],
+])("%s above a marked quotation is no header", (_name, rows) => {
+  const mails = marked(rows);
+
+  // The tree of 0.8.0: the rows are text of a mail that nothing introduces.
+  expect(mails).toHaveLength(1);
+  expect(mails[0].header).toBeUndefined();
+  expect(mails[0]).toMatchObject({ depth: 1, quoteDepth: 0 });
+  expect(mails[0].children.map(({ type }) => type)).toEqual([
+    "message",
+    "quote",
+  ]);
+});
+
+test("only the first rows of a history section introduce the quotation below them", () => {
+  const mails = marked(
+    [String.raw`2026-03-02 10:00 Robin \<robin@prism.example\>:`],
+    ["", "2026-03-01 09:00 Kim:", "", "> > Wann ist der Termin?"]
+  );
+
+  // The dated row further down stays text, as in 0.8.0.
+  expect(mails.map(({ header }) => header?.from?.mailbox)).toEqual([
+    "robin@prism.example",
+    undefined,
+  ]);
+  expect(mails[1].header).toBeUndefined();
+});
+
+test("an attribution in a known wording above quoted lines is the header of their mail", () => {
+  for (const attribution of [
+    ["On Tue, 4 Mar 2025 at 09:12, Pip Ward <pip@harbor.example> wrote:"],
+    ["On 4 Mar 2025, at 09:12, Pip Ward", "<pip@harbor.example> wrote:"],
+    ["Am 04.03.2025 um 09:12 schrieb Pip Ward <pip@harbor.example>:"],
+  ]) {
+    for (const gap of [[], [""]]) {
+      const body = [
+        "Friday is fine.",
+        "",
+        ...attribution,
+        ...gap,
+        "> Is Friday fine?",
+      ].join("\n");
+
+      const { children } = parseEmailBody(body);
+      const mails = mailsOf(children.at(-1));
+
+      expect(treeProblems(body, children)).toEqual([]);
+      expect(mails).toHaveLength(1);
+      expect(mails[0]).toMatchObject({ depth: 1, quoteDepth: 1 });
+      expect(mails[0].header).toMatchObject({
+        format: "attribution",
+        from: { mailbox: "pip@harbor.example", name: "Pip Ward" },
+      });
+      expect(mails[0].children.map(({ type }) => type)).toEqual(["message"]);
+    }
+  }
+});
+
+test("a mail that goes on below an inline answer keeps its tree", () => {
+  const body = [
+    "On Tue, 4 Mar 2025 at 09:12, Pip Ward <pip@harbor.example> wrote:",
+    "> Is Friday fine?",
+    "Yes, 10:00:",
+    "> And the gate?",
+    "Open.",
+  ].join("\n");
+
+  const { children } = parseEmailBody(body);
+  const mails = quotedMails(children);
+
+  expect(treeProblems(body, children)).toEqual([]);
+  expect(mails.map(({ header }) => header?.format)).toEqual([
+    "attribution",
+    undefined,
+  ]);
+  expect(mails[1]).toMatchObject({ continues: true });
+});
