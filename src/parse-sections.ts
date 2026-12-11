@@ -18,12 +18,12 @@ import type { LayoutInput, LayoutMark } from "./layout.ts";
 import { isMeetingLink, meetingBlocks } from "./meeting.ts";
 import { mentionsInText } from "./mentions.ts";
 import type { MailMention } from "./mentions.ts";
-import { ownerOf } from "./sender-words.ts";
-import type { Owner } from "./sender-words.ts";
-import { certainEnd, closedEnd } from "./signature-core.ts";
 import { nestHistory } from "./nested-history.ts";
 import type { QuotedMail, ReadQuotedMail } from "./nested-history.ts";
 import { quotedPeers } from "./quoted-evidence.ts";
+import { ownerOf } from "./sender-words.ts";
+import type { Owner } from "./sender-words.ts";
+import { certainEnd, closedEnd } from "./signature-core.ts";
 import {
   identityLine,
   isAuthoredSentence,
