@@ -11,7 +11,7 @@ import type { MailSection, ParseOptions, QuotedMail } from "../src/index.ts";
 import { textChecksum } from "../src/structure.ts";
 import { plainLine } from "../src/thread.ts";
 import { testBodies } from "./bodies.ts";
-import { flat, quotedMails, treeProblems } from "./tree.ts";
+import { flat, flatProblems, quotedMails, treeProblems } from "./tree.ts";
 
 // All names, companies and addresses below are invented.
 const ada = "ada.lind@quarry.example";
@@ -36,9 +36,15 @@ const problems = (body: string) =>
 
     const found = treeProblems(body, children, options.history?.maxDepth);
 
-    if (JSON.stringify(flat(children)) !== JSON.stringify(off)) {
+    // Without a sender no quoted mail is evidence, and with one it only adds what recurs.
+    if (
+      !options.from &&
+      JSON.stringify(flat(children)) !== JSON.stringify(off)
+    ) {
       found.push("sections differ from the flat parse");
     }
+
+    found.push(...flatProblems(body, children, off));
 
     if (off.some((section) => section.quoted)) {
       found.push("quoted mails without the option");

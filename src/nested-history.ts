@@ -3,13 +3,10 @@ import type {
   MailSection,
   ParseOptions,
 } from "./parse-sections.ts";
-import {
-  defaultHistoryDepth,
-  maxHistoryDepth,
-  splitQuotedMails,
-  withoutMarkers,
-} from "./quoted-mails.ts";
+import { copiedMessage, historyDepth } from "./quoted-evidence.ts";
+import { splitQuotedMailsOnce, withoutMarkers } from "./quoted-mails.ts";
 import type { SplitMail, SplitPart } from "./quoted-mails.ts";
+import type { MailThread } from "./thread.ts";
 
 /** What introduces a quoted mail: a header block, an attribution or a banner. */
 export interface QuotedMailHeader {
@@ -47,6 +44,9 @@ export interface QuotedMail {
   continues?: true;
   /** Quote markers in front of the mail's own lines. `value` keeps them. */
   quoteDepth: number;
+  /** With a thread: the identifier of the earlier message of the conversation that this mail
+   * copies. Absent for a mail that the conversation does not hold. */
+  messageId?: string;
   /** Message, signature and quote sections that cover the mail from the end of its header,
    * or from its start without one.
    * A `quote` section holds the next older mails in `quoted`. */
@@ -73,13 +73,9 @@ export interface NestedHistoryInput {
   evidence?: readonly string[];
   maxDepth?: number;
   read: ReadQuotedMail;
+  /** The conversation, to link a quoted mail to the message that it copies. */
+  thread?: MailThread;
 }
-
-/** The level down to which history is split: `maxDepth` as an integer from 1 to 32. */
-export const historyDepth = (maxDepth?: number) =>
-  maxDepth !== undefined && maxDepth >= 1
-    ? Math.min(maxHistoryDepth, Math.floor(maxDepth))
-    : defaultHistoryDepth;
 
 // Stands for a line of quoted history where a mail is read on its own.
 const opaque = "\u0000";
@@ -140,6 +136,9 @@ const settle = (lines: Assigned[], from: number) => {
 
 class MailBuilder {
   private readonly input: NestedHistoryInput;
+
+  /** The message that the last mail of each level copies. */
+  private readonly copies: (string | undefined)[] = [];
 
   constructor(input: NestedHistoryInput) {
     this.input = input;
@@ -298,6 +297,18 @@ class MailBuilder {
       quoted.continues = true;
     }
 
+    // A mail that continues below an inline answer copies what its upper part copies.
+    const copied =
+      mail.continues || !this.input.thread
+        ? this.copies[depth]
+        : copiedMessage(this.input.lines, mail, this.input.thread);
+
+    this.copies[depth] = copied;
+
+    if (copied !== undefined) {
+      quoted.messageId = copied;
+    }
+
     return quoted;
   }
 }
@@ -344,7 +355,7 @@ export const nestHistory = (
 
   const { offsets } = input;
 
-  const split = splitQuotedMails(
+  const split = splitQuotedMailsOnce(
     input.lines,
     history.map(
       ({ start, end }) =>

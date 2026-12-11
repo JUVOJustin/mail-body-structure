@@ -23,6 +23,7 @@ import type { Owner } from "./sender-words.ts";
 import { certainEnd, closedEnd } from "./signature-core.ts";
 import { nestHistory } from "./nested-history.ts";
 import type { QuotedMail, ReadQuotedMail } from "./nested-history.ts";
+import { quotedPeers } from "./quoted-evidence.ts";
 import {
   identityLine,
   isAuthoredSentence,
@@ -1231,8 +1232,18 @@ const markLayout = (
 
   apply(marks);
 
+  // The mails that the message quotes from its own sender confirm a block as well. A quoted
+  // mail and the peers that the parser reads on its own have none.
+  const quotedTails = options.quotedMail
+    ? undefined
+    : quotedPeers(prose, kinds, options);
+
   // The recurrence pass reads what is left, with the layout signatures in place.
-  if (tails && options.thread && options.recurrence !== false) {
+  if (
+    tails &&
+    (options.thread || quotedTails) &&
+    options.recurrence !== false
+  ) {
     const revisable = new Set<number>();
 
     for (const { start, end, signatureEvidence, typedBelow } of marks) {
@@ -1249,6 +1260,7 @@ const markLayout = (
       kind: (i) => (kinds[i] === "message" && covered[i] ? "quote" : kinds[i]),
       lines,
       open,
+      quoted: quotedTails,
       revisable: (i) => revisable.has(i),
       shownBefore,
       tails,
@@ -1497,6 +1509,7 @@ const nestQuotedMails = (
       offsets,
       read: readQuotedMail(options.layout),
       source,
+      thread: options.thread,
     });
   }
 };

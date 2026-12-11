@@ -623,10 +623,18 @@ class SectionSplitter {
   }
 }
 
+/** A line range to split: reply history, or with `"forward"` a forwarded mail in a message. */
+export type SplitRange = readonly [
+  start: number,
+  end: number,
+  kind?: "forward",
+];
+
 /**
  * Split reply history into the mails that it quotes. `sections` are the line ranges of the
  * history sections of one body, in order. Each one yields its mails, which cover it, or
- * `undefined` when it holds no text or follows the cap of `maxQuotedMails`.
+ * `undefined` when it holds no text or follows the cap of `maxQuotedMails`. A mail continues
+ * from one history section into the next, but not into or out of a forwarded mail.
  *
  * A header block or an attribution opens a mail inside the one above it, so a chain of replies
  * nests. A line that is quoted less deeply than a mail ends it, and a deeper quote level that
@@ -635,22 +643,24 @@ class SectionSplitter {
  */
 export const splitQuotedMails = (
   lines: readonly string[],
-  sections: readonly (readonly [number, number])[],
+  sections: readonly SplitRange[],
   maxDepth = defaultHistoryDepth
 ): (SplitMail[] | undefined)[] => {
   const split: (SplitMail[] | undefined)[] = [];
   let count = 0;
   let carry: Carry = [];
 
-  for (const section of sections) {
-    const splitter = new SectionSplitter(lines, section, {
-      carry,
+  for (const [start, end, kind] of sections) {
+    const splitter = new SectionSplitter(lines, [start, end], {
+      carry: kind ? [] : carry,
       count,
       maxDepth,
     });
 
     if (count < maxQuotedMails) {
-      carry = splitter.split();
+      const open = splitter.split();
+
+      carry = kind ? [] : open;
       ({ count } = splitter);
     }
 
@@ -659,3 +669,40 @@ export const splitQuotedMails = (
 
   return split;
 };
+
+const splits = new WeakMap<
+  readonly string[],
+  { key: string; split: (SplitMail[] | undefined)[] }
+>();
+
+/**
+ * `splitQuotedMails`, kept for the last ranges and depth asked for one array of lines: the
+ * parser reads the quoted mails of a body as evidence first and returns them later.
+ */
+export const splitQuotedMailsOnce = (
+  lines: readonly string[],
+  sections: readonly SplitRange[],
+  maxDepth = defaultHistoryDepth
+) => {
+  const key = `${maxDepth}|${sections.join("|")}`;
+  const kept = splits.get(lines);
+
+  if (kept?.key === key) {
+    return kept.split;
+  }
+
+  const split = splitQuotedMails(lines, sections, maxDepth);
+
+  splits.set(lines, { key, split });
+
+  return split;
+};
+
+/** Every mail of a split with the mails that it quotes, in source order. */
+export const everyMail = (mails: readonly SplitMail[]): SplitMail[] =>
+  mails.flatMap((mail) => [
+    mail,
+    ...mail.parts.flatMap((part) =>
+      part.type === "quote" && part.mails ? everyMail(part.mails) : []
+    ),
+  ]);

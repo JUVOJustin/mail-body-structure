@@ -132,3 +132,43 @@ export const quotedMails = (children: readonly MailSection[]): QuotedMail[] =>
       ...quotedMails(quoted.children),
     ])
   );
+
+// The kind and evidence of the section that each line of a body starts in.
+const lineKinds = (source: string, children: readonly MailSection[]) => {
+  const kinds: string[] = [];
+  let at = 0;
+
+  for (const { end, signatureEvidence, type } of children) {
+    for (; at < end; at = source.indexOf("\n", at) + 1 || source.length) {
+      kinds.push(`${type} ${signatureEvidence ?? ""}`.trim());
+    }
+  }
+
+  return kinds;
+};
+
+/**
+ * How the sections of a parse with quoted mails differ from those without, beyond what the
+ * mails may add: a block that a quoted mail of the sender confirms turns from message, or
+ * from a signature that stays visible, into a `recurring` signature.
+ */
+export const flatProblems = (
+  source: string,
+  nested: readonly MailSection[],
+  off: readonly MailSection[]
+) => {
+  const before = lineKinds(source, off);
+  const found: string[] = [];
+
+  for (const [i, kind] of lineKinds(source, nested).entries()) {
+    const added =
+      kind === "signature recurring" &&
+      ["message", "signature layout", "signature sender"].includes(before[i]);
+
+    if (kind !== before[i] && !added) {
+      found.push(`line ${i}: ${before[i]} became ${kind}`);
+    }
+  }
+
+  return found;
+};
