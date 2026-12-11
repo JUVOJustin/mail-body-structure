@@ -1,3 +1,4 @@
+import { pastedMessage } from "./conventions.ts";
 import type {
   MailDocument,
   MailSection,
@@ -14,7 +15,7 @@ import {
   splitQuotedMailsOnce,
   withoutMarkers,
 } from "./quoted-mails.ts";
-import type { SplitMail, SplitPart } from "./quoted-mails.ts";
+import type { SplitMail, SplitPart, SplitRange } from "./quoted-mails.ts";
 import type { MailThread } from "./thread.ts";
 
 /** What introduces a quoted mail: a header block, an attribution or a banner. */
@@ -37,8 +38,9 @@ export interface QuotedMailHeader {
 /** One mail that a history section quotes. */
 export interface QuotedMail {
   type: "mail";
-  /** `history` is folded with its section. `forward` is reserved for forwarded mails in
-   * message sections, which a later version adds; this version only returns `history`. */
+  /** `history` for a mail in reply history, which is folded with its section. `forward` for a
+   * mail that a message section forwards: it stays visible like the text around it, and the
+   * history and the signatures inside it are sections of their own to fold. */
   kind: "forward" | "history";
   /** 1 for a mail directly in a section of the message, 2 for a mail that it quotes. */
   depth: number;
@@ -92,6 +94,8 @@ export interface NestedHistoryInput {
   peers?: boolean;
   /** The caller's `layout` option, which the readings depend on. */
   layout?: boolean;
+  /** Line ranges that client markup marks as a forwarded message. */
+  forwards?: readonly (readonly [number, number])[];
 }
 
 // Stands for a line of quoted history where a mail is read on its own.
@@ -171,36 +175,49 @@ interface MailText {
 // its index does.
 const readings = new WeakMap<object, Map<string, readonly Assigned[]>>();
 
+// Whether the plain reading of a line stands against a reading that knows more: its signature
+// where the other reads message, and its certainty where the other is less sure.
+const stands = (plain: Assigned, informed: Assigned) =>
+  plain.type === "signature" &&
+  (informed.type === "message" ||
+    (informed.type === "signature" &&
+      !plain.signatureEvidence &&
+      informed.signatureEvidence !== undefined));
+
 // A reading with the mails that were shown before may only add: a signature of the plain
-// reading that it takes for message stays that signature. Blank lines between two signatures
-// belong to the upper one.
+// reading stays one, and stays certain where it was. A blank line of a signature goes with
+// the signature above it, or else with the one below.
 const added = (
   text: readonly string[],
   plain: readonly Assigned[],
   informed: readonly Assigned[]
 ): Assigned[] => {
   const lines = informed.map((line, i) =>
-    line.type === "message" && plain[i].type === "signature" && text[i].trim()
+    text[i].trim() && stands(plain[i], line)
       ? { ...plain[i], key: `plain ${plain[i].key}` }
       : line
   );
+
+  // The next line with text below each line.
+  const below: (Assigned | undefined)[] = [];
+  let next: Assigned | undefined;
+
+  for (let i = lines.length - 1; i >= 0; i -= 1) {
+    below[i] = next;
+    next = text[i].trim() ? lines[i] : next;
+  }
 
   let above: Assigned | undefined;
 
   for (let i = 0; i < lines.length; i += 1) {
     if (text[i].trim()) {
       above = lines[i];
-      continue;
-    }
+    } else if (lines[i].type === "signature" || plain[i].type === "signature") {
+      const signature = [above, below[i]].find(
+        (line) => line?.type === "signature"
+      );
 
-    const below = lines.slice(i).find((_, k) => text[i + k].trim());
-
-    if (
-      lines[i].type === "message" &&
-      above?.type === "signature" &&
-      below?.type === "signature"
-    ) {
-      lines[i] = above;
+      lines[i] = signature ?? lines[i];
     }
   }
 
@@ -382,28 +399,31 @@ class MailBuilder {
     return { from: from ?? sender, thread: original };
   }
 
-  // The section that each line of the mail's text belongs to, read like a message of its own
-  // and, where mails were shown before it, once more with those.
+  // The section that each line of the mail's text belongs to. The mail is read like a first
+  // message from the mailbox in its header. Where more is known, a sender that its name
+  // resolves to or mails that were shown before it, it is read once more with that, and that
+  // reading only adds to the first.
   private read(mail: SplitMail) {
     const { history, marked, text } = this.textOf(mail);
     const { from, thread } = this.readerOf(mail);
     const body = text.join("\n");
-    const context = { evidence: marked, from, history };
+    const written = mail.sender?.mailbox;
 
     // Later messages of a conversation quote the same mails again.
     const key = [
-      from,
       this.input.layout,
       history.join(";"),
       marked?.join("\n"),
       body,
     ].join("\u0001");
 
-    const plain = this.once(`plain ${key}`, () =>
-      assignments(text, this.input.read(body, context))
+    const context = { evidence: marked, history };
+
+    const plain = this.once(`plain ${written} ${key}`, () =>
+      assignments(text, this.input.read(body, { ...context, from: written }))
     );
 
-    if (!thread) {
+    if (!thread && from === written) {
       return plain;
     }
 
@@ -411,13 +431,16 @@ class MailBuilder {
       added(
         text,
         plain,
-        assignments(text, this.input.read(body, { ...context, thread }))
+        assignments(text, this.input.read(body, { ...context, from, thread }))
       );
 
-    // What the mails of this body show depends on the body, a message's position does not.
+    // What the mails of this body show depends on the body. The position of a message of the
+    // conversation does not, and neither does a sender.
     const at = this.copied.get(mail);
 
-    return at === undefined ? informed() : this.once(`${at} ${key}`, informed);
+    return thread && at === undefined
+      ? informed()
+      : this.once(`${at} ${from} ${written} ${key}`, informed);
   }
 
   private once(key: string, read: () => readonly Assigned[]) {
@@ -532,7 +555,11 @@ class MailBuilder {
     return at === undefined ? undefined : thread?.index.messages?.[at].id;
   }
 
-  build(mail: SplitMail, depth: number): QuotedMail {
+  build(
+    mail: SplitMail,
+    depth: number,
+    kind: QuotedMail["kind"] = "history"
+  ): QuotedMail {
     const start = this.at(mail.start);
     const end = this.at(mail.end);
     const messageId = this.link(mail, depth);
@@ -541,7 +568,7 @@ class MailBuilder {
       children: this.sections(mail, depth),
       depth,
       end,
-      kind: "history",
+      kind,
       quoteDepth: mail.quoteDepth,
       start,
       type: "mail",
@@ -594,41 +621,107 @@ export const withNestedHistory = (
   history: { ...options.history, nested: options.history?.nested ?? true },
 });
 
+// Rows between the start of a forward and the header that the splitter finds for it: a
+// banner, a rule and blank lines.
+const maxForwardLead = 4;
+
+// Where a forwarded mail starts in the lines of a message section: where client markup marks
+// a forward, or at a banner or a header block that the author pasted. The forward runs to the
+// end of its section.
+const forwardStart = (
+  { forwards, lines }: NestedHistoryInput,
+  start: number,
+  end: number
+) => {
+  let marked = end;
+
+  for (const [from, to] of forwards ?? []) {
+    if (from < end && to > start) {
+      marked = Math.min(marked, Math.max(from, start));
+    }
+  }
+
+  for (let line = start; line < marked; line += 1) {
+    if (pastedMessage(lines, line)) {
+      return { marked: false, start: line };
+    }
+  }
+
+  return marked < end ? { marked: true, start: marked } : undefined;
+};
+
+// Without client markup, a forward is one only where the splitter finds its header as well.
+const opensForward = (mails: readonly SplitMail[], start: number) =>
+  mails[0].header !== undefined &&
+  (mails[0].headerStart ?? mails[0].start) - start <= maxForwardLead;
+
+interface Target {
+  section: MailSection;
+  range: SplitRange;
+  /** Whether client markup marks the forward; history needs no mark. */
+  marked: boolean;
+}
+
+// The sections that hold quoted mails with the lines to split: history as a whole, and a
+// message from the start of a forward on.
+const targetsOf = (document: MailDocument, input: NestedHistoryInput) => {
+  const targets: Target[] = [];
+
+  for (const section of document.children) {
+    const start = lineAt(input.offsets, section.start);
+    const end = lineAt(input.offsets, section.end);
+
+    const forward =
+      section.type === "message" ? forwardStart(input, start, end) : undefined;
+
+    if (section.type === "quote") {
+      targets.push({ marked: true, range: [start, end], section });
+    } else if (forward) {
+      targets.push({
+        marked: forward.marked,
+        range: [forward.start, end, "forward"],
+        section,
+      });
+    }
+  }
+
+  return targets;
+};
+
 /**
- * Add the mails that each history section quotes as `quoted`. The sections themselves stay as
- * they are: the tree hangs below them.
+ * Add the mails that each history section quotes, and the mails that a message section
+ * forwards, as `quoted`. The sections themselves stay as they are: the tree hangs below them.
  */
 export const nestHistory = (
   document: MailDocument,
   input: NestedHistoryInput
 ) => {
-  const history = document.children.filter(({ type }) => type === "quote");
+  const targets = targetsOf(document, input);
 
-  if (!history.length) {
+  if (!targets.length) {
     return;
   }
 
-  const { offsets } = input;
-
   const split = splitQuotedMailsOnce(
     input.lines,
-    history.map(
-      ({ start, end }) =>
-        [lineAt(offsets, start), lineAt(offsets, end)] as const
-    ),
+    targets.map(({ range }) => range),
     historyDepth(input.maxDepth)
   );
 
-  const builder = new MailBuilder(
-    input,
-    split.flatMap((mails) => everyMail(mails ?? []))
-  );
-
-  for (const [i, section] of history.entries()) {
+  const found = targets.flatMap(({ marked, range, section }, i) => {
     const mails = split[i];
 
-    if (mails) {
-      section.quoted = mails.map((mail) => builder.build(mail, 1));
-    }
+    return mails && (marked || opensForward(mails, range[0]))
+      ? [{ kind: range[2] ?? ("history" as const), mails, section }]
+      : [];
+  });
+
+  const builder = new MailBuilder(
+    input,
+    found.flatMap(({ mails }) => everyMail(mails))
+  );
+
+  for (const { kind, mails, section } of found) {
+    section.quoted = mails.map((mail) => builder.build(mail, 1, kind));
   }
 };

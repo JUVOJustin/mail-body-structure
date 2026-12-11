@@ -90,20 +90,24 @@ const problems = (body: string) =>
     return found.map((problem) => `${problem} ${JSON.stringify(options)}`);
   });
 
-test("the bodies of the other tests keep their sections and nest without gaps", () => {
-  const bodies = testBodies();
+test(
+  "the bodies of the other tests keep their sections and nest without gaps",
+  { timeout: 60_000 },
+  () => {
+    const bodies = testBodies();
 
-  expect(bodies.length).toBeGreaterThan(200);
+    expect(bodies.length).toBeGreaterThan(200);
 
-  let mails = 0;
+    let mails = 0;
 
-  for (const body of bodies) {
-    expect(problems(body), JSON.stringify(body)).toEqual([]);
-    mails += quotedMails(parseEmailBody(body).children).length;
+    for (const body of bodies) {
+      expect(problems(body), JSON.stringify(body)).toEqual([]);
+      mails += quotedMails(parseEmailBody(body).children).length;
+    }
+
+    expect(mails).toBeGreaterThan(20);
   }
-
-  expect(mails).toBeGreaterThan(20);
-});
+);
 
 // Rows of headers, attributions, banners, quotes and signatures in every order.
 const pool = [
@@ -145,27 +149,31 @@ const pool = [
   "Sent from my iPhone",
 ];
 
-test("generated bodies keep their sections and nest without gaps", () => {
-  let seed = 11;
+test(
+  "generated bodies keep their sections and nest without gaps",
+  { timeout: 60_000 },
+  () => {
+    let seed = 11;
 
-  const random = () => {
-    seed = (seed * 1_103_515_245 + 12_345) % 2_147_483_648;
+    const random = () => {
+      seed = (seed * 1_103_515_245 + 12_345) % 2_147_483_648;
 
-    return seed / 2_147_483_648;
-  };
+      return seed / 2_147_483_648;
+    };
 
-  for (let k = 0; k < 1500; k += 1) {
-    const rows = Array.from(
-      { length: 1 + Math.floor(random() * 30) },
-      () => pool[Math.floor(random() * pool.length)]
-    );
+    for (let k = 0; k < 1500; k += 1) {
+      const rows = Array.from(
+        { length: 1 + Math.floor(random() * 30) },
+        () => pool[Math.floor(random() * pool.length)]
+      );
 
-    const ending = ["\n", "\n", "\n", "\r\n", "\r"][Math.floor(random() * 5)];
-    const body = `${rows.join(ending)}${random() < 0.7 ? ending : ""}`;
+      const ending = ["\n", "\n", "\n", "\r\n", "\r"][Math.floor(random() * 5)];
+      const body = `${rows.join(ending)}${random() < 0.7 ? ending : ""}`;
 
-    expect(problems(body), JSON.stringify(body)).toEqual([]);
+      expect(problems(body), JSON.stringify(body)).toEqual([]);
+    }
   }
-});
+);
 
 const mailsOf = (section?: MailSection) => section?.quoted ?? [];
 

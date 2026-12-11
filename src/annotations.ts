@@ -5,13 +5,15 @@ import { keepsAuthoredText } from "./signature-evidence.ts";
 export interface MailAnnotationOptions {
   /**
    * Leave out the sections that authored text hides: quotes and signatures for which
-   * `keepsAuthoredText` is false. `stripMailAnnotations` cannot restore them.
+   * `keepsAuthoredText` is false. `stripMailAnnotations` cannot restore them. A forwarded
+   * mail is authored content of its message and stays whole, with its blocks.
    */
   omitHidden?: boolean;
   /**
    * Write the quoted mails of a history section as `mail` blocks inside its `history` block,
-   * with their own `signature` and `history` blocks (default `true`). Pass `false` for one flat
-   * `history` block per section, as 0.7.0 wrote it.
+   * with their own `signature` and `history` blocks, and the mails that a message forwards
+   * as `mail` blocks of the body (default `true`). Pass `false` for one flat `history` block
+   * per section and bare message text, as 0.7.0 wrote them.
    */
   nested?: boolean;
 }
@@ -180,38 +182,63 @@ const checkCover = (
   }
 };
 
-// Quoted mails cover their section, and a mail's sections cover it from the end of its header.
+// A mail continues its section at `at` with the text of its range, and its header lies in it.
+const checkMail = (source: string, mail: QuotedMail, at: number) => {
+  const body = mail.header?.end ?? mail.start;
+
+  if (
+    mail.start !== at ||
+    (mail.header?.start ?? body) < mail.start ||
+    body < (mail.header?.start ?? mail.start) ||
+    body > mail.end ||
+    mail.value !== source.slice(mail.start, mail.end) ||
+    !startsLine(source, mail.start) ||
+    (body < source.length && !startsLine(source, body))
+  ) {
+    throw new RangeError(
+      `The quoted mail from ${mail.start} to ${mail.end} does not continue its section at ${at} with the text of that range`
+    );
+  }
+
+  return body;
+};
+
+// Quoted mails cover their history section, forwarded mails their message section from the
+// first one on, and a mail's sections cover it from the end of its header.
 const checkQuoted = (
   source: string,
   section: MailSection,
   mails: readonly QuotedMail[]
 ) => {
-  let at = section.start;
+  const forwards = section.type === "message";
+  let at = forwards ? (mails[0]?.start ?? section.end) : section.start;
+
+  if (at < section.start) {
+    throw new RangeError(
+      `The forwarded mail from ${at} starts before its message section at ${section.start}`
+    );
+  }
 
   for (const mail of mails) {
-    const body = mail.header?.end ?? mail.start;
-
-    if (
-      mail.start !== at ||
-      (mail.header?.start ?? body) < mail.start ||
-      body < (mail.header?.start ?? mail.start) ||
-      body > mail.end ||
-      mail.value !== source.slice(mail.start, mail.end) ||
-      !startsLine(source, mail.start) ||
-      (body < source.length && !startsLine(source, body))
-    ) {
+    if ((mail.kind === "forward") !== forwards) {
       throw new RangeError(
-        `The quoted mail from ${mail.start} to ${mail.end} does not continue its section at ${at} with the text of that range`
+        `The quoted mail from ${mail.start} to ${mail.end} is of kind ${mail.kind} in a ${section.type} section; a message section holds forwarded mails and a history section the mails of the history`
       );
     }
 
-    checkCover(source, mail.children, body, mail.end, true);
+    checkCover(
+      source,
+      mail.children,
+      checkMail(source, mail, at),
+      mail.end,
+      true
+    );
     at = mail.end;
   }
 
-  if (at !== section.end || section.type !== "quote") {
+  if (at !== section.end || section.type === "signature") {
     throw new RangeError(
-      `The quoted mails of the ${section.type} section from ${section.start} to ${section.end} end at ${at}; they must cover a history section`
+      `The quoted mails of the ${section.type} section from ${section.start} to ${section.end} end at ${at}; they must cover a history section, or a message section from the first forwarded mail on`
     );
   }
 };
@@ -237,38 +264,41 @@ const push = (parts: Part[], part: Part) => {
   }
 };
 
-const sectionPart = (
+// A section as parts: bare text for a message, a block for history and signatures. A
+// message that forwards mails is its note as text and one `mail` block for each of them.
+const sectionParts = (
   source: string,
   section: MailSection,
   nested: boolean
-): Part => {
-  if (section.type === "message") {
-    return bare(section.value);
+): Part[] => {
+  const mails = nested ? section.quoted : undefined;
+
+  if (section.type === "message" && !mails?.length) {
+    return [bare(section.value)];
   }
 
-  if (!(nested && section.quoted)) {
-    return { label: label(section), parts: [bare(section.value)], text: "" };
+  if (!mails) {
+    return [{ label: label(section), parts: [bare(section.value)], text: "" }];
   }
 
-  return {
-    label: "history",
-    parts: section.quoted.map((mail): Part => {
-      const parts: Part[] = [];
+  const blocks = mails.map((mail): Part => {
+    const parts: Part[] = [];
 
-      // The rows that introduce the mail stay bare text at the top of its block.
-      push(
-        parts,
-        bare(source.slice(mail.start, mail.header?.end ?? mail.start))
-      );
+    // The rows that introduce the mail stay bare text at the top of its block.
+    push(parts, bare(source.slice(mail.start, mail.header?.end ?? mail.start)));
 
-      for (const child of mail.children) {
-        push(parts, sectionPart(source, child, nested));
+    for (const child of mail.children) {
+      for (const part of sectionParts(source, child, nested)) {
+        push(parts, part);
       }
+    }
 
-      return { label: mailLabel(mail), parts, text: "" };
-    }),
-    text: "",
-  };
+    return { label: mailLabel(mail), parts, text: "" };
+  });
+
+  return section.type === "message"
+    ? [bare(source.slice(section.start, mails[0].start)), ...blocks]
+    : [{ label: "history", parts: blocks, text: "" }];
 };
 
 // The levels of blocks below a part: none for text and for a block that holds only text.
@@ -306,7 +336,7 @@ const written = (part: Part, fence: number, last: boolean): string => {
   if (content && !endsLine(content)) {
     if (!last) {
       throw new RangeError(
-        "A history or signature section without a final line ending must end the source"
+        "A history, signature or forwarded mail without a final line ending must end the source"
       );
     }
 
@@ -316,10 +346,21 @@ const written = (part: Part, fence: number, last: boolean): string => {
   return `${opening}${colons}\n`;
 };
 
-type BlockLabel = "history" | "mail" | "message" | "signature";
+type BlockLabel = "forward" | "history" | "mail" | "message" | "signature";
 
 const mailOpening =
-  /^mail(?:\{from="[^"\r\n]*"(?: kind="forward")?\}|\{kind="forward"\})?$/u;
+  /^mail(?:\{from="[^"\r\n]*"(?<named> kind="forward")?\}|(?<bare>\{kind="forward"\}))?$/u;
+
+// A `mail` block with `kind="forward"` is a forwarded mail, any other a mail in history.
+const mailBlock = (rest: string): BlockLabel | undefined => {
+  const groups = mailOpening.exec(rest)?.groups;
+
+  if (!groups) {
+    return;
+  }
+
+  return groups.named || groups.bare ? "forward" : "mail";
+};
 
 const blockLabel = (rest: string): BlockLabel | undefined => {
   if (rest === "history" || rest === "message" || rest === "signature") {
@@ -327,7 +368,7 @@ const blockLabel = (rest: string): BlockLabel | undefined => {
   }
 
   if (rest.startsWith("mail")) {
-    return mailOpening.test(rest) ? "mail" : undefined;
+    return mailBlock(rest);
   }
 
   const evidence = /^signature\{evidence="(?<value>[a-z]+)"\}$/u.exec(rest)
@@ -338,11 +379,17 @@ const blockLabel = (rest: string): BlockLabel | undefined => {
     : undefined;
 };
 
-// The blocks that the body holds, and those that a block of each label holds one colon
-// shorter. Message and signature blocks hold text only.
-const bodyBlocks: readonly BlockLabel[] = ["history", "message", "signature"];
+// The blocks that the body holds, a forwarded mail among them, and those that a block of
+// each label holds one colon shorter. Message and signature blocks hold text only.
+const bodyBlocks: readonly BlockLabel[] = [
+  "forward",
+  "history",
+  "message",
+  "signature",
+];
 
 const blocksInside: Record<BlockLabel, readonly BlockLabel[]> = {
+  forward: ["history", "signature"],
   history: ["mail"],
   mail: ["history", "signature"],
   message: [],
@@ -450,7 +497,8 @@ const inner = (value: string, block: BlockLabel, length: number) => {
 
 /**
  * Remove the fences that `annotateMailBody` wrote and return the body. The fences are the
- * lines with the longest run of leading colons. Inside a `history` block, the lines with one
+ * lines with the longest run of leading colons: `history`, `signature` and `message` blocks
+ * and the `mail{… kind="forward"}` blocks of forwarded mails. Inside a `history` block, the lines with one
  * colon less are the fences of its `mail` blocks, and inside a `mail` block those of its
  * `history` and `signature` blocks, level by level. Text whose longest lines are not a valid
  * sequence of such fences, or that has none of three or more colons, comes back unchanged;
@@ -469,8 +517,9 @@ export const stripMailAnnotations = (text: string) => {
  * stays bare, history is a `:::history` block and a signature a `:::signature` block, with
  * `{evidence="…"}` when the section carries `signatureEvidence`. A history section that holds
  * `quoted` mails writes each of them as a `mail{from="…"}` block inside its `history` block,
- * with the mail's own `signature` and `history` blocks inside that. The text inside stays
- * exactly as in `source`.
+ * with the mail's own `signature` and `history` blocks inside that. A mail that a message
+ * section forwards is a `mail{from="…" kind="forward"}` block of the body, below the bare
+ * text of the author's note. The text inside stays exactly as in `source`.
  *
  * Top-level fences are the longest. A block inside another has one colon less than its
  * parent, and the innermost fences are one colon longer than any run of colons that starts a
@@ -491,7 +540,9 @@ export const annotateMailBody = (
 
   for (const section of sections) {
     if (!(omitHidden && hidden(section))) {
-      push(kept, sectionPart(source, section, nested));
+      for (const part of sectionParts(source, section, nested)) {
+        push(kept, part);
+      }
     }
   }
 

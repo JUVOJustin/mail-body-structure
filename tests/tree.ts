@@ -7,8 +7,9 @@ const atLineStart = (source: string, offset: number) =>
 
 /**
  * What is wrong with the quoted mails below the sections of a body: the mails of a history
- * section cover it, a mail's sections cover it from the end of its header, every range starts
- * at a line start and holds its own slice of the source, and no level is deeper than allowed.
+ * section cover it, forwarded mails cover their message section from the first one on, a
+ * mail's sections cover it from the end of its header, every range starts at a line start
+ * and holds its own slice of the source, and no level is deeper than allowed.
  */
 export const treeProblems = (
   source: string,
@@ -51,11 +52,15 @@ export const treeProblems = (
     }
   };
 
-  const mail = (quoted: QuotedMail, depth: number) => {
+  const mail = (
+    quoted: QuotedMail,
+    depth: number,
+    kind: QuotedMail["kind"]
+  ) => {
     const { header } = quoted;
     count += 1;
 
-    if (quoted.kind !== "history" || quoted.depth !== depth) {
+    if (quoted.kind !== kind || quoted.depth !== depth) {
       found.push(`mail: kind ${quoted.kind} at depth ${quoted.depth}`);
     }
 
@@ -97,15 +102,29 @@ export const treeProblems = (
         found.push("signature: blank");
       }
 
-      if (section.quoted && section.type !== "quote") {
-        found.push(`quoted: on a ${section.type} section`);
+      // Forwarded mails stand in a message section of the body, below the author's note.
+      const forwards = section.type === "message" && depth === 1;
+      const first = section.quoted?.[0]?.start ?? section.start;
+
+      if (
+        section.quoted &&
+        (section.quoted.length === 0 ||
+          first < section.start ||
+          !(section.type === "quote" || forwards))
+      ) {
+        found.push(`quoted: on a ${section.type} section at depth ${depth}`);
       }
 
       if (section.quoted) {
-        cover(section.quoted, section.start, section.end, "mails");
+        cover(
+          section.quoted,
+          forwards ? first : section.start,
+          section.end,
+          "mails"
+        );
 
         for (const quoted of section.quoted) {
-          mail(quoted, depth);
+          mail(quoted, depth, forwards ? "forward" : "history");
         }
       }
     }
@@ -180,10 +199,16 @@ const leaves = (
 ): { end: number; kind: string }[] =>
   children.flatMap((section) =>
     section.quoted
-      ? section.quoted.flatMap((mail) => [
-          ...(mail.header ? [{ end: mail.header.end, kind: "header" }] : []),
-          ...leaves(mail.children),
-        ])
+      ? [
+          // The author's note above a forwarded mail.
+          ...(section.type === "message"
+            ? [{ end: section.quoted[0].start, kind: "message" }]
+            : []),
+          ...section.quoted.flatMap((mail) => [
+            ...(mail.header ? [{ end: mail.header.end, kind: "header" }] : []),
+            ...leaves(mail.children),
+          ]),
+        ]
       : [
           {
             end: section.end,
@@ -208,7 +233,8 @@ export const deepKinds = (source: string, children: readonly MailSection[]) => {
 
 /**
  * What reading quoted mails with the mails before them takes away: it may add signatures and
- * certainty, but a signature never turns into message and no mail moves.
+ * certainty, but a signature never turns into message or loses its certainty, and no mail
+ * moves.
  */
 export const evidenceProblems = (
   source: string,
@@ -225,7 +251,8 @@ export const evidenceProblems = (
       kind.split(" ")[0] !== was.split(" ")[0] &&
       !(was === "message" && kind.startsWith("signature"));
 
-    if (moved) {
+    // A signature without evidence is certain, and stays so.
+    if (moved || (was === "signature" && kind !== was)) {
       found.push(`line ${i}: ${was} became ${kind}`);
     }
   }

@@ -367,7 +367,56 @@ test("random bodies and random trees round trip exactly", () => {
     to,
   ];
 
-  // Sections that cover a range, with history split into mails down to four levels.
+  // Mails that cover a range, each with or without a header and with sections of its own.
+  const mailsIn = (
+    body: string,
+    [from, to]: readonly [number, number],
+    depth: number,
+    kind: QuotedMail["kind"]
+  ): QuotedMail[] => {
+    let at = from;
+
+    return cuts(body, from, to, 0.2).map((mailEnd) => {
+      const inside = lineStarts(body, at, mailEnd);
+      const headerEnd = draw() < 0.6 ? (inside[0] ?? mailEnd) : at;
+
+      const quoted: QuotedMail = {
+        // A mail that is nothing but its header holds no section.
+        children:
+          headerEnd < mailEnd
+            ? // oxlint-disable-next-line no-use-before-define -- mails and sections nest in turn
+              sectionsIn(body, headerEnd, mailEnd, depth + 1)
+            : [],
+        depth,
+        end: mailEnd,
+        kind,
+        quoteDepth: 0,
+        start: at,
+        type: "mail",
+        value: body.slice(at, mailEnd),
+      };
+
+      if (headerEnd > at) {
+        quoted.header = {
+          end: headerEnd,
+          format: "header",
+          from: pick([
+            undefined,
+            { mailbox: "pip@harbor.example" },
+            { name: 'Pip "P" Ward' },
+          ]),
+          start: at,
+        };
+      }
+
+      at = mailEnd;
+
+      return quoted;
+    });
+  };
+
+  // Sections that cover a range, with history split into mails down to four levels and
+  // forwarded mails in the messages of the body.
   const sectionsIn = (
     body: string,
     from: number,
@@ -391,44 +440,14 @@ test("random bodies and random trees round trip exactly", () => {
       }
 
       if (type === "quote" && depth < 4 && draw() < 0.7) {
-        let at = start;
+        section.quoted = mailsIn(body, [start, end], depth, "history");
+      }
 
-        section.quoted = cuts(body, start, end, 0.2).map((mailEnd) => {
-          const inside = lineStarts(body, at, mailEnd);
-          const headerEnd = draw() < 0.6 ? (inside[0] ?? mailEnd) : at;
+      // A message of the body forwards mails below a note, or from its first line on.
+      if (type === "message" && depth === 1 && draw() < 0.4) {
+        const first = pick([start, ...lineStarts(body, start, end)]);
 
-          const quoted: QuotedMail = {
-            // A mail that is nothing but its header holds no section.
-            children:
-              headerEnd < mailEnd
-                ? sectionsIn(body, headerEnd, mailEnd, depth + 1)
-                : [],
-            depth,
-            end: mailEnd,
-            kind: "history",
-            quoteDepth: 0,
-            start: at,
-            type: "mail",
-            value: body.slice(at, mailEnd),
-          };
-
-          if (headerEnd > at) {
-            quoted.header = {
-              end: headerEnd,
-              format: "header",
-              from: pick([
-                undefined,
-                { mailbox: "pip@harbor.example" },
-                { name: 'Pip "P" Ward' },
-              ]),
-              start: at,
-            };
-          }
-
-          at = mailEnd;
-
-          return quoted;
-        });
+        section.quoted = mailsIn(body, [first, end], depth, "forward");
       }
 
       start = end;

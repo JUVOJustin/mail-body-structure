@@ -59,8 +59,11 @@ export interface MailSection {
   start: number;
   end: number;
   value: string;
-  /** The mails that a `quote` section quotes, in source order. They cover the section. Absent
-   * with `history: { nested: false }`, for history beyond the caps and on other sections. */
+  /** The mails that the section holds, in source order. Those of a `quote` section cover it.
+   * In a `message` section they are forwarded mails of kind `forward`: they run from the
+   * start of the first one to the end of the section, and the text above is the author's
+   * note. Absent with `history: { nested: false }`, for history beyond the caps and on
+   * sections without mails. */
   quoted?: QuotedMail[];
 }
 
@@ -1495,17 +1498,20 @@ const readQuotedMail =
       thread,
     }).children;
 
-// With `history.nested`, each history section gets the mails that it quotes.
+// With `history.nested`, each history section gets the mails that it quotes, and a message
+// section the mails that it forwards.
 const nestQuotedMails = (
   document: MailDocument,
   source: string,
   lines: readonly string[],
   offsets: readonly number[],
-  options: ProjectionOptions
+  options: ProjectionOptions,
+  forwards: readonly MailStructureRange[]
 ) => {
   if (options.history?.nested) {
     nestHistory(document, {
       evidence: options.signatureEvidenceLines,
+      forwards: forwards.map(({ start, end }) => [start, end]),
       layout: options.layout,
       lines,
       maxDepth: options.history.maxDepth,
@@ -1619,7 +1625,16 @@ export const parseProjectedBody = (
   );
   markStructureRanges(document, source, offsets, structure, prose, kinds);
 
-  nestQuotedMails(document, source, prose, offsets, options);
+  nestQuotedMails(
+    document,
+    source,
+    prose,
+    offsets,
+    options,
+    structure.flatMap((range) =>
+      range.kind === "forward" ? [withForwardRule(range, prose, kinds)] : []
+    )
+  );
 
   return document;
 };
