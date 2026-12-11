@@ -37,11 +37,16 @@ export interface MailMarkdownOptions {
   preformattedLines?: boolean;
   /**
    * The URL a `cid:` image shows, for a Content-ID without angle brackets. An image without
-   * one gets an empty target, which leaves its alt text as caption.
+   * one keeps its alt text as text.
    */
   contentImage?: (contentId: string) => string | undefined;
-  /** Elements hidden with inline `display:none`, `visibility:hidden` or `hidden` are left out. Off by default. */
+  /** Elements hidden with inline `display:none`, `visibility:hidden` or `hidden` are left out. */
   hiddenContent?: boolean;
+  /**
+   * Runs of three or more invisible filler characters, such as `&zwnj;`, `&#847;` and `&shy;`
+   * between spaces in a newsletter preheader, are left out.
+   */
+  fillerRuns?: boolean;
   /** Lists and quotations nested deeper continue at this level. Defaults to 32. */
   maxNesting?: number;
   /**
@@ -201,7 +206,7 @@ export const imageAltPlugin = () =>
 
 /**
  * Points each `cid:` image at the URL `resolve` returns for its Content-ID. Without one the
- * target is empty, so a Markdown renderer leaves its alt text as caption.
+ * target is empty, and `imageCaptions` writes the alt text as text.
  */
 export const contentImagePlugin = (
   resolve?: (contentId: string) => string | undefined
@@ -220,7 +225,6 @@ export const contentImagePlugin = (
     },
   });
 
-/** Whether an element is hidden by an inline style or the `hidden` attribute. */
 // Browsers ignore whitespace and control characters in a scheme, so `java\tscript:` runs too.
 const ignoredInScheme = /[\p{Cc}\s]/gu;
 const unsafeScheme = /^(?:javascript|vbscript|data):/iu;
@@ -299,7 +303,8 @@ export const unsafeTargetPlugin = () =>
       }
 
       if (src !== undefined) {
-        node.attributes.src = isUnsafeTarget(src) ? "" : destinationTarget(src);
+        node.attributes.src =
+          isUnsafeTarget(src) || !src.trim() ? "" : destinationTarget(src);
       }
     },
   });
@@ -326,34 +331,95 @@ const destinationRules = (options?: CleanOptions) => {
   };
 };
 
-export const isHiddenElement = (node: ElementNode) =>
-  (node.attributes.hidden !== undefined &&
-    node.attributes.hidden.toLowerCase() !== "until-found") ||
-  invisibleStyle(declarations(node.attributes.style));
+/**
+ * Whether an element and all it holds are out of the layout: an inline `display:none`, or the
+ * `hidden` attribute without an inline `display` that shows the element after all.
+ */
+const outOfLayout = (node: ElementNode) => {
+  const display = declarations(node.attributes.style).get("display");
+
+  if (display !== undefined) {
+    return display === "none";
+  }
+
+  return (
+    node.attributes.hidden !== undefined &&
+    node.attributes.hidden.toLowerCase() !== "until-found"
+  );
+};
+
+const hiddenVisibility = new Set(["collapse", "hidden"]);
 
 /**
- * Leaves out elements the reader cannot see, such as a newsletter's preheader. Content shown only
- * by a stylesheet, such as a mobile-only block, is left out as well.
+ * Whether an element is hidden by an inline style or the `hidden` attribute. A `visibility:hidden`
+ * element can still show a descendant with `visibility:visible`.
  */
-export const hiddenContentPlugin = () =>
-  createPlugin(() => {
-    const hidden = new WeakSet<Node>();
+export const isHiddenElement = (node: ElementNode) =>
+  outOfLayout(node) ||
+  hiddenVisibility.has(
+    declarations(node.attributes.style).get("visibility") ?? ""
+  );
 
-    const skips = (node: Node) =>
-      (node.parent !== undefined &&
-        node.parent !== null &&
-        hidden.has(node.parent)) ||
-      (isElement(node) && isHiddenElement(node));
+// A `visibility` value that shows an element inside a hidden one.
+const shownVisibility = new Set(["initial", "visible"]);
+const showsVisibility = /visibility\s*:\s*(?:initial|visible)/iu;
+
+/**
+ * Leaves out elements the reader cannot see, such as a newsletter's preheader, as a browser
+ * hides them: `display:none` and `hidden` hide all an element holds, `visibility:hidden` its text
+ * and images except where a descendant sets `visibility:visible`. Content shown only by a
+ * stylesheet, such as a mobile-only block, is left out as well. Pass the input as `source`: when
+ * no inline style in it shows an element again, a `visibility:hidden` element is left out whole,
+ * without the empty list items, headings and rules its markup would leave.
+ */
+export const hiddenContentPlugin = (source?: string) =>
+  createPlugin(() => {
+    const whole = source !== undefined && !showsVisibility.test(source);
+
+    const removed = new WeakSet<Node>();
+    const invisible = new WeakSet<Node>();
 
     return {
       beforeNodeProcess: ({ node }) => {
-        if (!skips(node)) {
+        const parent = node.parent ?? undefined;
+
+        if (parent && removed.has(parent)) {
+          removed.add(node);
+
+          return { skip: true };
+        }
+
+        if (!isElement(node)) {
+          return parent && invisible.has(parent) ? { skip: true } : undefined;
+        }
+
+        const visibility = declarations(node.attributes.style).get(
+          "visibility"
+        );
+
+        if (
+          outOfLayout(node) ||
+          (whole && hiddenVisibility.has(visibility ?? ""))
+        ) {
+          removed.add(node);
+
+          return { skip: true };
+        }
+
+        const hidesText =
+          !shownVisibility.has(visibility ?? "") &&
+          (hiddenVisibility.has(visibility ?? "") ||
+            (parent !== undefined && invisible.has(parent)));
+
+        if (!hidesText) {
           return;
         }
 
-        hidden.add(node);
+        invisible.add(node);
 
-        return { skip: true };
+        return node.name === "img" || node.name === "hr"
+          ? { skip: true }
+          : undefined;
       },
     };
   });
@@ -701,21 +767,152 @@ const plainMarkdown = (text: string) =>
     .filter(Boolean)
     .join("\n\n");
 
+// The starts of addresses that a GFM renderer links on its own.
+const autolinkStart = /(?<scheme>https?|ftp):\/\/|(?<www>www)\./giu;
+
+/**
+ * Text as Markdown that shows it as written, on one line, also at the start of a line: block
+ * markers are escaped, and an address stays text instead of a link with visible backslashes.
+ */
+const inlineText = (text: string) =>
+  text
+    .replaceAll(/\s+/gu, " ")
+    .trim()
+    .replaceAll(markdownPunctuation, (character) =>
+      character === "<" ? "&lt;" : `\\${character}`
+    )
+    .replace(blockMarker, String.raw`\$<marker>`)
+    .replace(orderedMarker, String.raw`$<number>\$<delimiter>`)
+    .replaceAll(autolinkStart, (start, scheme?: string) =>
+      scheme ? `${scheme}\\://` : `${start.slice(0, 3)}\\.`
+    );
+
+/**
+ * An image without a target, such as a `cid:` image without a URL, a `data:` image or an `img`
+ * without `src`, shows nothing a reader can open. Its alt text stays as text, and an image
+ * without alt text, such as a spacer GIF, is left out. In `pre` and `code` the image is left to
+ * `imageAltPlugin`. Pass `plugin` to one conversion after `unsafeTargetPlugin`, which empties
+ * unsafe targets, and its Markdown to `restore`. Pass the input as `source` so the placeholder
+ * cannot match text in it.
+ */
+export const imageCaptions = (source = "") => {
+  const { close, open } = markers(source);
+  const captions: string[] = [];
+  // mdream drops the space after a plugin's output at the start of a block, so the image stays
+  // an image with placeholders until `restore` writes its caption. Their form differs from the
+  // placeholders of `textAddresses` and `textAngleBrackets`, which use the same characters.
+  const target = `${open}-${close}`;
+
+  const image = new RegExp(
+    String.raw`!\[${open}c(\d+)${close}\]\(${target}\)`,
+    "gu"
+  );
+
+  const plugin = createPlugin(() => {
+    const code = new WeakSet<Node>();
+
+    return {
+      beforeNodeProcess: ({ node }) => {
+        if (!isElement(node)) {
+          return;
+        }
+
+        const insideCode =
+          node.parent !== undefined &&
+          node.parent !== null &&
+          code.has(node.parent);
+
+        if (codeTags.has(node.name) || insideCode) {
+          code.add(node);
+
+          return;
+        }
+
+        // mdream calls this hook again when it leaves the image.
+        if (node.name !== "img" || node.attributes.src?.trim()) {
+          return;
+        }
+
+        const caption = inlineText(node.attributes.alt ?? "");
+
+        if (!caption) {
+          return { skip: true };
+        }
+
+        node.attributes.alt = `${open}c${captions.push(caption) - 1}${close}`;
+        node.attributes.src = target;
+      },
+    };
+  });
+
+  const restore = (markdown: string) =>
+    markdown.replaceAll(
+      image,
+      (match, index: string) => captions[Number(index)] ?? match
+    );
+
+  return { plugin, restore };
+};
+
+const fillerCharacter = String.raw`(?:&(?:zwnj|zwj|shy|#(?:173|847|8203|8204|8205|8288|65279)|#x(?:ad|34f|200b|200c|200d|2060|feff));|[\u00AD\u034F\u200B-\u200D\u2060\uFEFF])`;
+const fillerSpace = String.raw`(?:[ \u00A0\u2002-\u200A\u202F]|&(?:nbsp|ensp|emsp|thinsp|#160|#xa0);)`;
+
+const fillerRun = new RegExp(
+  `(?:${fillerCharacter}${fillerSpace}*){2,}${fillerCharacter}`,
+  "giu"
+);
+
+const fillerGap = new RegExp(fillerSpace, "iu");
+
+/**
+ * Text without runs of three or more invisible filler characters with only spaces between them,
+ * which preheaders use to push the mail's text out of the inbox preview. A run with a space in it
+ * becomes one space unless a space already stands beside it, and a run without one disappears. A single filler character, such as a
+ * zero-width non-joiner inside a Persian word or a soft hyphen, stays.
+ */
+export const removeFillerRuns = (text: string) =>
+  text.replaceAll(fillerRun, (run, at: number) => {
+    const besideSpace =
+      /\s/u.test(text[at - 1] ?? "") || /\s/u.test(text[at + run.length] ?? "");
+
+    return fillerGap.test(run) && !besideSpace ? " " : "";
+  });
+
+/**
+ * Applies `removeFillerRuns` to the text of the mail before mdream writes it, so Markdown
+ * structure and escaping follow the text a reader sees. Code and attributes keep their text.
+ */
+export const fillerRunPlugin = () =>
+  createPlugin({
+    processTextNode(node) {
+      if (inCode(node)) {
+        return;
+      }
+
+      const content = removeFillerRuns(node.value);
+
+      return content === node.value ? undefined : { content, skip: false };
+    },
+  });
+
 const convert = (html: string, options: MailMarkdownOptions) => {
   const addresses =
     options.textAddresses === false ? undefined : textAddresses(html);
 
   const angles = textAngleBrackets(html);
+  const captions = imageCaptions(html);
 
   const plugins: Plugin[] = [
     nestingLimitPlugin(options.maxNesting ?? 32),
-    ...(options.hiddenContent ? [hiddenContentPlugin()] : []),
+    ...(options.hiddenContent === false ? [] : [hiddenContentPlugin(html)]),
     ...(options.trackingPixels === false ? [] : [trackingPixelPlugin()]),
     ...(options.imageAlt === false ? [] : [imageAltPlugin()]),
     contentImagePlugin(options.contentImage),
     ...(addresses ? [addresses.plugin] : []),
+    ...(options.fillerRuns === false ? [] : [fillerRunPlugin()]),
     ...(options.plugins ?? []),
     unsafeTargetPlugin(),
+    captions.plugin,
     angles.plugin,
   ];
 
@@ -738,7 +935,7 @@ const convert = (html: string, options: MailMarkdownOptions) => {
   });
 
   const restored = angles.restore(
-    addresses ? addresses.restore(markdown) : markdown
+    captions.restore(addresses ? addresses.restore(markdown) : markdown)
   );
 
   return options.preformattedLines === false
