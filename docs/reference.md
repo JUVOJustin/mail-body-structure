@@ -108,6 +108,8 @@ A card that names a different sender, and a card followed by more text that does
 
 With a `thread`, a recurrence pass reads what the layout pass leaves as message or marks `layout`. A block is recurring when the rows that end an authored part of this message, above its history or below it, also end an authored part of another message from the same sender. Rows are compared as `comparable` does, without link targets and letter case, and any two images count as the same. Earlier and later messages both count, so the second mail of a conversation confirms the first one the next time it is parsed. The pass compares the eight nearest messages of the sender.
 
+Since 0.8.0 the mails that the message quotes from its own sender count as such messages too, also without a `thread`: a reply that quotes the sender's earlier mail carries the second copy of the block in its own history. Only a quoted mail whose header names the sender's mailbox counts; a name alone or a colleague's mailbox does not. See [Quoted mails as evidence](#quoted-mails-as-evidence).
+
 The sender is the same `from` mailbox. When one of the two messages has no mailbox, the same author label counts instead. A colleague on the same domain proves nothing.
 
 Repetition tells a template from typing, and nothing else: a venue, a supplier's card, `Approved` or `Will do` above a card recur as well. So the pass asks whose block it is, and it never hides anything on its own word (see the end of this section). Two terms carry the first part:
@@ -137,7 +139,7 @@ Recurrence alone never hides a row. A row of a recurring block is hidden, and th
 
 ## Nested history
 
-Reply history is itself a stack of mails: the mail that was answered, and inside it the mail that this one answered. Since 0.8.0 every `quote` section carries those mails as `quoted`. The sections themselves do not change: `children` holds the same `message`, `quote` and `signature` sections with the same offsets as before, and the tree hangs below the `quote` sections.
+Reply history is itself a stack of mails: the mail that was answered, and inside it the mail that this one answered. Since 0.8.0 every `quote` section carries those mails as `quoted`, and a `message` section that forwards a mail carries the forwarded mail the same way. The sections keep their ranges: `children` holds `message`, `quote` and `signature` sections that cover the body as before, and the tree hangs below them. A section without `quoted` has no tree; read its `value` as before.
 
 ```ts
 const { children } = parseEmailBody(body);
@@ -151,7 +153,7 @@ mail.children.at(-1)?.quoted; // the mails that it quotes in turn
 ```ts
 interface QuotedMail {
   type: "mail";
-  kind: "history" | "forward"; // 0.8.0 only returns "history"
+  kind: "history" | "forward"; // "forward" for a mail that a message section forwards
   depth: number; // 1 directly in a section of the message, 2 inside that mail
   start: number; // UTF-16 offsets into the same source as every section
   end: number;
@@ -159,12 +161,13 @@ interface QuotedMail {
   header?: QuotedMailHeader;
   continues?: true;
   quoteDepth: number; // quote markers in front of the mail's own lines
+  messageId?: string; // with a thread: the earlier message that this mail copies
   children: MailSection[];
 }
 
 interface QuotedMailHeader {
   format: "header" | "attribution" | "banner";
-  start: number; // equals the start of its mail
+  start: number; // the first row of the header
   end: number;
   from?: { name?: string; mailbox?: string };
   date?: string;
@@ -175,17 +178,70 @@ interface QuotedMailHeader {
 ```
 
 - The mails of a `quote` section cover it in order without gaps. A mail's `children` cover it from the end of its header, or from its start without one. Every range starts at a line start and `value` is that slice of the source, so the offsets of all levels address the one source string.
-- A mail starts at a header block, at an attribution line or at the banner of an original or forwarded message. `header.format` tells which; a header block below a banner or a rule is a `header`, and the banner and the rule belong to it. The header ends where the mail's text starts, and blank lines above the first row of a section fall into its range.
+- A mail starts at a header block, at an attribution line or at the banner of an original or forwarded message. `header.format` tells which; a header block below a banner or a rule is a `header`, and the banner and the rule belong to it. The header starts at its first row and ends where the mail's text starts. Blank lines that open a history section belong to the first mail and stand above its header, so `header.start` can lie behind `mail.start`; the mail's `children` cover it from `header.end` either way. Blank lines above the first row of a section fall into that section's range.
 - A header block or an attribution opens a mail inside the mail above it, so a chain of Outlook headers nests one level per reply although no line carries a quote marker. A line that is quoted with fewer markers than a mail ends that mail and continues the one around it, and a mail goes on below the mail that it quotes. A blank line never ends a mail by itself, because clients quote the gap between two paragraphs with fewer markers.
 - Header blocks are read more widely here than where history starts: the fields can stand in any order, a recipient list can wrap onto further rows, a blank line can separate the rows, and a forward subject or a forwarded-message banner is part of the block. As where history starts, a header needs a sender field, a dated field, and a banner or a rule above it, a mailbox in the sender field, or a subject field. Without quoted lines below it, an attribution inside history needs a time and a mailbox or a short capitalised name. A filled-in form, `Von:` and `An:` cells of a quoted table and a sentence that ends in `wrote:` therefore open no mail.
 - `header.from` holds the name as written and the mailbox in lower case, whichever the header gives. `date`, `to`, `cc` and `subject` are the field values as written, without label and formatting; dates are not parsed. An attribution gives `from` and `date`, a banner alone gives nothing.
 - A mail has no `header` when nothing introduces it: a deeper quote level without an attribution, history that starts without one, or the part of a mail below an inline answer. That last one carries `continues: true` and is read with the sender of the part above the answer.
-- Inside a mail, `children` are found like the sections of a first message from the mailbox in its header: closings, cards, delimiters and layout signatures, with the same `signatureEvidence` values except `recurring`. The context of the reply is not applied there: `from` and `thread` describe the sender of the reply, and `canSplit`, `isFooterImage`, `contactExtensionEnd` and `refineQuotedFooter` see the lines of the message only. A mail whose header names no mailbox is read without a sender, so a card that only a matching mailbox confirms stays in its message text. `layout: false` applies at every level.
+- Inside a mail, `children` are found like the sections of a first message from the mailbox in its header: closings, cards, delimiters and layout signatures. Where more is known about the mail, a second reading adds to that; see [Quoted mails as evidence](#quoted-mails-as-evidence). The callbacks of the reply are not applied there: `canSplit`, `isFooterImage`, `contactExtensionEnd` and `refineQuotedFooter` see the lines of the message only. A mail whose header names no mailbox, and whose name resolves to none, is read without a sender, so a card that only a matching mailbox confirms stays in its message text. `layout: false` applies at every level.
+- With a `thread`, `messageId` names the earlier message of the conversation that a quoted mail copies: its first rows are the first rows of that message's text, in order, and its header names no other mailbox. The part of a mail below an inline answer carries the identifier of the part above. A mail that the conversation does not hold, and every mail without a `thread`, has none.
 - History is split down to 8 levels by default. `history: { maxDepth }` sets another depth from 1 to 32. What lies deeper stays one `quote` section without `quoted` inside the last mail that is split. One body is split into at most 32 mails; history after that stays unsplit in the same way, and a `quote` section after it has no `quoted`. A `quote` section that holds no text, such as a lone quote marker, has none either.
 
-`history: { nested: false }` in the context switches the tree off and returns the sections exactly as 0.7.0 did. `parseHtmlEmailBody` returns the tree as well. The rich documents of `parseMailBody` fold history as one block and carry no tree.
+`history: { nested: false }` in the context switches the tree off and returns the sections exactly as 0.7.0 did: no `quoted`, and no evidence from quoted mails. `parseHtmlEmailBody` returns the tree as well. The rich documents of `parseMailBody` fold history as one block and carry no tree.
 
-The tree never changes what is hidden: history is folded as a whole, and no row of the message itself changes its kind because a quoted mail repeats it. On a set of 8,650 real messages the tree costs about 0.2 ms per message on average; a 2,000-line body with 32 quoted mails at 32 levels takes about 25 ms.
+### Quoted mails as evidence
+
+History holds mails that the conversation showed before, and often mails that the caller never stored. Since 0.8.0 they count as evidence in two places. `history: { evidence: false }` switches both off: the message is then read as 0.7.0 reads it, and every quoted mail on its own.
+
+**For the message itself.** A block that ends an authored part of the message and also ends a mail that the body quotes from the same mailbox is a [recurring block](#recurring-blocks), with the same limits as between two messages of a thread. It needs no `thread`, only `from` and a quoted header that names that mailbox. Its section carries `signatureEvidence: "recurring"` and stays visible. A quoted mail never hides a row of the message: nobody may have seen that mail, so only an earlier message of the `thread` can do that, as before. Typed text is not touched, and quoted mails are not part of the thread index, so the rule for inline answers and `ThreadMessage` lookups never see them.
+
+**For the quoted mails.** Inside history, what was shown before follows the order of the mails: the deepest mail is the oldest. The rules are those of the top level. A row of a quoted mail is a signature without evidence, which authored text hides, only when an older mail of the same mailbox showed that row in a signature that the other rules found there and left visible (`layout` or `sender`). Recurrence alone marks rows `recurring` and hides nothing. The older mails are found in two ways:
+
+- A mail with a `messageId` is read as that message at its place in the conversation, with the messages before it, when the thread holds another message of its sender. So the card that the first message of a sender showed is a plain signature in the quoted copy of the second, exactly as it is in the second message itself.
+- A mail that only the history holds is read with the other mails of the same body as its conversation: those below it are its earlier messages, oldest first. This needs another mail from the same mailbox in the body.
+
+The sender of a quoted mail is the mailbox in its header. A header that gives only a name takes the mailbox of the one participant with that name: an author of the thread with a mailbox, or a quoted header in the same body that gives the name with a mailbox. Names are compared by their words without order and case, and need two words. A name that two mailboxes carry, or none, resolves to nobody. `header.from` always holds what the header says, never the resolved mailbox. A copy of a message whose header leaves the sender open takes the sender of that message.
+
+This second reading only adds to the first. A row that is a signature for a first message of the header's mailbox stays one, a row that is hidden there stays hidden, and rows of the message text can become a signature or change from visible to hidden. So `history: { evidence: false }` shows at least as much message text inside every quoted mail.
+
+What does not count: a mail in history never changes another message of the thread, quoted mails from other senders confirm nothing about the message, and a forwarded mail is no peer of the message that forwards it.
+
+### Forwarded mails
+
+A message section that passes a mail on holds it as a quoted mail of `kind: "forward"`. The flat sections are those of 0.7.0: the forward stays in its `message` section, visible like the note above it.
+
+```ts
+const [note] = parseEmailBody(body, { structure }).children;
+const [mail] = note.quoted ?? [];
+
+note.type; // "message"
+mail.kind; // "forward"
+mail.header?.from; // the sender of the forwarded mail
+mail.children; // its message text, its signatures and the history that it quotes
+body.slice(note.start, mail.start); // the author's note
+```
+
+- A forward starts where the client markup marks a `forward` range in the section, with the rule directly above it, or at the first header that is pasted into the text: a forwarded-message banner or a header block that the flat sections leave in the message. A forward that is found in the text needs a header within its first four lines.
+- The forwarded mail runs to the end of its section. The text above it is the author's note and belongs to no mail. A section holds several mails when another forwarded mail follows the first at the same level.
+- Inside the forward, the mail is read like any quoted mail: its closing and card are `signature` sections, the history that it quotes is a `quote` section with `quoted` mails of kind `history`, and [evidence](#quoted-mails-as-evidence) applies with the forwarded mail as the newest one of its chain. So the forward stays visible, and its inner history and signatures can be folded by your display.
+- A forward counts as one level: the mails inside it have `depth` 2 and more, and the caps on depth and on 32 mails per body include forwarded mails.
+- `quoted` is absent on a `message` section without a forward, and with `history: { nested: false }`.
+
+### What it changes and costs
+
+Against `history: { nested: false }`, the sections of the message differ in one way only: rows of the message can become a visible `recurring` signature through a mail that the message quotes from its own sender. No row of the message is hidden that was visible, no signature row turns into message text, and history is folded as a whole as before. On a set of 8,650 real messages this changed 3 messages.
+
+On the same set the default costs about 0.6 ms more per message than the flat sections, 1.5 ms instead of 1.0 ms on average: about 0.35 ms for the tree and the rest for reading quoted mails with what was shown before them. The 99th percentile is about 14 ms. A 2,000-line body with 32 quoted mails at 32 levels takes about 20 ms, and about 30 ms when two senders take turns in it. With a `thread`, the readings of quoted mails are kept with the thread's index and reused by the later messages that quote the same mails.
+
+### Known limits
+
+- `parseHtmlEmailBody` passes quoted mails the lines that it prepares as signature evidence, but not its reference lines with link destinations. A rule that reads where a link of a signature leads sees less inside a quoted mail than in the message.
+- A forwarded chain in plain text without client markup, whose first header the flat sections read as the start of history, is reply history of kind `history`, not a forward. A delimiter signature below a forwarded mail stays the flat `signature` section of the message, as in 0.7.0, and history that the flat sections cut off below a forward stays a `quote` section of the message.
+- A forward runs to the end of its section: text that the author typed below a forwarded mail falls into that mail.
+- Beyond `maxDepth` and beyond 32 mails per body, history stays one `quote` section without `quoted` and is not read for evidence.
+- Evidence for the message is by mailbox only. A quoted header that gives only the sender's name confirms nothing for the message, although the name resolves for the quoted mail itself.
+- A quoted mail is linked to a message by its opening rows alone: up to four rows that follow each other at the start of the message's text. A quoted mail without a mailbox in its header that opens like an earlier message of somebody else takes that message's `messageId` and sender.
+- Annotated text tells blocks apart by the length of their fences. One constructed body collides with that and gets longer fences than 0.7.0 wrote: a history section whose whole text reads like a sequence of `mail` blocks one colon shorter than its fence. A text that 0.7.0 annotated from such a body strips differently; see [Annotated text](#annotated-text). No marker is added to rule this out.
 
 ## Client markup evidence
 
@@ -225,17 +281,18 @@ On Tue, 4 Mar 2025 at 09:12, Pip Ward <pip@harbor.example> wrote:
 ```
 
 - Message text stays bare. A `quote` section becomes a `history` block. A `signature` section becomes a `signature` block, with `{evidence="sender"}`, `"layout"`, `"recurring"` or `"position"` when it carries `signatureEvidence`. Adjacent sections keep separate blocks.
+- Since 0.8.0 a `message` section that holds a forwarded mail writes the note bare and the mail below it as a `mail{from="…" kind="forward"}` block of the body, or `mail{kind="forward"}` without a sender. Its signatures and its history are blocks inside it, as in any mail.
 - Since 0.8.0 a `quote` section with `quoted` mails writes each mail as a `mail` block inside its `history` block. The rows that introduce the mail stay bare at the top of the block, its message text stays bare, and its signatures and the history that it quotes are `signature` and `history` blocks inside it, level by level. `mail{from="…"}` names the mailbox of the header, or the name when it gives no mailbox; a mail without a header, or with a sender that holds a quotation mark, is a plain `mail`. This is a change of the default output: 0.7.0 wrote one flat `history` block. `{ nested: false }` writes that flat block again, and so do sections without `quoted`, such as those of `parseEmailBody(source, { history: { nested: false } })`.
 - Between its fences, a block holds the section's value byte for byte, without escaping, also with CRLF or CR line endings. The fence lines end with LF.
 - A block inside another has one colon less than its parent, so the fences of the body's own sections are the longest of the text. The innermost fences have one colon more than the longest run of colons that starts a line of the body, after up to three spaces, and at least three, so no body line can open or close a block. Without `mail` blocks all fences of one text have that length, as in 0.7.0.
 - Text can read like the blocks of the block around it: a history section whose whole text is a sequence of `mail` blocks one colon shorter than its fence, or a `signature` block one colon shorter in the text of a quoted mail. All fences of that text then get one more colon. This is the only case in which flat output differs from 0.7.0, which wrote the shorter fence.
 - A section without a final line ending can only end the body. A line ending is then added before its closing fence, and the closing fence has none, at every level, so the annotated text ends with a line ending exactly when the body does.
 - A body of message text alone comes back unchanged, unless one of its lines starts with three or more colons. Then the whole body becomes one `message` block, so stripping cannot take that line for a fence.
-- The sections must cover `source` in order without gaps, as parsed sections do, and history and signature sections must start and end at line boundaries. Quoted mails must cover their `quote` section, and a mail's sections must cover it from the end of its header. Otherwise the function throws a `RangeError`. With `{ nested: false }` the quoted mails are not read.
+- The sections must cover `source` in order without gaps, as parsed sections do, and history and signature sections must start and end at line boundaries. Quoted mails must cover their `quote` section and be of kind `history`; the mails of a `message` section must be of kind `forward`, follow each other and run to the end of the section. A mail's sections must cover it from the end of its header. Otherwise the function throws a `RangeError`. With `{ nested: false }` the quoted mails are not read.
 
-`stripMailAnnotations(text)` removes the fence lines and the line ending added before a final closing fence, so `stripMailAnnotations(annotateMailBody(source, sections))` returns `source` for every body, with and without `mail` blocks. It reads the lines with the longest leading colon run as the fences and removes them only when they all form valid pairs; any other text comes back unchanged. Inside a `history` block, the lines with one colon less are the fences of its mails when `mail` blocks cover the whole block, and inside a `mail` block they are the fences of its `signature` and `history` blocks when they pair up; anything else is text, and so is everything inside a `signature` or `message` block. Text that 0.7.0 annotated strips as before, except for a history section whose whole text is a sequence of `mail` blocks one colon shorter than its fence.
+`stripMailAnnotations(text)` removes the fence lines and the line ending added before a final closing fence, so `stripMailAnnotations(annotateMailBody(source, sections))` returns `source` for every body, with and without `mail` blocks. It reads the lines with the longest leading colon run as the fences and removes them only when they all form valid pairs; any other text comes back unchanged. Inside a `history` block, the lines with one colon less are the fences of its mails when `mail` blocks cover the whole block, and inside a `mail` block they are the fences of its `signature` and `history` blocks when they pair up; anything else is text, and so is everything inside a `signature` or `message` block. A `mail` block at the level of the body is a fence only with `kind="forward"`; a body line `:::mail` or `:::mail{from="…"}` stays text, as it did in 0.7.0. Text that 0.7.0 annotated strips as before, except for a history section whose whole text is a sequence of `mail` blocks one colon shorter than its fence.
 
-`{ omitHidden: true }` leaves out the sections that authored text hides: history with its quoted mails, and signatures for which `keepsAuthoredText` is false. Stripping that text returns the message text and visible signatures joined. The left-out sections cannot be restored, so the exact round trip holds only without `omitHidden`.
+`{ omitHidden: true }` leaves out the sections that authored text hides: history with its quoted mails, and signatures for which `keepsAuthoredText` is false. A forwarded mail is content of its message and stays whole, with its own signatures and history. Stripping that text returns the message text, forwarded mails and visible signatures joined. The left-out sections cannot be restored, so the exact round trip holds only without `omitHidden`.
 
 The annotated text is a snapshot of one parse, valid for the thread state and library version that produced it: a later mail of the same sender can turn a block into a recurring signature, and a new version can find other sections. Do not store it; store the body as text or Markdown with its `structure`, and annotate again when needed.
 

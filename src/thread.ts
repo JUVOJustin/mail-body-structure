@@ -20,7 +20,8 @@ interface ThreadIndex {
 export interface MailHistoryOptions {
   /** Split each history section into the mails that it quotes and return them as `quoted` on
    * the section, each with its header fields and its own message, signature and history
-   * sections (default `true`). The sections themselves are the same either way. Pass `false`
+   * sections (default `true`). A message section that forwards a mail holds that mail the
+   * same way. The ranges of the sections themselves are the same either way. Pass `false`
    * for the output of 0.7.0, without `quoted`. */
   nested?: boolean;
   /** The deepest level of quoted mails that is split (default 8, at most 32). History below

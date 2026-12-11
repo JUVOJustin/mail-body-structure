@@ -58,7 +58,8 @@ export type { QuotedMail, QuotedMailHeader } from "./nested-history.ts";
 
 /**
  * Parse a decoded message body, retaining exact offsets into the input. Each history section
- * holds the mails that it quotes as `quoted`, unless `history: { nested: false }` is passed.
+ * holds the mails that it quotes as `quoted`, and a message section the mail that it
+ * forwards, unless `history: { nested: false }` is passed.
  */
 export const parseEmailBody = (source: string, options?: ParseOptions) =>
   parseProjectedBody(source, withNestedHistory(options));

@@ -45,18 +45,34 @@ const text = (rows) =>
     (_, k) => `Zeile ${k + 1}: Das Tor ist bis sechs Uhr offen.`
   );
 
-// A chain of header blocks, as Outlook quotes it.
-const chain = (mails, rows) =>
+// A chain of header blocks, as Outlook quotes it. With `senders`, that many people take
+// turns, so each mail is read with the older mails of its sender.
+const chain = (mails, rows, senders = mails) =>
   [
     "Passt, danke.",
     "",
     ...Array.from({ length: mails }, (_, i) => [
-      ...header(i + 1),
+      ...header((i % senders) + 1),
       ...text(rows),
       "",
-      ...card(i + 1),
+      ...card((i % senders) + 1),
     ]).flat(),
   ].join("\n");
+
+// A mail that is passed on below a note, with its sender's card.
+const forward = [
+  "Bitte übernehmen.",
+  "",
+  "---------- Forwarded message ---------",
+  "From: Sender 1 <sender1@harbor.example>",
+  "Date: Tue, 4 Mar 2025 at 09:12",
+  "Subject: Tor 1",
+  "To: Kiln Desk <desk@kiln.example>",
+  "",
+  ...text(8),
+  "",
+  ...card(1),
+].join("\n");
 
 // Replies that quote each other with one more marker per level.
 const markers = (levels) => {
@@ -84,8 +100,11 @@ const fixtures = [
   ["one quoted mail", markers(1)],
   ["five quote levels", markers(5)],
   ["chain of 6 header blocks", chain(6, 8)],
+  ["chain of 6, two senders in turn", chain(6, 8, 2)],
+  ["forwarded mail below a note", forward],
   ["2,000 lines, chain of 32, 8 levels", chain(32, 48)],
   ["2,000 lines, chain of 32, 32 levels", chain(32, 48), 32],
+  ["2,000 lines, 32 mails of two senders", chain(32, 48, 2), 32],
   ["chain of 60 header blocks, 32 levels", chain(60, 4), 32],
 ];
 
