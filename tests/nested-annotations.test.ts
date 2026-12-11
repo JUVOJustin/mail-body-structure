@@ -144,6 +144,7 @@ test("a mail block names its sender when an attribute can hold it", () => {
   expect(labelled({ name: "Pip Ward" })).toBe(':::mail{from="Pip Ward"}');
   expect(labelled({ name: 'Pip "the gate" Ward' })).toBe(":::mail");
   expect(labelled({ name: "Pip\nWard" })).toBe(":::mail");
+  expect(labelled({ name: "Pip\0 Ward" })).toBe(':::mail{from="Pip Ward"}');
   expect(labelled()).toBe(":::mail");
   expect(
     annotateMailBody(source, history(source, [mail(source, 0, 12)])).split(

@@ -262,3 +262,37 @@ test("a fence that its list item ends shelters no nested row", () => {
     fastest(() => parseMailBody({ format: "markdown", value }))
   ).toBeLessThan(100);
 });
+
+// A sender field or an attribution row of up to 64 KiB inside history, in the three shapes
+// that introduce a quoted mail.
+const longValue = "ab".repeat(31_000);
+
+test.each([
+  [
+    "a header block",
+    `Thanks.\n\nFrom: ${longValue}\nSent: Tuesday, March 4, 2025 9:12 AM\nTo: Ada Lind\nSubject: Crane\n\nFriday works.\n`,
+  ],
+  [
+    "a quoted header block",
+    `Thanks.\n\nOn Tue, 4 Mar 2025 at 09:10, Ada Lind <ada@quarry.example> wrote:\n> From: ${longValue}\n> Sent: Tuesday, March 4, 2025 9:12 AM\n> Subject: Crane\n>\n> Friday works.\n`,
+  ],
+  [
+    "a wrapped attribution",
+    `Thanks.\n\nOn Tue, 4 Mar 2025 at 09:11,\n${longValue} wrote:\n> Friday works.\n`,
+  ],
+  [
+    "a wrapped attribution inside history",
+    `Thanks.\n\nOn Tue, 4 Mar 2025 at 09:10, Ada Lind <ada@quarry.example> wrote:\n> On Tue, 4 Mar 2025 at 09:11,\n> Pip Ward\n> ${longValue} wrote:\n> > Friday works.\n`,
+  ],
+  [
+    "a header block of at signs",
+    `Thanks.\n\nFrom: ${"a@".repeat(31_000)}\nSent: Tuesday, March 4, 2025 9:12 AM\nTo: Ada Lind\nSubject: Crane\n\nFriday works.\n`,
+  ],
+  [
+    "a date of digits",
+    `Thanks.\n\nOn ${"1".repeat(62_000)} Pip Ward wrote:\n> Friday works.\n`,
+  ],
+])("a long row in %s is read in linear time", (_, body) => {
+  expect(fastest(() => parseEmailBody(body))).toBeLessThan(200);
+  expect(fastest(() => parseEmailBody(body, { from }))).toBeLessThan(200);
+});

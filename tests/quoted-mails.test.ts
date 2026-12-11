@@ -439,6 +439,76 @@ test("the sender field gives a name, a mailbox or both", () => {
   });
 });
 
+test("the sender's name keeps the quotation marks inside it", () => {
+  expect(from('Pip "The Crane" Ward <pip@harbor.example>')).toEqual({
+    mailbox: "pip@harbor.example",
+    name: 'Pip "The Crane" Ward',
+  });
+  expect(from("„Pip Ward“ <pip@harbor.example>")).toEqual(pip);
+  expect(from('"Pip Ward"')).toEqual({ name: "Pip Ward" });
+});
+
+test("a sender field that is too long for one names no sender", () => {
+  expect(
+    from(`Pip Ward ${"x".repeat(400)} <pip@harbor.example>`)
+  ).toBeUndefined();
+  expect(from(`${"ab".repeat(4096)}`)).toBeUndefined();
+
+  // The header still opens its mail.
+  expect(
+    tree(
+      split(
+        `From: ${"ab".repeat(4096)}\nSent: 4 March 2025 09:12\nSubject: Gate\n\nYes.`
+      )
+    )
+  ).toBe("header:");
+});
+
+test("a row that is too long for an attribution is none", () => {
+  const long = "ab ".repeat(200);
+
+  for (const rows of [
+    ["> On Tue, 4 Mar 2025 at 09:11,", `> ${long}wrote:`, "> > Deeper."],
+    [
+      "> On Tue, 4 Mar 2025 at 09:11,",
+      "> Ada Lind",
+      `> ${long}wrote:`,
+      "> > Deeper.",
+    ],
+  ]) {
+    const quoted = [
+      "On Tue, 4 Mar 2025 at 09:12, Pip Ward <pip@harbor.example> wrote:",
+      "> Is Friday fine?",
+      ">",
+      ...rows,
+    ].join("\n");
+
+    // The deeper level is a mail that nothing introduces.
+    expect(tree(split(quoted))).toBe("attribution:pip@harbor.example[none:]");
+  }
+});
+
+test.each([
+  "Am 03.03.2025 um 17:01 schrieb Max Muster:",
+  "Am 03.03.2025 um 17:01 schrieb Ada van der Lind:",
+  "On Mon, 3 Mar 2025 at 17:01, Harbor Ltd wrote:",
+  "On Mon, Mar 3, 2025 at 5:01:07 PM, Team Harbor Sales and Service Desk wrote:",
+  "Le lun. 3 mars 2025 à 17:01, Luc Moreau a écrit :",
+  "Am 03.03.2025 um 17:01 schrieb max@harbor.example:",
+])("%s inside a quoted mail opens a mail without quoted lines below", (row) => {
+  const quoted = [
+    "On Tue, 4 Mar 2025 at 09:12, Pip Ward <pip@harbor.example> wrote:",
+    "> Is Friday fine?",
+    ">",
+    `> ${row}`,
+    "> First mail.",
+  ].join("\n");
+
+  expect(tree(split(quoted))).toMatch(
+    /^attribution:pip@harbor\.example\[attribution:.+\]$/u
+  );
+});
+
 const outlook = (sender: string, subject: string) => [
   `**Von:** ${sender}`,
   "**Gesendet:** Dienstag, 4. März 2025 09:12",
@@ -620,6 +690,30 @@ test.each([
       "Am 12.03.2025 um 14:30 schrieb mir Ihr Kollege, dass folgendes noch offen ist und geklärt werden muss:",
       "Das Tor.",
     ],
+  ],
+  [
+    "a German sentence about what a customer wrote",
+    ["Am Montag schrieb mir der Kunde um 14:30 Max Muster:", "Das Tor."],
+  ],
+  [
+    "a German sentence with an article",
+    ["Am 12.03.2025 um 14:30 schrieb der Kunde:", "Das Tor."],
+  ],
+  [
+    "an English sentence with a pronoun",
+    ["On Monday at 14:30 the customer wrote me:", "Gate closed."],
+  ],
+  [
+    "an English sentence that names who was written to",
+    ["On 12.03.2025 at 14:30 Our Supplier Told Us And Then Wrote:", "Gate."],
+  ],
+  [
+    "a French sentence with an article",
+    ["Le 12.03.2025 à 14:30, le client nous a écrit :", "Le portail."],
+  ],
+  [
+    "a French sentence with a capital article",
+    ["Le 12.03.2025 à 14:30, Le Client a écrit :", "Le portail."],
   ],
   [
     "a forwarded message in a sentence",

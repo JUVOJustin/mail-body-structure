@@ -425,8 +425,12 @@ test("history is split down to eight levels unless the caller sets another depth
   expect(depth(2.9)).toBe(2);
   expect(depth(12)).toBe(12);
   expect(depth(99)).toBe(32);
-  expect(depth(0)).toBe(8);
-  expect(depth(-3)).toBe(8);
+  // A depth outside 1 to 32 counts as the nearest one, and no number as the default.
+  expect(depth(0)).toBe(1);
+  expect(depth(-3)).toBe(1);
+  expect(depth(0.5)).toBe(1);
+  expect(depth(Number.POSITIVE_INFINITY)).toBe(32);
+  expect(depth(Number.NEGATIVE_INFINITY)).toBe(1);
   expect(depth(Number.NaN)).toBe(8);
 
   const { children } = parseEmailBody(body, { history: { maxDepth: 2 } });

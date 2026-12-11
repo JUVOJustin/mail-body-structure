@@ -79,17 +79,33 @@ const mailboxes = new RegExp(mailbox.source, "gu");
 const emptyBrackets = /\[\s*\]|\(\s*\)/gu;
 const maxName = 80;
 
+// A sender field or an attribution is a short row. The patterns below look for a mailbox from
+// every character on, so a longer value is not read at all: it names no sender.
+const maxSenderText = 400;
+
+// Quotation marks around the whole name, as in `"Ward, Pip" <pip@harbor.example>`.
+const quotedName = /^["„“”«»](?<inner>[^"„“”«»]*)["„“”«»]$/u;
+
 /** The sender that a header value or an attribution names: a name, a mailbox or both. */
 const senderOf = (raw: string, text: string): QuotedSender | undefined => {
-  const address = mailbox.exec(text)?.[0] ?? mailbox.exec(raw)?.[0];
+  if (text.length > maxSenderText) {
+    return;
+  }
+
+  // The row as written holds markers and formatting as well, so it may be a little longer.
+  const written = raw.length > 2 * maxSenderText ? "" : raw;
+  const address = mailbox.exec(text)?.[0] ?? mailbox.exec(written)?.[0];
   const found = address ? canonicalAddress(address) : undefined;
 
-  const name = text
+  const bare = text
     .replaceAll(mailboxes, "")
-    .replaceAll(/mailto:|[<>"„“”«»]/giu, " ")
+    .replaceAll(/mailto:|[<>]/giu, " ")
     .replaceAll(emptyBrackets, " ")
     .replaceAll(/\s+/gu, " ")
     .replaceAll(/^[\s,;:'‚‘’-]+|[\s,;:'‚‘’-]+$/gu, "");
+
+  // Marks inside the name stay as written: `Pip "The Crane" Ward`.
+  const name = (quotedName.exec(bare)?.groups?.inner ?? bare).trim();
 
   const sender: QuotedSender = {};
 
@@ -222,17 +238,42 @@ type Carry = readonly { contentDepth: number; sender?: QuotedSender }[];
 const maxBannerGap = 3;
 const maxAttributionRow = 400;
 
-const maxSenderWords = 8;
+const maxSenderWords = 6;
+
+// Words between the parts of a name, which stand after its first word: "Ada van der Lind",
+// "Harbor Sales and Service".
+const nameParticle =
+  /^(?:von|van|vom|zu|zur|de|del|della|der|den|di|da|dos|du|la|le|bin|ibn|al|el|ten|ter|and|und|et|via|of)$/u;
+
+// Articles and pronouns start no name, with a capital letter or without: "The customer", "Der
+// Kunde", "Mir". A particle is one only inside a name.
+const functionWord =
+  /^(?:the|a|an|me|us|my|our|we|you|your|he|she|they|der|die|das|den|dem|ein|eine|einen|mir|mich|uns|wir|ich|ihr|ihre|sie|er|unser|unsere|mein|meine|le|la|les|un|une|nous|moi|vous|notre|votre|mon|ma|il|elle|el|los|las|nos|yo|lo|gli|noi)$/iu;
+
+// A name as people and companies write it: a few words without a digit, each with a capital
+// letter first, apart from the particles inside it.
+const looksLikeName = (name: string) => {
+  const words = name.replaceAll(/[(),]/gu, " ").split(/\s+/u).filter(Boolean);
+
+  return (
+    words.length > 0 &&
+    words.length <= maxSenderWords &&
+    !/\d/u.test(name) &&
+    words.every((word, at) =>
+      at > 0 && nameParticle.test(word)
+        ? true
+        : /^\p{Lu}/u.test(word) && !functionWord.test(word)
+    )
+  );
+};
 
 // Without quoted lines below it, an attribution inside history needs a time and a sender: a
-// mailbox, or a short name with a capital letter. "On 12.03.2025 at 14:30 the system wrote:"
-// is a sentence of the quoted mail.
+// mailbox, or a name. "On 12.03.2025 at 14:30 the system wrote:" and "Am Montag schrieb mir
+// der Kunde um 14:30 Max Muster:" are sentences of the quoted mail.
 const namesSender = (line: string, sender?: QuotedSender) =>
   /\d:\d\d/u.test(line) &&
   (sender?.mailbox !== undefined ||
-    (sender?.name !== undefined &&
-      /\p{Lu}/u.test(sender.name) &&
-      sender.name.split(/\s+/u).length <= maxSenderWords));
+    (sender?.name !== undefined && looksLikeName(sender.name)));
 
 class SectionSplitter {
   readonly mails: SplitMail[] = [];
@@ -411,8 +452,12 @@ class SectionSplitter {
   // An attribution on up to three rows of one quote level. Inside history it needs quoted lines
   // below it, or a time and a sender.
   private attributionAt(at: number, depth: number): Mark | undefined {
-    const row = (k: number) =>
-      k < this.end && this.depth(k) === depth ? this.text(k) : "";
+    // A row that is too long for an attribution is none, on any of its rows.
+    const row = (k: number) => {
+      const text = k < this.end && this.depth(k) === depth ? this.text(k) : "";
+
+      return text.length > maxAttributionRow ? "" : text;
+    };
 
     const first = this.text(at);
     const second = row(at + 1);

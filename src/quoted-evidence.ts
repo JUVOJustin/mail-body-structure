@@ -17,11 +17,14 @@ import type { SplitMail, SplitRange } from "./quoted-mails.ts";
 import { comparable } from "./thread.ts";
 import type { MailParseContext, MailThread } from "./thread.ts";
 
-/** The level down to which history is split: `maxDepth` as an integer from 1 to 32. */
+/**
+ * The level down to which history is split: `maxDepth` as an integer from 1 to 32. A smaller
+ * number counts as 1 and a larger one as 32; without a number it is the default.
+ */
 export const historyDepth = (maxDepth?: number) =>
-  maxDepth !== undefined && maxDepth >= 1
-    ? Math.min(maxHistoryDepth, Math.floor(maxDepth))
-    : defaultHistoryDepth;
+  maxDepth === undefined || Number.isNaN(maxDepth)
+    ? defaultHistoryDepth
+    : Math.min(maxHistoryDepth, Math.max(1, Math.floor(maxDepth)));
 
 type Normalize = ((line: string) => string) | undefined;
 

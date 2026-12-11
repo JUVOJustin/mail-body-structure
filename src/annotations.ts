@@ -104,10 +104,14 @@ const label = (section: MailSection) => {
     : "signature";
 };
 
-// The sender of a quoted mail as an attribute: its mailbox, or else its name. A value that
-// the attribute cannot hold is left out.
+// The sender of a quoted mail as an attribute: its mailbox, or else its name, without NUL
+// characters, which stored text cannot hold. A value that the attribute cannot hold is left
+// out.
 const mailLabel = ({ header, kind }: QuotedMail) => {
-  const from = header?.from?.mailbox ?? header?.from?.name;
+  const from = (header?.from?.mailbox ?? header?.from?.name)?.replaceAll(
+    "\0",
+    ""
+  );
 
   const attributes = [
     ...(from && !/["\r\n]/u.test(from) ? [`from="${from}"`] : []),
