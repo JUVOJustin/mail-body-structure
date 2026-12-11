@@ -303,7 +303,8 @@ export const unsafeTargetPlugin = () =>
       }
 
       if (src !== undefined) {
-        node.attributes.src = isUnsafeTarget(src) ? "" : destinationTarget(src);
+        node.attributes.src =
+          isUnsafeTarget(src) || !src.trim() ? "" : destinationTarget(src);
       }
     },
   });
@@ -359,14 +360,22 @@ export const isHiddenElement = (node: ElementNode) =>
     declarations(node.attributes.style).get("visibility") ?? ""
   );
 
+// A `visibility` value that shows an element inside a hidden one.
+const shownVisibility = new Set(["initial", "visible"]);
+const showsVisibility = /visibility\s*:\s*(?:initial|visible)/iu;
+
 /**
  * Leaves out elements the reader cannot see, such as a newsletter's preheader, as a browser
  * hides them: `display:none` and `hidden` hide all an element holds, `visibility:hidden` its text
  * and images except where a descendant sets `visibility:visible`. Content shown only by a
- * stylesheet, such as a mobile-only block, is left out as well.
+ * stylesheet, such as a mobile-only block, is left out as well. Pass the input as `source`: when
+ * no inline style in it shows an element again, a `visibility:hidden` element is left out whole,
+ * without the empty list items, headings and rules its markup would leave.
  */
-export const hiddenContentPlugin = () =>
+export const hiddenContentPlugin = (source?: string) =>
   createPlugin(() => {
+    const whole = source !== undefined && !showsVisibility.test(source);
+
     const removed = new WeakSet<Node>();
     const invisible = new WeakSet<Node>();
 
@@ -384,21 +393,23 @@ export const hiddenContentPlugin = () =>
           return parent && invisible.has(parent) ? { skip: true } : undefined;
         }
 
-        if (outOfLayout(node)) {
+        const visibility = declarations(node.attributes.style).get(
+          "visibility"
+        );
+
+        if (
+          outOfLayout(node) ||
+          (whole && hiddenVisibility.has(visibility ?? ""))
+        ) {
           removed.add(node);
 
           return { skip: true };
         }
 
-        const visibility = declarations(node.attributes.style).get(
-          "visibility"
-        );
-
         const hidesText =
-          visibility === "visible"
-            ? false
-            : hiddenVisibility.has(visibility ?? "") ||
-              (parent !== undefined && invisible.has(parent));
+          !shownVisibility.has(visibility ?? "") &&
+          (hiddenVisibility.has(visibility ?? "") ||
+            (parent !== undefined && invisible.has(parent)));
 
         if (!hidesText) {
           return;
@@ -406,7 +417,9 @@ export const hiddenContentPlugin = () =>
 
         invisible.add(node);
 
-        return node.name === "img" ? { skip: true } : undefined;
+        return node.name === "img" || node.name === "hr"
+          ? { skip: true }
+          : undefined;
       },
     };
   });
@@ -891,7 +904,7 @@ const convert = (html: string, options: MailMarkdownOptions) => {
 
   const plugins: Plugin[] = [
     nestingLimitPlugin(options.maxNesting ?? 32),
-    ...(options.hiddenContent === false ? [] : [hiddenContentPlugin()]),
+    ...(options.hiddenContent === false ? [] : [hiddenContentPlugin(html)]),
     ...(options.trackingPixels === false ? [] : [trackingPixelPlugin()]),
     ...(options.imageAlt === false ? [] : [imageAltPlugin()]),
     contentImagePlugin(options.contentImage),

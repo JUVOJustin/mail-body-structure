@@ -632,5 +632,16 @@ describe("text a reader sees keeps its form", () => {
         '<div hidden>gone</div><div style="display:none"><p style="display:block">gone too</p></div>'
       )
     ).toBe("");
+    expect(
+      htmlMailMarkdown(
+        '<div style="visibility:hidden"><ul><li>a</li><li>b</li></ul><h2>head</h2><hr></div>after'
+      )
+    ).toBe("after");
+    expect(
+      htmlMailMarkdown(
+        '<div style="visibility:hidden"><div style="visibility:initial">x</div></div>'
+      )
+    ).toBe("x");
+    expect(htmlMailMarkdown('<p><img alt="Map" src="  "> x</p>')).toBe("Map x");
   });
 });

@@ -102,7 +102,7 @@ const markdown = joinPreformattedLines(
         htmlToMarkdown(html, {
           plugins: [
             nestingLimitPlugin(32),
-            hiddenContentPlugin(),
+            hiddenContentPlugin(html),
             trackingPixelPlugin(),
             addresses.plugin, // before other plugins that change text
             fillerRunPlugin(),
@@ -147,6 +147,8 @@ mdream's `clean.url` hook does not see every target, so `htmlMailMarkdown` also 
 - **Data tables lose their grid.** A table with header cells becomes one paragraph per cell. Pass `layoutBlocks: false` to keep every table as a Markdown table instead.
 - **Named filler references stay literal.** mdream 2.2.1 does not decode `&zwnj;`, `&zwj;` or `&ensp;`, so a single one appears as the reference, which a Markdown renderer decodes; numeric references such as `&#8204;` are decoded. `fillerRuns` removes runs of them in either form.
 - **A left-out image between two words** leaves a space: `A<img width="1">B` becomes `A B`.
+- **Filler split by tags stays.** `fillerRuns` reads one text node at a time, so a run broken up by inline elements, as in `&zwnj;<span>&zwnj;</span>&zwnj;`, keeps its characters.
+- **A hidden block that shows part of itself keeps empty markers.** When an inline style in the mail shows an element again with `visibility:visible` or `initial`, a `visibility:hidden` element loses its text and images but its lists, headings and quotations still write their empty markers, such as `-`. Without such a style the hidden element is left out whole.
 - **`<` in text is stored as `&lt;`.** `Name <ada@example.test>` becomes `Name &lt;ada@example.test>` and `Text <https://example.test/x>` becomes `Text &lt;<https://example.test/x>>`; a renderer shows the brackets and links the address. Tools that read the Markdown as plain text see the reference and the autolink brackets.
 - **A `|` in an address splits a table cell.** With `layoutBlocks: false`, a web address with `|` in a table cell is cut there, as GFM splits cells before it reads links.
 - **Targets can change in their spelling.** A target with spaces, line breaks, `<` or `>` is stored percent-encoded or without its line breaks, as a browser would request it.
