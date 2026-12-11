@@ -488,6 +488,21 @@ test("a row that is too long for an attribution is none", () => {
   }
 });
 
+test("a number in the sender's name is no date", () => {
+  const [mail] = split(
+    "On Mon, 3 Mar 2025 at 17:01, Harbor 24 GmbH wrote:\n> Is Friday fine?"
+  );
+
+  expect(mail.header).toMatchObject({
+    date: "Mon, 3 Mar 2025 at 17:01",
+    from: { name: "Harbor 24 GmbH" },
+  });
+
+  expect(
+    split("On Mar 3, 2025, Ada Lind wrote:\n> Is Friday fine?")[0].header
+  ).toMatchObject({ date: "Mar 3, 2025", from: { name: "Ada Lind" } });
+});
+
 test.each([
   "Am 03.03.2025 um 17:01 schrieb Max Muster:",
   "Am 03.03.2025 um 17:01 schrieb Ada van der Lind:",
@@ -495,6 +510,16 @@ test.each([
   "On Mon, Mar 3, 2025 at 5:01:07 PM, Team Harbor Sales and Service Desk wrote:",
   "Le lun. 3 mars 2025 à 17:01, Luc Moreau a écrit :",
   "Am 03.03.2025 um 17:01 schrieb max@harbor.example:",
+  "On Mon, 3 Mar 2025 at 17:01, 林小明 wrote:",
+  "On Mon, 3 Mar 2025 at 17:01, 田中 太郎 wrote:",
+  "On Mon, 3 Mar 2025 at 17:01, Le Van Thanh wrote:",
+  "On Mon, 3 Mar 2025 at 17:01, La Toya Jones wrote:",
+  "On Mon, 3 Mar 2025 at 17:01, An Nguyen wrote:",
+  "On Mon, 3 Mar 2025 at 17:01, El Harbor Team wrote:",
+  "Le lun. 3 mars 2025 à 17:01, Luc de La Fontaine a écrit :",
+  "El lun, 3 mar 2025 a las 17:01, José de los Santos escribió:",
+  "On Mon, 3 Mar 2025 at 17:01, Harbor GmbH & Co. KG wrote:",
+  "On Mon, 3 Mar 2025 at 17:01, Ada Lind | Harbor wrote:",
 ])("%s inside a quoted mail opens a mail without quoted lines below", (row) => {
   const quoted = [
     "On Tue, 4 Mar 2025 at 09:12, Pip Ward <pip@harbor.example> wrote:",
@@ -712,9 +737,29 @@ test.each([
     ["Le 12.03.2025 à 14:30, le client nous a écrit :", "Le portail."],
   ],
   [
-    "a French sentence with a capital article",
-    ["Le 12.03.2025 à 14:30, Le Client a écrit :", "Le portail."],
+    "a French sentence with a capital demonstrative",
+    ["Le 12.03.2025 à 14:30, Ce Client a écrit :", "Le portail."],
   ],
+  ...[
+    "On Monday at 14:30 His Manager wrote:",
+    "On Monday at 14:30 Their Lawyer wrote:",
+    "On Monday at 14:30 This Customer wrote:",
+    "On Monday at 14:30 Someone wrote:",
+    "On Monday at 14:30 Everyone wrote:",
+    "Le 12.03.2025 à 14:30, Son Avocat a écrit :",
+    "Le 12.03.2025 à 14:30, Quelqu'un a écrit :",
+    "El 12.03.2025 a las 14:30, Su Abogado escribió:",
+    "El 12.03.2025 a las 14:30, Este Cliente escribió:",
+    "El lunes a las 14:30 Usted escribió:",
+    "El lunes a las 14:30 Alguien escribió:",
+    "Il 12.03.2025 alle 14:30 Questo Cliente ha scritto:",
+    "Il lunedì alle 14:30 Lei ha scritto:",
+    "Il lunedì alle 14:30 Qualcuno ha scritto:",
+    "Am 12.03.2025 um 14:30 schrieb Jemand Vom Lager:",
+    "Am 12.03. um 14:30 schrieb Herr Müller Folgendes:",
+    "On Mon, 3 Mar 2025 at 17:01, ada lind wrote:",
+    "On Mon, 3 Mar 2025 at 17:01, Harbor 24 GmbH wrote:",
+  ].map((row): [string, string[]] => [`the phrase "${row}"`, [row, "Gate."]]),
   [
     "a forwarded message in a sentence",
     ["Please read the forwarded message below.", "It names the gate."],

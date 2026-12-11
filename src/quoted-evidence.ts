@@ -19,12 +19,13 @@ import type { MailParseContext, MailThread } from "./thread.ts";
 
 /**
  * The level down to which history is split: `maxDepth` as an integer from 1 to 32. A smaller
- * number counts as 1 and a larger one as 32; without a number it is the default.
+ * number counts as 1 and a larger one as 32. Anything that is no finite number, which a
+ * caller without types can pass, is the default.
  */
 export const historyDepth = (maxDepth?: number) =>
-  maxDepth === undefined || Number.isNaN(maxDepth)
-    ? defaultHistoryDepth
-    : Math.min(maxHistoryDepth, Math.max(1, Math.floor(maxDepth)));
+  maxDepth !== undefined && Number.isFinite(maxDepth)
+    ? Math.min(maxHistoryDepth, Math.max(1, Math.floor(maxDepth)))
+    : defaultHistoryDepth;
 
 type Normalize = ((line: string) => string) | undefined;
 

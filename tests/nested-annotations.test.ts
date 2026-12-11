@@ -357,6 +357,7 @@ const roundTrips = (body: string, sections: readonly MailSection[]) => {
   }
 };
 
+// Thousands of bodies: slow under coverage or on a busy runner, so the time limit is its own.
 test("random bodies and random trees round trip exactly", () => {
   const draw = generator(20_261_211);
 
@@ -491,7 +492,7 @@ test("random bodies and random trees round trip exactly", () => {
   }
 
   expect(nestedBlocks).toBeGreaterThan(500);
-});
+}, 20_000);
 
 test("the bodies of the other tests round trip with their quoted mails", () => {
   for (const body of testBodies()) {

@@ -94,11 +94,15 @@ const senderOf = (raw: string, text: string): QuotedSender | undefined => {
 
   // The row as written holds markers and formatting as well, so it may be a little longer.
   const written = raw.length > 2 * maxSenderText ? "" : raw;
-  const address = mailbox.exec(text)?.[0] ?? mailbox.exec(written)?.[0];
+
+  // Without an at sign there is no mailbox to look for.
+  const address =
+    (text.includes("@") ? mailbox.exec(text)?.[0] : undefined) ??
+    (written.includes("@") ? mailbox.exec(written)?.[0] : undefined);
+
   const found = address ? canonicalAddress(address) : undefined;
 
-  const bare = text
-    .replaceAll(mailboxes, "")
+  const bare = (text.includes("@") ? text.replaceAll(mailboxes, "") : text)
     .replaceAll(/mailto:|[<>]/giu, " ")
     .replaceAll(emptyBrackets, " ")
     .replaceAll(/\s+/gu, " ")
@@ -168,16 +172,26 @@ const attributionWordings = [
 const datedWording =
   /^(?:On|Le|El|Il(?: giorno)?|Em) (?<rest>.+?) ?(?:wrote|a écrit|escribió|ha scritto|escreveu)$/iu;
 
-// The end of a date or a time, with the time zone and the punctuation after it.
+// The end of a date or a time, with the time zone and the punctuation after it. It starts
+// at the front of a number, so a long number is read once.
 const stampEnd =
-  /\d[\d:./-]*(?:\s?(?:[AaPp]\.?[Mm]\.?|[Uu]hr|h)\b)?(?:\s*\(?(?:[A-Z]{2,5}|[+-]\d{4})\)?)?[,;]?\s+(?=\D)/gu;
+  /(?<![\d:./-])(?<number>\d[\d:./-]*)(?<clock>\s?(?:[AaPp]\.?[Mm]\.?|[Uu]hr|h)\b)?(?:\s*\(?(?:[A-Z]{2,5}|[+-]\d{4})\)?)?(?<mark>[,;])?\s+(?=\D)/gu;
+
+// A number of a date or a time: a year, digits with a separator between them, a time of day,
+// or a number that a comma ends. The number in "Harbor 24 GmbH" is none.
+const stamps = (groups: Record<string, string | undefined>) =>
+  groups.clock !== undefined ||
+  groups.mark !== undefined ||
+  /^\d{4}$|\d[:./-]\d/u.test(groups.number ?? "");
 
 // In these wordings the sender follows the date. Without a digit, a comma separates the two.
 const afterDate = (rest: string) => {
   let split = -1;
 
   for (const match of rest.matchAll(stampEnd)) {
-    split = match.index + match[0].length;
+    if (match.groups && stamps(match.groups)) {
+      split = match.index + match[0].length;
+    }
   }
 
   if (split === -1) {
@@ -241,29 +255,73 @@ const maxAttributionRow = 400;
 const maxSenderWords = 6;
 
 // Words between the parts of a name, which stand after its first word: "Ada van der Lind",
-// "Harbor Sales and Service".
+// "Luc de La Fontaine", "Harbor Sales and Service", "Harbor GmbH & Co. KG".
 const nameParticle =
-  /^(?:von|van|vom|zu|zur|de|del|della|der|den|di|da|dos|du|la|le|bin|ibn|al|el|ten|ter|and|und|et|via|of)$/u;
+  /^(?:von|van|vom|zu|zur|de|del|della|der|den|des|di|da|dos|das|du|la|le|los|las|bin|ibn|al|el|ten|ter|and|und|et|e|y|via|of|&)$/iu;
 
-// Articles and pronouns start no name, with a capital letter or without: "The customer", "Der
-// Kunde", "Mir". A particle is one only inside a name.
-const functionWord =
-  /^(?:the|a|an|me|us|my|our|we|you|your|he|she|they|der|die|das|den|dem|ein|eine|einen|mir|mich|uns|wir|ich|ihr|ihre|sie|er|unser|unsere|mein|meine|le|la|les|un|une|nous|moi|vous|notre|votre|mon|ma|il|elle|el|los|las|nos|yo|lo|gli|noi)$/iu;
+// Common articles and pronouns start no name and stand in none, with a capital letter or
+// without: "The customer", "Der Kunde", "Mir", "Su Abogado", "Quelqu'un".
+const functionWord = new RegExp(
+  `^(?:${[
+    // English
+    "the|this|that|these|those|me|us|my|our|we|you|your|he|she|they|his|her|its|their",
+    "someone|somebody|anyone|anybody|everyone|everybody|nobody",
+    // German
+    "der|die|das|dem|ein|eine|einen|einem|einer|mir|mich|uns|wir|ich|ihr|ihre|ihrem",
+    "ihren|sie|er|unser|unsere|unserem|mein|meine|dein|deine|sein|seine|dieser|diese",
+    "dieses|jemand|niemand|jeder|jede|alle|man|folgendes",
+    // French
+    "les|un|une|nous|moi|vous|notre|votre|nos|vos|ce|cet|cette|ces|son|sa|ses|leur",
+    "leurs|il|elle|ils|elles|quelqu['’]un|personne",
+    // Spanish
+    "yo|lo|su|sus|este|esta|estos|estas|ese|esa|usted|ustedes|alguien|nadie|nuestro",
+    "nuestra",
+    // Italian
+    "il|gli|noi|lei|lui|loro|questo|questa|questi|queste|quello|quella|qualcuno",
+    "nessuno|suo|sua|nostro|nostra",
+  ].join("|")})$`,
+  "iu"
+);
+
+// Words that are an article or a pronoun in one language and a name in another: "Le Van
+// Thanh", "La Toya Jones", "An Nguyen", "El Harbor Team". With a capital letter they start a
+// name of several words.
+const nameOrArticle = /^(?:A|An|Le|La|El|Los|Las|Mon|Ma|Mi|Tu)$/u;
+
+// A word in a script without letter case, as in "林小明" or "田中 太郎".
+const caseless = (word: string) =>
+  /\p{L}/u.test(word) && !/[\p{Lu}\p{Ll}\p{Lt}]/u.test(word);
+
+const nameWord = (word: string, at: number, count: number) => {
+  if (at > 0 && nameParticle.test(word)) {
+    return true;
+  }
+
+  if (functionWord.test(word)) {
+    return false;
+  }
+
+  if (nameOrArticle.test(word)) {
+    return at === 0 && count > 1;
+  }
+
+  return /^\p{Lu}/u.test(word) || caseless(word);
+};
 
 // A name as people and companies write it: a few words without a digit, each with a capital
-// letter first, apart from the particles inside it.
+// letter first or in a script without case, apart from the particles inside it. A noun alone,
+// as in "Support" or "Kunde", reads like one; a name in lower case does not.
 const looksLikeName = (name: string) => {
-  const words = name.replaceAll(/[(),]/gu, " ").split(/\s+/u).filter(Boolean);
+  const words = name
+    .replaceAll(/[(),|]/gu, " ")
+    .split(/\s+/u)
+    .filter(Boolean);
 
   return (
     words.length > 0 &&
     words.length <= maxSenderWords &&
     !/\d/u.test(name) &&
-    words.every((word, at) =>
-      at > 0 && nameParticle.test(word)
-        ? true
-        : /^\p{Lu}/u.test(word) && !functionWord.test(word)
-    )
+    words.every((word, at) => nameWord(word, at, words.length))
   );
 };
 
@@ -494,6 +552,11 @@ class SectionSplitter {
     const joined = this.texts
       .slice(at - this.start, end - this.start)
       .join(" ");
+
+    // Without quoted lines below and without a time, the row is none; the sender is not read.
+    if (!(quotedBelow || /\d:\d\d/u.test(joined))) {
+      return;
+    }
 
     const header = attributionOf(this.lines.slice(at, end).join(" "), joined);
 

@@ -8,6 +8,7 @@ import {
   stripMailAnnotations,
 } from "../src/index.ts";
 import type { MailSection, ParseOptions, QuotedMail } from "../src/index.ts";
+import { historyDepth } from "../src/quoted-evidence.ts";
 import { textChecksum } from "../src/structure.ts";
 import { plainLine } from "../src/thread.ts";
 import { testBodies } from "./bodies.ts";
@@ -429,9 +430,14 @@ test("history is split down to eight levels unless the caller sets another depth
   expect(depth(0)).toBe(1);
   expect(depth(-3)).toBe(1);
   expect(depth(0.5)).toBe(1);
-  expect(depth(Number.POSITIVE_INFINITY)).toBe(32);
-  expect(depth(Number.NEGATIVE_INFINITY)).toBe(1);
   expect(depth(Number.NaN)).toBe(8);
+  expect(depth(Number.POSITIVE_INFINITY)).toBe(8);
+  expect(depth(Number.NEGATIVE_INFINITY)).toBe(8);
+
+  // A caller without types can pass anything.
+  for (const value of JSON.parse('["x", "4", null, {}, [], true]')) {
+    expect(historyDepth(value)).toBe(8);
+  }
 
   const { children } = parseEmailBody(body, { history: { maxDepth: 2 } });
   const [first] = mailsOf(children.at(-1));
