@@ -99,9 +99,9 @@ mail.header?.date; // "Tue, 4 Mar 2025 at 09:12"
 mail.children.map((part) => part.type); // ["message", "signature"]
 ```
 
-All offsets address the one source string. History is split down to 8 levels and into at most 32 mails; `history: { maxDepth }` sets another depth, and `history: { nested: false }` returns the sections without the tree, as 0.7.0 did. A section without `quoted`, such as history beyond those caps, has no tree: read its `value` as before. [Nested history](docs/reference.md#nested-history)
+All offsets address the one source string. History is split down to 8 levels and into at most 32 mails; `history: { maxDepth }` sets another depth, and `history: { nested: false }` returns the sections without the tree, as 0.7.0 did. Every mail's `value` repeats the text of the mails inside it, so the tree is many times the size of a long history: do not store it, store the body or the offsets. A section without `quoted`, such as history beyond those caps, has no tree: read its `value` as before. [Nested history](docs/reference.md#nested-history)
 
-A message that forwards a mail keeps it in its `message` section, visible, and carries it as a quoted mail of `kind: "forward"`. The text above the mail is the author's note, and the forwarded mail's signatures and the history that it quotes are sections inside it, for your display to fold.
+A message that forwards a mail keeps it in its `message` section, visible, and carries it as a quoted mail of `kind: "forward"`. The text above the mail is the author's note, and the forwarded mail's signatures and the history that it quotes are sections inside it, for your display to fold. Fold a signature inside a forwarded mail, also one without `signatureEvidence`, and do not hide it: the author passes it on as content.
 
 ```ts
 const passedOn = [
