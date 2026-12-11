@@ -1,7 +1,7 @@
 import { expect, test } from "vitest";
 
 import { parseMailBody, renderMailBody } from "../src/body.ts";
-import { parseEmailBody } from "../src/index.ts";
+import { createMailThreads, parseEmailBody } from "../src/index.ts";
 
 const from = "ada.lind@quarry.example";
 const card = "Ada Lind\n+49 211 555 0147\nada.lind@quarry.example";
@@ -22,22 +22,35 @@ const fastest = (run: () => void) =>
 // Rows that make an ambiguous pattern try every split of the same characters.
 const pathological = {
   "URL fragments": `${"#".repeat(width)}`,
+  "a rule of dashes and spaces": `${"- ".repeat(width / 2)}x`,
+  "a rule of escaped dashes": `${"\\-".repeat(width / 2)}x`,
+  "a tax field of digits and spaces": `Steuernummer: 1${" 1".repeat(width / 2)}x`,
   "closing quotes in the middle": `${'"'.repeat(width)}x"`,
   "dashes after a postal code": `12345 A${"-".repeat(45)}!`,
+  "digits after a company number": `Company no ${"1".repeat(width / 2)}${" ".repeat(width / 2)}x`,
   "dots before a mailbox sign": `${".".repeat(width)}-.AA`,
   "hyphenated labels without a dot": "a-".repeat(width / 2),
   "images without a target": "![](".repeat(width / 4),
+  "legal forms": `Quarry ${"GmbH & Co. KG ".repeat(width / 14)}x`,
   "link labels with open targets": "[](<".repeat(width / 4),
   "mailbox characters without a domain": `${"-".repeat(width)}-.-@-.-`,
   "mailbox signs": `${"@@@".repeat(width / 3)}.\t.@x..`,
+  "names after the management": `Geschäftsführer: ${"Ab ".repeat(width / 3)}x`,
   "nested list markers": `${" -".repeat(width / 2)}x`,
   "nested ordered markers": `${"1. ".repeat(width / 3)}x`,
   "nested quote markers": `${"> ".repeat(width / 2)}x`,
+  "profile links": `${"[LinkedIn](<https://www.linkedin.com/in/ada>) | ".repeat(width / 50)}x`,
   "repeated Webex hosts": `b${"@.webex.com/f".repeat(width / 13)}\t`,
   "separators in whitespace": `${"\t".repeat(width)}\t\\\t|\t`,
+  "sign-offs with the sender's name": `${"Best Ada ".repeat(width / 9)}x`,
   "spaced dashes after a postal code": `12345 A${" -".repeat(width / 2)}!`,
+  "spaces after a court": `Amtsgericht N${" ".repeat(width)}x`,
   "spaces after a register word": `sitz\t${" ".repeat(width)}\u0000`,
+  "spaces after a tax label": `VAT${" .".repeat(width / 2)}x`,
+  "spaces after a tax number": `Steuernummer 1${" ".repeat(width)}x`,
   "title of capitals": `A.AAaaaA${"AAAAAAAAAAAA".repeat(27)}-`,
+  "titled names and a clause": `Geschäftsführer: ${"Dr. Hans Roth, ".repeat(28)}alle einzelvertretungsberechtigt`,
+  "titles after the management": `Geschäftsführer: ${"Dr. ".repeat(40)}klein`,
   "web prefix without a mailbox": `${"ww.".repeat(width / 3)}ww.@A@@`,
 };
 
@@ -103,12 +116,25 @@ const repeat = (count: number, block: string) =>
 
 // Bodies whose cost grew with the square of their length before.
 const growing = {
+  "a line of numbers above a card": (lines: number) =>
+    `Hi Tom.\n\n${repeat(lines / 10, "4711").replaceAll("\n", " ")}\n${card}\n`,
+  "a line of words above a card": (lines: number) =>
+    `Hi Tom.\n\n${repeat(lines / 10, "valve").replaceAll("\n", " ")}\n\n${card}\n`,
   "answers between quoted questions": (lines: number) =>
     repeat(lines / 2, "The 40 mm one.\n> Which valve?"),
   "attributions above authored lines": (lines: number) =>
     `${repeat(lines, `On 1.2.2024 10:00 ${from} wrote:`)}\n${card}\n`,
+  "contacts in their own paragraphs below a card": (lines: number) =>
+    `Hi Tom.\n\nKind regards\n${card}\n\n${repeat(lines / 2, "Tel 0211 5550147\n")}`,
   "dated colon rows between blank lines": (lines: number) =>
     repeat(lines / 2, "Note: 10:00 tom@supplier.example:\n"),
+  "delimited rows above quoted lines": (lines: number) =>
+    repeat(lines / 3, "-- \nAda Lind\n> Which valve?"),
+  "links in their own paragraphs below a delimited card": (lines: number) =>
+    `Hi Tom.\n\n-- \n${card}\nQuarry Tools\n\n${Array.from(
+      { length: lines / 2 },
+      (_, at) => `https://quarry.example/p/${at}\n`
+    ).join("\n")}`,
   "meeting blocks with text below": (lines: number) =>
     `${repeat(
       lines / 4,
@@ -140,6 +166,31 @@ for (const [name, body] of Object.entries(growing)) {
     expect(whole / quarter).toBeLessThan(10);
   });
 }
+
+// A long row beside a card was read word by word for a sign-off, once per split.
+test.each([
+  ["numbers", "4711"],
+  ["words", "valve"],
+  ["the sender's names", "Ada"],
+])("one long row of %s beside a card is read in linear time", (_, word) => {
+  const row = Array.from({ length: 4000 }, () => word).join(" ");
+
+  const bodies = [
+    `Hi Tom.\n\n${row}\n${card}\n`,
+    `Hi Tom.\n\n${row}\n\n${card}\n`,
+    `Hi Tom.\n\n${card}\n${row}\n`,
+  ];
+
+  for (const body of bodies) {
+    const threads = createMailThreads([
+      { author: "Ada Lind", body, from, id: "1" },
+    ]);
+
+    expect(
+      fastest(() => parseEmailBody(body, { thread: threads.get("1") }))
+    ).toBeLessThan(500);
+  }
+});
 
 const markdownToHtml = (value: string) =>
   renderMailBody(parseMailBody({ format: "markdown", value }), {
@@ -173,6 +224,35 @@ test.each([
   expect(html).toContain(row.replaceAll(">", "&gt;"));
   expect(html).not.toContain("\\");
 });
+
+// A row of up to 64 KiB without a mailbox, below the card in two mails of one sender.
+test.each([
+  ["one unbroken word", "x".repeat(31_000)],
+  ["a label and one unbroken word", `Siedziba: ${"x".repeat(31_000)}`],
+  ["dashes after a tax label", `UID: ${"-".repeat(31_000)}`],
+  ["an at sign at the end", `${"x".repeat(31_000)}@`],
+  ["at signs between spaces", "a@ ".repeat(10_000)],
+])(
+  "a long row of %s in a thread of one sender is read in linear time",
+  (_, row) => {
+    const mails = [0, 1].map((at) => ({
+      author: "Ada Lind",
+      body: `Hello Tom,\n\nText ${at}.\n\nKind regards\n${card}\n${row}`,
+      from,
+      id: `m${at}`,
+    }));
+
+    const run = () => {
+      const threads = createMailThreads(mails);
+
+      for (const mail of mails) {
+        parseEmailBody(mail.body, { thread: threads.get(mail.id) });
+      }
+    };
+
+    expect(fastest(run)).toBeLessThan(200);
+  }
+);
 
 // Marked ends this fence with the list item, so the row below it is no code.
 test("a fence that its list item ends shelters no nested row", () => {

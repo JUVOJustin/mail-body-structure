@@ -13,8 +13,19 @@ import { threadAuthorName } from "./layout-thread.ts";
 import type { RepeatedRows } from "./layout-thread.ts";
 import { channelRow, contentLink, identifierLike } from "./layout.ts";
 import type { LayoutMark } from "./layout.ts";
-import { onDomain, organizationDomain } from "./mail-domain.ts";
+import { onDomain } from "./mail-domain.ts";
 import { isMeetingLink } from "./meeting.ts";
+import { registerRow } from "./register-row.ts";
+import {
+  fillers,
+  foreignMailbox,
+  fullName,
+  lettersOf,
+  ownerOf,
+  sharedMailbox,
+} from "./sender-words.ts";
+import type { Owner } from "./sender-words.ts";
+import { fixture } from "./signature-core.ts";
 import {
   cardObjection,
   isFooterParagraph,
@@ -368,9 +379,6 @@ const sharedRows = (
   return best >= limits.block ? best : 0;
 };
 
-const registerRow =
-  /(?:^|[^\p{L}])(?:HR[AB]|USt|VAT|UID|Amtsgericht|Registergericht|Handelsregister|Steuernummer|Geschäftsführ\p{L}*|Managing Directors?|Registered (?:office|in)|Company (?:no|number|registration))(?=[^\p{L}]|$)/iu;
-
 /**
  * The kinds of signature elements that rows hold: a sign-off, a mailbox, a phone number, a
  * link, a postal row, a register or legal row and a logo. A row that the card rules object
@@ -459,70 +467,6 @@ const beforeTyped = (
   return kept;
 };
 
-const lettersOf = (value: string) =>
-  value
-    .normalize("NFKD")
-    .replaceAll(/\p{M}/gu, "")
-    .toLowerCase()
-    .match(/\p{L}+/gu) ?? [];
-
-// Words that stand next to a name without being one: legal forms and particles. A short word
-// is none: "Will do" and "Am Freitag" are answers.
-const fillers =
-  /^(?:gmbh|mbh|ltd|inc|llc|plc|sarl|sas|spa|srl|corp|gbr|ohg|von|van|der)$/u;
-
-// Local parts that name a function, not a person.
-const roleMailbox =
-  /^(?:info|office|kontakt|contact|mail|hello|hallo|service|support|team|post|welcome|sales|vertrieb|buero|büro|admin|noreply|no-reply|bestellung|bestellungen|orders?|rechnung|rechnungen|billing|invoices?|buchhaltung|accounting|einkauf|purchasing|marketing|presse|press|jobs|hr|newsletter|website|wordpress|datenschutz|privacy)$/u;
-
-/** Who sends the message, as far as the mailbox and the author label say. */
-interface Owner {
-  mailbox?: string;
-  /** The registrable domain of an organization; a public mail provider has none. */
-  site?: string;
-  /** The words of the author label and of a personal local part. */
-  person: ReadonlySet<string>;
-  /** The first letters of those words: "i. A. AL" signs for Ada Lind. */
-  initials: ReadonlySet<string>;
-  /** The words of the organization's domain. */
-  organization: ReadonlySet<string>;
-}
-
-// A word of one letter is an initial, and a word that names a function is no name: the label
-// "Quarry Support Team" names nobody.
-const namesIn = (value: string) =>
-  lettersOf(value).filter(
-    (word) => word.length > 1 && !(fillers.test(word) || roleMailbox.test(word))
-  );
-
-const ownerOf = (address?: string, label?: string): Owner => {
-  const mailbox = address?.trim().toLowerCase();
-  const [local = "", host = ""] = mailbox?.split("@") ?? [];
-  const site = organizationDomain(host);
-
-  const organization = new Set(namesIn(site?.split(".")[0] ?? ""));
-
-  const person = new Set(
-    [
-      ...namesIn(label ?? ""),
-      ...(roleMailbox.test(local) ? [] : namesIn(local)),
-    ].filter((word) => !organization.has(word))
-  );
-
-  return {
-    initials: new Set([...person].map((word) => word[0])),
-    mailbox,
-    organization,
-    person,
-    site,
-  };
-};
-
-const sharedMailbox = (mailbox: string, owner: Owner) =>
-  Boolean(owner.site) &&
-  onDomain(mailbox, owner.site ?? "") &&
-  roleMailbox.test(mailbox.split("@")[0]);
-
 const urlAlone =
   /^<?(?:https?:\/\/)?(?<host>[^\s/<>()]+\.[^\s/<>()]+)(?<path>\/\S*)?>?$/iu;
 
@@ -588,13 +532,6 @@ const deepLink = (row: string) => {
   return path.length > 1;
 };
 
-// Whether a row holds a mailbox that is neither the sender's nor a shared one of the
-// organization.
-const foreignMailbox = (row: string, owner: Owner) =>
-  features(row).mailboxes.some(
-    (mailbox) => mailbox !== owner.mailbox && !sharedMailbox(mailbox, owner)
-  );
-
 // A row that opens a signature without a sign-off: it holds nothing but the sender, or it
 // holds a signature element and does not read like typed text. Any two images count as the
 // same, so a block never starts at a row of them, and a link to a page is something that the
@@ -616,15 +553,6 @@ const opens = ({ key, line }: Row, lines: readonly string[], owner: Owner) => {
 
   return identityRow(row, owner) || (kinds.size > 0 && !deepLink(row));
 };
-
-// A row that holds two of the sender's names, as in "Ada Lind // Tooling". A mailbox spells
-// names as well and says nothing about whose it is.
-const fullName = (row: string, owner: Owner) =>
-  new Set(
-    lettersOf(plainLine(row).replaceAll(/\S+@\S+/gu, " ")).filter(
-      (word) => owner.person.has(word) && !owner.organization.has(word)
-    )
-  ).size > 1;
 
 // Where the block starts: at its first sign-off, or else at the row that names the sender in
 // full, or else at the first row that opens a signature. What stands above the sender's name
@@ -662,7 +590,7 @@ const beforeTrailing = (
   owner: Owner,
   continues: boolean
 ) => {
-  const element = ({ key, line }: Row) =>
+  const held = ({ key, line }: Row) =>
     imagesOnly(key) ||
     fullName(lines[line], owner) ||
     elementKinds([lines[line]]).size > 0;
@@ -671,13 +599,27 @@ const beforeTrailing = (
     imagesOnly(key) ||
     (!signsOff(lines[line]) && elementKinds([lines[line]]).size > 0);
 
-  const closes =
-    continues || rows.some(contact)
-      ? element
-      : ({ line }: Row) =>
-          !typed(lines[line]) || isFooterParagraph([lines[line]]);
+  const elements = continues || rows.some(contact);
 
-  return rows.slice(0, rows.findLastIndex(closes) + 1);
+  const untyped = ({ line }: Row) =>
+    !typed(lines[line]) || isFooterParagraph([lines[line]]);
+
+  // A rule or a print notice continues the rows directly above it. Across a line that holds
+  // no element it does not: that line can be typed, and the rule below it would take it
+  // into the signature.
+  let end = 0;
+
+  for (const [at, row] of rows.entries()) {
+    const closes = elements
+      ? held(row) || (at === end && fixture(lines[row.line]))
+      : untyped(row);
+
+    if (closes) {
+      end = at + 1;
+    }
+  }
+
+  return rows.slice(0, end);
 };
 
 interface Block {
@@ -767,9 +709,14 @@ const blockOf = (
   const last = all.findLast(isSigned)?.line ?? -1;
   const inside = untyped.filter(({ line }) => line < last);
 
+  // A single row below a signature of another rule does not recur as a block of its own: it
+  // adds to that signature only what holds an element.
+  const trailing = untyped.slice(inside.length);
+  const lone = last !== -1 && trailing.length < limits.block;
+
   const added = [
     ...inside,
-    ...beforeTrailing(lines, untyped.slice(inside.length), owner, below),
+    ...beforeTrailing(lines, trailing, owner, below || lone),
   ];
 
   const end = signed === -1 ? Number.POSITIVE_INFINITY : block[signed].line;
@@ -790,8 +737,21 @@ const blockOf = (
     cardObjection([], lines.slice(Math.max(0, first - 3), first), true) ===
     "introduced";
 
-  return !introduced && ownRows(lines, opening, signed !== -1, owner)
-    ? { added, all }
+  if (!introduced && ownRows(lines, opening, signed !== -1, owner)) {
+    return { added, all };
+  }
+
+  // The rows above the signature of another rule are not the sender's. The rows below it
+  // still continue it.
+  const rest = beforeTrailing(
+    lines,
+    untyped.filter(({ line }) => line > last),
+    owner,
+    true
+  );
+
+  return rest.length
+    ? { added: rest, all: all.filter(({ line }) => line >= end) }
     : undefined;
 };
 

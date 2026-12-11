@@ -64,3 +64,7 @@ export const organizationDomain = (value?: string) => {
     ? domain
     : undefined;
 };
+
+/** The host of a network where people and organizations keep a profile. */
+export const profileHost =
+  /(?:^|\.)(?:bsky|facebook|github|instagram|linkedin|mastodon|threads|tiktok|twitter|x|xing|youtube)\.[a-z]{2,}$/iu;

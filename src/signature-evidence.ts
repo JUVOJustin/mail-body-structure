@@ -1,4 +1,5 @@
 import { canonicalAddress } from "./contact-key.ts";
+import { registerRow } from "./register-row.ts";
 import { signatureLinkText } from "./signature-links.ts";
 import {
   hasLocalizedClosing,
@@ -30,26 +31,58 @@ export const isSignOff = (line: string) =>
 const legalField =
   /^(?:registergericht|amtsgericht|(?:vertretungsberechtigter? )?geschäftsführ(?:er(?:in)?|ung)|registered office|company registration|confidential(?:ity)?(?: notice| correspondence)|siège social|domicilio social|siedziba)(?<colon>\s*[:：])?(?:[ .,]|$)/iu;
 
-// A register field lists names, places and numbers. A lowercase word after an
-// unpunctuated label belongs to a sentence about the company.
+// A register field lists names, places and numbers. A lowercase word after the label
+// belongs to a sentence about the company: "Geschäftsführung: Freigabe erteilt".
 const legalProse =
   /(?:^|\s)(?!(?:und|and|et|von|van|der|den|des|de|in|of|no|nr)[\s.,])\p{Ll}{3,}/u;
+
+// A notice label, and the labels of the registered address.
+const noticeField = /^confidential/iu;
+
+const addressField =
+  /^(?:registered office|company registration|siège social|domicilio social|siedziba)/iu;
 
 const isLegalField = (label: string) => {
   const match = legalField.exec(label);
 
+  if (match === null) {
+    return false;
+  }
+
+  const value = label.slice(match[0].length);
+
+  if (!legalProse.test(value)) {
+    return true;
+  }
+
+  // Below a colon, prose still belongs to a notice, to an address with its number, and to a
+  // field that holds a register row: "…, entered under HRB 4711" or names with a clause on
+  // how they represent the company. Without one of these it is a sentence.
   return (
-    match !== null &&
-    (match.groups?.colon !== undefined ||
-      !legalProse.test(label.slice(match[0].length)))
+    match.groups?.colon !== undefined &&
+    (noticeField.test(label) ||
+      (addressField.test(label) && /\d/u.test(value)) ||
+      registerRow.test(label))
   );
 };
 
 const noticeLink =
   /\[(?:[*_]*(?:datenschutz(?:hinweis|erklärung)|privacy polic|politique de confidentialité|política de privacidad|allgemeine[nr]? (?:geschäfts|einkaufs)bedingungen|terms and conditions))[^\]\n]{0,48}\]/iu;
 
-const taxId =
-  /^(?:steuernummer|umsatzsteuer[ -]?(?:id|identifikationsnummer)|ust[.-]?id|vat(?: id| number)?|n° de tva|nif|nip)\s*:\s*[\p{Lu}\d][\d\p{Lu} ./-]{3,30}$/iu;
+const taxLabel =
+  /^(?:steuernummer|umsatzsteuer[ -]?(?:id|identifikationsnummer)|ust[.-]?id|vat(?: id| number)?|n° de tva|nif|nip)\s*:\s*/iu;
+
+// The number holds digits and capitals only: "Steuernummer: 12/345 stimmt nicht" is a
+// sentence.
+const taxValue = /^[\p{Lu}\d][\d\p{Lu} ./-]{3,30}$/u;
+
+const taxId = {
+  test: (label: string) => {
+    const match = taxLabel.exec(label);
+
+    return match !== null && taxValue.test(label.slice(match[0].length));
+  },
+};
 
 const noticeIntro =
   /^(?:bitte beachten sie unsere|die informationen zur datenverarbeitung|please refer to our|please (?:read|see) our)\b/iu;
@@ -568,6 +601,8 @@ interface SignatureRange {
   signatureEvidence?: SignatureEvidence;
   /** End of trailing template paragraphs that only their position attributes to the card. */
   tailEnd?: number;
+  /** End of the notices that directly follow the card: the part of the tail that is certain. */
+  noticeEnd?: number;
 }
 
 // Text between a card and the history is usually part of the same template
@@ -846,6 +881,68 @@ export const isAuthoredSentence = (row: string) => {
   return (isProse([row]) || question) && !isFooterParagraph([row]);
 };
 
+// Only a notice is certainly template text. A short paragraph below the card can be a slogan
+// or an answer ("Thanks", a thumbs-up), also when the sender sent it before. So the certain
+// part of a tail ends below the notices that come before any other paragraph.
+const noticesEnd = (ends: readonly (readonly [number, boolean])[]) => {
+  const free = ends.findIndex(([, notice]) => !notice);
+
+  return ends[(free === -1 ? ends.length : free) - 1]?.[0];
+};
+
+const typedRows = 3;
+const continuedWidth = 50;
+const noticeShare = 0.8;
+
+/**
+ * Whether a row below the rows of a notice goes on with it: it starts in lower case with
+ * several words, as the middle of a sentence does, or it is about as long as the rows that
+ * the notice was wrapped into.
+ */
+export const continuesNotice = (row: string, above: readonly string[]) => {
+  const text = row.trim();
+  let widest = 0;
+
+  for (const line of above) {
+    widest = Math.max(widest, line.trim().length);
+  }
+
+  return (
+    (/^\p{Ll}/u.test(text) &&
+      text.split(/\s+/u).length > 2 &&
+      !/[.!?…。]\s*$/u.test(above.at(-1) ?? "")) ||
+    (above.length > 1 &&
+      widest >= continuedWidth &&
+      text.length >= noticeShare * widest)
+  );
+};
+
+// Whether the last rows of a notice paragraph can be typed: the paragraph is a notice
+// without them, none of them is one alone, and the notice ends above them, at a row that is
+// one alone or at the end of a sentence. "Will do" directly below a disclaimer is such a row.
+const typedAtEnd = (rows: readonly string[]) => {
+  for (let drop = 1; drop <= typedRows && drop < rows.length; drop += 1) {
+    const rest = rows.length - drop;
+
+    if (
+      isFooterParagraph([rows[rest]]) ||
+      continuesNotice(rows[rest], rows.slice(0, rest))
+    ) {
+      return false;
+    }
+
+    if (
+      (/[.!?…。]\s*$/u.test(rows[rest - 1]) ||
+        isFooterParagraph([rows[rest - 1]])) &&
+      isFooterParagraph(rows.slice(0, rest))
+    ) {
+      return true;
+    }
+  }
+
+  return false;
+};
+
 // Template paragraphs join the card up to the first authored one. `complete`
 // reports whether every paragraph up to `end` is template text. Notices, and
 // everything after the first one, do not count toward the length limit. A
@@ -862,6 +959,7 @@ const templateTail = (
   let characters = 0;
   let tailEnd: number | undefined;
   let authored = false;
+  const ends: [number, boolean][] = [];
   let footer = false;
   let rule: number | undefined;
 
@@ -908,6 +1006,7 @@ const templateTail = (
 
     if (!authored && template) {
       tailEnd = i;
+      ends.push([i, notice && !typedAtEnd(rows)]);
     } else {
       authored = true;
     }
@@ -917,9 +1016,10 @@ const templateTail = (
 
   if (!authored && rule !== undefined) {
     tailEnd = rule;
+    ends.push([rule, true]);
   }
 
-  return { complete: !authored, tailEnd };
+  return { complete: !authored, noticeEnd: noticesEnd(ends), tailEnd };
 };
 
 const cardRange = (card: Candidate, known = false): SignatureRange => {
@@ -961,13 +1061,19 @@ const ownedRange = (
   }
 
   const range = cardRange(card);
-  const { complete, tailEnd } = templateTail(card.end, lines, end, sentBefore);
+
+  const { complete, noticeEnd, tailEnd } = templateTail(
+    card.end,
+    lines,
+    end,
+    sentBefore
+  );
 
   if (!(card.senderMatch || (complete && tailEnd !== undefined))) {
     return;
   }
 
-  return tailEnd === undefined ? range : { ...range, tailEnd };
+  return tailEnd === undefined ? range : { ...range, noticeEnd, tailEnd };
 };
 
 // An extension can stop a card before the end. The rest is then its tail.
@@ -1095,12 +1201,15 @@ export const semanticSignatureStart = (
     }
 
     // A rich adapter wraps one element. A positional tail marks all of it,
-    // unless the card's contact details must stay authored.
+    // unless the card's contact details must stay authored. A tail that holds more than
+    // notices can hold an answer, and then the element stays visible.
+    const position = range.noticeEnd === range.tailEnd ? "position" : "layout";
+
     return range.tailEnd === undefined
       ? range
       : {
           end: range.tailEnd,
-          signatureEvidence: range.signatureEvidence ?? "position",
+          signatureEvidence: range.signatureEvidence ?? position,
           start: range.start,
         };
   }

@@ -245,7 +245,7 @@ describe.each(formats)("in %s", (format) => {
 
   test.each(typed)(
     "%s stays visible after a mail with the clean card",
-    (_, signature, added, clean = card) => {
+    (name, signature, added, clean = card) => {
       const body = `${opening}${signature}`;
       const hidden = second(format, body, clean);
 
@@ -262,7 +262,9 @@ describe.each(formats)("in %s", (format) => {
 
       expect(hidden.filter((row) => !rows(earlier).has(row))).toEqual([]);
 
-      if (format === "text") {
+      // A request under a label is no register row, and a block with a request in it
+      // gets no signature at all.
+      if (format === "text" && name !== "a request under a register label") {
         expect(hidden).toContain("Ada Lind");
       }
     }
@@ -507,21 +509,34 @@ describe("known rows that answer a question are no repeated signature", () => {
     ]);
   });
 
-  test.each(["Keep digging,", "Ahoi"])(
-    "%s counts as a sign-off once a signature followed it",
-    (signOff) => {
-      const part = `Ada Lind\nQuarry Tools\n${address}`;
-      const current = { body: `${opening}${signOff}\n\n${part}` };
+  test("Keep digging, counts as a sign-off once a signature followed it", () => {
+    const signOff = "Keep digging,";
+    const part = `Ada Lind\nQuarry Tools\n${address}`;
+    const current = { body: `${opening}${signOff}\n\n${part}` };
 
+    expect(
+      hiddenIn([
+        { body: `The pump is ready.\n\n${signOff}\n\n${unsigned}` },
+        current,
+      ])
+    ).toEqual([["signature", part]]);
+    expect(hiddenIn([{ body: earlier }, current])).toEqual([]);
+  });
+
+  // "Ahoi" reads like "Contact" or "Billing address": a short heading above a card that the
+  // sender sends as content, twice as well.
+  test("a short line without a comma above the card is no sign-off, however often it stood there", () => {
+    const part = `Ada Lind\nQuarry Tools\n${address}`;
+
+    for (const heading of ["Ahoi", "Contact", "Billing address"]) {
       expect(
         hiddenIn([
-          { body: `The pump is ready.\n\n${signOff}\n\n${unsigned}` },
-          current,
+          { body: `The pump is ready.\n\n${heading}\n\n${unsigned}` },
+          { body: `${opening}${heading}\n\n${part}` },
         ])
-      ).toEqual([["signature", part]]);
-      expect(hiddenIn([{ body: earlier }, current])).toEqual([]);
+      ).toEqual([]);
     }
-  );
+  });
 
   test("another known sign-off counts", () => {
     expect(

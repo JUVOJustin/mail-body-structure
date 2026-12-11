@@ -1,4 +1,7 @@
 import { canonicalAddress } from "./contact-key.ts";
+import { ownerOf } from "./sender-words.ts";
+import type { Owner } from "./sender-words.ts";
+import { signatureCore } from "./signature-core.ts";
 import { isSignOff } from "./signature-evidence.ts";
 import { plainLine } from "./thread.ts";
 import type { MailParseContext, MailThread, ThreadMessage } from "./thread.ts";
@@ -295,10 +298,20 @@ export const shownInCard = (
       )
       .filter(({ known }) => known.has(key));
 
+  let sender: Owner | undefined;
+
+  const owner = () => {
+    // oxlint-disable-next-line no-use-before-define -- reads the thread's author label
+    sender ??= ownerOf(thread.from, threadAuthorName(thread));
+
+    return sender;
+  };
+
   return (start, end) => {
     const keys = new Map<number, string | undefined>();
     const repeated: number[] = [];
     const cards = new Set<CardKeys>();
+    const above = lines.slice(0, start).findLast((line) => line.trim());
 
     for (let i = start; i < end; i += 1) {
       if (lines[i].trim()) {
@@ -318,7 +331,7 @@ export const shownInCard = (
     }
 
     // Any line counts as a sign-off that an earlier copy of the signature followed.
-    const signOffs = new Set([...cards].map(({ above }) => above));
+    const signOffs = new Set([...cards].map((card) => card.above));
 
     const opens = (line: string) => {
       const key = rowKey(line, thread.normalizeLine);
@@ -326,7 +339,6 @@ export const shownInCard = (
       return signsOff(line) || (key !== undefined && signOffs.has(key));
     };
 
-    const above = lines.slice(0, start).findLast((line) => line.trim());
     const block = new Set(keys.values());
 
     // A row that stands in the block more often than an earlier signature held it was typed
@@ -346,8 +358,27 @@ export const shownInCard = (
       times.set(keys.get(i), (times.get(keys.get(i)) ?? 0) + 1);
     }
 
+    // Only the core of the block is certainly the card: what stands above the sender's name
+    // or below the last contact can be typed, however often it repeats.
+    const rows = [...keys.keys()];
+
+    const core = signatureCore(
+      rows.map((i) => ({
+        gap: i > start && !lines[i - 1].trim(),
+        text: lines[i],
+      })),
+      owner(),
+      {
+        text: above,
+        tight: start > 0 && Boolean(lines[start - 1].trim()),
+      }
+    );
+
+    const certain = new Set(core ? rows.slice(core[0], core[1]) : []);
+
     const shown = repeated.filter(
-      (i) => (times.get(keys.get(i)) ?? 0) <= held(keys.get(i))
+      (i) =>
+        certain.has(i) && (times.get(keys.get(i)) ?? 0) <= held(keys.get(i))
     );
 
     if (

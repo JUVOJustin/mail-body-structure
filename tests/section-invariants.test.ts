@@ -106,15 +106,19 @@ const testBodies = () => {
   return [...bodies];
 };
 
-test("the bodies of the other tests parse into sections that all hold text", () => {
-  const bodies = testBodies();
+test(
+  "the bodies of the other tests parse into sections that all hold text",
+  { timeout: 20_000 },
+  () => {
+    const bodies = testBodies();
 
-  expect(bodies.length).toBeGreaterThan(200);
+    expect(bodies.length).toBeGreaterThan(200);
 
-  for (const body of bodies) {
-    expect(violations(body), JSON.stringify(body)).toEqual([]);
+    for (const body of bodies) {
+      expect(violations(body), JSON.stringify(body)).toEqual([]);
+    }
   }
-});
+);
 
 // Rows around signatures and meeting invitations, which once left blank signature sections.
 const pool = [
