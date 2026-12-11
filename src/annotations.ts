@@ -18,8 +18,8 @@ export interface MailAnnotationOptions {
   nested?: boolean;
 }
 
-const lineEnding = /\r\n|\r|\n/gu;
 const minimumFence = 3;
+const minFencePrefix = ":::";
 
 const evidenceValues = new Set<string>([
   "layout",
@@ -28,49 +28,40 @@ const evidenceValues = new Set<string>([
   "sender",
 ]);
 
-interface SourceLine {
-  /** Offset of the first character and of the line ending. */
-  start: number;
-  end: number;
-  ending: string;
-}
+// A fence can stand at an offset that starts a line, never between CR and LF.
+const startsLine = (source: string, at: number) =>
+  at === 0 ||
+  source[at - 1] === "\n" ||
+  (source[at - 1] === "\r" && source[at] !== "\n");
 
-const linesOf = (text: string) => {
-  const lines: SourceLine[] = [];
-  let start = 0;
+// Start of the line if `at` follows at most three spaces from a line boundary, else -1.
+const lineStartBefore = (text: string, at: number) => {
+  let start = at;
 
-  for (const match of text.matchAll(lineEnding)) {
-    lines.push({ end: match.index, ending: match[0], start });
-    start = match.index + match[0].length;
+  while (start > 0 && at - start < 3 && text[start - 1] === " ") {
+    start -= 1;
   }
 
-  lines.push({ end: text.length, ending: "", start });
-
-  return lines;
+  return startsLine(text, start) ? start : -1;
 };
 
-// The colons that open a line, after the up to three spaces CommonMark allows before a fence.
-const colonRun = (text: string, start: number, end: number) => {
-  let at = start;
-
-  while (at < end && at - start < 3 && text[at] === " ") {
-    at += 1;
-  }
-
-  const from = at;
-
-  while (at < end && text[at] === ":") {
-    at += 1;
-  }
-
-  return at - from;
-};
-
+// Longest leading colon run of at least `minimumFence` colons (0 if none reach 3).
+// Both `annotateMailBody` and `stripMailAnnotations` treat 0, 1 and 2 identically.
 const longestRun = (text: string) => {
   let longest = 0;
 
-  for (const line of linesOf(text)) {
-    longest = Math.max(longest, colonRun(text, line.start, line.end));
+  for (let at = text.indexOf(minFencePrefix); at !== -1;) {
+    let end = at + minimumFence;
+
+    while (end < text.length && text[end] === ":") {
+      end += 1;
+    }
+
+    if (lineStartBefore(text, at) !== -1) {
+      longest = Math.max(longest, end - at);
+    }
+
+    at = text.indexOf(minFencePrefix, end);
   }
 
   return longest;
@@ -87,12 +78,6 @@ const longestOf = (runs: readonly number[]) => {
 };
 
 const endsLine = (text: string) => text.endsWith("\n") || text.endsWith("\r");
-
-// A fence can stand at an offset that starts a line, never between CR and LF.
-const startsLine = (source: string, at: number) =>
-  at === 0 ||
-  source[at - 1] === "\n" ||
-  (source[at - 1] === "\r" && source[at] !== "\n");
 
 const label = (section: MailSection) => {
   if (section.type === "quote") {
@@ -409,12 +394,71 @@ interface Fences {
   cover?: boolean;
 }
 
+// Locate the end of a line starting at or before `from`, and its line ending.
+const findLineEnd = (text: string, from: number) => {
+  const len = text.length;
+  let end = from;
+
+  while (end < len) {
+    const ch = text[end];
+
+    if (ch === "\n") {
+      return { end, ending: "\n", next: end + 1 };
+    }
+
+    if (ch === "\r") {
+      const crlf = text[end + 1] === "\n";
+
+      return {
+        end,
+        ending: crlf ? "\r\n" : "\r",
+        next: end + (crlf ? 2 : 1),
+      };
+    }
+
+    end += 1;
+  }
+
+  return { end: len, ending: "", next: len };
+};
+
+// Validate a closing fence line and return the block body inside it, or undefined when invalid.
+const closeBlockValue = (
+  text: string,
+  opened: number,
+  lineStart: number,
+  rest: string,
+  ending: string
+): string | undefined => {
+  if (rest || (ending !== "\n" && ending !== "")) {
+    return;
+  }
+
+  const value = text.slice(opened, lineStart);
+
+  // A closing fence without a line ending follows the one the serializer added.
+  if (!ending) {
+    if (!value.endsWith("\n") || value.endsWith("\r\n")) {
+      return;
+    }
+
+    return value.slice(0, -1);
+  }
+
+  return value;
+};
+
 // The text between the fences of `length` colons, with the blocks inside each of them read
 // the same way one colon shorter. Undefined when those lines are no valid sequence of fences.
 const withoutFences = (text: string, fences: Fences): string | undefined => {
   const { cover, labels, length } = fences;
-  const lines = linesOf(text);
   const fence = ":".repeat(length);
+  let at = text.indexOf(fence);
+
+  if (at === -1) {
+    return cover ? undefined : text;
+  }
+
   const parts: string[] = [];
   let copied = 0;
   let opened = -1;
@@ -422,47 +466,48 @@ const withoutFences = (text: string, fences: Fences): string | undefined => {
   let outside = 0;
   let blocks = 0;
 
-  for (const line of lines) {
-    if (colonRun(text, line.start, line.end) !== length) {
+  // Jump directly between occurrences of `fence` instead of splitting every line.
+  while (at !== -1) {
+    let runEnd = at + length;
+
+    while (runEnd < text.length && text[runEnd] === ":") {
+      runEnd += 1;
+    }
+
+    const lineStart = lineStartBefore(text, at);
+
+    if (lineStart === -1 || runEnd - at !== length) {
+      at = text.indexOf(fence, runEnd);
       continue;
     }
 
-    const content = text.slice(line.start, line.end);
-
-    if (!content.startsWith(fence)) {
+    // Indented fence of exact `length` colons does not start with `fence`.
+    if (lineStart !== at) {
       return;
     }
 
-    const rest = content.slice(fence.length);
-    const next = line.end + line.ending.length;
+    const { end, ending, next } = findLineEnd(text, runEnd);
+    const rest = text.slice(runEnd, end);
 
     if (block === undefined) {
       block = blockLabel(rest);
 
-      if (!(block && labels.includes(block)) || line.ending !== "\n") {
+      if (!(block && labels.includes(block)) || ending !== "\n") {
         return;
       }
 
-      parts.push(text.slice(copied, line.start));
-      outside += line.start - copied;
+      parts.push(text.slice(copied, lineStart));
+      outside += lineStart - copied;
       opened = next;
       copied = next;
+      at = text.indexOf(fence, next);
       continue;
     }
 
-    if (rest || (line.ending !== "\n" && line.ending !== "")) {
+    const value = closeBlockValue(text, opened, lineStart, rest, ending);
+
+    if (value === undefined) {
       return;
-    }
-
-    let value = text.slice(opened, line.start);
-
-    // A closing fence without a line ending follows the one the serializer added.
-    if (!line.ending) {
-      if (!value.endsWith("\n") || value.endsWith("\r\n")) {
-        return;
-      }
-
-      value = value.slice(0, -1);
     }
 
     // oxlint-disable-next-line no-use-before-define -- blocks hold blocks
@@ -470,6 +515,7 @@ const withoutFences = (text: string, fences: Fences): string | undefined => {
     copied = next;
     block = undefined;
     blocks += 1;
+    at = text.indexOf(fence, next);
   }
 
   if (block !== undefined) {
@@ -560,7 +606,6 @@ export const annotateMailBody = (
       : kept;
 
   const depth = Math.max(0, ...parts.map((part) => levels(part)));
-  const expected = parts.map((part) => textOf(part)).join("");
 
   const write = (innermost: number) =>
     parts
@@ -571,6 +616,13 @@ export const annotateMailBody = (
 
   const fence = Math.max(minimumFence, longest + 1);
   const annotated = write(fence);
+
+  // Without any body line of 3+ leading colons, no body line can collide with any inner fence.
+  if (longest < minimumFence) {
+    return annotated;
+  }
+
+  const expected = parts.map((part) => textOf(part)).join("");
 
   // Text with one colon less than the fence around it can read like the blocks of that block:
   // history that is nothing but `mail` blocks, or a `signature` block in the text of a quoted

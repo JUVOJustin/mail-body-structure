@@ -208,6 +208,28 @@ const backtrack = (
   return pairs.toReversed();
 };
 
+const withPrefix = (prefix: number, tail: readonly [number, number][]) => {
+  if (prefix === 0) {
+    return [...tail];
+  }
+
+  const pairs: [number, number][] = Array.from({
+    length: prefix + tail.length,
+  });
+
+  for (let i = 0; i < prefix; i += 1) {
+    pairs[i] = [i, i];
+  }
+
+  for (let i = 0; i < tail.length; i += 1) {
+    const [x, y] = tail[i];
+
+    pairs[prefix + i] = [prefix + x, prefix + y];
+  }
+
+  return pairs;
+};
+
 // Myers' O((N+M)D) difference algorithm. Returns matched index pairs in order,
 // or undefined when the sequences differ by more than `limit` edits.
 const commonPairs = (
@@ -215,15 +237,31 @@ const commonPairs = (
   b: readonly string[],
   limit: number
 ) => {
-  const n = a.length;
-  const m = b.length;
-  const max = n + m;
-  const offset = max + 1;
-  const v = new Int32Array(2 * max + 3);
+  const nTotal = a.length;
+  const mTotal = b.length;
+
+  // Myers' d=0 snake always consumes the full common prefix first, so stripping it upfront
+  // produces identical pairs while avoiding Int32Array work on identical prefixes.
+  let prefix = 0;
+
+  while (prefix < nTotal && prefix < mTotal && a[prefix] === b[prefix]) {
+    prefix += 1;
+  }
+
+  const n = nTotal - prefix;
+  const m = mTotal - prefix;
+
+  if (n === 0 || m === 0) {
+    return n + m > limit ? undefined : withPrefix(prefix, []);
+  }
+
+  const maxD = Math.min(n + m, limit);
+  const offset = maxD + 1;
+  const v = new Int32Array(2 * maxD + 3);
   const trace: Int32Array[] = [];
   let distance = -1;
 
-  for (let d = 0; d <= Math.min(max, limit) && distance === -1; d += 1) {
+  for (let d = 0; d <= maxD && distance === -1; d += 1) {
     trace.push(v.slice(offset - d - 1, offset + d + 2));
 
     for (let k = -d; k <= d; k += 2) {
@@ -234,7 +272,7 @@ const commonPairs = (
 
       let y = x - k;
 
-      while (x < n && y < m && a[x] === b[y]) {
+      while (x < n && y < m && a[prefix + x] === b[prefix + y]) {
         x += 1;
         y += 1;
       }
@@ -248,14 +286,30 @@ const commonPairs = (
     }
   }
 
-  return distance === -1 ? undefined : backtrack(trace, distance, n, m);
+  if (distance === -1) {
+    return;
+  }
+
+  return withPrefix(prefix, backtrack(trace, distance, n, m));
 };
 
-const words = (line: string) =>
-  line
-    .normalize("NFKC")
-    .toLowerCase()
-    .match(/[\p{L}\p{N}]+/gu) ?? [];
+const asciiWord = /[a-z0-9]+/gu;
+const unicodeWord = /[\p{L}\p{N}]+/gu;
+
+const nonAscii = /\P{ASCII}/u;
+const isAscii = (value: string) => !nonAscii.test(value);
+
+const words = (line: string) => {
+  if (!line) {
+    return [];
+  }
+
+  if (isAscii(line)) {
+    return line.toLowerCase().match(asciiWord) ?? [];
+  }
+
+  return line.normalize("NFKC").toLowerCase().match(unicodeWord) ?? [];
+};
 
 const lineLimit = 2000;
 const tokenLimit = 400;
@@ -266,11 +320,15 @@ interface Tokens {
   lines: number[];
 }
 
-const tokens = (lines: readonly string[], from: number, to: number) => {
+const tokensFromWords = (
+  lineWords: readonly (readonly string[])[],
+  from: number,
+  to: number
+) => {
   const result: Tokens = { lines: [], words: [] };
 
   for (let i = from; i < to; i += 1) {
-    for (const word of words(lines[i])) {
+    for (const word of lineWords[i]) {
       result.words.push(word);
       result.lines.push(i);
     }
@@ -280,8 +338,10 @@ const tokens = (lines: readonly string[], from: number, to: number) => {
 };
 
 // Blank lines never anchor an alignment.
-const lineKeys = (lines: readonly string[], side: string) =>
-  lines.map((line, i) => words(line).join(" ") || `\u0000${side}${i}`);
+const lineKeysFromWords = (
+  lineWords: readonly (readonly string[])[],
+  side: string
+) => lineWords.map((row, i) => row.join(" ") || `\u0000${side}${i}`);
 
 const message = -1;
 const undecided = -2;
@@ -308,15 +368,19 @@ export const alignMailStructure = (
   }
 
   const target = sourceLines(to).lines;
-  const owner = source.map(() => message);
+  const owner = Array.from<number>({ length: source.length }).fill(message);
 
   for (const [index, range] of ranges.entries()) {
     owner.fill(index, range.start, range.end);
   }
 
+  // Compute tokenized words once per line and reuse them for both line anchors and gap diffs.
+  const sourceWords = source.map(words);
+  const targetWords = target.map(words);
+
   const anchors = commonPairs(
-    lineKeys(source, "a"),
-    lineKeys(target, "b"),
+    lineKeysFromWords(sourceWords, "a"),
+    lineKeysFromWords(targetWords, "b"),
     lineLimit
   );
 
@@ -334,8 +398,8 @@ export const alignMailStructure = (
   let previousB = 0;
 
   const alignGap = (endA: number, endB: number) => {
-    const a = tokens(source, previousA, endA);
-    const b = tokens(target, previousB, endB);
+    const a = tokensFromWords(sourceWords, previousA, endA);
+    const b = tokensFromWords(targetWords, previousB, endB);
 
     if (
       a.words.length &&

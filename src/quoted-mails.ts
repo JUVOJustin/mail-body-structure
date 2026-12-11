@@ -1,6 +1,7 @@
 import { canonicalAddress } from "./contact-key.ts";
 import {
   attribution,
+  datedMailboxAttribution,
   formattingRule,
   messageBanner,
   quotedHeader,
@@ -103,7 +104,7 @@ const senderOf = (raw: string, text: string): QuotedSender | undefined => {
   const found = address ? canonicalAddress(address) : undefined;
 
   const bare = (text.includes("@") ? text.replaceAll(mailboxes, "") : text)
-    .replaceAll(/mailto:|[<>]/giu, " ")
+    .replaceAll(/mailto:|&(?:lt|gt);|[<>]/giu, " ")
     .replaceAll(emptyBrackets, " ")
     .replaceAll(/\s+/gu, " ")
     .replaceAll(/^[\s,;:'‚‘’-]+|[\s,;:'‚‘’-]+$/gu, "");
@@ -175,12 +176,13 @@ const datedWording =
 // The end of a date or a time, with the time zone and the punctuation after it. It starts
 // at the front of a number, so a long number is read once.
 const stampEnd =
-  /(?<![\d:./-])(?<number>\d[\d:./-]*)(?<clock>\s?(?:[AaPp]\.?[Mm]\.?|[Uu]hr|h)\b)?(?:\s*\(?(?:[A-Z]{2,5}|[+-]\d{4})\)?)?(?<mark>[,;])?\s+(?=\D)/gu;
+  /(?<![\d:./-])(?<number>\d[\d:./-]*)(?<cjk>[年月日])?(?:\([月火水木金土日]\))?(?<clock>\s?(?:[AaPp]\.?[Mm]\.?|[Uu]hr|h)\b)?(?:\s*\(?(?:[A-Z]{2,5}|[+-]\d{4})\)?)?(?<mark>[,;])?\s+(?=\D)/gu;
 
 // A number of a date or a time: a year, digits with a separator between them, a time of day,
-// or a number that a comma ends. The number in "Harbor 24 GmbH" is none.
+// a CJK date unit, or a number that a comma ends. The number in "Harbor 24 GmbH" is none.
 const stamps = (groups: Record<string, string | undefined>) =>
   groups.clock !== undefined ||
+  groups.cjk !== undefined ||
   groups.mark !== undefined ||
   /^\d{4}$|\d[:./-]\d/u.test(groups.number ?? "");
 
@@ -361,6 +363,25 @@ const leadHeader = (raw: string, text: string): SplitHeader | undefined => {
 
   // Without a sender, a day has to stand beside the time: "Kam gestern um 10:30:" is typed.
   return header.from || /\d{4}|\d[./-]\d/u.test(date) ? header : undefined;
+};
+
+const attributionRows = (first: string, second: string, third: string) => {
+  if (/[:：]$/u.test(first) && attribution.test(first)) {
+    return 1;
+  }
+
+  if (/[:：]$/u.test(second) && wrappedAttribution(first, second)) {
+    return 2;
+  }
+
+  if (
+    /[:：]$/u.test(third) &&
+    wrappedAttribution(`${first} ${second}`, third)
+  ) {
+    return 3;
+  }
+
+  return 0;
 };
 
 const maxLeadRows = 3;
@@ -553,29 +574,19 @@ class SectionSplitter {
     };
 
     const first = this.text(at);
-    const second = row(at + 1);
-    const third = second && row(at + 2);
-    let end = 0;
 
     if (first.length > maxAttributionRow) {
       return;
     }
 
-    if (/[:：]$/u.test(first) && attribution.test(first)) {
-      end = at + 1;
-    } else if (/[:：]$/u.test(second) && wrappedAttribution(first, second)) {
-      end = at + 2;
-    } else if (
-      /[:：]$/u.test(third) &&
-      wrappedAttribution(`${first} ${second}`, third)
-    ) {
-      end = at + 3;
-    }
+    const second = row(at + 1);
+    const rows = attributionRows(first, second, second ? row(at + 2) : "");
 
-    if (!end) {
+    if (!rows && !/[:：]$/u.test(first)) {
       return;
     }
 
+    const end = at + (rows || 1);
     let below = end;
 
     while (below < this.end && !this.text(below)) {
@@ -583,6 +594,20 @@ class SectionSplitter {
     }
 
     const quotedBelow = below < this.end && this.depth(below) > depth;
+
+    if (
+      !rows &&
+      !(
+        quotedBelow &&
+        datedMailboxAttribution(
+          first,
+          this.lines[below],
+          below + 1 < this.end && this.depth(below + 1) > depth
+        )
+      )
+    ) {
+      return;
+    }
 
     const joined = this.texts
       .slice(at - this.start, end - this.start)
@@ -593,9 +618,11 @@ class SectionSplitter {
       return;
     }
 
-    const header = attributionOf(this.lines.slice(at, end).join(" "), joined);
+    const raw = this.lines.slice(at, end).join(" ");
 
-    if (!(quotedBelow || namesSender(joined, header.from))) {
+    const header = rows ? attributionOf(raw, joined) : leadHeader(raw, joined);
+
+    if (!header || !(quotedBelow || namesSender(joined, header.from))) {
       return;
     }
 

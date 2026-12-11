@@ -20,8 +20,10 @@ export interface RenderMailOptions {
   format?: "html" | "text";
 }
 
+const htmlEscapeChars = /[&<>]/u;
+
 const escapeText = (value: string) =>
-  /[&<>]/u.test(value)
+  htmlEscapeChars.test(value)
     ? value
         .replaceAll("&", "&amp;")
         .replaceAll("<", "&lt;")
@@ -137,13 +139,15 @@ const imageHtml = (attributes: BodyAttributes) => {
     : escapeText(alt);
 };
 
+const emptyAttrs: BodyAttributes = {};
+
 const renderHtml = (node: BodyNode): string => {
   if (node.type === "text") {
     return escapeText(node.value);
   }
 
   const { tag, children } = node;
-  const attributes = node.attributes ?? {};
+  const attributes = node.attributes ?? emptyAttrs;
 
   if (!isBodyTag(tag)) {
     return "";

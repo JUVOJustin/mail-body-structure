@@ -99,7 +99,9 @@ const genericTokens = new Set([
 const fold = (value: string) =>
   value.normalize("NFKD").replaceAll(/\p{M}/gu, "").toLowerCase();
 
-const tokensOf = (value: string) => fold(value).match(/\p{L}{3,}/gu) ?? [];
+// Latin tokens need 3+ letters; caseless scripts (CJK) write surnames and full names in 2+ chars.
+const tokensOf = (value: string) =>
+  fold(value).match(/\p{L}{3,}|\p{Lo}{2,}/gu) ?? [];
 
 // Each line is tokenized once, though several scores read its words.
 const lineTokens = new WeakMap<LineFeatures, string[]>();
@@ -192,12 +194,20 @@ interface Placement {
 const contactRow = (f: LineFeatures) =>
   f.contactOnly || f.linkOnly || f.postal || f.street || targetCount(f) > 0;
 
+// Standalone content headings introduce an address or contact block even without a colon.
+const contentHeading =
+  /^(?:billing address|shipping address|delivery address|invoice to|ship to|send to|contact|rechnungsadresse|lieferadresse|rechnung an|kontakt|meine daten|adresse de facturation|adresse de livraison|direcci[oó]n de facturaci[oó]n|direcci[oó]n de env[ií]o|contacto|indirizzo di fatturazione|contatto|spedizione|factuuradres|afleveradres|adres do faktury|adres dostawy|送付先|請求先|連絡先|收件地址|开票信息|联系方式)\s*[:：]?$/iu;
+
 const placeRow = (f: LineFeatures, near: boolean) => {
   const row = contactRow(f) && f.prose < 0.75;
   // "Their contact details are below" introduces a card just as a colon does.
   const referred = !row && isReferral(f.text);
+  const heading = !row && !near && contentHeading.test(f.text);
 
-  return { leadIn: (f.endsColon && !row && !near) || referred, row };
+  return {
+    leadIn: (f.endsColon && !row && !near) || referred || heading,
+    row,
+  };
 };
 
 /** Find lead-in lines and the rows they introduce. */
@@ -726,7 +736,9 @@ const anchorOnName = (lines: readonly Scored[]) => {
   );
 
   for (const line of lines.slice(0, Math.max(0, anchor))) {
-    if (!line.repeated && !line.f.rule) {
+    const smallLogo = line.f.image && !line.f.largeImage;
+
+    if (!line.repeated && !line.f.rule && !smallLogo) {
       line.card = never;
       line.footer = never;
     }

@@ -1,4 +1,5 @@
 import { canonicalAddress } from "./contact-key.ts";
+import { onDomain, organizationDomain, roleMailbox } from "./mail-domain.ts";
 import { registerRow } from "./register-row.ts";
 import { signatureLinkText } from "./signature-links.ts";
 import {
@@ -21,12 +22,18 @@ export const isClosing = (line: string) =>
 const looseClosing =
   /^(?:(?:danke und )?(?:viele|liebe|beste|freundliche|herzliche)[nr]? gr(?:uß|üßen?|uss|üssen?)|mit (?:vielen|lieben?|besten?|freundliche[nm]?|herzliche[nm]?) gr[üu](?:ß|ss)(?:en?)?)[,!.]?$/iu;
 
+// Common abbreviated sign-offs used directly above a card; only the layout pass uses them
+// so they can fold a card without ever hiding text.
+const shortSignOff =
+  /^(?:lg|vg|bg|mfg|br|kr|cdlt|un saludo|un saluto|groet|pzdr)[,!.]?$/iu;
+
 /**
  * A sign-off for the layout pass, which keeps what it finds visible. The card rules hide a card
  * below a closing, so they only take the exact forms of `isClosing`.
  */
 export const isSignOff = (line: string) =>
-  isClosing(line) || (line.length <= 80 && looseClosing.test(line));
+  isClosing(line) ||
+  (line.length <= 80 && (looseClosing.test(line) || shortSignOff.test(line)));
 
 const legalField =
   /^(?:registergericht|amtsgericht|(?:vertretungsberechtigter? )?geschäftsführ(?:er(?:in)?|ung)|registered office|company registration|confidential(?:ity)?(?: notice| correspondence)|siège social|domicilio social|siedziba)(?<colon>\s*[:：])?(?:[ .,]|$)/iu;
@@ -38,6 +45,7 @@ const legalProse =
 
 // A notice label, and the labels of the registered address.
 const noticeField = /^confidential/iu;
+const englishRequest = /\b(?:please|kindly)\b/iu;
 
 const addressField =
   /^(?:registered office|company registration|siège social|domicilio social|siedziba)/iu;
@@ -45,7 +53,10 @@ const addressField =
 const isLegalField = (label: string) => {
   const match = legalField.exec(label);
 
-  if (match === null) {
+  if (
+    match === null ||
+    (noticeField.test(label) && englishRequest.test(label))
+  ) {
     return false;
   }
 
@@ -70,7 +81,7 @@ const noticeLink =
   /\[(?:[*_]*(?:datenschutz(?:hinweis|erklärung)|privacy polic|politique de confidentialité|política de privacidad|allgemeine[nr]? (?:geschäfts|einkaufs)bedingungen|terms and conditions))[^\]\n]{0,48}\]/iu;
 
 const taxLabel =
-  /^(?:steuernummer|umsatzsteuer[ -]?(?:id|identifikationsnummer)|ust[.-]?id|vat(?: id| number)?|n° de tva|nif|nip)\s*:\s*/iu;
+  /^(?:steuernummer|umsatzsteuer[ -]?(?:id|identifikationsnummer)|ust[.-]?id|vat(?: id| number)?|n° de tva|cif|nif|nip)\s*:\s*/iu;
 
 // The number holds digits and capitals only: "Steuernummer: 12/345 stimmt nicht" is a
 // sentence.
@@ -287,7 +298,7 @@ const labelWord =
   /^(?:e[ -]?mail(?: address)?|mail|work email|courriel|adresse (?:mail|électronique)|البريد(?: الإلكتروني)?|إيميل|ایمیل|البريد الالكتروني|ईमेल|संपर्क|メール(?:アドレス)?|電郵|邮箱|郵箱|website|site(?: web)?|web(?:site)?|webseite|homepage|الموقع(?: الإلكتروني)?|ウェブサイト|ホームページ|公式サイト|[ew])[:.]?$/iu;
 
 const phoneWord =
-  /^(?:call|tel|phone|mobile?|fax|t[eé]l[eé]phone|telefon|t[eé]l|هاتف|الهاتف|الجوال|تلفن|電話(?:番号)?|携帯(?:電話)?|[mt])[:.]?$/iu;
+  /^(?:call|tel|phone|mobile?|fax|t[eé]l[eé]phone|telefon|t[eé]l|هاتف|الهاتف|الجوال|تلفن|電話(?:番号)?|携帯(?:電話)?|电话|手机|移动电话|[mt])[:：.]?$/iu;
 
 const dialString = /(?:\+|\()?\p{Nd}[\p{Nd} ()./-]*\p{Nd}/u;
 
@@ -343,7 +354,7 @@ const phoneField = (raw: string) => {
     return;
   }
 
-  if (rest && !(phoneWord.test(rest) && (icon || rest.endsWith(":")))) {
+  if (rest && !(phoneWord.test(rest) && (icon || /[:：]$/u.test(rest)))) {
     return;
   }
 
@@ -384,6 +395,19 @@ const contactField = (raw: string, profiles?: boolean) => {
   return { mail, tel: Boolean(number), web };
 };
 
+const isSharedOrganizationMailbox = (
+  address: string,
+  senderAddress: string
+) => {
+  const orgSite = organizationDomain(senderAddress);
+
+  return (
+    Boolean(orgSite) &&
+    onDomain(address, orgSite ?? "") &&
+    roleMailbox.test(address.split("@")[0])
+  );
+};
+
 const addContact = (card: Candidate, raw: string) => {
   if (!/[@＠:：+\p{Nd}]|www[.．]/iu.test(raw)) {
     return false;
@@ -417,9 +441,15 @@ const addContact = (card: Candidate, raw: string) => {
     mail ||= Boolean(field.mail);
 
     if (field.mail && card.senderAddress) {
-      const matches = canonicalAddress(field.mail) === card.senderAddress;
+      const address = canonicalAddress(field.mail);
+      const matches = address === card.senderAddress;
+
+      const shared =
+        address !== undefined &&
+        isSharedOrganizationMailbox(address, card.senderAddress);
+
       senderMatch ||= matches;
-      foreignMail ||= !matches;
+      foreignMail ||= !(matches || shared);
     }
 
     tel ||= field.tel;
@@ -676,13 +706,10 @@ const isTemplateParagraph = (rows: readonly string[]) => {
 };
 
 // Legal notices and confidentiality disclaimers follow a card at any length. A
-// disclaimer pairs confidentiality with a misdelivery clause or a restriction to
-// the addressee, so a request to send something confidential stays authored.
+// disclaimer pairs message framing and confidentiality with an addressee-restriction
+// or misdelivery clause (never an instruction-only clause alone) and a minimum
+// length so typed sentences mentioning confidentiality stay authored.
 const disclaimer = [
-  [
-    /\b(?:confidential|privileged|intended (?:solely|only|exclusively))\b/iu,
-    /\b(?:intended (?:recipient|addressee)|if you (?:are not|have received)|in error|(?:solely|only|exclusively) for the (?:use of the )?(?:named |intended )?(?:recipient|addressee))/iu,
-  ],
   [
     /\bvertraulich/iu,
     /(?:irrtümlich|fälschlich|versehentlich|\b(?:wenn|falls) sie nicht\b|\bnicht (?:der|die) (?:richtige|beabsichtigte|vorgesehene)|\b(?:nur|ausschließlich) für (?:den|die) (?:\p{L}+ )?(?:adressat|empfänger))/iu,
@@ -704,6 +731,152 @@ const disclaimer = [
     /(?:par erreur|si vous n['’]êtes pas|si vous avez reçu|destinataire (?:prévu|visé|désigné)|(?:exclusivement|uniquement) (?:à l['’]usage|destiné))/iu,
   ],
 ] as const;
+
+const englishDisclaimerLength = 60;
+
+const englishDisclaimerFrame =
+  /\b(?:(?:this|the)\s+(?:e-?mail|mail|message|communication|transmission|information|contents?)|confidentiality notice)\b/iu;
+
+const englishDisclaimerTopic =
+  /\b(?:confidential|legally privileged|privileged)\b/iu;
+
+const englishRestriction =
+  /\bintended (?:solely|only|exclusively) for (?:the (?:use of the )?(?:named |intended )?)?(?:recipient|addressee|individual|person|entity)\b/iu;
+
+// "If you are not available" and "if you have received the old version"
+// refer to the author's business, not to the delivery of this mail.
+const englishMisdelivery =
+  /\b(?:not the intended (?:recipient|addressee)|if you are not (?:the |an? |its )?(?:named |intended |correct )?(?:recipient|addressee|individual|person|entity)|if you have received (?:it|(?:this|the) (?:e-?mail|message|communication|transmission))|received (?:this|it)(?: [\w-]+){0,2} (?:in error|by mistake))\b/iu;
+
+const polishDisclaimerLength = 80;
+
+const polishDisclaimerFrame =
+  /(?:\b(?:niniejsza|ta)\s+(?:wiadomość|korespondencja|informacja)(?!\p{L})|\bnota prawna\b)/iu;
+
+const polishDisclaimerTopic = /\bpoufn[aey]\w*\b/iu;
+
+const polishDisclaimerScope =
+  /(?:przeznaczon[ae]\s+wyłącznie dla (?:wskazanego |określonego )?adresat|nie jest(?:eś| pan| pani)? (?:właściwym |wskazanym )?adresat|przez pomyłkę|(?:otrzym\p{L}*|odebr\p{L}*).{0,30}(?:pomyłk|omyłk))/iu;
+
+// Check every polite request, even one after a complete notice. A request
+// can concern a misdirected message or set a general policy for delivery.
+const misdeliveryAction =
+  /^(?:(?:immediately|promptly) )?(?:(?:notify|inform|contact|advise) (?:us|(?:the )?sender)|let us know|(?:delete|destroy|remove|erase) (?:it|(?:this|the) (?:e-?mail|message|communication)|(?:all|any) copies))\b/iu;
+
+const channelPolicy = (request: string) => {
+  const [instruction] = request.split(/[.!?;]/u, 1);
+
+  return (
+    /^(?:send|submit|transmit|use)\b/iu.test(instruction) &&
+    /\b(?:fax|facsimile|post|postal mail|regular mail|courier)\b/iu.test(
+      instruction
+    ) &&
+    /\b(?:correspondence|communications?|messages?|notices?)\b/iu.test(
+      instruction
+    ) &&
+    /\b(?:deadlines?|time[- ]sensitive|urgent|time limits?|legally binding)\b/iu.test(
+      instruction
+    )
+  );
+};
+
+const noticeRequests = (text: string, misdirected: boolean) =>
+  text
+    .split(englishRequest)
+    .slice(1)
+    .every((part) => {
+      const request = part.trimStart();
+
+      return (
+        /^do not (?:copy|disclose|distribute|forward|read|use)\b/iu.test(
+          request
+        ) ||
+        (misdirected &&
+          (misdeliveryAction.test(request) || channelPolicy(request)))
+      );
+    });
+
+const unrelatedPolishRequest =
+  /(?<!\p{L})(?:proszę|prosimy)(?!\p{L})(?!\s+(?:o )?(?:niezwłocznie |niezwłoczne )?(?:(?:powiadom|poinform)\p{L}* (?:nadawc|nas)|usu\p{L}* (?:j[ąe]|(?:tę |tej )?wiadomoś)))/iu;
+
+const englishDisclaimer = (text: string) => {
+  if (
+    text.length < englishDisclaimerLength ||
+    !englishDisclaimerFrame.test(text) ||
+    !englishDisclaimerTopic.test(text)
+  ) {
+    return false;
+  }
+
+  const misdirected = englishMisdelivery.test(text);
+
+  return (
+    (misdirected || englishRestriction.test(text)) &&
+    noticeRequests(text, misdirected)
+  );
+};
+
+const cjkDisclaimerLength = 26;
+
+const cjkDisclaimerFrame =
+  /(?:本邮件|本郵件|本メール|此邮件|此郵件|このメール)/u;
+
+const cjkDisclaimerTopic =
+  /(?:保密声明|保密聲明|機密保持|机密信息|機密情報|机密内容|機密內容)/u;
+
+const cjkDisclaimerHeading = /(?:保密声明|保密聲明|機密保持)/u;
+
+const cjkDisclaimerAddressee =
+  /(?:仅限(?:指定)?收件人(?:阅读|查收|使用|阅览)|僅限(?:指定)?收件人(?:閱讀|查收|使用|閱覽)|名宛人のみ(?:を対象|宛て)|宛先(?:の方)?のみ(?:を対象|宛て))/u;
+
+const cjkDisclaimerMisdelivery =
+  /(?:如误收|如誤收|误收(?:本|此)|誤収(?:本|此)|誤って(?:受信|お受け取り))/u;
+
+const matchesDisclaimer = (text: string) => {
+  const trimmed = text.trim();
+
+  // In a Polish notice the conjunction "i" connects instructions to notify and delete.
+  const polish =
+    trimmed.length >= polishDisclaimerLength &&
+    polishDisclaimerFrame.test(trimmed) &&
+    polishDisclaimerTopic.test(trimmed);
+
+  if (firstPerson.test(polish ? trimmed.replaceAll(/\bi\b/gu, "") : trimmed)) {
+    return false;
+  }
+
+  if (englishDisclaimer(trimmed)) {
+    return true;
+  }
+
+  if (
+    polish &&
+    polishDisclaimerScope.test(trimmed) &&
+    !unrelatedPolishRequest.test(trimmed)
+  ) {
+    return true;
+  }
+
+  if (
+    trimmed.length >= cjkDisclaimerLength &&
+    cjkDisclaimerFrame.test(trimmed) &&
+    cjkDisclaimerTopic.test(trimmed)
+  ) {
+    const hasAddressee = cjkDisclaimerAddressee.test(trimmed);
+    const hasMisdelivery = cjkDisclaimerMisdelivery.test(trimmed);
+
+    if (
+      (hasAddressee && hasMisdelivery) ||
+      (cjkDisclaimerHeading.test(trimmed) && (hasAddressee || hasMisdelivery))
+    ) {
+      return true;
+    }
+  }
+
+  return disclaimer.some(
+    ([topic, scope]) => topic.test(trimmed) && scope.test(trimmed)
+  );
+};
 
 const ruleOnly = (rows: readonly string[]) =>
   rows.every((row) => /^[-_=*─━═\s]{3,}$/u.test(row));
@@ -822,9 +995,8 @@ export const isWrappedDisclaimer = (source: readonly string[]) => {
 
   return (
     !/[\d?？]/u.test(text) &&
-    !firstPerson.test(text) &&
     endsSentence(text) &&
-    disclaimer.some(([topic, scope]) => topic.test(text) && scope.test(text)) &&
+    matchesDisclaimer(text) &&
     rows.every(
       (row, i) =>
         i === 0 || endsSentence(rows[i - 1]) || continuesRow(rows[i - 1], row)
@@ -842,11 +1014,8 @@ export const isFooterParagraph = (rows: readonly string[]) => {
   return (
     rows.every(decorative) ||
     (!/[?？]/u.test(text) &&
-      !firstPerson.test(text) &&
       !postscriptStart.test(text) &&
-      disclaimer.some(
-        ([topic, scope]) => topic.test(text) && scope.test(text)
-      )) ||
+      matchesDisclaimer(text)) ||
     rows.some((row) => isLegalNotice(row.replaceAll(/[*_]/gu, "").trim(), row))
   );
 };
@@ -1317,12 +1486,14 @@ const dialLabel =
 const dialPrefix =
   /^(?:tel|tele|telef|telefon|telefono|tel[eé]fono|telephone|t[eé]l[eé]phone|telefonnummer|rufnummer|ruf|fon|phone|ph|mob|mobil|mobile|mobiel|mobilnummer|mobiltelefon|handy|handynummer|cell|cellphone|cellulare|fax|faxnummer|telefax|direct|direkt|durchwahl|zentrale|switchboard|hotline|whatsapp|gsm|portable|m[óo]vil|sms|signal|[tfmpdoe])\.?$/iu;
 
+const cjkDialPrefix = /^(?:電話(?:番号)?|携帯(?:電話)?|电话|手机|移动电话)$/u;
+
 /**
  * Whether a word labels a phone number, such as "Tel.", "Mobile" or "T". Digits under any
  * other word, such as "Customer no. 4711 2233", are a reference the author typed.
  */
 export const isDialWord = (word: string) =>
-  dialLabel.test(word) || dialPrefix.test(word);
+  dialLabel.test(word) || dialPrefix.test(word) || cjkDialPrefix.test(word);
 
 // A post office box or a register number carries digits under its own label.
 const numberLabel =
@@ -1357,7 +1528,8 @@ const referenceNumber = (text: string) => {
 const webLabel =
   /^(?:bluesky|facebook|github|instagram|internet|linkedin|mastodon|threads|tiktok|twitter|web|website|webseite|homepage|www|xing|youtube)$/iu;
 
-const mailLabel = /^(?:e-?mail|mail|courriel)$/iu;
+const mailLabel =
+  /^(?:e-?mail|mail|courriel|メール(?:アドレス)?|電郵|邮箱|郵箱)$/iu;
 
 // Register fields of a company footer, which name people, courts and numbers.
 const registerLabel =
@@ -1460,7 +1632,63 @@ const unknownField = (row: string) => {
     reachable(field.name, field.value) ||
     officeValue(field.name, field.value) ||
     seatValue(field.name, field.value) ||
-    isRegisterField(field.name, field.value)
+    isRegisterField(field.name, field.value) ||
+    registerRow.test(label)
+  );
+};
+
+// Explicit dotted legal-form suffixes used on company card rows, never in template tails.
+const legalFormSuffix =
+  /(?:^|[\s,(])(?:sp\.\s*z\s*o\.o\.|sp\.\s*[kjp]\.|s\.à\s*r\.l\.|s\.à\.r\.l\.|s\.c\.a\.r\.l\.|s\.a\.r\.l\.|s\.a\.s\.|s\.r\.l\.|s\.p\.a\.|s\.n\.c\.|s\.l\.u\.|s\.l\.l\.|s\.k\.a\.|s\.a\.|s\.l\.|b\.v\.|n\.v\.|v\.o\.f\.|s\.r\.o\.|a\.s\.|v\.o\.s\.|d\.o\.o\.|o\.o\.o\.|g\.m\.b\.h\.|e\.v\.|e\.k\.|k\.k\.|l\.l\.c\.|l\.l\.p\.|p\.l\.c\.|pvt\.\s*ltd\.|pty\.\s*ltd\.|inc\.|ltd\.|ltda\.)$/iu;
+
+const companyConnector = new Set([
+  "&",
+  "and",
+  "da",
+  "de",
+  "del",
+  "della",
+  "den",
+  "der",
+  "des",
+  "di",
+  "ds.",
+  "du",
+  "e",
+  "et",
+  "fuer",
+  "für",
+  "i",
+  "im",
+  "in",
+  "la",
+  "le",
+  "of",
+  "und",
+  "van",
+  "von",
+  "y",
+  "z",
+  "zu",
+  "zum",
+  "zur",
+]);
+
+const isCardLegalRow = (plain: string) => {
+  if (!legalFormSuffix.test(plain)) {
+    return false;
+  }
+
+  const before = plain.replace(legalFormSuffix, "").trim();
+
+  if (!before || /[.!?…](?:\s|$)/u.test(before)) {
+    return false;
+  }
+
+  const beforeWords = before.split(/\s+/u);
+
+  return beforeWords.every(
+    (word) => !/^\p{Ll}/u.test(word) || companyConnector.has(word.toLowerCase())
   );
 };
 
@@ -1483,6 +1711,10 @@ const sentenceObjection = (row: string, text: string) => {
 
   if (isReferral(text)) {
     return "introduced";
+  }
+
+  if (isCardLegalRow(plain)) {
+    return;
   }
 
   // A row of five or more words, most of them lowercase, reads as a sentence even without

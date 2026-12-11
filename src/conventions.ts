@@ -1,3 +1,5 @@
+import { roleMailbox } from "./mail-domain.ts";
+import { lettersOf } from "./sender-words.ts";
 import { comparable, plainLine } from "./thread.ts";
 
 export const signatureDelimiter = /^\\?-\\?-[ \t]*$/u;
@@ -108,6 +110,90 @@ export const isAttribution = (lines: string[], i: number) =>
   (attribution.test(plainLine(lines[i])) ||
     (i > 0 &&
       wrappedAttribution(plainLine(lines[i - 1]), plainLine(lines[i]))));
+
+const datedLeadPrefix =
+  /^(?:[\p{L}]{2,4}\.?,\s+)?(?:\d{4}[./-]\d{1,2}[./-]\d{1,2}|\d{1,2}[./-]\d{1,2}[./-]\d{2,4}|\d{4}年\d{1,2}月\d{1,2}日(?:\s*[（(][月火水木金土日][）)])?)(?:,\s*|T|\s+)\d{1,2}:\d{2}(?::\d{2})?(?:\s?(?:[AaPp]\.?[Mm]\.?|[Uu]hr))?(?:\s*\(?(?:[A-Z]{2,5}|GMT[+-]\d{1,2}(?::?\d{2})?|[+-]\d{4})\)?)?(?:,\s*|\s+)/u;
+
+const trailingMailboxColon =
+  /(?:<|&lt;)(?<local>[^\s<>@]+)@[^\s<>@.]+\.[^\s<>@]+(?:>|&gt;)\s*[:：]$/u;
+
+const attributionParticle =
+  /^(?:von|van|vom|zu|zur|de|del|della|der|den|des|di|da|dos|das|du|la|le|los|las|bin|ibn|al|el|ten|ter|&)$/iu;
+
+// An imperative with a person's name ("Call Alice") can otherwise look like
+// that sender even when the mailbox agrees with its last word.
+const addressedRequest = /^(?:call|contact|email|send|please|bitte)\s/iu;
+
+const isAttributionName = (name: string) =>
+  !addressedRequest.test(name) &&
+  name
+    .split(/\s+/u)
+    .every(
+      (word, index) =>
+        (index > 0 && attributionParticle.test(word)) ||
+        /^[\p{Lu}\p{Lt}\p{Lo}][\p{L}\p{M}’'·.-]*,?$/u.test(word)
+    );
+
+// Compare whole name tokens or initials, never substrings or the organization.
+// A shared mailbox like team@ cannot vouch for a name ending in "Team".
+const matchesLocalPart = (name: string, local: string) => {
+  const words = lettersOf(name);
+  const [first] = words;
+  const last = words.at(-1);
+  const mailbox: readonly string[] = lettersOf(local.split("+")[0]);
+  const key = mailbox.join("");
+
+  if (!key || !first || !last || roleMailbox.test(key)) {
+    return false;
+  }
+
+  return (
+    mailbox.includes(first) ||
+    mailbox.includes(last) ||
+    key === words.map((word) => word[0]).join("") ||
+    key === first[0] + last[0] ||
+    key === first[0] + last ||
+    key === first + last[0] ||
+    key === first + last
+  );
+};
+
+// The whole line must be a dated sender and mailbox. A single quoted excerpt
+// can follow a typed label too, so require either a nested reply marker or a
+// mailbox that corroborates the name when there is no second quoted line.
+export const datedMailboxAttribution = (
+  line: string,
+  firstQuoted: string,
+  multiple: boolean
+) => {
+  if (line.length > 320) {
+    return false;
+  }
+
+  const prefix = datedLeadPrefix.exec(line);
+  const tail = trailingMailboxColon.exec(line);
+
+  if (!prefix || !tail?.groups || prefix[0].length > tail.index) {
+    return false;
+  }
+
+  const raw = line.slice(prefix[0].length, tail.index).trim();
+
+  const who =
+    raw.startsWith('"') && raw.endsWith('"') ? raw.slice(1, -1).trim() : raw;
+
+  if (who && !isAttributionName(who)) {
+    return false;
+  }
+
+  if (multiple || matchesLocalPart(who, tail.groups.local)) {
+    return true;
+  }
+
+  const nested = plainLine(firstQuoted);
+
+  return attribution.test(nested) || headerFrom.test(nested);
+};
 
 /** A rule, an original-message banner or a signature delimiter, which can open a header block. */
 export const isHeaderRule = (line: string) =>

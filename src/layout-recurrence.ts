@@ -104,18 +104,24 @@ const markdownImage = /!\[[^\][\n]*\]\([^()\n]*\)/gu;
 const imagesOnly = (key: string) => /^[\s]+$/u.test(key);
 
 // A caller's `normalizeLine` names an image between two NUL characters.
-const withoutImageIdentity = (row: string) =>
-  row
-    .split("\u0000")
-    .map((part, i) => {
-      if (i % 2 === 0) {
-        return part;
-      }
+const withoutImageIdentity = (row: string) => {
+  let text = row;
 
-      return part.startsWith("image:") ? imageKey : `\u0000${part}\u0000`;
-    })
-    .join("")
-    .replaceAll(markdownImage, imageKey);
+  if (text.includes("\u0000")) {
+    text = text
+      .split("\u0000")
+      .map((part, i) => {
+        if (i % 2 === 0) {
+          return part;
+        }
+
+        return part.startsWith("image:") ? imageKey : `\u0000${part}\u0000`;
+      })
+      .join("");
+  }
+
+  return text.includes("![") ? text.replaceAll(markdownImage, imageKey) : text;
+};
 
 export const tailKey = (
   line: string,
@@ -815,32 +821,39 @@ export const recurringSignatures = (input: RecurrenceInput): LayoutMark[] => {
 
   const owner = ownerOf(input.from ?? thread?.from, threadAuthorName(thread));
 
-  for (const read of [featuresOf, objectionOf, signOffs]) {
-    read.clear();
-  }
-
   let openings: ((key: string) => boolean) | undefined;
 
-  for (const rows of partsOf(input.lines, input.kind, thread?.normalizeLine)) {
-    const shared = rows.some(({ line }) => input.open(line))
-      ? sharedRows(input, rows, thread, others)
-      : 0;
+  try {
+    for (const rows of partsOf(
+      input.lines,
+      input.kind,
+      thread?.normalizeLine
+    )) {
+      const shared = rows.some(({ line }) => input.open(line))
+        ? sharedRows(input, rows, thread, others)
+        : 0;
 
-    if (!shared) {
-      continue;
+      if (!shared) {
+        continue;
+      }
+
+      openings ??= thread ? openingRows(thread, input.tails) : () => false;
+
+      const kept = bounded(input.lines, rows.slice(-shared), openings).length;
+
+      const block =
+        kept >= limits.block
+          ? blockOf(input, rows, rows.length - kept, owner)
+          : undefined;
+
+      if (block) {
+        marks.push(...marksOf(input, block));
+      }
     }
-
-    openings ??= thread ? openingRows(thread, input.tails) : () => false;
-
-    const kept = bounded(input.lines, rows.slice(-shared), openings).length;
-
-    const block =
-      kept >= limits.block
-        ? blockOf(input, rows, rows.length - kept, owner)
-        : undefined;
-
-    if (block) {
-      marks.push(...marksOf(input, block));
+  } finally {
+    // Release per-call caches immediately so long-lived worker isolates retain no message text.
+    for (const read of [featuresOf, objectionOf, signOffs]) {
+      read.clear();
     }
   }
 

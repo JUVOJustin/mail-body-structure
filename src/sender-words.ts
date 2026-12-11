@@ -2,7 +2,7 @@
 // sender's name and of the organization's domain. The rules that ask whose block a signature
 // is read rows against them.
 import { lineFeatures } from "./layout-features.ts";
-import { onDomain, organizationDomain } from "./mail-domain.ts";
+import { onDomain, organizationDomain, roleMailbox } from "./mail-domain.ts";
 import { plainLine } from "./thread.ts";
 
 export const lettersOf = (value: string) =>
@@ -17,9 +17,7 @@ export const lettersOf = (value: string) =>
 export const fillers =
   /^(?:gmbh|mbh|ltd|inc|llc|plc|sarl|sas|spa|srl|corp|gbr|ohg|von|van|der)$/u;
 
-// Local parts that name a function, not a person.
-export const roleMailbox =
-  /^(?:info|office|kontakt|contact|mail|hello|hallo|service|support|team|post|welcome|sales|vertrieb|buero|büro|admin|noreply|no-reply|bestellung|bestellungen|orders?|rechnung|rechnungen|billing|invoices?|buchhaltung|accounting|einkauf|purchasing|marketing|presse|press|jobs|hr|newsletter|website|wordpress|datenschutz|privacy)$/u;
+export { roleMailbox } from "./mail-domain.ts";
 
 /** Who sends the message, as far as the mailbox and the author label say. */
 export interface Owner {

@@ -69,3 +69,26 @@ test("a confirmed footer needs the same mailbox and no copied context before it"
     "message"
   );
 });
+
+test("thread indexing preserves escapes and normalizes every occurrence with its own callback", () => {
+  const calls: string[] = [];
+
+  const threads = createMailThreads(
+    ["one", "two"].map((id) => ({
+      author: "Robin",
+      body: "Robin \\ \r\n\r\n> [**Robin**](https://robin.example)",
+      id,
+      normalizeLine: (line) => {
+        calls.push(line);
+
+        return line || id;
+      },
+    }))
+  );
+
+  expect(threads.get("two")?.index.lines).toEqual([
+    ["robin", "one", "robin"],
+    ["robin", "two", "robin"],
+  ]);
+  expect(calls).toHaveLength(6);
+});
