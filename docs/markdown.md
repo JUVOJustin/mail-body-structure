@@ -47,8 +47,8 @@ If mdream throws, including in a plugin you pass, or the Markdown fails the fina
 | `contentImage` | none | `contentImagePlugin`, `contentId` | Points each `cid:` image at the URL your callback returns for its Content-ID, decoded and without angle brackets. Without a URL the alt text stays as text; see Images without a target below. |
 | `textAddresses` | on | `textAddresses` | Writes web addresses in text as explicit links, `<https://example.test/a_b>`, and keeps mail addresses unescaped, so a GFM renderer still links `ada_x@example.test`. Link text and code keep their form. Off, addresses are ordinary text that mdream escapes. |
 | `preformattedLines` | on | `joinPreformattedLines` | Joins adjacent code blocks into one and collapses blank lines outside code. Outlook writes each line of a plain-text mail as its own `pre`. |
-| `hiddenContent` | on | `hiddenContentPlugin`, `isHiddenElement` | Leaves out elements hidden with inline `display:none`, `visibility:hidden` or the `hidden` attribute, such as a newsletter preheader. Mail clients do not show them either. Content that only a stylesheet shows, such as a mobile-only block, is left out as well. |
-| `fillerRuns` | on | `removeFillerRuns` | Leaves out runs of three or more invisible filler characters with only spaces between them, such as `&zwnj;&nbsp;&#847; &shy;` repeated in a preheader. A single one, such as a zero-width non-joiner in a Persian word, a soft hyphen or a zero-width joiner in an emoji, stays. |
+| `hiddenContent` | on | `hiddenContentPlugin`, `isHiddenElement` | Leaves out what a browser hides by inline style or attribute, such as a newsletter preheader: `display:none` and the `hidden` attribute hide all an element holds, unless an inline `display` shows a `hidden` element after all; `visibility:hidden` hides its text and images except in a descendant with `visibility:visible`. Content that only a stylesheet shows, such as a mobile-only block, is left out as well. |
+| `fillerRuns` | on | `fillerRunPlugin`, `removeFillerRuns` | Leaves out runs of three or more invisible filler characters with only spaces between them, such as `&zwnj;&nbsp;&#847; &shy;` repeated in a preheader, from the text before mdream writes it, so Markdown escaping follows the text that remains. A run with a space becomes one space, unless a space stands beside it. Code, link targets and other attributes keep their characters. A single one, such as a zero-width non-joiner in a Persian word, a soft hyphen or a zero-width joiner in an emoji, stays. |
 | `maxNesting` | `32` | `nestingLimitPlugin` | Lists and quotations nested deeper continue at that level; their text joins the deepest item. Deeper Markdown costs a parser more than linear time. |
 | `clean` | `{ emptyLinks: true, emptyLinkText: true }` |  | mdream's cleanup rules, merged over the default: `{ urls: true }` keeps the other two rules. The default turns `#` links into their text and drops links without text or image, such as the link around a tracking pixel. |
 | `plugins` | `[]` |  | More mdream plugins, run after the rules and before `unsafeTargetPlugin`. |
@@ -58,7 +58,7 @@ If mdream throws, including in a plugin you pass, or the Markdown fails the fina
 
 ### Images without a target
 
-An image whose target is empty after the rules, such as a `cid:` image without a URL from `contentImage`, a `data:` image, an image with a script target or an `img` without `src`, becomes its alt text as text, escaped so that Markdown shows it as written. An image in a link leaves the link with the alt text, so `<a href="https://x.example/"><img src="cid:logo" alt="Logo"></a>` becomes `[Logo](https://x.example/)`. Without alt text the image is left out, like a spacer GIF. `imageCaptionPlugin` does this; the conversion always runs it after `unsafeTargetPlugin`. An element that a tag override turns into an image keeps mdream's output.
+An image whose target is empty after the rules, such as a `cid:` image without a URL from `contentImage`, a `data:` image, an image with a script target or an `img` without `src`, becomes its alt text as text, escaped so that Markdown shows it as written, also at the start of a line, and with web addresses as text rather than links. An image in a link leaves the link with the alt text, so `<a href="https://x.example/"><img src="cid:logo" alt="Logo"></a>` becomes `[Logo](https://x.example/)`. Without alt text the image is left out, like a spacer GIF. `imageCaptions(source)` does this; the conversion always runs its `plugin` after `unsafeTargetPlugin` and its `restore` on the Markdown. An element that a tag override turns into an image keeps mdream's output.
 
 Link and image targets with the scheme `javascript:`, `vbscript:` or `data:` are left out, whatever `clean` sets and also when a plugin, a tag override or `contentImage` writes one. `unsafeTargetPlugin` runs last and checks the `href` and `src` of every element, so a tag override such as `{ span: "img" }` cannot bring one in. It removes such a link target and keeps the link text, and empties such an image target and keeps the alt text. Every other target loses tab, CR and LF, which a browser removes from URLs as well, and has any other whitespace, control character, `<` and `>` percent-encoded, so a line break or `)` in a target cannot end the link and start Markdown of its own; `destinationTarget(target)` does this, also for the URL `contentImage` returns. `isUnsafeTarget(target)` reads the scheme as a browser does: it ignores whitespace and control characters, so `java\tscript:` counts, and it decodes character references up to four times, because mdream 2.2.1 leaves named references such as `&colon;` and `&Tab;` undecoded and `&amp;colon;` writes one. A target that a Markdown renderer would read differently is written with each `&` that starts a character reference escaped as `&amp;`, so `?a=1&amp;colon;b` renders as the link it was; `?a=1&b=2` stays as it is. `<` in text is written as `&lt;` by `textAngleBrackets`, so text after an address cannot become HTML when a GFM renderer links the address and takes its escaping backslash; code keeps `<` as typed.
 
@@ -80,12 +80,12 @@ To build your own conversion, pass the exports to mdream's `htmlToMarkdown`, res
 import { htmlToMarkdown } from "@mdream/js";
 import {
   hiddenContentPlugin,
-  imageCaptionPlugin,
+  fillerRunPlugin,
+  imageCaptions,
   joinPreformattedLines,
   layoutBlockOverrides,
   isSafeMarkdown,
   nestingLimitPlugin,
-  removeFillerRuns,
   textAddresses,
   textAngleBrackets,
   trackingPixelPlugin,
@@ -94,9 +94,10 @@ import {
 
 const addresses = textAddresses(html); // one per conversion
 const angles = textAngleBrackets(html); // one per conversion
+const captions = imageCaptions(html); // one per conversion
 const markdown = joinPreformattedLines(
-  removeFillerRuns(
-    angles.restore(
+  angles.restore(
+    captions.restore(
       addresses.restore(
         htmlToMarkdown(html, {
           plugins: [
@@ -104,8 +105,9 @@ const markdown = joinPreformattedLines(
             hiddenContentPlugin(),
             trackingPixelPlugin(),
             addresses.plugin, // before other plugins that change text
+            fillerRunPlugin(),
             unsafeTargetPlugin(),
-            imageCaptionPlugin(),
+            captions.plugin,
             angles.plugin,
           ],
           tagOverrides: layoutBlockOverrides,

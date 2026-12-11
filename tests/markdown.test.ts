@@ -525,6 +525,8 @@ describe("preheader filler and images without a target", () => {
     );
     expect(removeFillerRuns("a\u200C \u200C b")).toBe("a\u200C \u200C b");
     expect(removeFillerRuns("a \u200C\u034F\u00AD b")).toBe("a  b");
+    expect(removeFillerRuns("a\u200C \u034F \u00ADb")).toBe("a b");
+    expect(removeFillerRuns("ab\u00AD\u00AD\u00ADcd")).toBe("abcd");
   });
 
   test("an image without a target keeps its alt text as text, and one without alt text disappears", () => {
@@ -560,5 +562,75 @@ describe("preheader filler and images without a target", () => {
     expect(removeFillerRuns(`x${run}y`)).toBe("x y");
     expect(removeFillerRuns(alternating)).toBe(alternating);
     expect(performance.now() - started).toBeLessThan(500);
+  });
+});
+
+describe("text a reader sees keeps its form", () => {
+  test("removed filler does not turn text into Markdown structure, and code and targets keep theirs", () => {
+    const zwsp = "&#8203;".repeat(3);
+
+    expect(
+      [
+        `<p>${zwsp}# Title</p>`,
+        `<p>${zwsp}- item</p>`,
+        `<p>${zwsp}1. item</p>`,
+        `<p>${zwsp}&gt; q</p>`,
+        `<p>x<br>${zwsp}===</p>`,
+      ].map((html) => htmlMailMarkdown(html))
+    ).toEqual([
+      String.raw`\# Title`,
+      String.raw`\- item`,
+      String.raw`1\. item`,
+      String.raw`\> q`,
+      "x  \n\\===",
+    ]);
+    expect(
+      htmlMailMarkdown(`<a href="https://ok.example/a${zwsp}b">link</a>`)
+    ).toBe("[link](https://ok.example/a\u200B\u200B\u200Bb)");
+    expect(
+      htmlMailMarkdown("<pre>&amp;zwnj;&amp;zwnj;&amp;zwnj; preheader</pre>")
+    ).toBe("```\n&zwnj;&zwnj;&zwnj; preheader\n```");
+    expect(
+      htmlMailMarkdown("<p><code>&amp;shy;&amp;shy;&amp;shy;</code></p>")
+    ).toBe("`&shy;&shy;&shy;`");
+    expect(htmlMailMarkdown("<p>ab&#173;&#173;&#173;cd</p>")).toBe("abcd");
+  });
+
+  test("alt text written as text stays text at the start of a line and keeps the space after it", () => {
+    expect(
+      [
+        '<p><img alt="# Heading"></p>',
+        '<p><img alt="- item"> x</p>',
+        '<p><img alt="1) x"></p>',
+        '<p>Text<br><img alt="==="></p>',
+        '<ul><li><img alt="# h"></li></ul>',
+        '<p><img alt="https://e.example/a_b*c www.e.example"></p>',
+        '<div><img alt="Map"> x</div>',
+      ].map((html) => htmlMailMarkdown(html))
+    ).toEqual([
+      String.raw`\# Heading`,
+      String.raw`\- item x`,
+      String.raw`1\) x`,
+      "Text  \n\\===",
+      String.raw`- \# h`,
+      String.raw`https\://e.example/a\_b\*c www\.e.example`,
+      "Map x",
+    ]);
+  });
+
+  test("hidden content follows the browser: visible descendants and shown hidden elements stay", () => {
+    expect(
+      htmlMailMarkdown(
+        '<div style="visibility:hidden">Gone<p style="visibility:visible">Shown</p><img src="https://x.example/a.png" alt="A"></div>'
+      )
+    ).toBe("Shown");
+    expect(
+      htmlMailMarkdown('<div hidden style="display:block">Shown</div>')
+    ).toBe("Shown");
+    expect(
+      htmlMailMarkdown(
+        '<div hidden>gone</div><div style="display:none"><p style="display:block">gone too</p></div>'
+      )
+    ).toBe("");
   });
 });
