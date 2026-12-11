@@ -55,7 +55,7 @@ assert.equal(textMailMarkdown('Ready.\n> *quoted*'), 'Ready.\n\n> \\*quoted\\*')
 for (const html of ['<a href="javascript&colon;alert(1)">x</a>', '<a href="java&Tab;script:x">x</a>', '<a href="&Tab;javascript:x">x</a>', '<a href="javascript&NewLine;:x">x</a>', '<a href="data&colon;text/html,x">x</a>', '<a href="javascript&amp;colon;alert(1)">x</a>']) {
   assert.equal(htmlMailMarkdown(html, { clean: { urls: true } }), 'x');
 }
-assert.equal(htmlMailMarkdown('<img src="javascript&colon;x" alt="i">'), '![i]()');
+assert.equal(htmlMailMarkdown('<img src="javascript&colon;x" alt="i">'), 'i');
 assert.equal(htmlMailMarkdown('<span src="javascript:x">s</span>', { tagOverrides: { span: 'img' } }), '![]()s');
 const kept = htmlMailMarkdown('<a href="https://ok.example/?a=1&amp;colon;b">q</a>');
 assert.equal(kept, '[q](https://ok.example/?a=1&amp;colon;b)');
