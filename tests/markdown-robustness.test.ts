@@ -549,7 +549,7 @@ describe("generated mail", () => {
 
   const modes: [string, MailMarkdownOptions][] = [
     ["by default", {}],
-    ["with hiddenContent", { hiddenContent: true }],
+    ["without hiddenContent", { hiddenContent: false }],
   ];
 
   test.each(modes)(
@@ -558,8 +558,9 @@ describe("generated mail", () => {
       // Every input is checked, and the report lists each one that loses or keeps a word.
       const failures = inputs.flatMap(({ dropped, hidden, html, visible }) => {
         const markdown = htmlMailMarkdown(html, options);
-        const shown = options.hiddenContent ? visible : [...visible, ...hidden];
-        const left = options.hiddenContent ? [...dropped, ...hidden] : dropped;
+        const hides = options.hiddenContent !== false;
+        const shown = hides ? visible : [...visible, ...hidden];
+        const left = hides ? [...dropped, ...hidden] : dropped;
         const rendered = roundTrip(markdown);
 
         const failure = {

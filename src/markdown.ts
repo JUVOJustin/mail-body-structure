@@ -37,11 +37,16 @@ export interface MailMarkdownOptions {
   preformattedLines?: boolean;
   /**
    * The URL a `cid:` image shows, for a Content-ID without angle brackets. An image without
-   * one gets an empty target, which leaves its alt text as caption.
+   * one keeps its alt text as text.
    */
   contentImage?: (contentId: string) => string | undefined;
-  /** Elements hidden with inline `display:none`, `visibility:hidden` or `hidden` are left out. Off by default. */
+  /** Elements hidden with inline `display:none`, `visibility:hidden` or `hidden` are left out. */
   hiddenContent?: boolean;
+  /**
+   * Runs of three or more invisible filler characters, such as `&zwnj;`, `&#847;` and `&shy;`
+   * between spaces in a newsletter preheader, are left out.
+   */
+  fillerRuns?: boolean;
   /** Lists and quotations nested deeper continue at this level. Defaults to 32. */
   maxNesting?: number;
   /**
@@ -201,7 +206,7 @@ export const imageAltPlugin = () =>
 
 /**
  * Points each `cid:` image at the URL `resolve` returns for its Content-ID. Without one the
- * target is empty, so a Markdown renderer leaves its alt text as caption.
+ * target is empty, and `imageCaptionPlugin` writes the alt text as text.
  */
 export const contentImagePlugin = (
   resolve?: (contentId: string) => string | undefined
@@ -220,7 +225,6 @@ export const contentImagePlugin = (
     },
   });
 
-/** Whether an element is hidden by an inline style or the `hidden` attribute. */
 // Browsers ignore whitespace and control characters in a scheme, so `java\tscript:` runs too.
 const ignoredInScheme = /[\p{Cc}\s]/gu;
 const unsafeScheme = /^(?:javascript|vbscript|data):/iu;
@@ -326,6 +330,7 @@ const destinationRules = (options?: CleanOptions) => {
   };
 };
 
+/** Whether an element is hidden by an inline style or the `hidden` attribute. */
 export const isHiddenElement = (node: ElementNode) =>
   (node.attributes.hidden !== undefined &&
     node.attributes.hidden.toLowerCase() !== "until-found") ||
@@ -701,6 +706,86 @@ const plainMarkdown = (text: string) =>
     .filter(Boolean)
     .join("\n\n");
 
+/** Text as Markdown that shows it as written, on one line. */
+const inlineText = (text: string) =>
+  text
+    .replaceAll(/\s+/gu, " ")
+    .trim()
+    .replaceAll(markdownPunctuation, (character) =>
+      character === "<" ? "&lt;" : `\\${character}`
+    );
+
+/**
+ * An image without a target, such as a `cid:` image without a URL, a `data:` image or an `img`
+ * without `src`, shows nothing a reader can open. Its alt text stays as text, and an image
+ * without alt text, such as a spacer GIF, is left out. In `pre` and `code` the image is left to
+ * `imageAltPlugin`. The conversion always runs it, after `unsafeTargetPlugin` has emptied unsafe
+ * targets.
+ */
+export const imageCaptionPlugin = () =>
+  createPlugin(() => {
+    const code = new WeakSet<Node>();
+    const captions = new WeakMap<Node, string>();
+
+    return {
+      beforeNodeProcess: ({ node }) => {
+        if (!isElement(node)) {
+          return;
+        }
+
+        const insideCode =
+          node.parent !== undefined &&
+          node.parent !== null &&
+          code.has(node.parent);
+
+        if (codeTags.has(node.name) || insideCode) {
+          code.add(node);
+
+          return;
+        }
+
+        if (node.name !== "img" || node.attributes.src?.trim()) {
+          return;
+        }
+
+        const caption = inlineText(node.attributes.alt ?? "");
+
+        if (!caption) {
+          return { skip: true };
+        }
+
+        captions.set(node, caption);
+      },
+      onNodeEnter: (node) => captions.get(node),
+    };
+  });
+
+const fillerCharacter = String.raw`(?:&(?:zwnj|zwj|shy|#(?:173|847|8203|8204|8205|8288|65279)|#x(?:ad|34f|200b|200c|200d|2060|feff));|[\u00AD\u034F\u200B-\u200D\u2060\uFEFF])`;
+const fillerSpace = String.raw`(?:[ \u00A0\u2002-\u200A\u202F]|&(?:nbsp|ensp|emsp|thinsp|#160|#xa0);)`;
+
+const fillerRun = new RegExp(
+  `(?:${fillerCharacter}${fillerSpace}*){2,}${fillerCharacter}`,
+  "giu"
+);
+
+/**
+ * Markdown without runs of three or more invisible filler characters with only spaces between
+ * them, which preheaders use to push the mail's text out of the inbox preview. A single one, such
+ * as a zero-width non-joiner inside a Persian word or a soft hyphen, stays.
+ */
+export const removeFillerRuns = (markdown: string) =>
+  markdown.replaceAll(fillerRun, (run, at: number, text: string) => {
+    const before = text[at - 1];
+    const after = text[at + run.length];
+
+    return before === undefined ||
+      after === undefined ||
+      /\s/u.test(before) ||
+      /\s/u.test(after)
+      ? ""
+      : " ";
+  });
+
 const convert = (html: string, options: MailMarkdownOptions) => {
   const addresses =
     options.textAddresses === false ? undefined : textAddresses(html);
@@ -709,13 +794,14 @@ const convert = (html: string, options: MailMarkdownOptions) => {
 
   const plugins: Plugin[] = [
     nestingLimitPlugin(options.maxNesting ?? 32),
-    ...(options.hiddenContent ? [hiddenContentPlugin()] : []),
+    ...(options.hiddenContent === false ? [] : [hiddenContentPlugin()]),
     ...(options.trackingPixels === false ? [] : [trackingPixelPlugin()]),
     ...(options.imageAlt === false ? [] : [imageAltPlugin()]),
     contentImagePlugin(options.contentImage),
     ...(addresses ? [addresses.plugin] : []),
     ...(options.plugins ?? []),
     unsafeTargetPlugin(),
+    imageCaptionPlugin(),
     angles.plugin,
   ];
 
@@ -737,9 +823,12 @@ const convert = (html: string, options: MailMarkdownOptions) => {
     tagOverrides,
   });
 
-  const restored = angles.restore(
+  const addressed = angles.restore(
     addresses ? addresses.restore(markdown) : markdown
   );
+
+  const restored =
+    options.fillerRuns === false ? addressed : removeFillerRuns(addressed);
 
   return options.preformattedLines === false
     ? restored.trim()

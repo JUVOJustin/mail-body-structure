@@ -209,7 +209,7 @@ test("a contentImage URL cannot break out of its destination", () => {
     });
 
     expect(problems(markdown), url).toEqual([]);
-    expect(markdown.startsWith("![a](")).toBe(true);
+    expect(markdown === "a" || markdown.startsWith("![a](")).toBe(true);
   }
 });
 

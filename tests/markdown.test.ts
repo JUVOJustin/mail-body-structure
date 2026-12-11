@@ -9,6 +9,7 @@ import {
   htmlMailMarkdown,
   isUnsafeTarget,
   joinPreformattedLines,
+  removeFillerRuns,
   textMailMarkdown,
 } from "../src/markdown.ts";
 import type { MarkdownPlugin } from "../src/markdown.ts";
@@ -72,15 +73,13 @@ describe("rules", () => {
     expect(render(markdown).match(/<pre>/gu)).toHaveLength(2);
   });
 
-  test("a cid image shows the URL the resolver returns; others keep their caption and pixels disappear", () => {
+  test("a cid image shows the URL the resolver returns; others keep their alt text as text and pixels disappear", () => {
     const markdown = htmlMailMarkdown(
       '<p>Error:<br><img src="cid:image004.png@01DD87E7.470F40C0" alt="Screenshot" width="400"> <img src="cid:%3Cother@example.test%3E" alt="Logo"><img src="https://tracker.example/open.gif" width="1" height="1"></p>',
       { contentImage }
     );
 
-    expect(markdown).toBe(
-      `Error:  \n![Screenshot](/files/${attachment}) ![Logo]()`
-    );
+    expect(markdown).toBe(`Error:  \n![Screenshot](/files/${attachment}) Logo`);
     expect(markdown).not.toContain("tracker.example");
   });
 
@@ -175,7 +174,7 @@ describe("options", () => {
 
   test("the defaults apply every rule", () => {
     expect(htmlMailMarkdown(sample)).toBe(
-      "Cell\n\nunder <https://example.test/a_b> ![Two lines]()\n\n```\none\ntwo\n```"
+      "Cell\n\nunder <https://example.test/a_b> Two lines\n\n```\none\ntwo\n```"
     );
   });
 
@@ -189,9 +188,9 @@ describe("options", () => {
     expect(htmlMailMarkdown(sample, { trackingPixels: false })).toContain(
       "![](https://t.example/p.gif)"
     );
-    expect(htmlMailMarkdown(sample, { imageAlt: false })).toContain(
-      "![Two\n\nlines]()"
-    );
+    expect(
+      htmlMailMarkdown(sample, { contentImage: () => "/f", imageAlt: false })
+    ).toContain("![Two\n\nlines](/f)");
     expect(htmlMailMarkdown(sample, { textAddresses: false })).toContain(
       "https://example.test/a\\_b"
     );
@@ -270,7 +269,7 @@ describe("options", () => {
       '<p><a href="javascript:alert(1)">Run</a> <a href=" JaVa\tScript:x">Tab</a> <a href="jav&#x61;script:x">Ref</a> <a href="vbscript:x">VB</a> <a href="data:text/html,hi">Doc</a> <img src="javascript:alert(1)" alt="Pic"> <img src="VBScript:x" alt="Old"> <a href="javascript:x"><img src="https://img.example/a.png" alt="Logo"></a> <a href="https://ok.example/">Ok</a></p>';
 
     const expected =
-      "Run Tab Ref VB Doc ![Pic]() ![Old]() ![Logo](https://img.example/a.png) [Ok](https://ok.example/)";
+      "Run Tab Ref VB Doc Pic Old ![Logo](https://img.example/a.png) [Ok](https://ok.example/)";
 
     const injected: MarkdownPlugin = {
       processAttributes(node) {
@@ -300,7 +299,7 @@ describe("options", () => {
         // oxlint-disable-next-line eslint/no-script-url -- the conversion must drop it
         contentImage: () => "javascript:alert(3)",
       })
-    ).toBe("![Plan]()");
+    ).toBe("Plan");
     expect(isUnsafeTarget("  data:image/png;base64,AAAA")).toBe(true);
     expect(isUnsafeTarget("https://ok.example/javascript:")).toBe(false);
   });
@@ -332,8 +331,8 @@ describe("options", () => {
       "vb",
       "once",
       "twice",
-      "![pic]()",
-      "![tab pic]()",
+      "pic",
+      "tab pic",
     ]);
     expect(
       htmlMailMarkdown('<span src="javascript:x">s</span>', {
@@ -417,15 +416,13 @@ describe("mail clients", () => {
     );
   });
 
-  test("a hidden preheader stays by default and disappears with hiddenContent", () => {
+  test("a hidden preheader disappears by default and stays with hiddenContent off", () => {
     const html =
       '<div style="display:none;font-size:1px;max-height:0;overflow:hidden">Spring offers inside</div><p>Visible <span style="DISPLAY: none !important">secret</span>text</p><p hidden>gone</p><p hidden="until-found">found</p>';
 
-    expect(htmlMailMarkdown(html)).toBe(
+    expect(htmlMailMarkdown(html)).toBe("Visible text\n\nfound");
+    expect(htmlMailMarkdown(html, { hiddenContent: false })).toBe(
       "Spring offers inside\n\nVisible secrettext\n\ngone\n\nfound"
-    );
-    expect(htmlMailMarkdown(html, { hiddenContent: true })).toBe(
-      "Visible text\n\nfound"
     );
   });
 
@@ -437,12 +434,12 @@ describe("mail clients", () => {
     ).toBe("A B C D E F![Logo](https://t.example/logo.png)");
   });
 
-  test("a data: image keeps its alt text as caption without the embedded bytes", () => {
+  test("a data: image keeps its alt text as text without the embedded bytes", () => {
     expect(
       htmlMailMarkdown(
         '<p><img src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==" alt="Chart"></p>'
       )
-    ).toBe("![Chart]()");
+    ).toBe("Chart");
   });
 
   test("links that show their target, mailto: and tel: links stay links", () => {
@@ -497,5 +494,71 @@ describe("mail clients", () => {
         "<table><tr><td><blockquote>Quoted in a table</blockquote><p>after</p></td></tr></table>"
       )
     ).toBe("> Quoted in a table\n\nafter");
+  });
+});
+
+describe("preheader filler and images without a target", () => {
+  const filler = "&zwnj;&nbsp;&#847; &shy; ".repeat(6);
+
+  test("a preheader's filler run disappears, also where the preheader is shown", () => {
+    const html = `<div style="display:none;max-height:0">Your reminder${filler}</div><p>Hello Ada,</p><p>Two-factor login becomes mandatory.</p>`;
+
+    expect(htmlMailMarkdown(html)).toBe(
+      "Hello Ada,\n\nTwo-factor login becomes mandatory."
+    );
+    expect(htmlMailMarkdown(html, { hiddenContent: false })).toBe(
+      "Your reminder\n\nHello Ada,\n\nTwo-factor login becomes mandatory."
+    );
+    expect(htmlMailMarkdown(`<p>Hi${filler}there</p>`)).toBe("Hi there");
+    expect(
+      htmlMailMarkdown(`<p>Hi${filler}</p>`, { fillerRuns: false })
+    ).toContain("&zwnj;");
+  });
+
+  test("single invisible characters in words stay", () => {
+    expect(htmlMailMarkdown("<p>می&zwnj;خواهم</p>")).toBe("می&zwnj;خواهم");
+    expect(htmlMailMarkdown("<p>Donau&shy;dampf&shy;schiff</p>")).toBe(
+      "Donau\u00ADdampf\u00ADschiff"
+    );
+    expect(htmlMailMarkdown("<p>👨&zwj;👩&zwj;👧&zwj;👦</p>")).toBe(
+      "👨&zwj;👩&zwj;👧&zwj;👦"
+    );
+    expect(removeFillerRuns("a\u200C \u200C b")).toBe("a\u200C \u200C b");
+    expect(removeFillerRuns("a \u200C\u034F\u00AD b")).toBe("a  b");
+  });
+
+  test("an image without a target keeps its alt text as text, and one without alt text disappears", () => {
+    expect(
+      htmlMailMarkdown(
+        '<p>Logo: <img src="cid:missing@x.example" alt="Harbor *Works* [EU]"></p>'
+      )
+    ).toBe(String.raw`Logo: Harbor \*Works\* \[EU\]`);
+    expect(
+      htmlMailMarkdown(
+        '<p>A<img src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7" alt="">B</p>'
+      )
+    ).toBe("A B");
+    // Like a tracking pixel, a left-out image keeps the spaces around it.
+    expect(htmlMailMarkdown('<p>A <img alt="Map"> B <img> C</p>')).toBe(
+      "A Map B  C"
+    );
+    expect(
+      htmlMailMarkdown(
+        '<p><a href="https://harbor.example/"><img src="cid:logo@x.example" alt="Harbor"></a></p>'
+      )
+    ).toBe("[Harbor](https://harbor.example/)");
+    expect(
+      htmlMailMarkdown('<pre><img src="cid:a@x.example" alt="Plan"></pre>')
+    ).toBe("```\nPlan\n```");
+  });
+
+  test("long filler runs and alternating characters convert in linear time", () => {
+    const run = "\u200C \u034F ".repeat(30_000);
+    const alternating = "\u200Ca".repeat(30_000);
+    const started = performance.now();
+
+    expect(removeFillerRuns(`x${run}y`)).toBe("x y");
+    expect(removeFillerRuns(alternating)).toBe(alternating);
+    expect(performance.now() - started).toBeLessThan(500);
   });
 });
