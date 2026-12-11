@@ -281,40 +281,45 @@ const containerLevels = new Map<BodyTag, number>([
  */
 export const clampBodyDepth = (document: MailBodyDocument) => {
   const limit = maxBodyDepth - 1;
-  const pending: [{ children: BodyNode[] }, number][] = [[document, 1]];
+  // Parallel stacks avoid allocating `[node, depth]` tuples per element.
+  const stackNodes: { children: BodyNode[] }[] = [document];
+  const stackDepths: number[] = [1];
 
-  while (pending.length) {
-    const entry = pending.pop();
+  while (stackNodes.length) {
+    const parent = stackNodes.pop();
+    const depth = stackDepths.pop();
 
-    if (!entry) {
+    if (!parent || depth === undefined) {
       continue;
     }
 
-    const [parent, depth] = entry;
+    const list = parent.children;
     let children: BodyNode[] | undefined;
 
-    for (const [i, node] of parent.children.entries()) {
-      // A list or table that cannot reach its items leaves its text to the parent.
-      const unreachable =
-        node.type === "element" &&
-        depth + (containerLevels.get(node.tag) ?? 0) > limit;
+    for (let i = 0; i < list.length; i += 1) {
+      const node = list[i];
 
-      if (unreachable && !children) {
-        children = parent.children.slice(0, i);
-      }
-
-      if (unreachable) {
-        flattenedText([node], children);
-      } else {
+      if (node.type !== "element") {
         children?.push(node);
-      }
-
-      if (node.type !== "element" || unreachable) {
         continue;
       }
 
+      // A list or table that cannot reach its items leaves its text to the parent.
+      const unreachable = depth + (containerLevels.get(node.tag) ?? 0) > limit;
+
+      if (unreachable) {
+        children ??= list.slice(0, i);
+        flattenedText([node], children);
+        continue;
+      }
+
+      children?.push(node);
+
       if (depth < limit) {
-        pending.push([node, depth + 1]);
+        if (node.children.length) {
+          stackNodes.push(node);
+          stackDepths.push(depth + 1);
+        }
       } else if (node.children.some((child) => child.type === "element")) {
         node.children = flattenedText(node.children);
       }

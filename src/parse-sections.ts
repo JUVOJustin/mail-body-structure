@@ -1,6 +1,7 @@
 import {
   attribution,
   datedAttribution,
+  datedMailboxAttribution,
   isAttribution,
   isHeaderRule,
   outlookHeader,
@@ -130,7 +131,7 @@ const delimiter = signatureDelimiter;
 
 // Fixed lines that mobile clients append, per client language.
 const mobileSignature =
-  /^(?:Sent from my (?:iPhone|iPad)|(?:Sent from|Get) Outlook for (?:iOS|Android)|Von meinem (?:iPhone|iPad) gesendet|Von meine[mr] (?:Samsung )?Galaxy(?: Smartphone)? gesendet|Gesendet von Outlook für (?:iOS|Android)|Outlook für (?:iOS|Android) beziehen|Envoyé de mon (?:iPhone|iPad)|(?:Envoyé de|Obtenir) Outlook pour (?:iOS|Android)|Verstuurd vanaf mijn (?:iPhone|iPad)|(?:Verzonden vanuit|Download) Outlook voor (?:iOS|Android)|Enviado desde mi (?:iPhone|iPad)|(?:Enviado desde|Obtener) Outlook para (?:iOS|Android)|Inviato da (?:iPhone|iPad)|Inviato dal mio (?:iPhone|iPad)|(?:Inviato da|Scarica) Outlook per (?:iOS|Android)|Enviado do meu (?:iPhone|iPad)|(?:Enviado do|Obter o) Outlook para (?:iOS|Android))\.?$/iu;
+  /^(?:Sent from my (?:iPhone|iPad)|(?:Sent from|Get) Outlook for (?:iOS|Android)|Von meinem (?:iPhone|iPad) gesendet|Von meine[mr] (?:Samsung )?Galaxy(?: Smartphone)? gesendet|Gesendet von Outlook für (?:iOS|Android)|Outlook für (?:iOS|Android) beziehen|Envoyé de mon (?:iPhone|iPad)|(?:Envoyé de|Obtenir) Outlook pour (?:iOS|Android)|Verstuurd vanaf mijn (?:iPhone|iPad)|(?:Verzonden vanuit|Download) Outlook voor (?:iOS|Android)|Enviado desde mi (?:iPhone|iPad)|(?:Enviado desde|Obtener) Outlook para (?:iOS|Android)|Inviato da (?:iPhone|iPad)|Inviato dal mio (?:iPhone|iPad)|(?:Inviato da|Scarica) Outlook per (?:iOS|Android)|Enviado do meu (?:iPhone|iPad)|(?:Enviado do|Obter o) Outlook para (?:iOS|Android)|Wysłane z mojego (?:iPhone['’]?a|iPad['’]?a)|Pobierz aplikację Outlook dla systemu (?:iOS|Android))\.?$/iu;
 
 const postscript = /^P\.?\s*S[.:]\s/iu;
 
@@ -158,7 +159,15 @@ const markQuotes = (lines: string[], kinds: SectionKind[]) => {
 
     let introduced = -1;
 
-    if (previous >= 0 && attribution.test(plainLine(lines[previous]))) {
+    if (
+      previous >= 0 &&
+      (attribution.test(plainLine(lines[previous])) ||
+        datedMailboxAttribution(
+          plainLine(lines[previous]),
+          lines[start],
+          start + 1 < i
+        ))
+    ) {
       introduced = previous;
     } else if (previous > 0 && isAttribution(lines, previous)) {
       introduced = previous - 1;
@@ -169,10 +178,15 @@ const markQuotes = (lines: string[], kinds: SectionKind[]) => {
       introduced !== -1 ||
       isAttribution(lines, start) ||
       (start + 1 < i &&
-        wrappedAttribution(
+        (datedMailboxAttribution(
           plainLine(lines[start]),
-          plainLine(lines[start + 1])
-        ))
+          lines[start + 1],
+          start + 2 < i
+        ) ||
+          wrappedAttribution(
+            plainLine(lines[start]),
+            plainLine(lines[start + 1])
+          )))
     ) {
       kinds.fill("quote", introduced === -1 ? start : introduced, i);
       inThread = true;

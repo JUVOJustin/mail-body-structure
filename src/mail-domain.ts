@@ -65,6 +65,10 @@ export const organizationDomain = (value?: string) => {
     : undefined;
 };
 
+/** Local parts that name a function or team rather than a specific person. */
+export const roleMailbox =
+  /^(?:info|office|kontakt|contact|mail|hello|hallo|service|support|team|post|welcome|sales|vertrieb|buero|büro|admin|noreply|no-reply|bestellung|bestellungen|orders?|rechnung|rechnungen|billing|invoices?|buchhaltung|accounting|einkauf|purchasing|marketing|presse|press|jobs|hr|newsletter|website|wordpress|datenschutz|privacy)$/u;
+
 /** The host of a network where people and organizations keep a profile. */
 export const profileHost =
   /(?:^|\.)(?:bsky|facebook|github|instagram|linkedin|mastodon|threads|tiktok|twitter|x|xing|youtube)\.[a-z]{2,}$/iu;

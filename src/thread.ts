@@ -78,13 +78,28 @@ export const plainLine = (line: string) => {
     return line.trim();
   }
 
-  return line
-    .replace(/^ {0,3}(?:> ?)+/u, "")
-    .replaceAll(/!?\[(?<label>[^\][\n]*)\]\([^()\n]*\)/gu, "$<label>")
-    .replaceAll(/\\(?<char>.)/gu, "$<char>")
-    .replaceAll(/[*_`]+/gu, "")
-    .replaceAll(/\s+/gu, " ")
-    .trim();
+  let text = line;
+
+  if (text.includes(">")) {
+    text = text.replace(/^ {0,3}(?:> ?)+/u, "");
+  }
+
+  if (text.includes("](")) {
+    text = text.replaceAll(
+      /!?\[(?<label>[^\][\n]*)\]\([^()\n]*\)/gu,
+      "$<label>"
+    );
+  }
+
+  if (text.includes("\\")) {
+    text = text.replaceAll(/\\(?<char>.)/gu, "$<char>");
+  }
+
+  if (/[*_`]/u.test(text)) {
+    text = text.replaceAll(/[*_`]+/gu, "");
+  }
+
+  return text.replaceAll(/\s+/gu, " ").trim();
 };
 
 // Outlook sometimes adds a field label when quoting a bare contact address.
@@ -93,10 +108,13 @@ const labelledMailbox = /^e-?mail\s*:\s*(?<address>[^\s<>@]+@[^\s<>@]+)$/iu;
 export const comparable = (
   line: string,
   normalizeLine?: ThreadMessage["normalizeLine"]
-) =>
-  plainLine(normalizeLine ? normalizeLine(line) : line)
-    .toLowerCase()
-    .replace(labelledMailbox, "$<address>");
+) => {
+  const key = plainLine(
+    normalizeLine ? normalizeLine(line) : line
+  ).toLowerCase();
+
+  return key.includes("@") ? key.replace(labelledMailbox, "$<address>") : key;
+};
 
 // The index reads messages again at parse time, so it keeps its own copy of everything that
 // the caller could still reorder or change.
@@ -131,11 +149,17 @@ export const createMailThreads = (correspondence: readonly ThreadMessage[]) => {
 
   const senders = messages.map(({ from }) => from && canonicalAddress(from));
 
+  const normalized =
+    messages.length > 1 ? new Map<string, string>() : undefined;
+
   const lines = messages.map(({ body, normalizeLine }, at) => {
     const rows: string[] = [];
     let tailStart = 0;
 
-    const source = body.split(/\r\n|[\r\n]/u);
+    const source = body.includes("\r")
+      ? body.split(/\r\n|[\r\n]/u)
+      : body.split("\n");
+
     const sender = senders[at];
 
     if (sender && body.includes("-- ")) {
@@ -152,7 +176,13 @@ export const createMailThreads = (correspondence: readonly ThreadMessage[]) => {
     }
 
     for (const raw of source) {
-      const row = comparable(raw, normalizeLine);
+      const key = normalizeLine ? normalizeLine(raw) : raw;
+      let row = normalized?.get(key);
+
+      if (row === undefined) {
+        row = comparable(key);
+        normalized?.set(key, row);
+      }
 
       if (row) {
         rows.push(row);

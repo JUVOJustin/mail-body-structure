@@ -9,7 +9,7 @@ import type {
 } from "@mdream/js";
 import { clean } from "@mdream/js/clean";
 import { createPlugin } from "@mdream/js/plugins";
-import { Marked } from "marked";
+import { Marked, Tokenizer } from "marked";
 import type { Token } from "marked";
 import { parseFragment } from "parse5";
 import type { DefaultTreeAdapterTypes } from "parse5";
@@ -112,26 +112,34 @@ const cidTarget = (src: string) => {
 const isElement = (node: Node): node is ElementNode =>
   node.type === ELEMENT_NODE;
 
-/** Inline CSS declarations, by lowercase property name. */
-const declarations = (style = "") =>
-  new Map(
-    style.split(";").flatMap((declaration) => {
-      const colon = declaration.indexOf(":");
+const emptyStyle: ReadonlyMap<string, string> = new Map();
+const importantFlag = /!important/iu;
 
-      return colon > 0
-        ? [
-            [
-              declaration.slice(0, colon).trim().toLowerCase(),
-              declaration
-                .slice(colon + 1)
-                .replace(/!important/iu, "")
-                .trim()
-                .toLowerCase(),
-            ] as const,
-          ]
-        : [];
-    })
-  );
+/** Inline CSS declarations, by lowercase property name. */
+const declarations = (style = "") => {
+  if (!style) {
+    return emptyStyle;
+  }
+
+  const result = new Map<string, string>();
+
+  for (const declaration of style.split(";")) {
+    const colon = declaration.indexOf(":");
+
+    if (colon > 0) {
+      result.set(
+        declaration.slice(0, colon).trim().toLowerCase(),
+        declaration
+          .slice(colon + 1)
+          .replace(importantFlag, "")
+          .trim()
+          .toLowerCase()
+      );
+    }
+  }
+
+  return result;
+};
 
 const tinyLength = /^(?:0|1)(?:\.0+)?(?:px)?$/u;
 
@@ -335,8 +343,8 @@ const destinationRules = (options?: CleanOptions) => {
  * Whether an element and all it holds are out of the layout: an inline `display:none`, or the
  * `hidden` attribute without an inline `display` that shows the element after all.
  */
-const outOfLayout = (node: ElementNode) => {
-  const display = declarations(node.attributes.style).get("display");
+const outOfLayout = (node: ElementNode, style: ReadonlyMap<string, string>) => {
+  const display = style.get("display");
 
   if (display !== undefined) {
     return display === "none";
@@ -354,11 +362,14 @@ const hiddenVisibility = new Set(["collapse", "hidden"]);
  * Whether an element is hidden by an inline style or the `hidden` attribute. A `visibility:hidden`
  * element can still show a descendant with `visibility:visible`.
  */
-export const isHiddenElement = (node: ElementNode) =>
-  outOfLayout(node) ||
-  hiddenVisibility.has(
-    declarations(node.attributes.style).get("visibility") ?? ""
+export const isHiddenElement = (node: ElementNode) => {
+  const style = declarations(node.attributes.style);
+
+  return (
+    outOfLayout(node, style) ||
+    hiddenVisibility.has(style.get("visibility") ?? "")
   );
+};
 
 // A `visibility` value that shows an element inside a hidden one.
 const shownVisibility = new Set(["initial", "visible"]);
@@ -393,12 +404,11 @@ export const hiddenContentPlugin = (source?: string) =>
           return parent && invisible.has(parent) ? { skip: true } : undefined;
         }
 
-        const visibility = declarations(node.attributes.style).get(
-          "visibility"
-        );
+        const style = declarations(node.attributes.style);
+        const visibility = style.get("visibility");
 
         if (
-          outOfLayout(node) ||
+          outOfLayout(node, style) ||
           (whole && hiddenVisibility.has(visibility ?? ""))
         ) {
           removed.add(node);
@@ -426,12 +436,21 @@ export const hiddenContentPlugin = (source?: string) =>
 
 const privateUseCharacter = /\p{Co}/gu;
 const numericReference = /&#(?:x(?<hex>[\da-f]+)|(?<decimal>\d+))/giu;
+const firstMarkers = { close: "\uE001", open: "\uE000" };
 
 /**
  * Two private-use characters that neither `source` nor its character references hold, to mark
  * placeholders in the converted text. Throws if every pair is taken.
  */
 const markers = (source: string) => {
+  if (
+    !source.includes(firstMarkers.open) &&
+    !source.includes(firstMarkers.close) &&
+    !source.includes("&#")
+  ) {
+    return firstMarkers;
+  }
+
   const used = new Set<number>();
 
   for (const [character] of source.matchAll(privateUseCharacter)) {
@@ -943,8 +962,22 @@ const convert = (html: string, options: MailMarkdownOptions) => {
     : joinPreformattedLines(restored);
 };
 
-// GFM and plain CommonMark read some text differently, such as a bare address; both must be safe.
-const readers = [new Marked({ gfm: true }), new Marked({ gfm: false })];
+// Both marked Setext rules require an underline starting with = or - before the
+// first blank line. Their full regex is costly on long paragraphs in JavaScriptCore.
+// After marked strips quote and list prefixes, scan past lines starting with
+// letters only. Stop at other block markers too, to avoid repeatedly scanning
+// the whole document when consecutive blocks have no blank line between them.
+const setextBoundary = /\n(?:[ \t]*\n|(?<candidate>\P{L}))/u;
+
+class MailTokenizer extends Tokenizer {
+  override lheading(source: string) {
+    return setextBoundary.exec(source)?.groups?.candidate
+      ? super.lheading(source)
+      : undefined;
+  }
+}
+
+const reader = new Marked();
 
 // Elements and attributes that mdream writes as HTML inside Markdown, such as a list in a table
 // cell, and that carry nothing a browser runs.
@@ -1050,10 +1083,15 @@ const safeToken = (token: Token) => {
   );
 };
 
-const readsSafely = (reader: Marked, markdown: string) => {
+const readsSafely = (markdown: string, gfm: boolean) => {
   let safe = true;
 
-  reader.walkTokens(reader.lexer(markdown), (token) => {
+  const tokens = reader.lexer(markdown, {
+    gfm,
+    tokenizer: new MailTokenizer(),
+  });
+
+  reader.walkTokens(tokens, (token) => {
     safe &&= safeToken(token);
   });
 
@@ -1067,7 +1105,8 @@ const readsSafely = (reader: Marked, markdown: string) => {
  */
 export const isSafeMarkdown = (markdown: string) => {
   try {
-    return readers.every((reader) => readsSafely(reader, markdown));
+    // GFM and plain CommonMark read some text differently, such as a bare address.
+    return readsSafely(markdown, true) && readsSafely(markdown, false);
   } catch {
     return false;
   }

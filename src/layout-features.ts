@@ -132,10 +132,12 @@ const cellSeparator = /\s+(?:[│|｜·•‣▪●]|\/\/|[–—-])\s+|\s{3,}|\
 const postal =
   /^(?:\p{Lu}{1,2}[- ])?\d{4,5}(?: ?\p{Lu}{2})?\s+\p{Lu}[\p{L}\p{M}.'’]*(?:-[\p{L}\p{M}.'’]+)*(?:(?:\s*\/\s*|\s+-\s*|\s+)\(?[\p{L}\p{M}.'’]+(?:-[\p{L}\p{M}.'’]+)*\)?){0,4}$/u;
 
+const cjkPostal = /^〒\s*\d{3}-?\d{4}(?:\s+\S.*)?$/u;
+
 const postalLength = 80;
 
 const isPostal = (cell: string) =>
-  cell.length <= postalLength && postal.test(cell);
+  cell.length <= postalLength && (postal.test(cell) || cjkPostal.test(cell));
 
 // A street ends with a house number, or starts with one.
 const street =
@@ -395,6 +397,76 @@ const extractTargets = (f: LineFeatures, found: Targets) => {
   return { phones, rest };
 };
 
+// Explicit dotted company legal forms ("S.r.l.", "Sp. z o.o.", "s.r.o.") are not
+// sequences of short lowercase function words. Lookup uses a Set so 100 KB of ordinary
+// dotted abbreviations ("e.g.", "i.e.") stays strictly linear and untouched.
+const dottedLegalForms = new Set([
+  "s.à.r.l.",
+  "s.c.a.r.l.",
+  "s.a.r.l.",
+  "s.a.s.",
+  "s.r.l.",
+  "s.p.a.",
+  "s.n.c.",
+  "s.l.u.",
+  "s.l.l.",
+  "s.k.a.",
+  "s.a.",
+  "s.l.",
+  "b.v.",
+  "n.v.",
+  "v.o.f.",
+  "s.r.o.",
+  "a.s.",
+  "v.o.s.",
+  "d.o.o.",
+  "o.o.o.",
+  "g.m.b.h.",
+  "e.v.",
+  "e.k.",
+  "k.k.",
+  "l.l.c.",
+  "l.l.p.",
+  "p.l.c.",
+]);
+
+const multiWordLegalForm =
+  /(?:^|[\s(])(?:sp\.\s*z\s*o\.o\.|sp\.\s*[kjp]\.|s\.à\s*r\.l\.|pvt\.\s*ltd\.|pty\.\s*ltd\.)(?=$|[\s),;|│·•])/giu;
+
+const maxLegalRowLength = 160;
+
+const collapseLegalForms = (text: string) => {
+  if (text.length > maxLegalRowLength || !text.includes(".")) {
+    return text;
+  }
+
+  const normalized = text.includes(" ")
+    ? text.replaceAll(multiWordLegalForm, " ABBR ")
+    : text;
+
+  const parts = normalized.split(/\s+/u);
+  let changed = normalized !== text;
+
+  for (let i = 0; i < parts.length; i += 1) {
+    const part = parts[i];
+
+    if (!part.includes(".")) {
+      continue;
+    }
+
+    const core = part
+      .replaceAll(/^[([{"'«]+|[)\]},"';»]+$/gu, "")
+      .toLowerCase();
+
+    if (dottedLegalForms.has(core)) {
+      parts[i] = "ABBR";
+      changed = true;
+    }
+  }
+
+  return changed ? parts.join(" ") : text;
+};
+
 const countCase = (f: LineFeatures, tokens: readonly string[]) => {
   for (const token of tokens) {
     const [first] = token;
@@ -571,7 +643,7 @@ export const lineFeatures = (
   hrefTargets(hrefs, found);
 
   const { phones, rest } = extractTargets(f, found);
-  const tokens = text.match(word) ?? [];
+  const tokens = collapseLegalForms(text).match(word) ?? [];
 
   f.digits = digitCount(text);
   f.words = tokens.length;
