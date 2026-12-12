@@ -678,6 +678,20 @@ const historyRule = (rows: readonly string[], i: number) => {
   );
 };
 
+export const briefReply = /^[\p{L}\p{M}]{1,16}(?: +[\p{Ll}\p{M}]{1,12})?$/u;
+
+// A sentence introducing another contact is a follow-up, even if its final
+// line looks like a field of the preceding card.
+const introducesContact = (rows: readonly string[], i: number) => {
+  if (!i || !/[.!。！:：]$/u.test(rows[i - 1])) {
+    return false;
+  }
+
+  const field = contactField(contactText(rows[i]));
+
+  return Boolean(field?.tel || field?.mail);
+};
+
 const isTemplateParagraph = (rows: readonly string[]) => {
   if (rows.length === 1 && actionLink.test(rows[0])) {
     return false;
@@ -699,6 +713,7 @@ const isTemplateParagraph = (rows: readonly string[]) => {
         row.length > maxLine ||
         row === "\u0000" ||
         historyRule(rows, i) ||
+        introducesContact(rows, i) ||
         forwardedHeading.test(row) ||
         introducedCard(row)
     )
@@ -1231,10 +1246,16 @@ const ownedRange = (
 
   const range = cardRange(card);
 
+  // Only an independently confirmed card can end above a detached short reply.
+  const reply =
+    card.senderMatch &&
+    !lines[end - 2]?.trim() &&
+    briefReply.test(lines[end - 1].trim());
+
   const { complete, noticeEnd, tailEnd } = templateTail(
     card.end,
     lines,
-    end,
+    reply ? end - 1 : end,
     sentBefore
   );
 

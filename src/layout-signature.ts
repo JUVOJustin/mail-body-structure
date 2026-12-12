@@ -6,6 +6,7 @@
 import type { LineFeatures } from "./layout-features.ts";
 import { onDomain, organizationDomain } from "./mail-domain.ts";
 import {
+  briefReply,
   isSignOff,
   isFooterParagraph,
   isReferral,
@@ -782,13 +783,16 @@ const identityTags = ["name", "sender-name", "title", "postal", "street"];
 const describesSomeone = (tags: ReadonlySet<string>) =>
   identityTags.some((tag) => tags.has(tag)) || channelCount(tags) >= 2;
 
+const knownSender = (sender?: SenderIdentity) =>
+  Boolean(sender?.nameTokens.size || sender?.domain);
+
 // No section for a block that may be someone else's: a known sender whom nothing in the card
 // names, or a card followed by more text that does not name the sender, as when the author
 // copies a card and writes on. A name without a way to reach anyone is only a sign-off
 // after a known closing.
 const cardShown = (verdict: Verdict, tags: ReadonlySet<string>) => {
   const { sender } = verdict;
-  const known = Boolean(sender?.nameTokens.size || sender?.domain);
+  const known = knownSender(sender);
   const owned = [...ownerTags].some((tag) => tags.has(tag));
   const repeated = verdict.card.some((line) => line.repeated);
 
@@ -807,19 +811,53 @@ const saidBefore = (lines: readonly Scored[], first: number, offset: number) =>
 
 const scoreLines = (run: readonly LineFeatures[], context: SegmentContext) => {
   const offset = Math.max(0, run.length - weights.horizon);
+  const window = run.slice(offset);
+  const linked = linkedToSender(window, context.sender);
+
+  // No path can satisfy cardShown if the entire window lacks a known sender's identity.
+  if (!linked && knownSender(context.sender)) {
+    return;
+  }
+
   const placed = placements(run);
 
-  const scoring = linkedToSender(run.slice(offset), context.sender)
+  const scoring = linked
     ? context
     : { ...context, repeatedBySender: undefined };
 
-  const lines = run
-    .slice(offset)
-    .map((f, k) => scoreLine(f, scoring, placed[offset + k]));
+  const lines = window.map((f, k) => scoreLine(f, scoring, placed[offset + k]));
 
   anchorOnName(lines);
 
   return { lines, offset };
+};
+
+// Even a repeated one-word answer can stand alone below a compact card. A
+// detached phone needs the same field on that card: a first fax or mobile stays.
+const detachedReply = (
+  lines: readonly Scored[],
+  first: number,
+  last: number
+) => {
+  const { f, tags } = lines[last];
+
+  if (!f.gap || tags.some((tag) => ownerTags.has(tag))) {
+    return false;
+  }
+
+  const phone =
+    f.label && f.contactOnly && f.phones === 1 && targetCount(f) === 1;
+
+  if (!(phone || briefReply.test(f.raw.trim()))) {
+    return false;
+  }
+
+  const above = lines.slice(first, last);
+
+  return (
+    above.some((line) => !line.f.gap && line.f.mailboxes.length > 0) &&
+    above.some((line) => line.f.phones && (!phone || line.f.label === f.label))
+  );
 };
 
 const splitOf = (
@@ -835,14 +873,15 @@ const splitOf = (
     return;
   }
 
-  const card = lines.slice(first, cardLast + 1);
+  const last = Math.max(cardLast, footerLast);
+  const end = detachedReply(lines, first, last) ? last - 1 : last;
+  const cardEnd = Math.min(cardLast, end);
+  const card = lines.slice(first, cardEnd + 1);
   const tags = new Set(card.flatMap((line) => line.tags));
 
   if (!cardShown({ ...verdict, card }, tags)) {
     return;
   }
-
-  const end = (footerLast === -1 ? cardLast : footerLast) + 1;
 
   const owned = new Set(
     card.flatMap((line) =>
@@ -853,8 +892,8 @@ const splitOf = (
   );
 
   return {
-    cardEnd: lines[cardLast].f.index + 1,
-    end: lines[end - 1].f.index + 1,
+    cardEnd: lines[cardEnd].f.index + 1,
+    end: lines[end].f.index + 1,
     owned,
     start: lines[first].f.index,
   };
@@ -868,12 +907,13 @@ export const splitSignature = (
   run: readonly LineFeatures[],
   context: SegmentContext = {}
 ): LayoutSplit | undefined => {
-  const { lines, offset } = scoreLines(run, context);
+  const scored = run.length >= 2 ? scoreLines(run, context) : undefined;
 
-  if (lines.length < 2) {
+  if (!scored) {
     return;
   }
 
+  const { lines, offset } = scored;
   const gaps = lines.filter(({ f }) => f.gap > 0).length;
 
   // In a loose document every line is its own paragraph, so a gap says nothing.
