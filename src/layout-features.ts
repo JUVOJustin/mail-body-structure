@@ -1,6 +1,7 @@
 // Per-line layout features. A line is described by its token shapes (case, digits, contact
 // targets), its punctuation and its length; the only vocabulary is the short list of words
 // that label a phone number.
+import { rowCache, maxCachedRows } from "./row-cache.ts";
 import { isDialWord } from "./signature-evidence.ts";
 
 export interface LineFeatures {
@@ -169,6 +170,16 @@ const strip = (raw: string): Stripped => {
   let images = 0;
   let largeImages = 0;
 
+  if (!/[>#<\\&[*`_\u00AD\u200B-\u200F\u2060\uFEFF]/u.test(raw)) {
+    return {
+      emphasized: false,
+      hrefs,
+      images,
+      largeImages,
+      text: raw.replaceAll(/\s+/gu, " ").trim(),
+    };
+  }
+
   let text = raw.replace(quotePrefix, "");
 
   // Most rows hold no Markdown at all; the checks skip the replacements they would not need.
@@ -220,7 +231,8 @@ const strip = (raw: string): Stripped => {
   return { emphasized, hrefs, images, largeImages, text };
 };
 
-const digitCount = (value: string) => value.replaceAll(/\P{Nd}/gu, "").length;
+const digitCount = (value: string) =>
+  /\p{Nd}/u.test(value) ? value.replaceAll(/\P{Nd}/gu, "").length : 0;
 
 const hostOf = (value: string) =>
   value
@@ -343,9 +355,17 @@ const dialled = (match: string, before: string) => {
 };
 
 // Replace contact targets and timestamps by placeholders and record what they were.
-const extractTargets = (f: LineFeatures, found: Targets) => {
+const extractTargets = (f: LineFeatures, hrefs: readonly string[]) => {
   let phones = 0;
   let rest = f.text;
+
+  if (!hrefs.length && !/[@.\d]/u.test(rest)) {
+    return { phones, rest };
+  }
+
+  const found: Targets = { hosts: new Set(), mailboxes: new Set(), phones: 0 };
+
+  hrefTargets(hrefs, found);
 
   if (rest.includes("@")) {
     rest = rest.replaceAll(mailbox, (match) => {
@@ -617,12 +637,7 @@ const closingRow = (f: LineFeatures, end: string) =>
   f.cells <= 1 &&
   !/[.…]$/u.test(end);
 
-/** Describe one nonblank source line. `gap` counts the blank lines directly above it. */
-export const lineFeatures = (
-  source: string,
-  index: number,
-  gap = 0
-): LineFeatures => {
+const describe = (source: string, index: number, gap = 0): LineFeatures => {
   const raw = source.length > maxLine ? source.slice(0, maxLine) : source;
   const { emphasized, hrefs, images, largeImages, text } = strip(raw);
   const f = emptyFeatures(index, source);
@@ -638,11 +653,7 @@ export const lineFeatures = (
   f.emphasized = emphasized;
   f.rule = ruleRow.test(text) && !/[\p{L}\p{N}]/u.test(text);
 
-  const found: Targets = { hosts: new Set(), mailboxes: new Set(), phones: 0 };
-
-  hrefTargets(hrefs, found);
-
-  const { phones, rest } = extractTargets(f, found);
+  const { phones, rest } = extractTargets(f, hrefs);
   const tokens = collapseLegalForms(text).match(word) ?? [];
 
   f.digits = digitCount(text);
@@ -658,11 +669,37 @@ export const lineFeatures = (
   const targets = f.mailboxes.length + f.hosts.length + f.phones;
 
   f.linkOnly = (hrefs.length > 0 || images > 0) && linked;
-  placeRow(f, cells);
+
+  if (f.digits) {
+    placeRow(f, cells);
+  }
+
   f.nameLike = !targets && nameRow(f, tokens, end);
   f.titleLike = !targets && titleRow(f);
   f.closingForm = !targets && closingRow(f, end);
   f.prose = proseScore(f);
 
   return f;
+};
+
+/** Describe one nonblank source line. `gap` counts the blank lines directly above it. */
+export const lineFeatures = (
+  source: string,
+  index: number,
+  gap = 0
+): LineFeatures => {
+  const cache = rowCache()?.features;
+  const cached = cache?.get(source);
+
+  if (cached) {
+    return { ...cached, gap: cached.blank ? 0 : gap, index };
+  }
+
+  const result = describe(source, index, gap);
+
+  if (cache && cache.size < maxCachedRows && source.length <= maxLine) {
+    cache.set(source, result);
+  }
+
+  return result;
 };

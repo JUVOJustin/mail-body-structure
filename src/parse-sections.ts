@@ -22,6 +22,7 @@ import type { MailMention } from "./mentions.ts";
 import { nestHistory } from "./nested-history.ts";
 import type { QuotedMail, ReadQuotedMail } from "./nested-history.ts";
 import { quotedPeers } from "./quoted-evidence.ts";
+import { withRows } from "./row-cache.ts";
 import { ownerOf } from "./sender-words.ts";
 import type { Owner } from "./sender-words.ts";
 import { certainEnd, closedEnd } from "./signature-core.ts";
@@ -1538,8 +1539,7 @@ const nestQuotedMails = (
   }
 };
 
-/** Parse a decoded message body into contiguous sections without rewriting its source. */
-export const parseProjectedBody = (
+const parseSections = (
   source: string,
   options: ProjectionOptions = {}
 ): MailDocument => {
@@ -1609,7 +1609,7 @@ export const parseProjectedBody = (
     kinds,
     options,
     structure,
-    shownBeforeIn(prose, options, parseProjectedBody),
+    shownBeforeIn(prose, options, parseSections),
     messageTails
   );
 
@@ -1652,6 +1652,12 @@ export const parseProjectedBody = (
 
   return document;
 };
+
+/** Parse a decoded message body into contiguous sections without rewriting its source. */
+export const parseProjectedBody = (
+  source: string,
+  options: ProjectionOptions = {}
+): MailDocument => withRows(() => parseSections(source, options));
 
 /** The signatures that the reader of an earlier message saw, for `shownInCard`. */
 export const visibleCards = visibleCardsOf(parseProjectedBody);

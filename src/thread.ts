@@ -1,4 +1,5 @@
 import { canonicalAddress } from "./contact-key.ts";
+import { rowCache, maxCachedRows } from "./row-cache.ts";
 import type { MailStructure } from "./structure.ts";
 import { delimitedFooterKey } from "./thread-footer.ts";
 
@@ -72,12 +73,7 @@ export interface MailThread {
 // Ordinary prose with isolated ASCII spaces can use the original line.
 const needsNormalization = /[>[\\*_`]|[^\S ]| {2}/u;
 
-/** One line without quote markers, Markdown escapes, emphasis or link targets. */
-export const plainLine = (line: string) => {
-  if (!needsNormalization.test(line)) {
-    return line.trim();
-  }
-
+const stripLine = (line: string) => {
   let text = line;
 
   if (text.includes(">")) {
@@ -100,6 +96,28 @@ export const plainLine = (line: string) => {
   }
 
   return text.replaceAll(/\s+/gu, " ").trim();
+};
+
+/** One line without quote markers, Markdown escapes, emphasis or link targets. */
+export const plainLine = (line: string) => {
+  if (!needsNormalization.test(line)) {
+    return line.trim();
+  }
+
+  const cache = rowCache()?.plain;
+  const cached = cache?.get(line);
+
+  if (cached !== undefined) {
+    return cached;
+  }
+
+  const normalized = stripLine(line);
+
+  if (cache && cache.size < maxCachedRows && line.length <= 2048) {
+    cache.set(line, normalized);
+  }
+
+  return normalized;
 };
 
 // Outlook sometimes adds a field label when quoting a bare contact address.

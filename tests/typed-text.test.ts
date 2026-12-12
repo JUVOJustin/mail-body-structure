@@ -785,3 +785,31 @@ test("a delimited block whose only contact stands far from both ends stays in vi
 
   expect(hiddenRowsOf(body, ada.from)).toEqual(["-- "]);
 });
+
+test.each([
+  ["Die Abholung organisiert unsere Werkstatt.", "Tel: +49 30 5550 0183"],
+  ["受け取りの連絡先です。", "電話：+81 3 5550 0183"],
+  [
+    "Voici le contact pour la livraison.",
+    "[quai@port.example](mailto:quai@port.example)",
+  ],
+])(
+  "a contact introduced after a complete signature stays visible: %s",
+  (intro, contact) => {
+    const followup = `${intro}\n${contact}`;
+    const body = `The batch is ready.\n\nKind regards\nAda Lind\nQuarry Works\nTel: +44 20 7946 0222\n${ada.from}\nhttps://quarry.example\n\n${followup}`;
+    const { children } = parseEmailBody(body, { from: ada.from });
+
+    expect(
+      children.some(
+        (part) => part.type === "signature" && part.value.includes(ada.from)
+      )
+    ).toBe(true);
+    expect(
+      children
+        .filter(shown)
+        .map((part) => part.value)
+        .join("")
+    ).toContain(followup);
+  }
+);
