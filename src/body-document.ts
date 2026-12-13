@@ -1,3 +1,5 @@
+import { inspectMailLink } from "./link-warning.ts";
+import type { MailLinkWarning } from "./link-warning.ts";
 import type { MentionTarget } from "./mentions.ts";
 import type { SignatureEvidence } from "./signature-evidence.ts";
 
@@ -49,6 +51,7 @@ export interface BodyAttributes {
   signatureEvidence?: SignatureEvidence;
   cite?: string;
   href?: string;
+  linkWarning?: MailLinkWarning;
   src?: string;
   alt?: string;
   role?: "presentation";
@@ -263,6 +266,28 @@ const flattenedText = (nodes: readonly BodyNode[], result: BodyNode[] = []) => {
   return result;
 };
 
+const inspectAnchor = (node: BodyElement, remove: boolean) => {
+  const attrs = node.attributes;
+
+  if (!attrs?.href) {
+    return;
+  }
+
+  const label = flattenedText(node.children)
+    .map((part) => (part.type === "text" ? part.value : ""))
+    .join("");
+
+  const warning = inspectMailLink(label, attrs.href);
+
+  if (warning) {
+    attrs.linkWarning = warning;
+
+    if (remove) {
+      delete attrs.href;
+    }
+  }
+};
+
 // Elements that hold only other elements, with the levels down to one that holds text.
 const containerLevels = new Map<BodyTag, number>([
   ["ul", 1],
@@ -279,7 +304,10 @@ const containerLevels = new Map<BodyTag, number>([
  * quotation. Elements nested deeper are left out and their text continues in the deepest
  * element that holds text, so rendering and quoting a parsed body never reach the limit.
  */
-export const clampBodyDepth = (document: MailBodyDocument) => {
+export const clampBodyDepth = (
+  document: MailBodyDocument,
+  removeSuspicious = false
+) => {
   const limit = maxBodyDepth - 1;
   // Parallel stacks avoid allocating `[node, depth]` tuples per element.
   const stackNodes: { children: BodyNode[] }[] = [document];
@@ -311,6 +339,10 @@ export const clampBodyDepth = (document: MailBodyDocument) => {
         children ??= list.slice(0, i);
         flattenedText([node], children);
         continue;
+      }
+
+      if (node.tag === "a") {
+        inspectAnchor(node, removeSuspicious);
       }
 
       children?.push(node);
