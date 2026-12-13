@@ -1,5 +1,5 @@
 import { canonicalAddress } from "./contact-key.ts";
-import { ownerOf } from "./sender-words.ts";
+import { fullName, ownerOf } from "./sender-words.ts";
 import type { Owner } from "./sender-words.ts";
 import { signatureCore } from "./signature-core.ts";
 import { isSignOff } from "./signature-evidence.ts";
@@ -380,6 +380,17 @@ export const shownInCard = (
       (i) =>
         certain.has(i) && (times.get(keys.get(i)) ?? 0) <= held(keys.get(i))
     );
+
+    // A closing alone does not confirm the changed name that signs it.
+    if (
+      rows.length === 2 &&
+      shown.length === 1 &&
+      shown[0] === rows[0] &&
+      signsOff(lines[rows[0]]) &&
+      fullName(lines[rows[1]], owner())
+    ) {
+      return new Set<number>();
+    }
 
     if (
       (above !== undefined && opens(above)) ||
