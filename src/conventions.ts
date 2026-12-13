@@ -501,14 +501,12 @@ const pastedAttribution = (
   i: number,
   line: string
 ) => {
-  if (
-    !(
-      /[:：]$/u.test(line) &&
-      line.split(/\s+/u).length <= 30 &&
-      /\d:\d\d|\d{4}/u.test(line) &&
-      anyMailbox.test(line)
-    )
-  ) {
+  if (!(
+    /[:：]$/u.test(line) &&
+    line.split(/\s+/u).length <= 30 &&
+    /\d:\d\d|\d{4}/u.test(line) &&
+    anyMailbox.test(line)
+  )) {
     return false;
   }
 
