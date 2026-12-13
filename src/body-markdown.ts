@@ -17,7 +17,7 @@ const markdown = new Marked({
       level: "block",
       name: delimiter,
       renderer: () => "-- <br>",
-      // Recognize a delimiter at a block boundary. Code and setext headings retain Markdown semantics.
+
       tokenizer(source) {
         if (source.startsWith("-- \n")) {
           return { raw: "-- \n", type: delimiter };
@@ -43,12 +43,6 @@ const markdown = new Marked({
   },
 });
 
-// Marked opens one container per list or quote marker at the start of a line and reads the
-// rest of the line again inside it, so a row such as " - - - …" costs the cube of its markers.
-// Markers beyond this depth are read as text; no real mail nests deeper. A private-use
-// character in front of the first such marker makes marked read it as text, on every line, so
-// no guess about code can let a row through; it leaves the tokens afterwards, so code keeps
-// its characters.
 const maxNesting = 32;
 const breakRow = /^[ \t]*(?<mark>[-*_])(?:[ \t]*\k<mark>){2,}[ \t]*$/u;
 const marker = /(?:[-*+]|\d{1,9}[.)])(?=[ \t]|$)|>/uy;
@@ -63,8 +57,6 @@ const skipBlanks = (line: string, from: number) => {
   return at;
 };
 
-// The offset of the first marker beyond `maxNesting` on a line, unless the markers end earlier
-// or a thematic break ends them, as in "> * * *".
 const excessMarker = (line: string) => {
   let at = 0;
 
@@ -89,7 +81,6 @@ const excessMarker = (line: string) => {
   }
 };
 
-// A private-use character that the body does not hold.
 const stopFor = (value: string) => {
   for (let code = 0xe0_00; code <= 0xe0_ff; code += 1) {
     const stop = String.fromCodePoint(code);
@@ -100,7 +91,6 @@ const stopFor = (value: string) => {
   }
 };
 
-// Remove the stop character from the texts of every token, as if it never stood there.
 const removeStop = (tokens: Token[], stop: string) => {
   markdown.walkTokens(tokens, (token) => {
     token.raw = token.raw.replaceAll(stop, "");
@@ -113,7 +103,7 @@ const removeStop = (tokens: Token[], stop: string) => {
   return tokens;
 };
 
-const lexBounded = (value: string): Token[] => {
+const lexBounded = (value: string) => {
   const lines = value.split("\n");
   const excess = lines.map((line) => excessMarker(line));
 
@@ -121,7 +111,6 @@ const lexBounded = (value: string): Token[] => {
     return markdown.lexer(value);
   }
 
-  // A body that holds every candidate gets a backslash, which stays in code.
   const stop = stopFor(value) ?? "\\";
 
   const tokens = markdown.lexer(
@@ -139,9 +128,7 @@ const lexBounded = (value: string): Token[] => {
   return stop === "\\" ? tokens : removeStop(tokens, stop);
 };
 
-// Marked has already identified these paragraphs as ordinary prose. Preserve the HTML
-// importer's inter-block whitespace and defer character references and mail delimiters to it.
-const proseDocument = (tokens: Token[]): MailBodyDocument | undefined => {
+const proseDocument = (tokens: Token[]) => {
   const document: MailBodyDocument = { children: [], type: "document" };
 
   for (const token of tokens) {
@@ -184,7 +171,6 @@ export const parseBodyMarkdown = (
   value: string,
   context?: MailParseContext
 ) => {
-  // Lex once so reference definitions remain available across the signature and the quoted reply.
   const tokens = lexBounded(value);
   const start = tokens.findIndex((token) => token.type === delimiter);
 

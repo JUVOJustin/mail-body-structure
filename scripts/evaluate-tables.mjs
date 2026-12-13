@@ -6,7 +6,6 @@ import { isDeepStrictEqual } from "node:util";
 import { marked } from "marked";
 import { parse } from "parse5";
 
-// Offline corpus and expected results are documented in docs/table-eval.md.
 const [directory, modulePath = "dist/markdown.js"] = process.argv.slice(2);
 
 if (!directory) {

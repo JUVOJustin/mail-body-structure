@@ -28,13 +28,11 @@ const evidenceValues = new Set<string>([
   "sender",
 ]);
 
-// A fence can stand at an offset that starts a line, never between CR and LF.
 const startsLine = (source: string, at: number) =>
   at === 0 ||
   source[at - 1] === "\n" ||
   (source[at - 1] === "\r" && source[at] !== "\n");
 
-// Start of the line if `at` follows at most three spaces from a line boundary, else -1.
 const lineStartBefore = (text: string, at: number) => {
   let start = at;
 
@@ -45,8 +43,6 @@ const lineStartBefore = (text: string, at: number) => {
   return startsLine(text, start) ? start : -1;
 };
 
-// Longest leading colon run of at least `minimumFence` colons (0 if none reach 3).
-// Both `annotateMailBody` and `stripMailAnnotations` treat 0, 1 and 2 identically.
 const longestRun = (text: string) => {
   let longest = 0;
 
@@ -89,9 +85,6 @@ const label = (section: MailSection) => {
     : "signature";
 };
 
-// The sender of a quoted mail as an attribute: its mailbox, or else its name, without NUL
-// characters, which stored text cannot hold. A value that the attribute cannot hold is left
-// out.
 const mailLabel = ({ header, kind }: QuotedMail) => {
   const from = (header?.from?.mailbox ?? header?.from?.name)?.replaceAll(
     "\0",
@@ -171,7 +164,6 @@ const checkCover = (
   }
 };
 
-// A mail continues its section at `at` with the text of its range, and its header lies in it.
 const checkMail = (source: string, mail: QuotedMail, at: number) => {
   const body = mail.header?.end ?? mail.start;
 
@@ -192,8 +184,6 @@ const checkMail = (source: string, mail: QuotedMail, at: number) => {
   return body;
 };
 
-// Quoted mails cover their history section, forwarded mails their message section from the
-// first one on, and a mail's sections cover it from the end of its header.
 const checkQuoted = (
   source: string,
   section: MailSection,
@@ -232,14 +222,13 @@ const checkQuoted = (
   }
 };
 
-/** Bare text, or with a `label` a fenced block that holds text and further blocks. */
 interface Part {
   label?: string;
   text: string;
   parts: Part[];
 }
 
-const bare = (text: string): Part => ({ parts: [], text });
+const bare = (text: string) => ({ parts: [], text });
 
 const push = (parts: Part[], part: Part) => {
   const previous = parts.at(-1);
@@ -253,13 +242,11 @@ const push = (parts: Part[], part: Part) => {
   }
 };
 
-// A section as parts: bare text for a message, a block for history and signatures. A
-// message that forwards mails is its note as text and one `mail` block for each of them.
-const sectionParts = (
+const sectionParts: (
   source: string,
   section: MailSection,
   nested: boolean
-): Part[] => {
+) => Part[] = (source, section, nested) => {
   const mails = nested ? section.quoted : undefined;
 
   if (section.type === "message" && !mails?.length) {
@@ -270,10 +257,9 @@ const sectionParts = (
     return [{ label: label(section), parts: [bare(section.value)], text: "" }];
   }
 
-  const blocks = mails.map((mail): Part => {
+  const blocks = mails.map<Part>((mail) => {
     const parts: Part[] = [];
 
-    // The rows that introduce the mail stay bare text at the top of its block.
     push(parts, bare(source.slice(mail.start, mail.header?.end ?? mail.start)));
 
     for (const child of mail.children) {
@@ -290,23 +276,26 @@ const sectionParts = (
     : [{ label: "history", parts: blocks, text: "" }];
 };
 
-// The levels of blocks below a part: none for text and for a block that holds only text.
-const levels = (part: Part): number =>
+const levels: (part: Part) => number = (part) =>
   part.label === undefined
     ? -1
     : 1 + Math.max(-1, ...part.parts.map((inside) => levels(inside)));
 
-const longestIn = (part: Part): number =>
+const longestIn: (part: Part) => number = (part) =>
   part.label === undefined
     ? longestRun(part.text)
     : longestOf(part.parts.map((inside) => longestIn(inside)));
 
-const textOf = (part: Part): string =>
+const textOf: (part: Part) => string = (part) =>
   part.label === undefined
     ? part.text
     : part.parts.map((inside) => textOf(inside)).join("");
 
-const written = (part: Part, fence: number, last: boolean): string => {
+const written: (part: Part, fence: number, last: boolean) => string = (
+  part,
+  fence,
+  last
+) => {
   if (part.label === undefined) {
     return part.text;
   }
@@ -320,8 +309,6 @@ const written = (part: Part, fence: number, last: boolean): string => {
   const colons = ":".repeat(fence);
   const opening = `${colons}${part.label}\n${content}`;
 
-  // Content without a final line ending only ends the body. The serializer then adds the line
-  // ending, and the closing fence has none, so the stripped text ends where the source does.
   if (content && !endsLine(content)) {
     if (!last) {
       throw new RangeError(
@@ -340,8 +327,7 @@ type BlockLabel = "forward" | "history" | "mail" | "message" | "signature";
 const mailOpening =
   /^mail(?:\{from="[^"\r\n]*"(?<named> kind="forward")?\}|(?<bare>\{kind="forward"\}))?$/u;
 
-// A `mail` block with `kind="forward"` is a forwarded mail, any other a mail in history.
-const mailBlock = (rest: string): BlockLabel | undefined => {
+const mailBlock = (rest: string) => {
   const groups = mailOpening.exec(rest)?.groups;
 
   if (!groups) {
@@ -351,7 +337,7 @@ const mailBlock = (rest: string): BlockLabel | undefined => {
   return groups.named || groups.bare ? "forward" : "mail";
 };
 
-const blockLabel = (rest: string): BlockLabel | undefined => {
+const blockLabel = (rest: string) => {
   if (rest === "history" || rest === "message" || rest === "signature") {
     return rest;
   }
@@ -368,8 +354,6 @@ const blockLabel = (rest: string): BlockLabel | undefined => {
     : undefined;
 };
 
-// The blocks that the body holds, a forwarded mail among them, and those that a block of
-// each label holds one colon shorter. Message and signature blocks hold text only.
 const bodyBlocks: readonly BlockLabel[] = [
   "forward",
   "history",
@@ -386,15 +370,13 @@ const blocksInside: Record<BlockLabel, readonly BlockLabel[]> = {
 };
 
 interface Fences {
-  /** The colons of each fence. */
   length: number;
-  /** The labels that can open a block here. */
+
   labels: readonly BlockLabel[];
-  /** The blocks cover the text: none of it stands outside them. */
+
   cover?: boolean;
 }
 
-// Locate the end of a line starting at or before `from`, and its line ending.
 const findLineEnd = (text: string, from: number) => {
   const len = text.length;
   let end = from;
@@ -422,21 +404,19 @@ const findLineEnd = (text: string, from: number) => {
   return { end: len, ending: "", next: len };
 };
 
-// Validate a closing fence line and return the block body inside it, or undefined when invalid.
 const closeBlockValue = (
   text: string,
   opened: number,
   lineStart: number,
   rest: string,
   ending: string
-): string | undefined => {
+) => {
   if (rest || (ending !== "\n" && ending !== "")) {
     return;
   }
 
   const value = text.slice(opened, lineStart);
 
-  // A closing fence without a line ending follows the one the serializer added.
   if (!ending) {
     if (!value.endsWith("\n") || value.endsWith("\r\n")) {
       return;
@@ -448,9 +428,7 @@ const closeBlockValue = (
   return value;
 };
 
-// The text between the fences of `length` colons, with the blocks inside each of them read
-// the same way one colon shorter. Undefined when those lines are no valid sequence of fences.
-const withoutFences = (text: string, fences: Fences): string | undefined => {
+const withoutFences = (text: string, fences: Fences) => {
   const { cover, labels, length } = fences;
   const fence = ":".repeat(length);
   let at = text.indexOf(fence);
@@ -466,7 +444,6 @@ const withoutFences = (text: string, fences: Fences): string | undefined => {
   let outside = 0;
   let blocks = 0;
 
-  // Jump directly between occurrences of `fence` instead of splitting every line.
   while (at !== -1) {
     let runEnd = at + length;
 
@@ -481,7 +458,6 @@ const withoutFences = (text: string, fences: Fences): string | undefined => {
       continue;
     }
 
-    // Indented fence of exact `length` colons does not start with `fence`.
     if (lineStart !== at) {
       return;
     }
@@ -525,13 +501,9 @@ const withoutFences = (text: string, fences: Fences): string | undefined => {
   parts.push(text.slice(copied));
   outside += text.length - copied;
 
-  // History is split into mails entirely or not at all.
   return cover && (outside > 0 || blocks === 0) ? undefined : parts.join("");
 };
 
-// The content of a block. In a history block, lines with one colon less are the fences of its
-// mails when the mails cover it; in a mail block, they are the fences of its history and
-// signature blocks when they pair up. Anything else is text.
 const inner = (value: string, block: BlockLabel, length: number) => {
   const labels = blocksInside[block];
 
@@ -598,8 +570,6 @@ export const annotateMailBody = (
 
   const longest = longestOf(kept.map((part) => longestIn(part)));
 
-  // Without a fence, a body line of three or more colons would read as one. The whole body
-  // then becomes a single message block.
   const parts: Part[] =
     longest >= minimumFence && kept.every((part) => part.label === undefined)
       ? [{ label: "message", parts: kept, text: "" }]
@@ -617,16 +587,12 @@ export const annotateMailBody = (
   const fence = Math.max(minimumFence, longest + 1);
   const annotated = write(fence);
 
-  // Without any body line of 3+ leading colons, no body line can collide with any inner fence.
   if (longest < minimumFence) {
     return annotated;
   }
 
   const expected = parts.map((part) => textOf(part)).join("");
 
-  // Text with one colon less than the fence around it can read like the blocks of that block:
-  // history that is nothing but `mail` blocks, or a `signature` block in the text of a quoted
-  // mail. One more colon on every fence puts all of them out of its reach.
   return stripMailAnnotations(annotated) === expected
     ? annotated
     : write(fence + 1);

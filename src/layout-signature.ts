@@ -1,8 +1,3 @@
-// Where the authored message ends, read from layout. Each trailing line of an authored run is
-// scored for how well it fits a closing, a contact card, a footer or prose; a left-to-right
-// dynamic program then picks the best split of the run into message → closing → card →
-// footer (→ text after). The run only gets a signature when that split beats "everything is
-// authored".
 import type { LineFeatures } from "./layout-features.ts";
 import { onDomain, organizationDomain } from "./mail-domain.ts";
 import { registerRow } from "./register-row.ts";
@@ -101,11 +96,9 @@ const genericTokens = new Set([
 const fold = (value: string) =>
   value.normalize("NFKD").replaceAll(/\p{M}/gu, "").toLowerCase();
 
-// Latin tokens need 3+ letters; caseless scripts (CJK) write surnames and full names in 2+ chars.
 const tokensOf = (value: string) =>
   fold(value).match(/\p{L}{3,}|\p{Lo}{2,}/gu) ?? [];
 
-// Each line is tokenized once, though several scores read its words.
 const lineTokens = new WeakMap<LineFeatures, string[]>();
 
 const wordsOf = (f: LineFeatures) => {
@@ -123,11 +116,10 @@ const withoutGeneric = (tokens: readonly string[]) =>
   new Set(tokens.filter((token) => !genericTokens.has(token)));
 
 /** The sender's identity tokens from the From mailbox and display name. */
-export const senderIdentity = (
+export const senderIdentity: (
   address?: string,
   displayName?: string
-): SenderIdentity | undefined => {
-  // Callers from plain JavaScript can hand over a parsed header instead of a string.
+) => SenderIdentity | undefined = (address, displayName) => {
   const mailbox = address ? String(address).trim().toLowerCase() : undefined;
 
   const [local = "", host = ""] = mailbox?.includes("@")
@@ -187,22 +179,20 @@ interface Scored {
 }
 
 interface Placement {
-  /** A colon-terminated or referral line that no contact row precedes. */
   leadIn: boolean;
-  /** A row under such a line: the author lists it, the card does not. */
+
   introduced: boolean;
 }
 
 const contactRow = (f: LineFeatures) =>
   f.contactOnly || f.linkOnly || f.postal || f.street || targetCount(f) > 0;
 
-// Standalone content headings introduce an address or contact block even without a colon.
 const contentHeading =
   /^(?:billing address|shipping address|delivery address|invoice to|ship to|send to|contact|rechnungsadresse|lieferadresse|rechnung an|kontakt|meine daten|adresse de facturation|adresse de livraison|direcci[oó]n de facturaci[oó]n|direcci[oó]n de env[ií]o|contacto|indirizzo di fatturazione|contatto|spedizione|factuuradres|afleveradres|adres do faktury|adres dostawy|送付先|請求先|連絡先|收件地址|开票信息|联系方式)\s*[:：]?$/iu;
 
 const placeRow = (f: LineFeatures, near: boolean) => {
   const row = contactRow(f) && f.prose < 0.75;
-  // "Their contact details are below" introduces a card just as a colon does.
+
   const referred = !row && isReferral(f.text);
   const heading = !row && !near && contentHeading.test(f.text);
 
@@ -212,7 +202,6 @@ const placeRow = (f: LineFeatures, near: boolean) => {
   };
 };
 
-/** Find lead-in lines and the rows they introduce. */
 const placements = (run: readonly LineFeatures[]) => {
   const result: Placement[] = [];
   let open = false;
@@ -229,9 +218,6 @@ const placements = (run: readonly LineFeatures[]) => {
 
     const { leadIn, row } = placeRow(f, near);
 
-    // What a lead-in introduces is content, card-shaped or not. The block ends at a sentence,
-    // or at a closing below other rows: "here are the dates:" has a list and then the
-    // author's own sign-off.
     if (leadIn) {
       open = true;
       rows = 0;
@@ -262,7 +248,6 @@ const prosePenalty = (prose: number) => {
   return prose >= 0.35 ? 1.5 : 0;
 };
 
-// One row that packs an address, a number and a site between separators.
 const compactRow = (f: LineFeatures) =>
   f.cells >= 3 &&
   !f.question &&
@@ -313,7 +298,6 @@ const placeScore = (f: LineFeatures) => {
   return { score: 0, tags: [] };
 };
 
-// A short line that ends with a comma addresses someone or leads into more text.
 const isSalutation = (f: LineFeatures) =>
   f.endsComma &&
   !f.digits &&
@@ -341,7 +325,6 @@ const identityScore = (f: LineFeatures, sender: SenderIdentity | undefined) => {
   return { score: 0, tags: [] };
 };
 
-// A register or tax row: a label or comma-separated parts around a number, not a sentence.
 const fieldRow = (f: LineFeatures) =>
   Boolean(f.label || f.commas) &&
   f.digits >= 4 &&
@@ -349,8 +332,6 @@ const fieldRow = (f: LineFeatures) =>
   !targetCount(f) &&
   !f.postal;
 
-// A logo repeats in the sender's mails; a screenshot does not. An image that the
-// conversation has not seen before is content until proven otherwise.
 const decorationScore = (f: LineFeatures, repeated: boolean) => {
   if (f.image) {
     return {
@@ -366,7 +347,6 @@ const decorationScore = (f: LineFeatures, repeated: boolean) => {
   return { score: 0, tags: [] };
 };
 
-// "Thanks!" and "Done." are the shortest messages there are, however often they were sent.
 const isRemark = (f: LineFeatures) =>
   !targetCount(f) &&
   !f.postal &&
@@ -379,9 +359,6 @@ interface Partial {
   footer: number;
 }
 
-// A repeated row is template text. A repeated sentence can also be a reminder that restates
-// the request, so above the card it earns nothing; below it, only a paragraph of footer
-// length is template text on repetition alone.
 const repetition = (line: Partial, f: LineFeatures, kind: string) => {
   const prose = f.prose >= 0.5;
   const remark = isRemark(f);
@@ -404,7 +381,6 @@ const repetition = (line: Partial, f: LineFeatures, kind: string) => {
   }
 };
 
-// Prose below a card is usually template text, though nothing but its position says so.
 const proseCost = (line: Partial, f: LineFeatures) => {
   const penalty = compactRow(f) ? 0 : prosePenalty(f.prose);
 
@@ -429,8 +405,6 @@ const vetoes = (line: Partial, f: LineFeatures) => {
     line.footer -= 10;
   }
 
-  // A long paragraph below a card that says "please" is far more often a disclaimer than a
-  // request.
   if (requestWord.test(f.text) && !f.contactOnly && !f.linkOnly) {
     line.card -= 8;
     line.footer -= f.chars >= 200 ? 0 : 6;
@@ -487,8 +461,6 @@ const blocked = (line: Partial, card: boolean, footer: boolean) => {
   }
 };
 
-// A salutation opens another message; a lead-in, the rows it introduces and protected
-// lines are content. A card row is not a sentence, and "Thanks!" is no card row.
 const isContent = (
   f: LineFeatures,
   context: SegmentContext,
@@ -496,8 +468,6 @@ const isContent = (
   line: Partial,
   seen: boolean
 ) => {
-  // A large image that the conversation has not shown before, such as a pasted screenshot,
-  // belongs to the message; a signature can only start below it.
   const content =
     isSalutation(f) ||
     placement.leadIn ||
@@ -513,8 +483,6 @@ const isContent = (
   return content;
 };
 
-// A confidentiality disclaimer, a legal heading or a register row is footer text on first
-// contact too. It cannot start a signature, only extend one.
 const legalRow = (line: Partial, f: LineFeatures, content: boolean) => {
   const legal =
     !content &&
@@ -532,7 +500,7 @@ const scoreLine = (
   f: LineFeatures,
   context: SegmentContext,
   placement: Placement
-): Scored => {
+) => {
   const tags: string[] = [];
   const kind = repetitionKind(f, context);
   const repeated = kind === "repeated";
@@ -556,10 +524,6 @@ const scoreLine = (
 
   legalRow(line, f, content);
 
-  // The line above a card has the form of a closing whatever it says. It only folds into
-  // the signature when it is a known closing, so an unknown sign-off costs one visible line.
-  // A known closing inside a card means the card started too early. A quoted or protected
-  // closing belongs to the text it closes.
   const known = isSignOff(f.text);
 
   blocked(line, known, false);
@@ -574,12 +538,11 @@ const scoreLine = (
     footer: line.footer,
     repeated,
     tags,
-  };
+  } satisfies Scored;
 };
 
 const bareDelimiter = /^\\?-\\?-[ \t]*$/u;
 
-// States of the segmentation.
 const body = 0;
 const closingState = 1;
 const cardState = 2;
@@ -613,7 +576,6 @@ const enterCost = (lattice: Lattice, t: number, base: number) => {
     cost += weights.sameParagraph;
   }
 
-  // A short unpunctuated line above marks the end of the message, whatever its words.
   if (
     base === weights.enterCard &&
     previous?.closingForm &&
@@ -642,7 +604,6 @@ const firstRow = (lattice: Lattice) => {
   const [line] = lattice.lines;
   const row = [0, never, never, never, never];
 
-  // A signature needs a message above it. A mail that is nothing but a card stays visible.
   if (!lattice.top) {
     row[cardState] =
       enterCost(lattice, 0, weights.enterCard) + line.card + ruleBonus(line);
@@ -666,7 +627,6 @@ const nextRow = (lattice: Lattice, t: number, previous: readonly number[]) => {
   const named = unnamed(line) ? weights.nameAfterClosing : 0;
   const belowClosing = lattice.lines[t - 1].f.closingForm ? named : 0;
 
-  // Card: continue, follow a closing, or start unannounced.
   best(row, from, cardState, [
     [previous[cardState] + line.card, cardState],
     [previous[closingState] + line.card + named, closingState],
@@ -706,7 +666,6 @@ const decode = (lattice: Lattice) => {
     back.push(from);
   }
 
-  // A closing must lead into a card, so a run cannot end on one.
   const last = score[n - 1];
   let state = body;
 
@@ -730,15 +689,11 @@ const decode = (lattice: Lattice) => {
   return path;
 };
 
-// The sender's own name anchors the card. Rows above it belong to the card only when the
-// sender's earlier mails carry them too: a mailbox typed above "Thanks, Ada" is content.
 const anchorOnName = (lines: readonly Scored[]) => {
   const anchor = lines.findIndex(
     (line) => line.f.nameLike && line.tags.includes("sender-name")
   );
 
-  // A linked site and small icons above a ruled company register belong
-  // together. A standalone address above a person's name stays authored.
   if (anchor < 1) {
     return;
   }
@@ -770,9 +725,6 @@ const anchorOnName = (lines: readonly Scored[]) => {
   }
 };
 
-// Repetition tells a template from typing; identity tells whose template it is. A third
-// party's card that the author sends twice repeats as well, so repetition only counts in a
-// run that names the sender.
 const linkedToSender = (
   run: readonly LineFeatures[],
   sender?: SenderIdentity
@@ -803,17 +755,12 @@ const reachable = (tags: ReadonlySet<string>) =>
 
 const identityTags = ["name", "sender-name", "title", "postal", "street"];
 
-// A card says who sends it or gives two ways to reach them; a row of links alone does not.
 const describesSomeone = (tags: ReadonlySet<string>) =>
   identityTags.some((tag) => tags.has(tag)) || channelCount(tags) >= 2;
 
 const knownSender = (sender?: SenderIdentity) =>
   Boolean(sender?.nameTokens.size || sender?.domain);
 
-// No section for a block that may be someone else's: a known sender whom nothing in the card
-// names, or a card followed by more text that does not name the sender, as when the author
-// copies a card and writes on. A name without a way to reach anyone is only a sign-off
-// after a known closing.
 const cardShown = (verdict: Verdict, tags: ReadonlySet<string>) => {
   const { sender } = verdict;
   const known = knownSender(sender);
@@ -824,7 +771,6 @@ const cardShown = (verdict: Verdict, tags: ReadonlySet<string>) => {
     return false;
   }
 
-  // A company word can match even when every linked field points elsewhere.
   if (
     sender?.site &&
     tags.has("web") &&
@@ -839,8 +785,6 @@ const cardShown = (verdict: Verdict, tags: ReadonlySet<string>) => {
   return reachable(tags) ? describesSomeone(tags) : verdict.closing;
 };
 
-// A signature needs a message above it. A name above the card is the top of the card
-// itself: a mail that is nothing but a card stays visible as a whole.
 const saidBefore = (lines: readonly Scored[], first: number, offset: number) =>
   offset > 0 ||
   lines.slice(0, first).some(({ f }) => !f.nameLike && !f.image && !f.rule);
@@ -850,7 +794,6 @@ const scoreLines = (run: readonly LineFeatures[], context: SegmentContext) => {
   const window = run.slice(offset);
   const linked = linkedToSender(window, context.sender);
 
-  // No path can satisfy cardShown if the entire window lacks a known sender's identity.
   if (!linked && knownSender(context.sender)) {
     return;
   }
@@ -868,8 +811,6 @@ const scoreLines = (run: readonly LineFeatures[], context: SegmentContext) => {
   return { lines, offset };
 };
 
-// Even a repeated one-word answer can stand alone below a compact card. A
-// detached phone needs the same field on that card: a first fax or mobile stays.
 const detachedReply = (
   lines: readonly Scored[],
   first: number,
@@ -900,7 +841,7 @@ const splitOf = (
   lines: readonly Scored[],
   path: readonly number[],
   verdict: Omit<Verdict, "card">
-): LayoutSplit | undefined => {
+) => {
   const first = path.findIndex((state) => state !== body);
   const cardLast = path.lastIndexOf(cardState);
   const footerLast = path.lastIndexOf(footerState);
@@ -932,17 +873,17 @@ const splitOf = (
     end: lines[end].f.index + 1,
     owned,
     start: lines[first].f.index,
-  };
+  } satisfies LayoutSplit;
 };
 
 /**
  * Split one authored run. `run` holds its nonblank lines in order. Returns nothing when the
  * best split leaves every line authored.
  */
-export const splitSignature = (
+export const splitSignature: (
   run: readonly LineFeatures[],
-  context: SegmentContext = {}
-): LayoutSplit | undefined => {
+  context?: SegmentContext
+) => LayoutSplit | undefined = (run, context = {}) => {
   const scored = run.length >= 2 ? scoreLines(run, context) : undefined;
 
   if (!scored) {
@@ -952,7 +893,6 @@ export const splitSignature = (
   const { lines, offset } = scored;
   const gaps = lines.filter(({ f }) => f.gap > 0).length;
 
-  // In a loose document every line is its own paragraph, so a gap says nothing.
   const path = decode({
     lines,
     loose: gaps * 10 >= lines.length * 7,

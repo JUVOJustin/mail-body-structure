@@ -13,8 +13,6 @@ import { plainLine } from "./thread.ts";
 
 const features = (line: string) => lineFeatures(line, 0);
 
-// A register may wrap its list of directors. Academic initials at the end of
-// the continuation look like a sentence, but a request still vetoes the card.
 const registerBody = (rows: readonly string[]) => {
   let records = 0;
 
@@ -144,7 +142,6 @@ export const introducedRegister = (
     return true;
   }
 
-  // A standalone request separated from a confirmed template stays above it.
   if (
     confirmed &&
     request &&

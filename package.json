@@ -44,7 +44,7 @@
     "build": "tsc -p tsconfig.json",
     "prepare": "lefthook install && pnpm run build",
     "prepack": "tsc -p tsconfig.json",
-    "check": "ultracite check && tsc --noEmit",
+    "check": "ultracite check && tsc --noEmit && tsc -p tsconfig.test.json",
     "test": "vitest run",
     "fix": "ultracite fix",
     "test:changed": "vitest run --passWithNoTests --changed"
@@ -55,6 +55,8 @@
     "parse5": "8.1.1"
   },
   "devDependencies": {
+    "@interfere/landmines": "0.1.1",
+    "@types/node": "24.19.5",
     "lefthook": "2.2.4",
     "oxfmt": "0.82.0",
     "oxlint": "1.97.0",

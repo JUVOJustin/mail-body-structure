@@ -339,8 +339,6 @@ const readGrid = (table: Element) => {
   }
 };
 
-// Alias only confirmed data tags. All cells still pass through the same mdream plugins,
-// including link checks, image resolution and quote handling. Untouched HTML stays verbatim.
 const gridEdits = (table: Element) => {
   const grid = readGrid(table);
 
@@ -412,7 +410,6 @@ const gridEdits = (table: Element) => {
   return edits;
 };
 
-// Source locations require a DOM. Keep unusually large messages on the streaming path.
 const maxSourceLength = 1_000_000;
 const maxElements = 20_000;
 
@@ -497,8 +494,6 @@ const reportEdit = (pairs: Pair[], html: string) => {
   };
 };
 
-// A report consists of adjacent groups with marked titles and fully bold labels.
-// An absent value ends at the next label, never at the next nonempty value.
 const reportEdits = (
   parent: Element | DefaultTreeAdapterTypes.DocumentFragment,
   html: string

@@ -141,7 +141,7 @@ const imageHtml = (attributes: BodyAttributes) => {
 
 const emptyAttrs: BodyAttributes = {};
 
-const renderHtml = (node: BodyNode): string => {
+const renderHtml: (node: BodyNode) => string = (node) => {
   if (node.type === "text") {
     return escapeText(node.value);
   }
@@ -168,7 +168,6 @@ const renderHtml = (node: BodyNode): string => {
   }
 
   if (tag === "pre" && content.startsWith("\n")) {
-    // HTML parsers consume one line feed immediately after a pre start tag.
     return `<pre>\n${content}</pre>`;
   }
 
@@ -264,9 +263,7 @@ const signatureText = (
 type ColumnReservations = Map<number, { nextColumn: number; untilRow: number }>;
 
 const plain = {
-  // Group adjacent inline nodes before inserting block separators. Preformatted content
-  // and explicit breaks stay intact; indentation between structural elements disappears.
-  children(children: BodyNode[], separator = "\n\n"): string {
+  children(children: BodyNode[], separator = "\n\n") {
     if (children.length === 1 && children[0].type === "text") {
       return children[0].value;
     }
@@ -323,7 +320,7 @@ const plain = {
     return items.join("\n");
   },
 
-  node(node: BodyNode): string {
+  node(node: BodyNode) {
     if (node.type === "text") {
       return node.value;
     }
@@ -492,7 +489,7 @@ const plain = {
 export const renderMailBody = (
   document: MailBodyDocument,
   options: RenderMailOptions = {}
-): string => {
+) => {
   assertRenderableDocument(document);
   const { format = "html" } = options;
 

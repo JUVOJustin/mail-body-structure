@@ -2,13 +2,6 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 
-// Nested history: what it finds and what it costs, on invented bodies and optionally on a
-// local file of messages. Build first, then run:
-//
-//   node scripts/benchmark-history.mjs ./dist [messages.json]
-//
-// `messages.json` is an array of `{ "body": "…", "from": "…" }`. Only counts and timings are
-// printed, never text, so the file can hold real mail that stays on the machine.
 const [directory, messagesFile] = process.argv.slice(2);
 
 if (!directory) {
@@ -45,8 +38,6 @@ const text = (rows) =>
     (_, k) => `Zeile ${k + 1}: Das Tor ist bis sechs Uhr offen.`
   );
 
-// A chain of header blocks, as Outlook quotes it. With `senders`, that many people take
-// turns, so each mail is read with the older mails of its sender.
 const chain = (mails, rows, senders = mails) =>
   [
     "Passt, danke.",
@@ -59,7 +50,6 @@ const chain = (mails, rows, senders = mails) =>
     ]).flat(),
   ].join("\n");
 
-// A mail that is passed on below a note, with its sender's card.
 const forward = [
   "Bitte übernehmen.",
   "",
@@ -74,7 +64,6 @@ const forward = [
   ...card(1),
 ].join("\n");
 
-// Replies that quote each other with one more marker per level.
 const markers = (levels) => {
   const rows = ["Thanks, Friday it is.", ""];
 
@@ -121,8 +110,6 @@ const quotedMails = (sections) =>
 const outline = ({ end, signatureEvidence, start, type }) =>
   `${type}:${start}:${end}:${signatureEvidence ?? ""}`;
 
-// The tree hangs below the sections: without it they are the same, and the annotated text
-// comes off exactly.
 const consistent = (body, options) => {
   const nested = parseEmailBody(body, options).children;
   const without = parseEmailBody(body, { ...options, ...flat }).children;

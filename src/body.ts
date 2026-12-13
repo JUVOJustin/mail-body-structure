@@ -50,8 +50,8 @@ const parseFormat = (input: MailBodyInput, context?: MailParseContext) => {
 export const parseMailBody = (
   input: MailBodyInput,
   context?: MailParseContext & { suspiciousLinks?: "mark" | "remove" }
-): MailBodyDocument =>
+) =>
   clampBodyDepth(
     parseFormat(input, context),
     context?.suspiciousLinks === "remove"
-  );
+  ) satisfies MailBodyDocument;

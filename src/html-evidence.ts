@@ -32,7 +32,7 @@ const visibleChildren = (node: Element) =>
   node.childNodes.filter((child) => !blank(child));
 
 /** The nearest sibling before `node` that is not whitespace or a comment. */
-export const previousElement = (node: Node): Element | undefined => {
+export const previousElement: (node: Node) => Element | undefined = (node) => {
   const siblings = node.parentNode?.childNodes ?? [];
 
   for (let i = siblings.indexOf(node) - 1; i >= 0; i -= 1) {
@@ -81,7 +81,6 @@ const nextLine = (lines: string[]) => {
   }
 };
 
-// Nested citations each read their own start, so every read stays bounded.
 const nodeBudget = 512;
 
 /** The first visible, whitespace-collapsed lines of an element. */
@@ -110,22 +109,16 @@ export const leadingLines = (node: Element, limit = 12) => {
     }
   }
 
-  // JavaScript's \s includes the no-break space.
   return lines
     .flatMap((line) => line.replaceAll(/\s+/gu, " ").trim() || [])
     .slice(0, limit);
 };
 
-// Gmail, Thunderbird, Yahoo and Zimbra frame a forward with a dashed banner.
-// Outlook frames its reply separator the same way, so a banner alone is no evidence.
 const banner = /^-{2,}[^-]+-{2,}$/u;
 
 const forwardWord =
   /forward|weitergeleitet|transféré|réexpédié|doorgestuurd|reenviado|inoltrato|encaminhad|reencaminhad|przekaz|vidarebefordra|videresend|välitet|přeposlan|továbbított|iletilen/iu;
 
-// Subject prefixes of a forwarded message: FW/FWD (en), WG (de), TR (fr),
-// I (it), RV/REENV (es), ENC (pt), DOORST (nl), PD (pl), VB (sv), VS (da, no),
-// VL (fi). A wrongly kept reply stays visible, so ambiguous prefixes count.
 const forwardSubject =
   /^[^:]{1,40}:\s*(?:fwd?|wg|tr|wtr|rv|reenv|i|enc|doorst|pd|vb|vs|vl)\s*:/iu;
 
@@ -134,10 +127,6 @@ const forwardIntroduction = (line = "") =>
 
 const label = /^[^\s:][^:]{0,39}:\s*\S/u;
 
-// Apple Mail starts a forward with a localized line such as "Begin forwarded
-// message:" followed by bold From, Subject, Date and To fields. Without the
-// vocabulary, a colon-terminated line above at least three fields, one of them
-// naming a mailbox, still reads as a forwarded header in any language.
 const forwardedHeader = (lines: string[]) => {
   if (!lines[0]?.endsWith(":")) {
     return false;
@@ -155,7 +144,6 @@ export const isForwardCitation = (node: Element) => {
   return forwardIntroduction(lines[0]) || forwardedHeader(lines);
 };
 
-// Gmail's compose-time container encloses the author's forward note too.
 const gmailContainer = (node: Element) =>
   classList(node).includes("gmail_quote_container");
 
@@ -253,12 +241,9 @@ export const citesNextQuote = (
 const outlookWebHeader = (node: Element) =>
   /^(?:x_)*divRplyFwdMsg$/iu.test(attributeOf(node, "id") ?? "");
 
-// Word-based Outlook draws a rule above its header with this paragraph border.
 const outlookDesktopStyle =
   /border-top:solid#(?:e1e1e1|b5c4df)1(?:\.0)?pt;padding:3(?:\.0)?pt0(?:in|cm)?0(?:in|cm)?0(?:in|cm)?(?:;|$)/u;
 
-// Outlook on iOS, Android and Mac writes the same rule as separate longhand
-// declarations, with the colour as rgb().
 const outlookLonghandStyle = (style: string) =>
   /(?:^|;)border-style:solidnonenone(?:;|$)/u.test(style) &&
   /(?:^|;)border-width:1(?:\.0)?pt/u.test(style) &&
@@ -280,8 +265,6 @@ const outlookDesktopHeader = (node: Element) => {
 const isDiv = (node: Node | undefined): node is Element =>
   isElement(node) && node.tagName === "div";
 
-// Word wraps the bordered header in an otherwise empty block, whose position
-// starts the history. Outlook on the web places its header among the history.
 const headerBlock = (node: Node) => {
   if (!isDiv(node)) {
     return;

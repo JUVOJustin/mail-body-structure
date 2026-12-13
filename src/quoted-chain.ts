@@ -1,8 +1,3 @@
-// The quoted mails of one body as a conversation of their own. A mail that exists only in a
-// history was shown to its reader after the mails that it quotes: the mails below it in the
-// same chain are its earlier messages, oldest at the bottom. They are indexed here on their
-// own, apart from the conversation that the message belongs to, so no rule of that
-// conversation sees them.
 import { textChecksum } from "./structure.ts";
 import type { MailStructure } from "./structure.ts";
 import { createMailThreads } from "./thread.ts";
@@ -19,12 +14,9 @@ export interface ChainMail {
   history: readonly (readonly [number, number])[];
 }
 
-const structureOf = (
-  body: string,
-  history: ChainMail["history"]
-): MailStructure | undefined =>
+const structureOf = (body: string, history: ChainMail["history"]) =>
   history.length
-    ? {
+    ? ({
         checksum: textChecksum(body),
         ranges: history.map(([start, end]) => ({
           end,
@@ -33,7 +25,7 @@ const structureOf = (
           start,
         })),
         version: 1,
-      }
+      } satisfies MailStructure)
     : undefined;
 
 /**
@@ -41,9 +33,7 @@ const structureOf = (
  * other mail of the body shares its mailbox with: nothing there could confirm or have shown
  * its signature. Senders are told apart by mailbox only.
  */
-export const chainThreads = (
-  mails: readonly ChainMail[]
-): (MailThread | undefined)[] => {
+export const chainThreads = (mails: readonly ChainMail[]) => {
   const counts = new Map<string, number>();
 
   for (const { mailbox, text } of mails) {
@@ -60,11 +50,10 @@ export const chainThreads = (
   }
 
   const threads = createMailThreads(
-    mails.map(({ history, mailbox, name, text }, at): ThreadMessage => {
+    mails.map<ThreadMessage>(({ history, mailbox, name, text }, at) => {
       const body = text.join("\n");
 
       return {
-        // Control characters keep the labels apart: a name alone identifies nobody.
         author: `${name ?? ""}${"\u0001".repeat(at + 1)}`,
         body,
         from: mailbox,

@@ -103,7 +103,6 @@ const validWebAddress = (value: string) => {
   );
 };
 
-// Callers may deserialize an AST from JSON. Check primitive strings before URL coercion.
 const cleanReference = (value: string) =>
   // oxlint-disable-next-line anti-slop/no-runtime-typeof -- validate untrusted link and image attributes
   typeof value === "string" && !unsafeCharacter.test(value);
@@ -121,7 +120,6 @@ export const safeLink = (value: string) => {
   }
 };
 
-// Match explicit prior Markdown links without stripping or normalizing their destinations.
 export const signatureLinkReference = (label: string, href: string) => {
   if (
     label.length <= 2048 &&
@@ -146,9 +144,7 @@ export const safeImage = (value: string) => {
   }
 };
 
-export const safeDimension = (
-  value: string | number | undefined
-): number | `${number}%` | undefined => {
+export const safeDimension = (value: string | number | undefined) => {
   if (value === undefined) {
     return;
   }
@@ -159,7 +155,7 @@ export const safeDimension = (
   if (percentage) {
     const n = Number(percentage.groups?.amount);
 
-    return n >= 0 && n <= 100 ? `${n}%` : undefined;
+    return n >= 0 && n <= 100 ? (`${n}%` as const) : undefined;
   }
 
   if (pixels.test(raw)) {
@@ -204,7 +200,6 @@ export const assertRenderableDocument = (document: MailBodyDocument) => {
   visit(document.children, 1);
 };
 
-// Unwrapping these must not join the words on either side.
 const separatedTags = new Set<BodyTag>([
   "p",
   "div",
@@ -229,14 +224,12 @@ const separatedTags = new Set<BodyTag>([
   "td",
 ]);
 
-// Push one at a time: spreading a wide element's children overflows the call stack.
 const pushReversed = <T>(target: T[], values: readonly T[]) => {
   for (let i = values.length - 1; i >= 0; i -= 1) {
     target.push(values[i]);
   }
 };
 
-// The text of nodes below the nesting limit, in source order, without their elements.
 const flattenedText = (nodes: readonly BodyNode[], result: BodyNode[] = []) => {
   const pending: (BodyNode | " ")[] = [];
   pushReversed(pending, nodes);
@@ -288,7 +281,6 @@ const inspectAnchor = (node: BodyElement, remove: boolean) => {
   }
 };
 
-// Elements that hold only other elements, with the levels down to one that holds text.
 const containerLevels = new Map<BodyTag, number>([
   ["ul", 1],
   ["ol", 1],
@@ -309,7 +301,7 @@ export const clampBodyDepth = (
   removeSuspicious = false
 ) => {
   const limit = maxBodyDepth - 1;
-  // Parallel stacks avoid allocating `[node, depth]` tuples per element.
+
   const stackNodes: { children: BodyNode[] }[] = [document];
   const stackDepths: number[] = [1];
 
@@ -332,7 +324,6 @@ export const clampBodyDepth = (
         continue;
       }
 
-      // A list or table that cannot reach its items leaves its text to the parent.
       const unreachable = depth + (containerLevels.get(node.tag) ?? 0) > limit;
 
       if (unreachable) {

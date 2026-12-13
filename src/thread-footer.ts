@@ -57,7 +57,6 @@ export const footerKey = (
   return rows.length >= 3 ? rows.join("\n") : undefined;
 };
 
-// Imported examples, forwarded copies and quotations cannot establish ownership.
 export const copiedContext =
   /^(?:\s*>|\s*(?:`{3}|~{3})|\s*(?:[-_]+\s*)?(?:forwarded message|original message|begin forwarded message|weitergeleitete nachricht|anfang der weitergeleiteten|message transféré|転送メッセージ|الرسالة المعاد توجيهها)|\s*(?:from|von|de|da|van|od|差出人|من)\s*[:：])/iu;
 

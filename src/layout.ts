@@ -1,8 +1,3 @@
-// The layout pass: a third source of signature evidence after client markup and the card
-// heuristic. It reads only lines both left as message, and it adds a signature only where the
-// card heuristic has no objection to the block. What a block looks like cannot tell a card row
-// from one the author typed, so the signature stays visible, except for the rows that the
-// reader was already shown in an earlier signature of the same mailbox.
 import { pastedMessage, quoted } from "./conventions.ts";
 import { lineFeatures } from "./layout-features.ts";
 import type { LineFeatures } from "./layout-features.ts";
@@ -62,8 +57,6 @@ const placeholder = "\u0000";
 
 const signedReach = 24;
 
-// Runs of authored lines that touch the start or the end of the body. Answers typed between
-// two quoted parts carry no signature of their own.
 const authoredRuns = (input: LayoutInput) => {
   const { lines } = input;
   const runs: [number, number, number][] = [];
@@ -99,7 +92,6 @@ const authoredRuns = (input: LayoutInput) => {
       next += 1;
     }
 
-    // A signature that the other rules found below the run: only a short card fits between.
     const signed =
       next < lines.length && !input.history(next) && !input.open(next);
 
@@ -111,8 +103,6 @@ const authoredRuns = (input: LayoutInput) => {
   return runs;
 };
 
-// A forward is content: no signature in a run that carries one, except for the sender's own
-// card alone above it. A pasted reply header ends the authored text above it.
 const authoredEnd = (lines: readonly string[], start: number, end: number) => {
   for (let i = start; i < end; i += 1) {
     const pasted = lines[i].trim() ? pastedMessage(lines, i) : undefined;
@@ -125,13 +115,11 @@ const authoredEnd = (lines: readonly string[], start: number, end: number) => {
   return { end, forward: false };
 };
 
-// Nothing but a sign-off precedes the card in its run.
 const aloneInRun = (lines: readonly string[], start: number, card: number) =>
   lines
     .slice(start, card)
     .every((line) => !line.trim() || isSignOff(plainLine(line)));
 
-// Only a card that holds the sender's mailbox can sign a forward.
 const signsForward = (
   lines: readonly string[],
   start: number,
@@ -151,8 +139,6 @@ const trimEnd = (lines: readonly string[], start: number, end: number) => {
   return last;
 };
 
-// Meeting blocks are content. One at the end of the run ends it, so a card above it is
-// judged like a card at the end of the message; one inside the run protects its lines.
 const meetingCut = (
   lines: readonly string[],
   start: number,
@@ -162,7 +148,6 @@ const meetingCut = (
   let last = end;
   let closed = false;
 
-  // Once text follows a block, it follows every block above it too, so each gap is read once.
   for (const [from, to] of meetingBlocks(lines, start, end).toReversed()) {
     closed ||= trimEnd(lines, to, last) > to;
 
@@ -180,8 +165,6 @@ const meetingCut = (
 
 const reachRow = /@|\d{2}|www\.|https?:/iu;
 
-// A signature offers a way to reach someone, or it opens with a sign-off. Without either in
-// reach, the run is not read further.
 const mayHoldCard = (
   lines: readonly string[],
   start: number,
@@ -205,7 +188,6 @@ const mayHoldCard = (
   return false;
 };
 
-// The pass reads up to `limit` nonblank lines: the horizon and a few above it for lead-ins.
 const describeRun = (
   lines: readonly string[],
   start: number,
@@ -239,7 +221,6 @@ const describeRun = (
 
 const historyBudget = 150;
 
-// Quote markers, spacing and case do not tell a copy from its original.
 const historyKey = (line: string) =>
   line
     .replace(/^[\s>]+/u, "")
@@ -247,7 +228,6 @@ const historyKey = (line: string) =>
     .trim()
     .toLowerCase();
 
-// Keys of the history lines, read once per body and only when a line asks.
 const historyKeys = (input: LayoutInput) => {
   let keys: Set<string> | undefined;
 
@@ -255,7 +235,6 @@ const historyKeys = (input: LayoutInput) => {
     if (!keys) {
       keys = new Set();
 
-      // The sender's last copy sits near the top of the history; older parts add little.
       let budget = historyBudget;
 
       for (let i = 0; i < input.lines.length && budget > 0; i += 1) {
@@ -280,7 +259,7 @@ const segmentContext = (
   protect: ReadonlySet<number>,
   inHistory: (line: string) => boolean,
   pasted?: ReadonlySet<number>
-): SegmentContext => {
+) => {
   const { lines, thread } = input;
   const repeats = thread && senderWroteFirst(thread, pasted);
 
@@ -293,11 +272,9 @@ const segmentContext = (
       input.from ?? thread?.from,
       threadAuthorName(thread)
     ),
-  };
+  } satisfies SegmentContext;
 };
 
-// The rows above a block from the nearest sign-off on, within a few rows, or else the
-// nonblank row directly above it.
 const leadRows = (lines: readonly string[], start: number, at: number) => {
   let previous = -1;
   let rows = 0;
@@ -322,15 +299,11 @@ const leadRows = (lines: readonly string[], start: number, at: number) => {
 
 const contactRow = /@|\+?\d[\d\s()./-]{6,}\d/u;
 
-// A mail has one signature at its end. Contact rows that the authored text repeats further
-// down belong to an example or an instruction; the last copy is the signature.
 const repeatedBelow = (input: LayoutInput, split: LayoutSplit) => {
   const { lines } = input;
   const rows = new Set<string>();
 
   for (let i = split.start; i < split.cardEnd; i += 1) {
-    // The digits in an image's target are no phone number, and without an alternative text
-    // nothing of the row is left to compare.
     const row = comparable(lines[i]);
 
     if (contactRow.test(row)) {
@@ -351,15 +324,12 @@ const repeatedBelow = (input: LayoutInput, split: LayoutSplit) => {
   return false;
 };
 
-// The author writes on below the block: a sign-off in the middle of a message is not its end.
 const writesOn = (lines: readonly string[], from: number, to: number) =>
   lines.slice(from, to).some((line) => rowObjection(line) !== undefined);
 
 const thanks =
   /^(?:many |vielen |merci |muchas |mille )?(?:thanks|thank you|danke|dank|merci|gracias|grazie|bedankt|obrigad[oa])(?:[\s,.!]|$)/iu;
 
-// A sign-off opens a signature. Below the first row of a block, it ends the contact details
-// that the author typed into the message.
 const closesBelow = (lines: readonly string[], split: LayoutSplit) => {
   const rows = lines.slice(split.start, split.end).flatMap((line) => {
     const row = plainLine(line);
@@ -376,14 +346,9 @@ export const channelRow = (line: string) => {
   return f.mailboxes.length + f.hosts.length + f.phones > 0;
 };
 
-// Words of a login or an access, anywhere in a label and as the start of a compound, as in
-// "Benutzername", "Zugangsdaten" or "Your access".
 const credentialLabel =
   /(?:^|[\s/-])(?:log-?in\p{L}*|benutzer\p{L}*|passw\p{L}*|kennw\p{L}*|zugang\p{L}*|account\p{L}*|konto\p{L}*|schlüssel\p{L}*|(?:user(?:name)?|pin|code|access|token|key|id)(?!\p{L}))/iu;
 
-// A field whose label names a login, an access or a reference. The label is the text before
-// the colon from its last separator on, so a company name in front, as in "Code Works GmbH,
-// Registered seat:", is no label.
 const accessRow = (line: string) => {
   const name = /^(?<name>[^:：]{1,48})[:：]/u.exec(plainLine(line))?.groups
     ?.name;
@@ -398,19 +363,16 @@ const accessRow = (line: string) => {
   );
 };
 
-// A number, a code or a credential, which the recipient may need.
 export const identifierLike = (line: string) =>
   /\p{N}/u.test(line) || accessRow(line);
 
 const noticeRows = 40;
 
-// A disclaimer that its client wrapped reads as a notice only as a whole paragraph. Such
-// paragraphs directly below a signature belong to its footer.
 const throughNotices = (
   lines: readonly string[],
   split: LayoutSplit,
   runEnd: number
-): LayoutSplit => {
+) => {
   let { end } = split;
 
   for (let start = end; start < runEnd;) {
@@ -455,8 +417,6 @@ const signsOff = (line: string) => {
   );
 };
 
-// The sender signed off, at most a name or a logo follows, and the rows below hold their own
-// mailbox. Whatever they typed further down, this is their signature.
 const signedCard = (
   lines: readonly string[],
   split: LayoutSplit,
@@ -494,7 +454,6 @@ const signedCard = (
   return false;
 };
 
-// "Best, Ada" or "Viele Grüße Ada Lind": a sign-off with up to two names on its row.
 const signsOffByName = (line: string) => {
   const words = plainLine(line).split(/\s+/u);
 
@@ -509,7 +468,6 @@ const signsOffByName = (line: string) => {
   );
 };
 
-// The message ends further down, with a sign-off or the sender's name alone on the last row.
 const closesMessage = (rows: readonly string[], sender: SenderIdentity) => {
   const last = rows.findLast((row) => row.trim());
 
@@ -526,7 +484,6 @@ const closesMessage = (rows: readonly string[], sender: SenderIdentity) => {
 
 const linkPath = /[\p{L}\d-]+\.[a-z]{2,}(?::\d+)?\/[^\s<>()[\]\\|]|[?#]\S/iu;
 
-// A contact row with no mailbox but the sender's, and no link into a site.
 const plainContact = (line: string, sender: SenderIdentity) => {
   const f = lineFeatures(line, 0);
 
@@ -550,15 +507,12 @@ const ownHomepage = (line: string, sender: SenderIdentity) => {
   );
 };
 
-// A signed card with typed text below it ends at the sender's mailbox, with the contact rows
-// directly below and the homepage. Rows further down can belong to what was typed, such as an
-// address above "Please deliver it there" or a colleague above "Please call him".
 const ownRows = (
   lines: readonly string[],
   split: LayoutSplit,
   runEnd: number,
   sender: SenderIdentity
-): LayoutSplit | undefined => {
+) => {
   let end = split.start;
 
   while (
@@ -597,19 +551,12 @@ const ownRows = (
     end = next + 1;
   }
 
-  // A message that closes further down has this block in its middle.
   return closesMessage(lines.slice(end, runEnd), sender)
     ? undefined
     : { ...split, cardEnd: end, end };
 };
 
-// A label row below the card's last contact row, such as a promotion "NEW: our newsletter",
-// ends the signature above it instead of vetoing it, unless it holds an identifier. So does any
-// row with an objection below the card, in its footer.
-const beforeObjection = (
-  lines: readonly string[],
-  split: LayoutSplit
-): LayoutSplit => {
+const beforeObjection = (lines: readonly string[], split: LayoutSplit) => {
   let below = split.cardEnd;
 
   for (let i = split.start; i < split.cardEnd; i += 1) {
@@ -624,7 +571,6 @@ const beforeObjection = (
     if (objection) {
       const inCard = i < split.cardEnd;
 
-      // A link whose text and target disagree, a question or a request keeps its veto.
       if (inCard && (objection !== "label" || identifierLike(lines[i]))) {
         return split;
       }
@@ -638,8 +584,6 @@ const beforeObjection = (
   return split;
 };
 
-// The signature in parts: rows that the reader was already shown, and rows that stay visible.
-// Blank lines between two parts belong to the part above.
 const partsOf = (input: LayoutInput, start: number, end: number) => {
   const marks: LayoutMark[] = [];
   const shown = input.shownBefore?.(start, end);
@@ -664,7 +608,6 @@ const partsOf = (input: LayoutInput, start: number, end: number) => {
   return marks;
 };
 
-// Why the block is not the sender's signature.
 const isObjected = (
   input: LayoutInput,
   runStart: number,
@@ -673,7 +616,6 @@ const isObjected = (
   const { lines } = input;
   const lead = leadRows(lines, runStart, split.start);
 
-  // At the top of its run, the block follows whatever ended the run above, such as a quote.
   let previous = runStart - 1;
 
   while (previous >= 0 && !lines[previous].trim()) {
@@ -699,11 +641,10 @@ const marksOf = (
   [start, runEnd]: readonly [number, number],
   found: LayoutSplit,
   sender?: SenderIdentity
-): LayoutMark[] => {
+) => {
   const { lines } = input;
   const bounded = beforeObjection(lines, found);
 
-  // Only a signature that kept its whole footer can continue into further notices.
   const split =
     bounded.end === found.end
       ? throughNotices(lines, bounded, runEnd)
@@ -721,7 +662,6 @@ const marksOf = (
       ? ownRows(lines, found, runEnd, sender)
       : undefined;
 
-  // The typed text can refer to the card, so all of it stays visible, also when it was shown.
   return own && !isObjected(input, start, own)
     ? [
         {
@@ -729,7 +669,7 @@ const marksOf = (
           signatureEvidence: "layout",
           start: own.start,
           typedBelow: true,
-        },
+        } satisfies LayoutMark,
       ]
     : [];
 };
@@ -737,8 +677,6 @@ const marksOf = (
 const linkAlone =
   /^(?:<(?<angled>https?:\/\/[^\s<>]+)>|(?<bare>https?:\/\/\S+)|\[[^\][\n]*\]\((?<linked>https?:\/\/[^\s()]+)\))$/iu;
 
-// A link alone on its row that leads into another organization's site, such as a portal,
-// a shared document or a booking page, is part of the message even directly below a card.
 export const contentLink = (line: string, site: string) => {
   const groups = linkAlone.exec(plainLine(line))?.groups;
   const href = groups?.angled ?? groups?.bare ?? groups?.linked;
@@ -756,12 +694,11 @@ export const contentLink = (line: string, site: string) => {
   );
 };
 
-// The signature ends above the first such link.
 const beforeContentLink = (
   lines: readonly string[],
   split: LayoutSplit,
   site?: string
-): LayoutSplit | undefined => {
+) => {
   if (!site) {
     return split;
   }
@@ -779,7 +716,6 @@ const beforeContentLink = (
   return split;
 };
 
-// The signature of one authored run, read up to its end or to a pasted message in it.
 const splitRun = (
   input: LayoutInput,
   [start, runEnd, reach]: readonly [number, number, number],
@@ -805,8 +741,6 @@ const splitRun = (
 
   const split = found && beforeContentLink(lines, found, site);
 
-  // A card that signs a forward is all the run holds above it, and it holds the sender's
-  // mailbox. With a note above, the card may belong to the note.
   const signs =
     !authored.forward ||
     (split !== undefined &&
@@ -819,7 +753,6 @@ const splitRun = (
   }
 };
 
-/** Signatures that the layout of the authored runs shows and no card rule objects to. */
 const signaturesOf = (input: LayoutInput, pasted?: ReadonlySet<number>) => {
   const marks: LayoutMark[] = [];
   const inHistory = historyKeys(input);
@@ -837,8 +770,6 @@ const signaturesOf = (input: LayoutInput, pasted?: ReadonlySet<number>) => {
   return marks;
 };
 
-// The marks of one reading, cut down to what another reading allows: a line stays a signature
-// only when both call it one, and stays hidden only when both hide it.
 const agreed = (
   lines: readonly string[],
   marks: readonly LayoutMark[],
