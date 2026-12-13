@@ -1,6 +1,6 @@
 # Markdown from received mail
 
-`mail-body-structure/markdown` converts a received body to Markdown for storage or display. It uses [mdream](https://github.com/harlan-zw/mdream) with a set of mail rules. Each rule is a small export and can be switched off.
+`mail-body-structure/markdown` converts a received body to Markdown for storage or display. It uses [mdream](https://github.com/harlan-zw/mdream) with a set of mail rules. Options control each conversion rule.
 
 ```ts
 import {
@@ -30,17 +30,32 @@ The library turns any received body into usable Markdown, and `parseMailBody({ f
 
 - Rendered by marked 18 with GFM on or off, the Markdown produces no script: no link or image target with the scheme `javascript:`, `vbscript:` or `data:`, no event-handler attribute and no element that Markdown and the rules' plain HTML do not write. Text from the mail stays text, also right after an address. The tests render generated hostile bodies with both settings to check this. The Markdown is written so that other CommonMark renderers, such as commonmark.js, markdown-it and micromark, read its links the same way: web addresses are explicit links and every `[` in text is escaped, so no link syntax depends on a renderer's autolink rules. The test suite does not run those renderers, so this is a design property for them, not a tested guarantee.
 
-The library writes basic Markdown only: paragraphs, emphasis, links, images, lists, quotations, headings and code. What your interface makes of it belongs in your code, as a `plugins` entry or `tagOverrides` here, or in your Markdown renderer: link previews or pills, chips for phone numbers and mail addresses, mention cards, private attachment URLs and length limits for storage. `contentImage` is the one hook for your URLs; the library holds none.
+The library writes basic Markdown and GitHub Flavored Markdown (GFM) tables. What your interface makes of it belongs in your code, as a `plugins` entry or `tagOverrides` here, or in your Markdown renderer: link previews or pills, chips for phone numbers and mail addresses, mention cards, private attachment URLs and length limits for storage. `contentImage` is the one hook for your URLs; the library holds none.
 
 Still sanitize the HTML your renderer makes, with an allowlist sanitizer such as DOMPurify or your framework's, and serve it under a Content Security Policy. This module controls the Markdown it writes, not your renderer's options, extensions or later versions, and stored Markdown can come from elsewhere.
 
 If mdream throws, including in a plugin you pass, or the Markdown fails the final check described under Rules, the result is the body's text from `htmlToText` in `mail-body-structure/html`, escaped so that Markdown shows it as written. It keeps the words and line breaks, but not links, images, quotations or code. The conversion is synchronous; the tests found no input that hangs it, and a caller that needs a hard limit runs it in a worker.
 
+## Tables
+
+```ts
+htmlMailMarkdown(html); // Auto-detect data tables.
+htmlMailMarkdown(html, { tables: "flatten" }); // Paragraphs for every table.
+htmlMailMarkdown(html, { tables: "preserve" }); // Native mdream handling for every table.
+```
+
+Auto mode evaluates each table separately, including reports inside newsletter layouts. It looks for a rectangular grid with column headers backed by column scope, a header section, repeated records or numeric values. A two-column bill with at least three plain item labels and amounts in the same currency gets an empty header so the first item stays a data row.
+
+Empty cells keep their positions. A column containing only empty decorative spans or whitespace can disappear. Line breaks become spaces in column names and middle dots in values. Links and images use the usual conversion rules.
+
+Presentation tables, irregular spans, complex cells, ambiguous headers and unsupported markup stay in reading order as paragraphs. Auto detection skips messages over 1,000,000 UTF-16 code units or 20,000 apparent opening tags to bound DOM work. It also defers to custom table tag overrides. Without an explicit `tables` option, `layoutBlocks: false` retains the previous behavior of passing all tables to mdream.
+
 ## Rules
 
 | Option | Default | Export | What it does |
 | --- | --- | --- | --- |
-| `layoutBlocks` | on | `layoutBlockOverrides` | `table`, `tr`, `td`, `th`, table sections, `caption`, `dl`, `dt`, `dd`, `address`, `details` and `summary` become paragraphs. Mail tables position text; a Markdown table of a signature or newsletter is unreadable. |
+| `tables` | `"auto"` |  | Detect data tables, flatten all tables, or preserve all tables. |
+| `layoutBlocks` | on | `layoutBlockOverrides` | Definition lists, addresses, details and summaries become paragraphs. The exported overrides also flatten all tables. |
 | `inlineSpans` | on | `inlineSpanOverrides` | `u`, `ins`, `mark`, `sub` and `sup` keep their text without markup, which a Markdown renderer would print literally. |
 | `trackingPixels` | on | `trackingPixelPlugin`, `isTrackingPixel` | Leaves out images that are 0 or 1 pixel wide or high, by attribute (`1`, `1px`) or inline style, and images hidden with inline `display:none` or `visibility:hidden`. |
 | `imageAlt` | on | `imageAltPlugin` | Collapses whitespace in alt text. Outlook's generated descriptions contain a blank line, which ends a Markdown image. |
@@ -144,13 +159,13 @@ mdream's `clean.url` hook does not see every target, so `htmlMailMarkdown` also 
 ## Limits
 
 - **Gmail writes one `div` per line.** Each becomes a paragraph, so consecutive lines get a blank line between them. Text and order stay; only the spacing differs.
-- **Data tables lose their grid.** A table with header cells becomes one paragraph per cell. Pass `layoutBlocks: false` to keep every table as a Markdown table instead.
+- **Complex tables lose their grid.** GFM supports a single header row and no merged cells. Auto mode prefers paragraphs when the mapping is unclear.
 - **Named filler references stay literal.** mdream 2.2.1 does not decode `&zwnj;`, `&zwj;` or `&ensp;`, so a single one appears as the reference, which a Markdown renderer decodes; numeric references such as `&#8204;` are decoded. `fillerRuns` removes runs of them in either form.
 - **A left-out image between two words** leaves a space: `A<img width="1">B` becomes `A B`.
 - **Filler split by tags stays.** `fillerRuns` reads one text node at a time, so a run broken up by inline elements, as in `&zwnj;<span>&zwnj;</span>&zwnj;`, keeps its characters.
 - **A hidden block that shows part of itself keeps empty markers.** When an inline style in the mail shows an element again with `visibility:visible` or `initial`, a `visibility:hidden` element loses its text and images but its lists, headings and quotations still write their empty markers, such as `-`. Without such a style the hidden element is left out whole.
 - **`<` in text is stored as `&lt;`.** `Name <ada@example.test>` becomes `Name &lt;ada@example.test>` and `Text <https://example.test/x>` becomes `Text &lt;<https://example.test/x>>`; a renderer shows the brackets and links the address. Tools that read the Markdown as plain text see the reference and the autolink brackets.
-- **A `|` in an address splits a table cell.** With `layoutBlocks: false`, a web address with `|` in a table cell is cut there, as GFM splits cells before it reads links.
+- **A `|` in an address splits a table cell.** With `tables: "preserve"`, a web address with `|` in a table cell is cut there, as GFM splits cells before it reads links.
 - **Targets can change in their spelling.** A target with spaces, line breaks, `<` or `>` is stored percent-encoded or without its line breaks, as a browser would request it.
 - **Error recovery follows the browser, not the author.** A quote that never closes swallows the markup up to the next quote, and an attribute value that never ends drops the rest of the body. Misnested inline tags such as `<b>a<i>b</b>c</i>` keep their words but can lose emphasis.
 - **A `<base href>` resolves relative links and images** against it, as a mail client that honours it would.
@@ -167,7 +182,6 @@ These are not implemented. Each would be an option that is off by default.
 | Option | Idea | Why not on by default |
 | --- | --- | --- |
 | `lineDivs` | Read Gmail's `div` per line as line breaks, with `<div><br></div>` as the paragraph break. | Other clients use `div` for paragraphs; it needs Gmail evidence such as `dir="ltr"` wrappers or a `gmail_*` class in the same body. |
-| `dataTables` | Keep a table with `th` cells or a `thead` as a Markdown table and flatten the rest. | Layout tables sometimes use `th`; a wrongly kept grid is less readable than paragraphs. |
 | `decodeEntities` | Decode the HTML5 named entities mdream misses, and drop zero-width fillers. | Better fixed in mdream; dropping zero-width characters can join words in some scripts. |
 | `signatureDelimiter` | Start a new paragraph at a `-- ` line and write it unescaped with its trailing space, which the Markdown parser reads as a delimiter. | It changes the stored Markdown of every signed mail; the alternative is to read `\--` with a hard break as a delimiter in the Markdown parser. |
 | `redirectLinks` | Unwrap Outlook Safe Links and similar redirectors to their target. | It removes the recipient's protection and depends on vendor URL formats. |
