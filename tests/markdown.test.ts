@@ -452,13 +452,13 @@ describe("mail clients", () => {
     );
   });
 
-  test("nested newsletter layout tables read in source order; a data table loses its grid", () => {
+  test("nested newsletter layout tables read in source order; a data table keeps its grid", () => {
     expect(
       htmlMailMarkdown(
         '<table width="100%"><tr><td align="center"><table width="600"><tr><td><h1>Spring update</h1></td></tr><tr><td><table><tr><td width="50%"><p>Left column</p></td><td width="50%"><p>Right column</p></td></tr></table></td></tr><tr><td><a href="https://news.example/more">Read more</a></td></tr></table></td></tr></table><table><tr><th>Item</th><th>Qty</th></tr><tr><td>Bolts</td><td>40</td></tr></table>'
       )
     ).toBe(
-      "# Spring update\n\nLeft column\n\nRight column\n\n[Read more](https://news.example/more)\n\nItem\n\nQty\n\nBolts\n\n40"
+      "# Spring update\n\nLeft column\n\nRight column\n\n[Read more](https://news.example/more)\n\n| Item | Qty |\n| --- | --- |\n| Bolts | 40 |"
     );
   });
 

@@ -9,7 +9,7 @@ Find what someone wrote in an email. Quote it in a reply, with the old signature
 - **Flag misleading links** when a visible web address points to another host. Keep the link by default or remove its target.
 - **Find @mentions** in Gmail, Outlook and Zammad messages.
 - **Convert a body** from plain text, HTML or Markdown to HTML or plain text.
-- **Store received mail as Markdown**, without layout tables, tracking pixels or broken inline images.
+- **Store received mail as Markdown**, with simple data tables intact and newsletter layouts simplified.
 - **Mark the sections in the text** for a display or a model prompt, and strip the marks again.
 
 ```sh
@@ -191,7 +191,7 @@ The structure is a small JSON value with line ranges and the client marker behin
 
 ## Store received mail as Markdown
 
-The `/markdown` entry point converts a received HTML or plain-text body to Markdown with [mdream](https://github.com/harlan-zw/mdream). Layout tables become paragraphs, tracking pixels disappear, `cid:` images point where your app serves the attachment, and addresses written as text stay links.
+The `/markdown` entry point converts a received HTML or plain-text body to Markdown with [mdream](https://github.com/harlan-zw/mdream). Recognized reports and receipts keep their rows and columns. Layout tables become paragraphs, tracking pixels disappear, `cid:` images point where your app serves the attachment, and addresses written as text stay links.
 
 ```ts
 import {
@@ -208,7 +208,7 @@ htmlMailMarkdown(
 textMailMarkdown("Ready.\n> *quoted*"); // "Ready.\n\n> \\*quoted\\*"
 ```
 
-Invalid HTML, megabyte bodies and deep nesting convert in linear time without throwing. Every rule is an exported mdream plugin or step and can be switched off, for example `{ layoutBlocks: false }`. Pass more mdream plugins as `plugins` and overrides as `tagOverrides`; link pills, mention cards and similar display belong there or in your renderer. Transfer stored client markup to the Markdown with `alignMailStructure`. [Rules, client results and limits](docs/markdown.md)
+The converter handles malformed HTML, large bodies and deep nesting. Table handling defaults to `tables: "auto"`. Choose `"flatten"` for paragraphs throughout or `"preserve"` to send all tables to mdream. Pass more mdream plugins as `plugins` and overrides as `tagOverrides`; link pills, mention cards and similar display belong there or in your renderer. Transfer stored client markup to the Markdown with `alignMailStructure`. [Rules, client results and limits](docs/markdown.md)
 
 ## Email client features
 

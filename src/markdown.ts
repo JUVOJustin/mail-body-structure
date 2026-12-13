@@ -16,6 +16,7 @@ import type { DefaultTreeAdapterTypes } from "parse5";
 
 import { htmlToText } from "./html.ts";
 import { inspectMailLink } from "./link-warning.ts";
+import { autoTables, tableTags } from "./markdown-tables.ts";
 
 export type {
   Plugin as MarkdownPlugin,
@@ -26,7 +27,9 @@ export type {
 export interface MailMarkdownOptions {
   /** Opt in to a warning title or remove the conflicting destination. */
   suspiciousLinks?: "mark" | "remove";
-  /** Tables, definition lists and similar layout elements become paragraphs. */
+  /** Keep data grids, flatten every table, or pass every table to mdream. */
+  tables?: "auto" | "flatten" | "preserve";
+  /** Definition lists and other layout elements become paragraphs. */
   layoutBlocks?: boolean;
   /** `u`, `ins`, `mark`, `sub` and `sup` keep their text without markup. */
   inlineSpans?: boolean;
@@ -64,26 +67,8 @@ export interface MailMarkdownOptions {
   tagOverrides?: Readonly<Record<string, TagOverride | string>>;
 }
 
-/**
- * Mail layout is not data: tables only position the text. Block elements keep their paragraph
- * boundaries.
- */
-const layoutTags = [
-  "address",
-  "caption",
-  "dd",
-  "details",
-  "dl",
-  "dt",
-  "summary",
-  "table",
-  "tbody",
-  "td",
-  "tfoot",
-  "th",
-  "thead",
-  "tr",
-];
+const blocks = ["address", "dd", "details", "dl", "dt", "summary"];
+const layoutTags = [...blocks, ...tableTags];
 
 /** Markup that Markdown cannot express, which a Markdown renderer would print literally. */
 const spanTags = ["ins", "mark", "sub", "sup", "u"];
@@ -1010,7 +995,39 @@ const applyLinkPolicy = (
   return changed ? serialize(root) : html;
 };
 
-const convert = (html: string, options: MailMarkdownOptions) => {
+const prepareTables = (input: string, options: MailMarkdownOptions) => {
+  const mode =
+    options.tables ?? (options.layoutBlocks === false ? "preserve" : "auto");
+
+  const grids =
+    mode === "auto" && !tableTags.some((tag) => options.tagOverrides?.[tag])
+      ? autoTables(input)
+      : undefined;
+
+  const html = grids?.html ?? input;
+
+  const tagOverrides: Record<string, TagOverride | string> = {};
+
+  if (options.layoutBlocks !== false) {
+    for (const tag of blocks) {
+      tagOverrides[tag] = "div";
+    }
+  }
+
+  if (mode !== "preserve") {
+    for (const tag of tableTags) {
+      tagOverrides[tag] = "div";
+    }
+
+    Object.assign(tagOverrides, grids?.aliases);
+  }
+
+  return { html, tagOverrides };
+};
+
+const convert = (input: string, options: MailMarkdownOptions) => {
+  const { html, tagOverrides } = prepareTables(input, options);
+
   const addresses =
     options.textAddresses === false ? undefined : textAddresses(html);
 
@@ -1030,12 +1047,6 @@ const convert = (html: string, options: MailMarkdownOptions) => {
     captions.plugin,
     angles.plugin,
   ];
-
-  const tagOverrides: Record<string, TagOverride | string> = {};
-
-  if (options.layoutBlocks !== false) {
-    Object.assign(tagOverrides, layoutBlockOverrides);
-  }
 
   if (options.inlineSpans !== false) {
     Object.assign(tagOverrides, inlineSpanOverrides);
