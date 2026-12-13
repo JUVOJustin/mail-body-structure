@@ -133,14 +133,12 @@ export const quotedPeers = (
 ) => {
   const mailbox = from ? canonicalAddress(from) : thread?.from;
 
-  if (
-    !(
-      history?.nested &&
-      history.evidence !== false &&
-      mailbox &&
-      kinds.includes("quote")
-    )
-  ) {
+  if (!(
+    history?.nested &&
+    history.evidence !== false &&
+    mailbox &&
+    kinds.includes("quote")
+  )) {
     return;
   }
 
