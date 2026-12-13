@@ -1,20 +1,43 @@
-import { parseFragment } from "parse5";
+import { html as markup, parseFragment } from "parse5";
 import type { DefaultTreeAdapterTypes } from "parse5";
 
-import { duplicateSignatureSeparator } from "./conventions.ts";
+import { safeLink, signatureLinkReference } from "./body-document.ts";
 import {
-  parseEmailBody,
-  markTextSignature,
-  startsWithHistory,
-} from "./index.ts";
-import type { MailDocument, MailSection } from "./index.ts";
+  duplicateSignatureSeparator,
+  subjectKind,
+  sourceLines,
+} from "./conventions.ts";
+import {
+  citesNextQuote,
+  isForwardCitation,
+  isGmailForward,
+  isGmailReplyQuote,
+  isGmailWrapper,
+  outlookHeaderKind,
+  isYahooForward,
+  isYahooQuote,
+} from "./html-evidence.ts";
+import { markTextSignature, startsWithHistory } from "./index.ts";
+import { inspectMailLink } from "./link-warning.ts";
+import type { MailLinkWarning } from "./link-warning.ts";
 import { isMailCitation } from "./mail-citation.ts";
 import { mentionFromLink } from "./mentions.ts";
 import type { MailMention } from "./mentions.ts";
+import { withNestedHistory } from "./nested-history.ts";
+import { parseProjectedBody } from "./parse-sections.ts";
+import { signatureLinkText } from "./signature-links.ts";
+import { lineRanges, textChecksum } from "./structure.ts";
+import type {
+  MailStructure,
+  MailStructureRange,
+  MailStructureSource,
+} from "./structure.ts";
+import type { MailParseContext } from "./thread.ts";
 
 /**
  * The containers mail clients put their signature in: Gmail, Thunderbird, Outlook on the web and
- * the new Outlook (`#Signature`) and Apple Mail on iOS. Attribute lookup accepts either a DOM element or a parser adapter.
+ * the new Outlook (`#Signature`), Apple Mail on iOS and Proton Mail, whose block holds the personal
+ * signature and its "Sent with Proton Mail" footer. Attribute lookup accepts either a DOM element or a parser adapter.
  */
 export const isSignatureElement = (
   attribute: (name: string) => string | null | undefined
@@ -25,26 +48,32 @@ export const isSignatureElement = (
   return (
     classes.includes("gmail_signature") ||
     classes.includes("moz-signature") ||
+    classes.some((name) =>
+      /^protonmail_signature_block(?:-user|-proton)?$/u.test(name)
+    ) ||
     attribute("data-smartmail") === "gmail_signature" ||
     id === "Signature" ||
     id === "AppleMailSignature"
   );
 };
 
-/** A signature is the client's only when nothing but quotation history follows it. */
+/** Uses the start of the suffix to distinguish signatures from embedded content. */
 export const isTrailingSignature = (followingText: string) =>
   startsWithHistory(followingText);
 
 interface Segment {
-  kind: "text" | "quote" | "history" | "signature";
+  kind: "text" | "quote" | "history" | "forward" | "signature";
+  source?: MailStructureSource;
   text: string;
   mentions: MailMention[];
+  evidence?: HtmlEvidence[];
 }
 
 type HtmlNode = DefaultTreeAdapterTypes.ChildNode;
 
 interface Boundary {
-  kind: "signature" | "quote" | "history";
+  kind: "signature" | "quote" | "history" | "forward";
+  source?: MailStructureSource;
   nextBoundary: number;
   start: number;
   end: number;
@@ -71,6 +100,13 @@ const blocks = new Set([
 interface TextRange {
   start: number;
   end: number;
+}
+
+interface HtmlEvidence extends TextRange {
+  /** Link-derived text used to score contact fields. */
+  replacement?: string;
+  /** Historical matching retains the original target as well as the visible text. */
+  reference?: string;
 }
 
 // Shift sorted ranges after a normalization edit and discard ranges that the edit removes.
@@ -118,19 +154,25 @@ const replaceRanges = <Range extends TextRange>(
 };
 
 const replaceText = (part: Segment, pattern: RegExp, replacement: string) => {
+  if (part.evidence?.length) {
+    replaceRanges(part.text, part.evidence, pattern, replacement);
+  }
+
   part.text = replaceRanges(part.text, part.mentions, pattern, replacement);
 };
 
 const normalize = (part: Segment) => {
-  replaceText(part, /[ \t]+(?=\n)/gu, "");
+  replaceText(part, /(?<![ \t])[ \t]+(?=\n)/gu, "");
   replaceText(part, /\n{3,}/gu, "\n\n");
 
-  if (part.mentions.length) {
+  if (part.mentions.length || part.evidence?.length) {
     const leading = part.text.length - part.text.trimStart().length;
 
-    for (const mention of part.mentions) {
-      mention.start -= leading;
-      mention.end -= leading;
+    for (const ranges of [part.mentions, part.evidence ?? []]) {
+      for (const range of ranges) {
+        range.start -= leading;
+        range.end -= leading;
+      }
     }
   }
 
@@ -139,32 +181,95 @@ const normalize = (part: Segment) => {
   return part;
 };
 
+// Synthetic containers around an Outlook header and the forwarded message after it.
+const forwardRuns = new WeakSet<DefaultTreeAdapterTypes.Element>();
+const outlookRuns = new WeakSet<DefaultTreeAdapterTypes.Element>();
+
+const historyCitation = (node: DefaultTreeAdapterTypes.Element) =>
+  (isMailCitation(node) && !isForwardCitation(node)) || isGmailReplyQuote(node);
+
+// Client markup decides between reply history and a forwarded message. Other
+// quotations stay authored unless the text carries an attribution.
+const boundaryKind = (
+  node: DefaultTreeAdapterTypes.Element,
+  attr: (name: string) => string | undefined
+): Pick<Boundary, "kind" | "source"> | undefined => {
+  if (forwardRuns.has(node)) {
+    return { kind: "forward", source: "outlook-header" };
+  }
+
+  if (node.tagName === "blockquote") {
+    if (outlookRuns.has(node)) {
+      return { kind: "history", source: "outlook-header" };
+    }
+
+    if (historyCitation(node)) {
+      return {
+        kind: "history",
+        source: isGmailReplyQuote(node) ? "gmail-quote" : "cite-blockquote",
+      };
+    }
+
+    return isMailCitation(node)
+      ? { kind: "forward", source: "cite-blockquote" }
+      : { kind: "quote" };
+  }
+
+  // Each attributed quotation inside Gmail's wrapper is a boundary of its own,
+  // so an answer typed between two of them stays authored.
+  if (isGmailWrapper(node)) {
+    return isGmailForward(node)
+      ? { kind: "forward", source: "gmail-quote" }
+      : { kind: "quote" };
+  }
+
+  if (isYahooQuote(node)) {
+    return {
+      kind: isYahooForward(node) ? "forward" : "history",
+      source: "yahoo-quote",
+    };
+  }
+
+  if (citesNextQuote(node, historyCitation)) {
+    return { kind: "history", source: "attribution-marker" };
+  }
+
+  if (isSignatureElement(attr)) {
+    return { kind: "signature", source: "signature-container" };
+  }
+};
+
 const openBoundary = (
   node: DefaultTreeAdapterTypes.Element,
   start: number,
   quotes: number
 ): Boundary | undefined => {
-  if (!node.attrs.length && node.tagName !== "blockquote") {
+  if (
+    !node.attrs.length &&
+    node.tagName !== "blockquote" &&
+    !forwardRuns.has(node)
+  ) {
     return;
   }
 
   const attr = (name: string) =>
     node.attrs.find((item) => item.name === name)?.value;
 
-  const gmailWrapper =
-    attr("class")?.split(/\s+/u).includes("gmail_quote") ?? false;
+  const marked = boundaryKind(node, attr);
 
-  const quote = node.tagName === "blockquote" || gmailWrapper;
-
-  if (quote || isSignatureElement(attr)) {
-    const quoteKind = isMailCitation(node) ? "history" : "quote";
+  if (marked) {
+    const { kind } = marked;
 
     return {
       end: start,
-      gmailWrapper,
-      kind: quote ? quoteKind : "signature",
+      // A quotation inside Gmail's reply wrapper is the boundary.
+      gmailWrapper:
+        kind === "quote" &&
+        (attr("class")?.split(/\s+/u).includes("gmail_quote") ?? false),
+      kind,
       nestedQuotes: quotes,
       nextBoundary: 0,
+      source: marked.source,
       start,
     };
   }
@@ -178,6 +283,29 @@ interface AnchorRange {
   start: number;
   end: number;
 }
+
+const htmlAnchor = (
+  node: DefaultTreeAdapterTypes.Element,
+  start: number,
+  allowOuterPrefix: boolean
+): AnchorRange | undefined => {
+  if (
+    node.tagName !== "a" ||
+    node.namespaceURI !== "http://www.w3.org/1999/xhtml"
+  ) {
+    return;
+  }
+
+  return {
+    allowOuterPrefix,
+    end: start,
+    href: node.attrs.find(({ name }) => name === "href")?.value ?? "",
+    opaqueContent: false,
+    start,
+    zammadUserId: node.attrs.find(({ name }) => name === "data-mention-user-id")
+      ?.value,
+  };
+};
 
 const collectMentions = (text: string, anchors: AnchorRange[]) => {
   const mentions: MailMention[] = [];
@@ -225,25 +353,329 @@ const opaqueElement = (node: DefaultTreeAdapterTypes.Element) =>
       (name === "aria-hidden" && value.toLowerCase() === "true")
   );
 
+const graphicCell = (cell: DefaultTreeAdapterTypes.Element) => {
+  let children = cell.childNodes;
+
+  while (children.length) {
+    const visible = children.filter(
+      (node) =>
+        !("value" in node && !node.value.trim()) && node.nodeName !== "#comment"
+    );
+
+    const [item] = visible;
+
+    if (visible.length !== 1 || !("tagName" in item)) {
+      return false;
+    }
+
+    if (item.tagName === "img") {
+      return true;
+    }
+
+    if (!["a", "span", "div", "p"].includes(item.tagName)) {
+      return false;
+    }
+
+    children = item.childNodes;
+  }
+
+  return false;
+};
+
+const dataTable = (table: DefaultTreeAdapterTypes.Element) => {
+  if (
+    table.tagName !== "table" ||
+    table.attrs.some(
+      ({ name, value }) =>
+        name === "role" && /^(?:presentation|none)$/iu.test(value)
+    )
+  ) {
+    return false;
+  }
+
+  const pending = [...table.childNodes];
+
+  while (pending.length) {
+    const node = pending.pop();
+
+    if (!node || !("tagName" in node)) {
+      continue;
+    }
+
+    if (node.tagName === "thead" || node.tagName === "caption") {
+      return true;
+    }
+
+    if (node.tagName === "tr") {
+      let cells = 0;
+
+      for (const cell of node.childNodes) {
+        if ("tagName" in cell && cell.tagName === "th") {
+          return true;
+        }
+
+        if ("tagName" in cell && cell.tagName === "td" && !graphicCell(cell)) {
+          cells += 1;
+        }
+      }
+
+      if (cells > 1) {
+        return true;
+      }
+    } else if (node.tagName === "tbody" || node.tagName === "tfoot") {
+      for (const child of node.childNodes) {
+        pending.push(child);
+      }
+    }
+  }
+
+  return false;
+};
+
+const collectLinkEvidence = (
+  text: string,
+  anchors: AnchorRange[],
+  evidence: HtmlEvidence[]
+) => {
+  const opaque = evidence.length;
+  let next = 0;
+
+  for (const anchor of anchors) {
+    while (next < opaque && evidence[next].end <= anchor.start) {
+      next += 1;
+    }
+
+    if (
+      anchor.opaqueContent ||
+      (next < opaque && evidence[next].start < anchor.end)
+    ) {
+      continue;
+    }
+
+    const label = text.slice(anchor.start, anchor.end);
+
+    if (!label) {
+      continue;
+    }
+
+    const href = safeLink(anchor.href) ?? "";
+
+    const contactLink =
+      /[@＠]/u.test(label) || /^(?:mailto:|tel:|https?:)/iu.test(href);
+
+    for (const match of label.matchAll(/[^\r\n]+/gu)) {
+      const row = match[0].trim();
+
+      if (row) {
+        const start =
+          anchor.start +
+          match.index +
+          match[0].length -
+          match[0].trimStart().length;
+
+        evidence.push({
+          end: start + row.length,
+          reference: signatureLinkReference(row, href) ?? "\u0000",
+          replacement: contactLink ? signatureLinkText(row, href) : row,
+          start,
+        });
+      }
+    }
+  }
+
+  if (opaque && evidence.length > opaque) {
+    evidence.sort((a, b) => a.start - b.start);
+  }
+};
+
+const elementId = (node: HtmlNode) =>
+  "tagName" in node
+    ? node.attrs.find(({ name }) => name === "id")?.value
+    : undefined;
+
+// The empty send anchor and rule directly before the header belong to the history.
+const leadsReplyDivider = (node: HtmlNode) =>
+  ("value" in node && node.nodeName === "#text" && !node.value.trim()) ||
+  ("tagName" in node &&
+    (node.tagName === "hr" ||
+      /^(?:x_)*appendonsend$/iu.test(elementId(node) ?? "")));
+
+/**
+ * Outlook places the history after its header as siblings rather than inside
+ * a quotation element. Wrap that run in a mail citation, as other clients do,
+ * or mark it as a forwarded message. Outlook on the web marks the header
+ * `divRplyFwdMsg`, with an `x_` prefix in received copies; Word-based Outlook
+ * draws it with a bordered block.
+ */
+type SubjectKind = ReturnType<typeof subjectKind>;
+
+// The header that comes first in document order.
+const firstOutlookHeader = (root: DefaultTreeAdapterTypes.ParentNode) => {
+  const pending: HtmlNode[] = root.childNodes.toReversed();
+
+  for (let node = pending.pop(); node; node = pending.pop()) {
+    if (outlookHeaderKind(node) !== undefined) {
+      return node;
+    }
+
+    if ("childNodes" in node && node.nodeName !== "template") {
+      pending.push(...node.childNodes.toReversed());
+    }
+  }
+};
+
+// A reply quotes a forwarded message as history. A forward's first header introduces
+// the forwarded message. Without a subject, the header's own subject decides.
+const wrapReplyHistory = (
+  root: DefaultTreeAdapterTypes.ParentNode,
+  subject: SubjectKind
+) => {
+  const forwarded =
+    subject === "forward" ? firstOutlookHeader(root) : undefined;
+
+  const pending: DefaultTreeAdapterTypes.ParentNode[] = [root];
+
+  while (pending.length) {
+    const parent = pending.pop();
+
+    if (!parent) {
+      continue;
+    }
+
+    const nodes = parent.childNodes;
+    let at = nodes.findIndex((node) => outlookHeaderKind(node) !== undefined);
+
+    if (at === -1) {
+      for (const node of nodes) {
+        if ("childNodes" in node && node.nodeName !== "template") {
+          pending.push(node);
+        }
+      }
+
+      continue;
+    }
+
+    const forward =
+      subject !== "reply" &&
+      (nodes[at] === forwarded || outlookHeaderKind(nodes[at]) === "forward");
+
+    while (at > 0 && leadsReplyDivider(nodes[at - 1])) {
+      at -= 1;
+    }
+
+    const tagName = forward ? "div" : "blockquote";
+
+    const citation: DefaultTreeAdapterTypes.Element = {
+      attrs: forward ? [] : [{ name: "type", value: "cite" }],
+      childNodes: nodes.splice(at),
+      namespaceURI: markup.NS.HTML,
+      nodeName: tagName,
+      parentNode: parent,
+      tagName,
+    };
+
+    outlookRuns.add(citation);
+
+    if (forward) {
+      forwardRuns.add(citation);
+    }
+
+    for (const node of citation.childNodes) {
+      node.parentNode = citation;
+    }
+
+    nodes.push(citation);
+  }
+};
+
 // Traverse the parsed HTML once. Boundaries and links share one decoded text buffer.
-const project = (html: string, structured: boolean, readMentions: boolean) => {
+interface ProjectOptions {
+  linkWarnings?: MailLinkWarning[];
+  protect?: boolean;
+  matchLinks?: boolean;
+  subject?: SubjectKind;
+}
+
+const project = (
+  html: string,
+  structured: boolean,
+  readMentions: boolean,
+  {
+    protect = false,
+    matchLinks = false,
+    subject,
+    linkWarnings,
+  }: ProjectOptions = {}
+) => {
   const fragment = parseFragment(html);
+
+  if (structured) {
+    wrapReplyHistory(fragment, subject);
+  }
+
   const chunks: string[] = [];
   const boundaries: Boundary[] = [];
   const anchors: AnchorRange[] = [];
   let length = 0;
   let quotes = 0;
+  let protectedDepth = 0;
+  const evidence: HtmlEvidence[] = [];
 
   const append = (text: string) => {
     chunks.push(text);
     length += text.length;
   };
 
+  // A line ends with the last chunk that holds text.
+  const atLineEnd = () => {
+    for (let i = chunks.length - 1; i >= 0; i -= 1) {
+      if (chunks[i]) {
+        return chunks[i].endsWith("\n");
+      }
+    }
+
+    return true;
+  };
+
+  // A `pre` ends its last line. That break stands in for the next line break of the source or
+  // of a block, so the text reads as it did before: `<div><pre>a</pre></div><div>b</div>`
+  // and `<pre>a</pre>\n<p>b</p>` stay `a\nb`, and `<pre>a</pre> b` becomes `a\nb`.
+  let preBreak = -1;
+  let preDepth = 0;
+
+  const afterPreBreak = (value: string) => {
+    if (length !== preBreak || preDepth) {
+      return value;
+    }
+
+    const rest = value.replace(/^[ \t]+/u, "");
+    const lineBreak = /^(?:\r\n|\r|\n)/u.exec(rest);
+
+    if (!lineBreak) {
+      return rest;
+    }
+
+    preBreak = -1;
+
+    return rest.slice(lineBreak[0].length);
+  };
+
+  // A block or line break directly after a `pre` uses the line break the `pre` wrote.
+  const takesPreBreak = () => {
+    const taken = length === preBreak;
+    preBreak = -1;
+
+    return taken;
+  };
+
   interface CloseElement {
     block: boolean;
+    /** Preformatted text ends its last line, unless the text already does. */
+    endsLine?: boolean;
     boundary?: Boundary;
     anchor?: AnchorRange;
     literal: boolean;
+    protectedContent: boolean;
   }
 
   let literalDepth = 0;
@@ -257,12 +689,23 @@ const project = (html: string, structured: boolean, readMentions: boolean) => {
       activeAnchor = undefined;
     }
 
+    if (node.protectedContent) {
+      protectedDepth -= 1;
+    }
+
     if (node.literal) {
       literalDepth -= 1;
       previousOpaqueEnd = length;
     }
 
-    if (node.block) {
+    if (node.endsLine) {
+      preDepth -= 1;
+    }
+
+    if (node.endsLine && !atLineEnd()) {
+      append("\n");
+      preBreak = length;
+    } else if (node.block && !takesPreBreak()) {
       append("\n");
     }
 
@@ -277,12 +720,27 @@ const project = (html: string, structured: boolean, readMentions: boolean) => {
     }
   };
 
+  // A `br` is a line break of its own; a `pre` counts its depth. True when the tag is done.
+  const openLine = (tag: string) => {
+    if (tag === "pre") {
+      preDepth += 1;
+    }
+
+    if (tag !== "br") {
+      return false;
+    }
+
+    if (!takesPreBreak()) {
+      append("\n");
+    }
+
+    return true;
+  };
+
   const openElement = (node: DefaultTreeAdapterTypes.Element) => {
     const tag = node.tagName;
 
-    if (tag === "br") {
-      append("\n");
-
+    if (openLine(tag)) {
       return;
     }
 
@@ -297,8 +755,14 @@ const project = (html: string, structured: boolean, readMentions: boolean) => {
     }
 
     const block = blocks.has(tag);
+    const endsLine = tag === "pre";
 
     const literal = readMentions && opaqueElement(node);
+    const protectedContent = protect && (literal || dataTable(node));
+
+    if (protectedContent) {
+      protectedDepth += 1;
+    }
 
     if (literal) {
       literalDepth += 1;
@@ -308,30 +772,25 @@ const project = (html: string, structured: boolean, readMentions: boolean) => {
       }
     }
 
-    let anchor: AnchorRange | undefined;
+    const anchor =
+      readMentions && !literalDepth
+        ? htmlAnchor(node, length, previousOpaqueEnd !== length)
+        : undefined;
 
-    if (
-      readMentions &&
-      !literalDepth &&
-      tag === "a" &&
-      node.namespaceURI === "http://www.w3.org/1999/xhtml"
-    ) {
-      anchor = {
-        allowOuterPrefix: previousOpaqueEnd !== length,
-        end: length,
-        href: node.attrs.find(({ name }) => name === "href")?.value ?? "",
-        opaqueContent: false,
-        start: length,
-        zammadUserId: node.attrs.find(
-          ({ name }) => name === "data-mention-user-id"
-        )?.value,
-      };
+    if (anchor) {
       anchors.push(anchor);
       activeAnchor = anchor;
     }
 
-    if (block || marker || anchor || literal) {
-      pending.push({ anchor, block, boundary: marker, literal });
+    if (block || endsLine || marker || anchor || literal || protectedContent) {
+      pending.push({
+        anchor,
+        block,
+        boundary: marker,
+        endsLine,
+        literal,
+        protectedContent,
+      });
     }
   };
 
@@ -348,7 +807,17 @@ const project = (html: string, structured: boolean, readMentions: boolean) => {
     }
 
     if ("value" in node && node.nodeName === "#text") {
-      append(node.value.replaceAll("\u00A0", " "));
+      const value = afterPreBreak(node.value.replaceAll("\u00A0", " "));
+
+      if (protectedDepth) {
+        // One non-whitespace character per source line survives all whitespace normalization.
+        for (const match of value.matchAll(/\S[^\r\n]*/gu)) {
+          const start = length + match.index;
+          evidence.push({ end: start + 1, start });
+        }
+      }
+
+      append(value);
       continue;
     }
 
@@ -364,27 +833,85 @@ const project = (html: string, structured: boolean, readMentions: boolean) => {
   }
 
   const text = chunks.join("");
+
+  if (linkWarnings) {
+    for (const anchor of anchors) {
+      const warning = inspectMailLink(
+        text.slice(anchor.start, anchor.end),
+        anchor.href
+      );
+
+      if (warning) {
+        linkWarnings.push(warning);
+      }
+    }
+  }
+
   const mentions = collectMentions(text, anchors);
 
-  return { boundaries, mentions, text };
+  if (matchLinks) {
+    collectLinkEvidence(text, anchors, evidence);
+  }
+
+  return { boundaries, evidence, mentions, text };
 };
 
 export const htmlToText = (html: string) =>
   normalize({ ...project(html, false, false), kind: "text" }).text;
 
 const structureHint =
-  /<blockquote\b|gmail_quote|moz-signature|gmail_signature|data-smartmail|AppleMailSignature|id=["']?Signature\b/iu;
+  /<blockquote\b|gmail_quote|divRplyFwdMsg|border-top|border-style:\s*solid\s+none|yahoo_quoted|moz-signature|gmail_signature|data-smartmail|protonmail_signature_block|AppleMailSignature|id=["']?Signature\b/iu;
 
 const structured = (html: string) => structureHint.test(html);
 
-const htmlSegments = (projection: ReturnType<typeof project>) => {
-  const { text, boundaries, mentions } = projection;
+const wordCharacter = /[\p{L}\p{N}]/u;
+
+const authoredBefore = (
+  text: string,
+  boundaries: readonly Boundary[],
+  start: number
+) => {
+  let from = 0;
+
+  for (const boundary of boundaries) {
+    if (boundary.start >= start) {
+      break;
+    }
+
+    if (boundary.kind === "signature") {
+      if (wordCharacter.test(text.slice(from, boundary.start))) {
+        return true;
+      }
+
+      from = Math.max(from, boundary.end);
+    }
+  }
+
+  return wordCharacter.test(text.slice(from, start));
+};
+
+const htmlSegments = (
+  projection: ReturnType<typeof project>,
+  boundedSignatures = false
+) => {
+  const { text, boundaries, mentions, evidence } = projection;
   const segments: Segment[] = [];
   let offset = 0;
   let next = 0;
+  let nextPoint = 0;
 
-  const append = (kind: Segment["kind"], start: number, end: number) => {
-    const part: Segment = { kind, mentions: [], text: text.slice(start, end) };
+  const append = (
+    kind: Segment["kind"],
+    start: number,
+    end: number,
+    source?: MailStructureSource
+  ) => {
+    const part: Segment = {
+      kind,
+      mentions: [],
+      text: text.slice(start, end),
+      ...(source && { source }),
+    };
 
     while (next < mentions.length && mentions[next].start < end) {
       const mention = mentions[next];
@@ -395,6 +922,20 @@ const htmlSegments = (projection: ReturnType<typeof project>) => {
           ...mention,
           end: mention.end - start,
           start: mention.start - start,
+        });
+      }
+    }
+
+    while (nextPoint < evidence.length && evidence[nextPoint].start < end) {
+      const point = evidence[nextPoint];
+      nextPoint += 1;
+
+      if (kind === "text" && point.start >= start && point.end <= end) {
+        part.evidence ??= [];
+        part.evidence.push({
+          ...point,
+          end: point.end - start,
+          start: point.start - start,
         });
       }
     }
@@ -412,16 +953,26 @@ const htmlSegments = (projection: ReturnType<typeof project>) => {
     segments.push(part);
   };
 
-  for (const { start, end, kind, nextBoundary } of boundaries) {
+  for (const { start, end, kind, nextBoundary, source } of boundaries) {
     if (start < offset || start === end) {
       continue;
     }
 
-    if (kind === "signature" && !isTrailingSignature(text.slice(end))) {
+    // Some clients keep the signature class on every line the sender types below it.
+    // A signature needs authored text above it, outside any signature container.
+    if (kind === "signature" && !authoredBefore(text, boundaries, start)) {
+      continue;
+    }
+
+    if (
+      kind === "signature" &&
+      !boundedSignatures &&
+      !isTrailingSignature(text.slice(end))
+    ) {
       const following = boundaries[nextBoundary];
 
       if (
-        following?.kind !== "history" ||
+        (following?.kind !== "history" && following?.kind !== "forward") ||
         text.slice(end, following.start).trim() ||
         !text.slice(following.start, following.end).trim()
       ) {
@@ -430,7 +981,7 @@ const htmlSegments = (projection: ReturnType<typeof project>) => {
     }
 
     append("text", offset, start);
-    append(kind, start, end);
+    append(kind, start, end, source);
     offset = end;
   }
 
@@ -439,16 +990,82 @@ const htmlSegments = (projection: ReturnType<typeof project>) => {
   return segments;
 };
 
+interface SourceRange extends TextRange {
+  source: MailStructureSource;
+}
+
+interface SectionRanges {
+  linkWarnings?: MailLinkWarning[];
+  forwards: SourceRange[];
+  history: SourceRange[];
+  signatures: SourceRange[];
+  evidence: HtmlEvidence[];
+  matchLinks: boolean;
+  subject: SubjectKind;
+}
+
+// Move a segment's ranges to its offset in the joined text. History and forward
+// ranges include the paragraph break after them, except after the last segment.
+const placeSection = (
+  section: Segment,
+  length: number,
+  last: boolean,
+  mentions: MailMention[],
+  sections?: SectionRanges
+) => {
+  const end = length + section.text.length;
+
+  const source = section.source ?? "signature-container";
+
+  if (section.kind === "signature") {
+    sections?.signatures.push({ end, source, start: length });
+  }
+
+  for (const mention of section.mentions) {
+    mentions.push({
+      ...mention,
+      end: mention.end + length,
+      start: mention.start + length,
+    });
+  }
+
+  for (const point of section.evidence ?? []) {
+    sections?.evidence.push({
+      ...point,
+      end: point.end + length,
+      start: point.start + length,
+    });
+  }
+
+  if (section.kind === "history" || section.kind === "forward") {
+    sections?.[section.kind === "history" ? "history" : "forwards"].push({
+      end: end + (last ? 0 : 2),
+      source,
+      start: length,
+    });
+  }
+};
+
 const renderBody = (
   html: string,
   readMentions: boolean,
-  history?: TextRange[]
+  sections?: SectionRanges
 ) => {
   const hasBoundaries = structured(html);
-  const projection = project(html, hasBoundaries, readMentions);
+
+  const projection = project(html, hasBoundaries, readMentions, {
+    linkWarnings: sections?.linkWarnings,
+    matchLinks: sections?.matchLinks,
+    protect: Boolean(sections),
+    subject: sections?.subject,
+  });
 
   if (!hasBoundaries) {
     const { text, mentions } = normalize({ ...projection, kind: "text" });
+
+    for (const point of projection.evidence) {
+      sections?.evidence.push(point);
+    }
 
     return { mentions, text };
   }
@@ -457,10 +1074,10 @@ const renderBody = (
   const chunks: string[] = [];
   let length = 0;
 
-  const segments = htmlSegments(projection);
+  const segments = htmlSegments(projection, Boolean(sections));
 
   for (const [index, section] of segments.entries()) {
-    if (section.kind === "quote" || section.kind === "history") {
+    if (section.kind !== "text" && section.kind !== "signature") {
       replaceText(section, /(?:^|(?<=\n))/gu, "> ");
     }
 
@@ -468,22 +1085,13 @@ const renderBody = (
       replaceText(section, /^/u, "-- \n");
     }
 
-    for (const mention of section.mentions) {
-      mentions.push({
-        ...mention,
-        end: mention.end + length,
-        start: mention.start + length,
-      });
-    }
-
-    if (section.kind === "history") {
-      history?.push({
-        end:
-          length + section.text.length + (index < segments.length - 1 ? 2 : 0),
-        start: length,
-      });
-    }
-
+    placeSection(
+      section,
+      length,
+      index === segments.length - 1,
+      mentions,
+      sections
+    );
     chunks.push(section.text);
     length += section.text.length + 2;
   }
@@ -491,8 +1099,15 @@ const renderBody = (
   const joined = chunks.join("\n\n");
   const text = replaceRanges(joined, mentions, duplicateSignatureSeparator, "");
 
-  if (history?.length && text !== joined) {
-    replaceRanges(joined, history, duplicateSignatureSeparator, "");
+  if (text !== joined && sections) {
+    for (const ranges of [
+      sections.forwards,
+      sections.history,
+      sections.evidence,
+      sections.signatures,
+    ]) {
+      replaceRanges(joined, ranges, duplicateSignatureSeparator, "");
+    }
   }
 
   return { mentions, text };
@@ -522,63 +1137,171 @@ export const plainMailText = (text: string, html: string | undefined) => {
   return signature ? markTextSignature(text, signature.text) : text;
 };
 
-// The text projection prefixes every quotation with ">". Retain the stronger HTML
-// evidence for the source-slice API even when the sender omitted the attribution.
-const markHtmlHistory = (
-  document: MailDocument,
-  text: string,
-  history: TextRange[]
-) => {
-  const sections: MailSection[] = [];
-  let next = 0;
+const protectedLineRanges = (text: string, points: TextRange[]) => {
+  const ranges: [number, number][] = [];
+  let from = 0;
+  let line = 0;
 
-  const append = (type: MailSection["type"], start: number, end: number) => {
-    const previous = sections.at(-1);
-
-    if (previous?.type === type) {
-      previous.end = end;
-    } else {
-      sections.push({ end, start, type, value: "" });
+  for (const point of points) {
+    for (let i = from; i < point.start; i += 1) {
+      if (text[i] === "\n" || (text[i] === "\r" && text[i + 1] !== "\n")) {
+        line += 1;
+      }
     }
+
+    const last = ranges.at(-1);
+
+    if (last && last[1] >= line) {
+      last[1] = Math.max(last[1], line + 1);
+    } else {
+      ranges.push([line, line + 1]);
+    }
+
+    from = point.start;
+  }
+
+  return ranges;
+};
+
+const htmlSignatureOptions = (text: string, evidence: HtmlEvidence[]) => {
+  const protectedPoints: TextRange[] = [];
+  const pieces: string[] = [];
+  const references: string[] = [];
+  let from = 0;
+
+  for (const range of evidence) {
+    if (range.replacement === undefined) {
+      protectedPoints.push(range);
+    } else {
+      const gap = text.slice(from, range.start);
+
+      pieces.push(gap, range.replacement);
+      references.push(gap, range.reference ?? range.replacement);
+      from = range.end;
+    }
+  }
+
+  if (pieces.length) {
+    const tail = text.slice(from);
+
+    pieces.push(tail);
+    references.push(tail);
+  }
+
+  return {
+    semanticProtectedLines: protectedLineRanges(text, protectedPoints),
+    signatureEvidenceLines: pieces.length
+      ? pieces.join("").split(/\r\n|[\r\n]/u)
+      : undefined,
+    signatureReferenceLines: references.length
+      ? references.join("").split(/\r\n|[\r\n]/u)
+      : undefined,
   };
+};
 
-  for (const section of document.children) {
-    let { start } = section;
+const collectStructure = (
+  html: string,
+  matchLinks: boolean,
+  subject: string | undefined,
+  linkWarnings?: MailLinkWarning[]
+) => {
+  const history: SourceRange[] = [];
+  const forwards: SourceRange[] = [];
+  const signatures: SourceRange[] = [];
+  const evidence: HtmlEvidence[] = [];
 
-    while (start < section.end) {
-      const range = history[next];
-      const isHistory = range && range.start <= start;
+  const { text, mentions } = renderBody(html, true, {
+    evidence,
+    forwards,
+    history,
+    linkWarnings,
+    matchLinks,
+    signatures,
+    subject: subjectKind(subject),
+  });
 
-      const end = Math.min(
-        section.end,
-        (isHistory ? range.end : range?.start) ?? section.end
-      );
+  const ranges: MailStructureRange[] = [];
 
-      append(isHistory ? "quote" : section.type, start, end);
-      start = end;
+  if (history.length || forwards.length || signatures.length) {
+    const { offsets } = sourceLines(text);
 
-      if (range?.end === end) {
-        next += 1;
+    for (const [kind, list] of [
+      ["history", history],
+      ["forward", forwards],
+      ["signature", signatures],
+    ] as const) {
+      for (const { start, end, source } of lineRanges(offsets, list)) {
+        if (start < end) {
+          ranges.push({ end, kind, source, start });
+        }
       }
     }
   }
 
-  for (const section of sections) {
-    section.value = text.slice(section.start, section.end);
-  }
+  const structure: MailStructure = {
+    checksum: textChecksum(text),
+    ranges: ranges.toSorted((a, b) => a.start - b.start),
+    version: 1,
+  };
 
-  document.children = sections;
+  return { evidence, mentions, structure, text };
+};
+
+export interface HtmlStructureOptions {
+  /** The message's own subject. After a reply prefix an Outlook header starts history, after a
+   * forward prefix the first one introduces the forwarded message. */
+  subject?: string | null;
+}
+
+/**
+ * The normalized text of an HTML body with the client markup evidence for it. Store `structure`
+ * with `text`, or transfer it to another rendering with `alignMailStructure`, and pass it to
+ * `parseEmailBody` later; the HTML itself is no longer needed.
+ */
+export const htmlMailStructure = (
+  html: string,
+  options: HtmlStructureOptions = {}
+) => {
+  const { mentions, structure, text } = collectStructure(
+    html,
+    false,
+    options.subject ?? undefined
+  );
+
+  return { mentions, structure, text };
 };
 
 /** Offsets in this document refer to the normalized text returned alongside it. */
-export const parseHtmlEmailBody = (html: string) => {
-  const history: TextRange[] = [];
-  const { text, mentions } = renderBody(html, true, history);
-  const document = parseEmailBody(text);
+export const parseHtmlEmailBody = (
+  html: string,
+  context: MailParseContext & HtmlStructureOptions = {}
+) => {
+  const { subject, ...parseContext } = context;
+  const linkWarnings: MailLinkWarning[] = [];
 
-  if (history.length) {
-    markHtmlHistory(document, text, history);
-  }
+  const { evidence, mentions, structure, text } = collectStructure(
+    html,
+    Boolean(context.from ?? context.thread?.from),
+    subject ?? undefined,
+    linkWarnings
+  );
+
+  const signature = htmlSignatureOptions(text, evidence);
+
+  // The text projection drops image sources, so it cannot corroborate a card containing one.
+  const refs =
+    context.thread?.confirmedFooters?.size && /<(?:img|svg)\b/iu.test(html)
+      ? sourceLines(text).lines.fill("\u0000")
+      : signature.signatureReferenceLines;
+
+  const document = parseProjectedBody(text, {
+    ...withNestedHistory(parseContext),
+    ...signature,
+    // The text does not show which words are struck through, so no row counts as repeated.
+    asFirst: /<(?:s|del|strike)\b|line-through/iu.test(html),
+    signatureReferenceLines: refs,
+    structure,
+  });
 
   // In HTML the original links supply identity. Angle-bracket notation in a
   // text node can be an example and has no corresponding HTML link.
@@ -588,5 +1311,5 @@ export const parseHtmlEmailBody = (html: string) => {
     delete document.mentions;
   }
 
-  return { document, mentions, text };
+  return { document, linkWarnings, mentions, structure, text };
 };

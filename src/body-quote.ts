@@ -1,5 +1,6 @@
 import { assertBodyDepth, assertRenderableDocument } from "./body-document.ts";
 import type { BodyNode, MailBodyDocument } from "./body-document.ts";
+import { keepsAuthoredText } from "./signature-evidence.ts";
 
 interface QuoteOptions {
   includeSignatures?: boolean;
@@ -23,7 +24,9 @@ export const quoteMailBody = (
       }
 
       if (
-        (node.tag === "signature" && !includeSignatures) ||
+        (node.tag === "signature" &&
+          !keepsAuthoredText(node.attributes?.signatureEvidence) &&
+          !includeSignatures) ||
         (node.tag === "blockquote" && !includeQuotes)
       ) {
         continue;
