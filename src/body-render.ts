@@ -14,13 +14,16 @@ import type {
   MailBodyDocument,
 } from "./body-document.ts";
 import { mentionFromLink } from "./mentions.ts";
+import { keepsAuthoredText } from "./signature-evidence.ts";
 
 export interface RenderMailOptions {
   format?: "html" | "text";
 }
 
+const htmlEscapeChars = /[&<>]/u;
+
 const escapeText = (value: string) =>
-  /[&<>]/u.test(value)
+  htmlEscapeChars.test(value)
     ? value
         .replaceAll("&", "&amp;")
         .replaceAll("<", "&lt;")
@@ -136,13 +139,15 @@ const imageHtml = (attributes: BodyAttributes) => {
     : escapeText(alt);
 };
 
+const emptyAttrs: BodyAttributes = {};
+
 const renderHtml = (node: BodyNode): string => {
   if (node.type === "text") {
     return escapeText(node.value);
   }
 
   const { tag, children } = node;
-  const attributes = node.attributes ?? {};
+  const attributes = node.attributes ?? emptyAttrs;
 
   if (!isBodyTag(tag)) {
     return "";
@@ -174,6 +179,10 @@ const renderHtml = (node: BodyNode): string => {
   }
 
   if (tag === "signature") {
+    if (keepsAuthoredText(attributes.signatureEvidence)) {
+      return `<div>${content}</div>`;
+    }
+
     return `<div class="moz-signature">${content}</div>`;
   }
 
@@ -234,6 +243,22 @@ const quoteLine = (line: string) => {
   }
 
   return `> ${line}`;
+};
+
+const signatureText = (
+  content: string,
+  evidence: BodyAttributes["signatureEvidence"]
+) => {
+  if (keepsAuthoredText(evidence)) {
+    return content;
+  }
+
+  const signature = content.replace(
+    /^(?:(?:[ \t]*\n)*--[ \t]*(?:\n|$))+\n?/u,
+    ""
+  );
+
+  return signature.trim() ? `-- \n${signature}` : "";
 };
 
 type ColumnReservations = Map<number, { nextColumn: number; untilRow: number }>;
@@ -320,12 +345,10 @@ const plain = {
       }
 
       case "signature": {
-        const signature = this.children(children).replace(
-          /^(?:(?:[ \t]*\n)*--[ \t]*(?:\n|$))+\n?/u,
-          ""
+        return signatureText(
+          this.children(children),
+          attributes.signatureEvidence
         );
-
-        return signature.trim() ? `-- \n${signature}` : "";
       }
 
       case "blockquote": {
@@ -466,7 +489,6 @@ const plain = {
   },
 };
 
-/** Render a decoded body fragment or its readable plain-text alternative. */
 export const renderMailBody = (
   document: MailBodyDocument,
   options: RenderMailOptions = {}
