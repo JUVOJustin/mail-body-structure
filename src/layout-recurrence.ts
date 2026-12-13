@@ -4,8 +4,8 @@
 // signature. Repetition alone proves nothing: a venue, a supplier's card and "Approved" above a
 // card recur as well, and a block with somebody else's mailbox is that person's card. The
 // pass only adds signatures to lines that the other rules left as message or marked as a
-// possible signature. What it adds stays visible: a line that somebody types twice recurs
-// too, so a row is hidden only when another rule showed it in a signature of an earlier mail.
+// possible signature. Only a verified company template or rows shown in an earlier
+// signature can be omitted from authored text.
 import { canonicalAddress } from "./contact-key.ts";
 import { pastedMessage, quoted } from "./conventions.ts";
 import { lineFeatures } from "./layout-features.ts";
@@ -15,6 +15,7 @@ import { channelRow, contentLink, identifierLike } from "./layout.ts";
 import type { LayoutMark } from "./layout.ts";
 import { onDomain } from "./mail-domain.ts";
 import { isMeetingLink } from "./meeting.ts";
+import { introducedRegister, registerEvidence } from "./register-footer.ts";
 import { registerRow } from "./register-row.ts";
 import {
   fillers,
@@ -41,7 +42,10 @@ type LineKind = "message" | "quote" | "signature";
 export type Tail = readonly string[];
 
 /** The authored parts of the message that a thread points at: above and below its history. */
-export type MessageTails = (thread: MailThread) => readonly Tail[];
+export type MessageTails = (thread: MailThread) => readonly {
+  keys: Tail;
+  source: readonly string[];
+}[];
 
 export interface RecurrenceInput {
   lines: readonly string[];
@@ -90,10 +94,14 @@ const limits = {
   footer: 120,
   /** Kinds of signature elements in a block that no other rule found a signature above. */
   kinds: 2,
+  /** Caption, icons, two rules, title, two register entries and two notices. */
+  minimumTemplate: 9,
   /** Messages of the sender that a block is compared with, nearest first. */
   peers: 8,
   /** Short sentences that a footer holds at most. */
   sentences: 3,
+  /** Maximum nonblank rows checked for an exact illustrated company template. */
+  template: 24,
 } as const;
 
 // An image has no words to compare, and a client names the same logo differently in every
@@ -196,7 +204,7 @@ const partsOf = (
 export const tailsOfSections = (
   sections: readonly { type: LineKind; value: string }[],
   normalizeLine?: (line: string) => string
-): Tail[] => {
+) => {
   const lines: string[] = [];
   const kinds: LineKind[] = [];
 
@@ -213,18 +221,26 @@ export const tailsOfSections = (
     }
   }
 
-  return partsOf(lines, (i) => kinds[i], normalizeLine).map((rows) =>
-    rows.map(({ key }) => key)
-  );
+  return partsOf(lines, (i) => kinds[i], normalizeLine).map((rows) => ({
+    keys: rows.map(({ key }) => key),
+    source:
+      rows.length >= limits.minimumTemplate &&
+      lines[rows.at(-1)?.line ?? 0].includes("](")
+        ? rows.slice(-limits.template).map(({ line }) => lines[line])
+        : [],
+  }));
 };
 
 type ThreadIndex = MailThread["index"];
 
-const tailCache = new WeakMap<ThreadIndex, Map<number, readonly Tail[]>>();
+const tailCache = new WeakMap<
+  ThreadIndex,
+  Map<number, ReturnType<MessageTails>>
+>();
 
 const cachedTails = (thread: MailThread, at: number, tails: MessageTails) => {
   const cache =
-    tailCache.get(thread.index) ?? new Map<number, readonly Tail[]>();
+    tailCache.get(thread.index) ?? new Map<number, ReturnType<MessageTails>>();
 
   let found = cache.get(at);
 
@@ -291,7 +307,7 @@ const openingCounts = (thread: MailThread, tails: MessageTails) => {
     counts = new Map();
 
     for (let at = 0; at < thread.index.authors.length; at += 1) {
-      const first = cachedTails(thread, at, tails)[0]?.[0];
+      const first = cachedTails(thread, at, tails)[0]?.keys[0];
 
       if (first && !imagesOnly(first)) {
         counts.set(first, (counts.get(first) ?? 0) + 1);
@@ -308,7 +324,7 @@ const openingCounts = (thread: MailThread, tails: MessageTails) => {
 // row is a message that somebody quoted without a marker.
 const openingRows = (thread: MailThread, tails: MessageTails) => {
   const counts = openingCounts(thread, tails);
-  const own = cachedTails(thread, thread.at, tails)[0]?.[0];
+  const own = cachedTails(thread, thread.at, tails)[0]?.keys[0];
 
   return (key: string) => (counts.get(key) ?? 0) > (key === own ? 1 : 0);
 };
@@ -371,7 +387,10 @@ const sharedRows = (
 
   const peers = [
     ...(thread
-      ? others.map((at) => () => cachedTails(thread, at, input.tails))
+      ? others.map(
+          (at) => () =>
+            cachedTails(thread, at, input.tails).map(({ keys }) => keys)
+        )
       : []),
     () => input.quoted?.() ?? [],
   ];
@@ -710,6 +729,109 @@ const ownRows = (
   );
 };
 
+const templateKey = (line: string, normalize?: MailThread["normalizeLine"]) =>
+  (normalize ? normalize(line) : line).trim();
+
+// Unlike a layout match, confirmation needs the same mailbox and an intact
+// copy, including link targets, caption, register, notices and image identities.
+const repeatedTemplate = (
+  input: RecurrenceInput,
+  others: readonly number[],
+  rows: readonly string[]
+) => {
+  const { thread } = input;
+
+  if (
+    !thread?.from ||
+    (input.from && canonicalAddress(input.from) !== thread.from)
+  ) {
+    return false;
+  }
+
+  const { index } = thread;
+  const expected = rows.map((row) => templateKey(row, thread.normalizeLine));
+
+  return others.some((at) => {
+    if (index.mailboxes?.[at] !== thread.from) {
+      return false;
+    }
+
+    const normalize = index.messages?.[at].normalizeLine;
+
+    return cachedTails(thread, at, input.tails).some(
+      ({ source, keys }) =>
+        keys.length > expected.length &&
+        source.length >= expected.length &&
+        expected.every(
+          (key, i) =>
+            key ===
+            templateKey(source[source.length - expected.length + i], normalize)
+        )
+    );
+  });
+};
+
+const illustratedRegister = (
+  input: RecurrenceInput,
+  rows: readonly Row[],
+  owner: Owner,
+  others: readonly number[]
+): LayoutMark | undefined => {
+  const { lines } = input;
+  const last = rows.at(-1);
+
+  if (
+    !last ||
+    rows.length < limits.minimumTemplate ||
+    !lines[last.line].includes("](")
+  ) {
+    return;
+  }
+
+  const tail = rows.slice(-limits.template);
+
+  const first =
+    tail.findLastIndex(({ line }) => lines[line].includes("![")) - 1;
+
+  if (first < 0) {
+    return;
+  }
+
+  const block = tail.slice(first);
+
+  if (
+    block.length < limits.minimumTemplate ||
+    block.some(
+      ({ line }) =>
+        lines[line].length > 2048 ||
+        (!input.open(line) && !input.revisable(line))
+    )
+  ) {
+    return;
+  }
+
+  const raw = block.map(({ line }) => lines[line]);
+  const evidence = registerEvidence(raw, owner);
+
+  if (!evidence) {
+    return;
+  }
+
+  const start = block[0].line;
+  const end = last.line + 1;
+
+  const confirmed =
+    evidence === "company" && repeatedTemplate(input, others, raw);
+
+  if (
+    introducedRegister(lines.slice(Math.max(0, start - 3), start), confirmed)
+  ) {
+    return;
+  }
+
+  return { end, signatureEvidence: confirmed ? undefined : "recurring", start };
+};
+
 // The rows that a recurring block adds to the signatures of its message, or nothing when
 // the block is no signature.
 const blockOf = (
@@ -853,7 +975,15 @@ export const recurringSignatures = (input: RecurrenceInput): LayoutMark[] => {
 
       openings ??= thread ? openingRows(thread, input.tails) : () => false;
 
-      const kept = bounded(input.lines, rows.slice(-shared), openings).length;
+      const common = bounded(input.lines, rows.slice(-shared), openings);
+      const register = illustratedRegister(input, common, owner, others);
+
+      if (register) {
+        marks.push(register);
+        continue;
+      }
+
+      const kept = common.length;
 
       const block =
         kept >= limits.block
