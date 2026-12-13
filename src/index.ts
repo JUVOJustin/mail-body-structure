@@ -2,6 +2,10 @@ import { withNestedHistory } from "./nested-history.ts";
 import { parseProjectedBody } from "./parse-sections.ts";
 import type { ParseOptions } from "./parse-sections.ts";
 
+export { inspectMailLink } from "./link-warning.ts";
+
+export type { MailLinkWarning } from "./link-warning.ts";
+
 export type {
   MailDocument,
   MailSection,

@@ -18,6 +18,8 @@ import {
   isYahooQuote,
 } from "./html-evidence.ts";
 import { markTextSignature, startsWithHistory } from "./index.ts";
+import { inspectMailLink } from "./link-warning.ts";
+import type { MailLinkWarning } from "./link-warning.ts";
 import { isMailCitation } from "./mail-citation.ts";
 import { mentionFromLink } from "./mentions.ts";
 import type { MailMention } from "./mentions.ts";
@@ -588,6 +590,7 @@ const wrapReplyHistory = (
 
 // Traverse the parsed HTML once. Boundaries and links share one decoded text buffer.
 interface ProjectOptions {
+  linkWarnings?: MailLinkWarning[];
   protect?: boolean;
   matchLinks?: boolean;
   subject?: SubjectKind;
@@ -597,7 +600,12 @@ const project = (
   html: string,
   structured: boolean,
   readMentions: boolean,
-  { protect = false, matchLinks = false, subject }: ProjectOptions = {}
+  {
+    protect = false,
+    matchLinks = false,
+    subject,
+    linkWarnings,
+  }: ProjectOptions = {}
 ) => {
   const fragment = parseFragment(html);
 
@@ -825,6 +833,20 @@ const project = (
   }
 
   const text = chunks.join("");
+
+  if (linkWarnings) {
+    for (const anchor of anchors) {
+      const warning = inspectMailLink(
+        text.slice(anchor.start, anchor.end),
+        anchor.href
+      );
+
+      if (warning) {
+        linkWarnings.push(warning);
+      }
+    }
+  }
+
   const mentions = collectMentions(text, anchors);
 
   if (matchLinks) {
@@ -973,6 +995,7 @@ interface SourceRange extends TextRange {
 }
 
 interface SectionRanges {
+  linkWarnings?: MailLinkWarning[];
   forwards: SourceRange[];
   history: SourceRange[];
   signatures: SourceRange[];
@@ -1031,6 +1054,7 @@ const renderBody = (
   const hasBoundaries = structured(html);
 
   const projection = project(html, hasBoundaries, readMentions, {
+    linkWarnings: sections?.linkWarnings,
     matchLinks: sections?.matchLinks,
     protect: Boolean(sections),
     subject: sections?.subject,
@@ -1178,7 +1202,8 @@ const htmlSignatureOptions = (text: string, evidence: HtmlEvidence[]) => {
 const collectStructure = (
   html: string,
   matchLinks: boolean,
-  subject: string | undefined
+  subject: string | undefined,
+  linkWarnings?: MailLinkWarning[]
 ) => {
   const history: SourceRange[] = [];
   const forwards: SourceRange[] = [];
@@ -1189,6 +1214,7 @@ const collectStructure = (
     evidence,
     forwards,
     history,
+    linkWarnings,
     matchLinks,
     signatures,
     subject: subjectKind(subject),
@@ -1251,11 +1277,13 @@ export const parseHtmlEmailBody = (
   context: MailParseContext & HtmlStructureOptions = {}
 ) => {
   const { subject, ...parseContext } = context;
+  const linkWarnings: MailLinkWarning[] = [];
 
   const { evidence, mentions, structure, text } = collectStructure(
     html,
     Boolean(context.from ?? context.thread?.from),
-    subject ?? undefined
+    subject ?? undefined,
+    linkWarnings
   );
 
   const signature = htmlSignatureOptions(text, evidence);
@@ -1283,5 +1311,5 @@ export const parseHtmlEmailBody = (
     delete document.mentions;
   }
 
-  return { document, mentions, structure, text };
+  return { document, linkWarnings, mentions, structure, text };
 };

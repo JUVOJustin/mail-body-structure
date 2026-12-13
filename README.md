@@ -6,6 +6,7 @@ Find what someone wrote in an email. Quote it in a reply, with the old signature
 - **Recognize unmarked signatures** from a closing, name and contact details. Pass the sender’s email to recognize a card without a closing.
 - **Read the layout** of what the other rules leave as new text, to find the remaining contact cards and company footers. It hides a row only when the same mailbox already showed it in the signature of an earlier message, and only between the sign-off or the sender's name and the last contact, address, notice, logo or rule. A line that someone typed above or below a card stays visible, unless it is itself a contact, an address or a notice directly below the card; the [known limits](docs/reference.md#known-limits) list the cases.
 - **Keep formatting** such as bold, italic, lists, links, inline images and tables.
+- **Flag misleading links** when a visible web address points to another host. Keep the link by default or remove its target.
 - **Find @mentions** in Gmail, Outlook and Zammad messages.
 - **Convert a body** from plain text, HTML or Markdown to HTML or plain text.
 - **Store received mail as Markdown**, without layout tables, tracking pixels or broken inline images.
@@ -14,6 +15,25 @@ Find what someone wrote in an email. Quote it in a reply, with the old signature
 ```sh
 npm install mail-body-structure
 ```
+
+## Check links
+
+```ts
+import { inspectMailLink } from "mail-body-structure";
+import { parseMailBody } from "mail-body-structure/body";
+
+inspectMailLink("shop.example", "https://other.example/");
+// { reason: "host-mismatch", displayedHost: "shop.example", targetHost: "other.example" }
+
+const input = {
+  format: "html",
+  value: '<a href="https://other.example/">shop.example</a>',
+} as const;
+parseMailBody(input); // The link keeps href and gains attributes.linkWarning.
+parseMailBody(input, { suspiciousLinks: "remove" }); // Keep the label without href.
+```
+
+[Link warnings and Markdown options](docs/markdown.md#link-warnings) work offline. A different host can also mean legitimate tracking or mail protection.
 
 ## Read the new text
 

@@ -49,5 +49,9 @@ const parseFormat = (input: MailBodyInput, context?: MailParseContext) => {
 /** Parse a body; content nested deeper than the renderer allows continues at that level. */
 export const parseMailBody = (
   input: MailBodyInput,
-  context?: MailParseContext
-): MailBodyDocument => clampBodyDepth(parseFormat(input, context));
+  context?: MailParseContext & { suspiciousLinks?: "mark" | "remove" }
+): MailBodyDocument =>
+  clampBodyDepth(
+    parseFormat(input, context),
+    context?.suspiciousLinks === "remove"
+  );

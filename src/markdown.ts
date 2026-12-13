@@ -11,10 +11,11 @@ import { clean } from "@mdream/js/clean";
 import { createPlugin } from "@mdream/js/plugins";
 import { Marked, Tokenizer } from "marked";
 import type { Token } from "marked";
-import { parseFragment } from "parse5";
+import { parseFragment, serialize } from "parse5";
 import type { DefaultTreeAdapterTypes } from "parse5";
 
 import { htmlToText } from "./html.ts";
+import { inspectMailLink } from "./link-warning.ts";
 
 export type {
   Plugin as MarkdownPlugin,
@@ -23,6 +24,8 @@ export type {
 
 /** Rules for converting a received mail body to Markdown. Every rule is on unless noted. */
 export interface MailMarkdownOptions {
+  /** Opt in to a warning title or remove the conflicting destination. */
+  suspiciousLinks?: "mark" | "remove";
   /** Tables, definition lists and similar layout elements become paragraphs. */
   layoutBlocks?: boolean;
   /** `u`, `ins`, `mark`, `sub` and `sup` keep their text without markup. */
@@ -914,6 +917,99 @@ export const fillerRunPlugin = () =>
     },
   });
 
+type HtmlElement = DefaultTreeAdapterTypes.Element;
+
+const linkText = (anchor: HtmlElement) => {
+  const values: string[] = [];
+  const pending = anchor.childNodes.toReversed();
+
+  while (pending.length) {
+    const child = pending.pop();
+
+    if (child && "value" in child) {
+      values.push(child.value);
+    } else if (child && "tagName" in child) {
+      const attributes = new Map(
+        child.attrs.map(({ name, value }) => [name, value])
+      );
+
+      if (
+        attributes.has("hidden") ||
+        invisibleStyle(declarations(attributes.get("style"))) ||
+        child.tagName === "style" ||
+        child.tagName === "script"
+      ) {
+        continue;
+      }
+
+      if (child.tagName === "img") {
+        values.push(attributes.get("alt") ?? "");
+      }
+
+      for (let i = child.childNodes.length - 1; i >= 0; i -= 1) {
+        pending.push(child.childNodes[i]);
+      }
+    }
+  }
+
+  return values.join("");
+};
+
+// Only the opt-in conversion needs an anchor's full label before writing its opening bracket.
+const applyLinkPolicy = (
+  html: string,
+  mode: MailMarkdownOptions["suspiciousLinks"]
+) => {
+  if (!mode || !/<a\s/iu.test(html)) {
+    return html;
+  }
+
+  const root = parseFragment(html);
+  const pending = [...root.childNodes];
+  let changed = false;
+
+  while (pending.length) {
+    const node = pending.pop();
+
+    if (!node || !("tagName" in node)) {
+      continue;
+    }
+
+    for (const child of node.childNodes) {
+      pending.push(child);
+    }
+
+    if (node.tagName !== "a") {
+      continue;
+    }
+
+    const href = node.attrs.find(({ name }) => name === "href");
+    const label = href ? linkText(node) : "";
+    const warning = href && inspectMailLink(label, href.value);
+
+    if (!warning) {
+      continue;
+    }
+
+    changed = true;
+    node.attrs = node.attrs.filter(
+      ({ name }) => name !== "title" && (mode !== "remove" || name !== "href")
+    );
+
+    // GFM would otherwise turn a removed URL back into a clickable link.
+    if (mode === "remove" && /^(?:https?:\/\/|www\.)/iu.test(label.trim())) {
+      node.tagName = "code";
+      node.nodeName = "code";
+    }
+
+    if (mode === "mark") {
+      node.attrs.push({ name: "title", value: `mail:${warning.reason}` });
+    }
+  }
+
+  return changed ? serialize(root) : html;
+};
+
 const convert = (html: string, options: MailMarkdownOptions) => {
   const addresses =
     options.textAddresses === false ? undefined : textAddresses(html);
@@ -1126,7 +1222,9 @@ export const htmlMailMarkdown = (
 
   // Character references can write controls again, so the output is cleaned as well.
   try {
-    const markdown = wellFormed(convert(input, options));
+    const markdown = wellFormed(
+      convert(applyLinkPolicy(input, options.suspiciousLinks), options)
+    );
 
     return isSafeMarkdown(markdown) ? markdown : fallback();
   } catch {

@@ -172,3 +172,14 @@ These are not implemented. Each would be an option that is off by default.
 | `signatureDelimiter` | Start a new paragraph at a `-- ` line and write it unescaped with its trailing space, which the Markdown parser reads as a delimiter. | It changes the stored Markdown of every signed mail; the alternative is to read `\--` with a hard break as a delimiter in the Markdown parser. |
 | `redirectLinks` | Unwrap Outlook Safe Links and similar redirectors to their target. | It removes the recipient's protection and depends on vendor URL formats. |
 | `trackingParameters` | Strip `utm_*` and similar parameters. | Available today as `clean: { urls: true }`; it changes link targets. |
+
+## Link warnings
+
+`inspectMailLink(label, href)` returns a warning or `undefined`. Pass the visible text after resolving inline formatting. The check compares a web address occupying the whole label with the target hostname. It normalizes case, international domain names, a trailing dot and one leading `www.`. Other subdomains remain distinct. It skips common filenames and labels like “Read more”.
+
+- `host-mismatch` means the displayed host differs from the direct target.
+- `redirect-target` means the hosts match but a query parameter such as `url`, `next` or `redirect` contains an absolute or protocol-relative URL on another host. The extra `redirectHost` is a hint. The check never contacts a server, follows redirects or establishes whether a site is safe.
+
+`parseMailBody` marks HTML and Markdown anchors with `attributes.linkWarning`. Set `suspiciousLinks: "remove"` in the second argument to drop their `href` before rendering. `parseHtmlEmailBody` also lists detected warnings in `linkWarnings` alongside the text. Plain text has no separate link destination.
+
+`htmlMailMarkdown` keeps the original Markdown convention by default. Pass `{ suspiciousLinks: "mark" }` to replace a flagged link's title with `"mail:host-mismatch"` or `"mail:redirect-target"`. For example, `[shop.example](https://other.example/ "mail:host-mismatch")`. Titles are untrusted hints. Recheck the label and target when displaying stored Markdown. With `"remove"`, the converter keeps the label and strips the conflicting target. It wraps URL labels in inline code where GFM would link them again.
