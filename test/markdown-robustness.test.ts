@@ -4,12 +4,16 @@ import { parseMailBody, renderMailBody } from "../src/body.ts";
 import { htmlMailMarkdown, textMailMarkdown } from "../src/markdown.ts";
 import type { MailMarkdownOptions, MarkdownPlugin } from "../src/markdown.ts";
 
-const elapsed = (run: () => void) => {
-  const started = performance.now();
+const cpuUsage = process.threadCpuUsage ?? process.cpuUsage;
+
+const cpuMilliseconds = (run: () => void) => {
+  const started = cpuUsage();
 
   run();
 
-  return performance.now() - started;
+  const { user, system } = cpuUsage(started);
+
+  return (user + system) / 1000;
 };
 
 const roundTrip = (markdown: string) => {
@@ -155,6 +159,39 @@ describe("malformed HTML", () => {
 const nested = (open: string, close: string, depth: number) =>
   `${open.repeat(depth)}alpha omega${close.repeat(depth)}`;
 
+const sentence = "alpha bravo charlie delta echo foxtrot.";
+
+describe.each([
+  {
+    format: "HTML",
+    convert: htmlMailMarkdown,
+    input: `<p>${sentence}</p>\n`,
+    count: 120_000,
+    separator: "\n\n",
+  },
+  {
+    format: "text",
+    convert: textMailMarkdown,
+    input: `${sentence}\n`,
+    count: 130_000,
+    separator: "  \n",
+  },
+])("5 MB of $format", ({ convert, input, count, separator }) => {
+  const expected = () => (sentence + separator).repeat(count - 1) + sentence;
+
+  test("converts every line to Markdown", () => {
+    expect(convert(input.repeat(count))).toBe(expected());
+  });
+
+  test("renders the complete Markdown as HTML and text", () => {
+    const markdown = expected();
+    const rendered = roundTrip(markdown);
+
+    expect(rendered.text).toBe(markdown.replaceAll("  \n", "\n"));
+    expect(rendered.html.split(sentence)).toHaveLength(count + 1);
+  });
+});
+
 describe("extremes", () => {
   const cases: [string, () => string, number, string][] = [
     [
@@ -186,12 +223,6 @@ describe("extremes", () => {
       () => nested("<ul><li>", "</li></ul>", 10_000),
       500,
       `${"  ".repeat(31)}- alpha omega`,
-    ],
-    [
-      "a 5 MB body",
-      () => "<p>alpha bravo charlie delta echo foxtrot.</p>\n".repeat(120_000),
-      5000,
-      "foxtrot.\n\nalpha",
     ],
     [
       "one 1 MB line without spaces",
@@ -227,12 +258,14 @@ describe("extremes", () => {
       let markdown = "";
 
       expect(
-        elapsed(() => {
+        cpuMilliseconds(() => {
           markdown = htmlMailMarkdown(html);
         })
       ).toBeLessThan(bound);
       expect(markdown).toContain(kept);
-      expect(elapsed(() => roundTrip(markdown))).toBeLessThan(bound * 2);
+      expect(cpuMilliseconds(() => roundTrip(markdown))).toBeLessThan(
+        bound * 2
+      );
     }
   );
 
@@ -253,12 +286,6 @@ describe("extremes", () => {
       2000,
       "alpha",
     ],
-    [
-      "a 5 MB text",
-      () => "alpha bravo charlie delta echo foxtrot.\n".repeat(130_000),
-      5000,
-      "foxtrot.  \nalpha",
-    ],
     ["one 1 MB word", () => "a".repeat(1_000_000), 500, "aaaa"],
 
     ["a 1 MB run of at signs", () => "a@".repeat(500_000), 1000, "a@a@"],
@@ -271,12 +298,14 @@ describe("extremes", () => {
       let markdown = "";
 
       expect(
-        elapsed(() => {
+        cpuMilliseconds(() => {
           markdown = textMailMarkdown(text);
         })
       ).toBeLessThan(bound);
       expect(markdown).toContain(kept);
-      expect(elapsed(() => roundTrip(markdown))).toBeLessThan(bound * 2);
+      expect(cpuMilliseconds(() => roundTrip(markdown))).toBeLessThan(
+        bound * 2
+      );
     }
   );
 });
