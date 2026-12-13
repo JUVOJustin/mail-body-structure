@@ -44,6 +44,7 @@ const inline = new Set([
   "font",
   "i",
   "img",
+  "o:p",
   "p",
   "s",
   "small",
@@ -62,31 +63,52 @@ const decoration = new Set([
   "width",
 ]);
 
+const unsupported = (child: Element) =>
+  !inline.has(child.tagName) ||
+  hidden(child) ||
+  child.attrs.some((a) => a.value.includes("|"));
+
+const strongTag = (node: Element) =>
+  node.tagName === "b" || node.tagName === "strong";
+
+const complexCell = (node: Element) =>
+  hidden(node) ||
+  ["rowspan", "colspan"].some((name) => Number(attr(node, name) ?? 1) !== 1);
+
 const readCell = (node: Element) => {
-  if (
-    hidden(node) ||
-    ["rowspan", "colspan"].some((name) => Number(attr(node, name) ?? 1) !== 1)
-  ) {
+  if (complexCell(node)) {
     return;
   }
 
-  const pending = node.childNodes.toReversed();
+  const pending = node.childNodes
+    .toReversed()
+    .map((child) => ({ child, strong: false }));
+
+  let bold = true;
+  let emphasis = false;
   const breaks: Element[] = [];
   let plain = true;
   let decorative = node.attrs.every((a) => decoration.has(a.name));
   const parts: string[] = [];
 
   while (pending.length) {
-    const child = pending.pop();
+    const item = pending.pop();
 
-    if (child && "value" in child) {
+    if (!item) {
+      continue;
+    }
+
+    const { child, strong } = item;
+
+    if ("value" in child) {
       parts.push(child.value);
-    } else if (child && "tagName" in child) {
-      if (
-        !inline.has(child.tagName) ||
-        hidden(child) ||
-        child.attrs.some((a) => a.value.includes("|"))
-      ) {
+
+      if (child.value.trim()) {
+        bold &&= strong;
+        emphasis ||= strong;
+      }
+    } else if ("tagName" in child) {
+      if (unsupported(child)) {
         return;
       }
 
@@ -100,7 +122,10 @@ const readCell = (node: Element) => {
       }
 
       for (const nested of child.childNodes.toReversed()) {
-        pending.push(nested);
+        pending.push({
+          child: nested,
+          strong: strong || strongTag(child),
+        });
       }
     }
   }
@@ -111,7 +136,15 @@ const readCell = (node: Element) => {
     return;
   }
 
-  return { breaks, decorative: decorative && !text, node, plain, text };
+  return {
+    bold,
+    emphasis,
+    breaks,
+    decorative: decorative && !text,
+    node,
+    plain,
+    text,
+  };
 };
 
 type Cell = NonNullable<ReturnType<typeof readCell>>;
@@ -205,7 +238,13 @@ const columns = (rows: Cell[][], inHead: boolean) => {
     full.length >= 2 &&
     full.some((row) => indices.some((i) => row[i].plain));
 
-  if (defined || numeric || repeated) {
+  const emphasized =
+    inHead &&
+    full.length >= 2 &&
+    labels.every((c) => c.plain && c.bold) &&
+    full.every((row) => row.some((c) => c.plain && !c.bold));
+
+  if (defined || numeric || repeated || emphasized) {
     return new Set(indices);
   }
 };
@@ -380,47 +419,286 @@ const maxElements = 20_000;
 const hint =
   /<th(?:ead)?[\s>]|\p{Sc}|&(?:#(?:36|163|165|8364|x(?:24|a3|a5|20ac))|euro|pound|yen|dollar);/iu;
 
-export const autoTables = (html: string) => {
+const office = /\bMsoNormal\b/iu;
+const symbol = /[\uE000-\uF8FF]$/u;
+
+const officeParagraph = (node: Element) =>
+  node.tagName === "p" &&
+  office.test(attr(node, "class") ?? "") &&
+  !hidden(node);
+
+const field = (node: Element) => {
+  if (!officeParagraph(node)) {
+    return;
+  }
+
+  const cell = readCell(node);
+
   if (
-    html.length > maxSourceLength ||
-    !/<table[\s>]/iu.test(html) ||
-    !hint.test(html) ||
-    /<\/?mail-grid-/iu.test(html)
+    !cell?.plain ||
+    cell.breaks.length ||
+    !cell.text ||
+    cell.text.length > 512 ||
+    cell.text.includes("|")
   ) {
     return;
   }
 
+  if (symbol.test(cell.text) && cell.emphasis) {
+    return { kind: "title", cell };
+  }
+
+  if (cell.bold && cell.text.length <= 80) {
+    return { kind: "label", cell };
+  }
+
+  if (!cell.emphasis) {
+    return { kind: "value", cell };
+  }
+};
+
+interface Pair {
+  label: Cell;
+  value?: Cell;
+}
+
+const reportEdit = (pairs: Pair[], html: string) => {
+  const content = (cell?: Cell) => {
+    const loc = cell?.node.sourceCodeLocation;
+
+    return loc?.startTag && loc.endTag
+      ? html.slice(loc.startTag.endOffset, loc.endTag.startOffset)
+      : "";
+  };
+
+  const first = pairs[0].label.node.sourceCodeLocation;
+  const last = pairs.at(-1);
+  const end = (last?.value ?? last?.label)?.node.sourceCodeLocation;
+
+  if (
+    !first ||
+    !end?.endTag ||
+    pairs.some(
+      ({ label, value }) => !content(label) || (value && !content(value))
+    )
+  ) {
+    return;
+  }
+
+  const rows = pairs.map(
+    ({ label, value }) =>
+      `<mail-grid-tr><mail-grid-td>${content(label)}</mail-grid-td><mail-grid-td>${content(value)}</mail-grid-td></mail-grid-tr>`
+  );
+
+  return {
+    start: first.startOffset,
+    end: end.endOffset,
+    value: `<mail-grid-table><mail-grid-tr><mail-grid-th></mail-grid-th><mail-grid-th></mail-grid-th></mail-grid-tr>${rows.join("")}</mail-grid-table>`,
+  };
+};
+
+// A report consists of adjacent groups with marked titles and fully bold labels.
+// An absent value ends at the next label, never at the next nonempty value.
+const reportEdits = (
+  parent: Element | DefaultTreeAdapterTypes.DocumentFragment,
+  html: string
+) => {
+  const groups: Pair[][] = [];
+  let group: Pair[] | undefined;
+
+  for (const node of parent.childNodes) {
+    if ("value" in node && !node.value.trim()) {
+      continue;
+    }
+
+    const row = "tagName" in node ? field(node) : undefined;
+
+    if (row?.kind === "title") {
+      group = [];
+      groups.push(group);
+    } else if (group) {
+      const last = group.at(-1);
+
+      if (row?.kind === "label") {
+        group.push({ label: row.cell });
+      } else if (row?.kind === "value" && last && !last.value) {
+        last.value = row.cell;
+      } else {
+        break;
+      }
+    }
+  }
+
+  if (
+    groups.length < 2 ||
+    groups.some(
+      (g) =>
+        g.length < 4 || g.filter((pair) => pair.value).length < g.length * 0.75
+    )
+  ) {
+    return [];
+  }
+
+  const edits = groups.map((g) => reportEdit(g, html));
+
+  return edits.every((e) => e !== undefined) ? edits : [];
+};
+
+const preStyle =
+  /(?:^|;)\s*white-space\s*:\s*pre(?:-wrap)?\s*(?:!important\s*)?(?:;|$)/iu;
+
+const monoStyle =
+  /(?:^|;)\s*font-family\s*:[^;]*\b(?:monospace|consolas|courier(?: new)?|menlo)\b/iu;
+
+const technical =
+  /(?:\(\)|=>|[{};][ \t]*$|^[ \t]*(?:at |[$>] |Traceback |Error:))/mu;
+
+const preEdits = (node: Element) => {
+  const style = attr(node, "style") ?? "";
+  const loc = node.sourceCodeLocation;
+
+  if (
+    !loc?.startTag ||
+    !loc.endTag ||
+    (!preStyle.test(style) && !monoStyle.test(style))
+  ) {
+    return [];
+  }
+
+  let text = "";
+
+  for (const child of node.childNodes) {
+    if ("value" in child) {
+      text += child.value;
+    } else if ("tagName" in child && child.tagName === "br") {
+      text += "\n";
+    } else {
+      return [];
+    }
+  }
+
+  if (
+    !text.includes("\n") ||
+    /(?:https?:\/\/|@|^ *>|^-- $)/imu.test(text) ||
+    (/white-space\s*:\s*pre-wrap/iu.test(style) &&
+      !/(?:\n[ \t]+\S|\S[ \t]{2,}\S)/u.test(text)) ||
+    (!preStyle.test(style) &&
+      !(technical.test(text) && /\n[ \t]+\S/u.test(text)))
+  ) {
+    return [];
+  }
+
+  return [loc.startTag, loc.endTag].map((tag, i) => {
+    const start = tag.startOffset + i + 1;
+
+    return { start, end: start + node.tagName.length, value: "pre" };
+  });
+};
+
+const tooLarge = (html: string) => {
   let count = 0;
 
   for (const _tag of html.matchAll(/<[a-z]/giu)) {
     count += 1;
 
     if (count > maxElements) {
-      return;
+      return true;
     }
   }
 
-  const pending = [
-    ...parseFragment(html, { sourceCodeLocationInfo: true }).childNodes,
-  ];
+  return false;
+};
+
+const protectedElement = (node: Element) =>
+  ["blockquote", "table", "pre", "code"].includes(node.tagName) ||
+  hidden(node) ||
+  /signature|gmail_quote|divRplyFwdMsg/iu.test(
+    `${attr(node, "class") ?? ""} ${attr(node, "id") ?? ""}`
+  );
+
+const blockEdits = (
+  html: string,
+  { reports, grids, pre }: { reports: boolean; grids: boolean; pre: boolean }
+) => {
+  const root = parseFragment(html, { sourceCodeLocationInfo: true });
+
+  const pending = root.childNodes.map((node) => ({
+    node,
+    protectedBlock: false,
+  }));
 
   const edits: Edit[] = [];
 
-  while (pending.length) {
-    const node = pending.pop();
+  if (reports) {
+    edits.push(...reportEdits(root, html));
+  }
 
-    if (node && "tagName" in node) {
-      if (node.tagName === "table") {
+  while (pending.length) {
+    const item = pending.pop();
+
+    if (!item) {
+      continue;
+    }
+
+    const { node, protectedBlock } = item;
+
+    if ("tagName" in node) {
+      if (grids && node.tagName === "table") {
         for (const edit of gridEdits(node)) {
           edits.push(edit);
         }
       }
 
+      const blocked = protectedBlock || protectedElement(node);
+
+      if (!blocked && reports && node.tagName === "div") {
+        edits.push(...reportEdits(node, html));
+      }
+
+      if (!blocked && pre && ["div", "p"].includes(node.tagName)) {
+        edits.push(...preEdits(node));
+      }
+
       for (const child of node.childNodes) {
-        pending.push(child);
+        pending.push({ node: child, protectedBlock: blocked });
       }
     }
   }
+
+  return edits;
+};
+
+export const prepareBlocks = (
+  html: string,
+  tables: boolean,
+  styled: boolean
+) => {
+  if (html.length > maxSourceLength) {
+    return;
+  }
+
+  const reports =
+    tables &&
+    office.test(html) &&
+    /[\uE000-\uF8FF]|&#(?:x[ef]|[56]\d{4};)/iu.test(html);
+
+  const grids = tables && /<table[\s>]/iu.test(html) && hint.test(html);
+
+  const pre =
+    styled &&
+    /(?:white-space\s*:\s*pre|font-family\s*:[^;<>]{0,256}\b(?:monospace|consolas|courier|menlo)\b)/iu.test(
+      html
+    );
+
+  if (!(reports || grids || pre) || /<\/?mail-grid-/iu.test(html)) {
+    return;
+  }
+
+  if (tooLarge(html)) {
+    return;
+  }
+
+  const edits = blockEdits(html, { reports, grids, pre });
 
   if (!edits.length) {
     return;
