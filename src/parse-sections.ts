@@ -277,6 +277,110 @@ const previewsHistory = (tail: readonly string[], nonempty: number[]) => {
   );
 };
 
+const cardContact =
+  /^(?:[^\s@]+@[^\s@]+\.[^\s@]+|(?:(?:tel(?:ephone)?|phone|fax|mobil)[.: ]+)?\+?[\d (][\d ()/-]{6,}\d)$/iu;
+
+const deliveryField =
+  /^(?:(?:[Rr]epresented by|[Gg]eschäftsführ(?:er|ung)|[Vv]ertreten durch):\s*\p{Lu}[\p{L}.-]+(?:[ -]\p{Lu}[\p{L}.-]+){1,4}|(?:[A-Z]{1,3}-)?\d{4,6} \p{Lu}[\p{L}-]+(?:,? \p{Lu}[\p{L}-]+){0,4}|HR[AB] ?\d{1,10})$/u;
+
+const deliveryDetail = (raw: string) =>
+  raw.length <= 150 &&
+  !raw.includes("](") &&
+  deliveryField.test(plainLine(raw));
+
+const privacyHeading = /^(?:privacy notice|datenschutzhinweise?):?$/iu;
+
+const privacyText =
+  /^(?:we process your personal data to|wir verarbeiten ihre personenbezogenen daten (?:zur|um)) [^.!?;:]{3,160}\.$/iu;
+
+const previousCard = (card: string[], thread: MailThread) => {
+  if (
+    card.length < 4 ||
+    !card.some((row) => row.length <= 254 && cardContact.test(row))
+  ) {
+    return false;
+  }
+
+  const occurrences = thread.index.occurrences.get(card[1]) ?? [];
+
+  return occurrences
+    .slice(0, 32)
+    .some(
+      ([m, at]) =>
+        m < thread.at &&
+        at > 0 &&
+        card.every((row, k) => thread.index.lines[m][at - 1 + k] === row)
+    );
+};
+
+// A delivery service can repeat the quoted card with extra legal details.
+// Require the original delimited card in the same order, in both the quote
+// and one earlier message. Only the extra structured rows inherit its kind.
+const quotedDeliveryRows = (
+  tail: string[],
+  nonempty: number[],
+  thread: MailThread,
+  raw: string[],
+  offset: number
+) => {
+  const extra = new Set<number>();
+  let prior = -1;
+
+  for (const [pos, i] of nonempty.entries()) {
+    if (tail[i] !== "--") {
+      continue;
+    }
+
+    const start = prior;
+    prior = pos;
+
+    if (
+      start < 0 ||
+      pos - start > 24 ||
+      tail[nonempty[start + 1]] !== tail[nonempty[pos + 1]]
+    ) {
+      continue;
+    }
+
+    const card = nonempty.slice(start, pos).map((index) => tail[index]);
+
+    if (!previousCard(card, thread)) {
+      continue;
+    }
+
+    let matched = 2;
+    const additions: number[] = [];
+
+    for (let j = pos + 2; j < Math.min(pos + 24, nonempty.length); j += 1) {
+      const index = nonempty[j];
+      const row = tail[index];
+
+      if (row === card[matched]) {
+        matched += 1;
+      } else if (deliveryDetail(raw[offset + index])) {
+        additions.push(index);
+      } else if (
+        matched === card.length &&
+        privacyHeading.test(row) &&
+        privacyText.test(tail[nonempty[j + 1]] ?? "")
+      ) {
+        additions.push(index, nonempty[j + 1]);
+        break;
+      } else {
+        break;
+      }
+    }
+
+    if (matched === card.length && additions.length >= 2) {
+      for (const row of additions) {
+        extra.add(row);
+      }
+    }
+  }
+
+  return extra;
+};
+
 const markOutlookAnswers = (
   lines: string[],
   kinds: SectionKind[],
@@ -315,8 +419,10 @@ const markOutlookAnswers = (
   );
 
   if (anchored.length && anchored.length * 2 >= candidates.length) {
+    const delivery = quotedDeliveryRows(tail, nonempty, thread, lines, start);
+
     for (const [j, i] of nonempty.entries()) {
-      if (known[i] || tail[i] === codePlaceholder) {
+      if (known[i] || delivery.has(i) || tail[i] === codePlaceholder) {
         continue;
       }
 

@@ -16,7 +16,7 @@ import type { DefaultTreeAdapterTypes } from "parse5";
 
 import { htmlToText } from "./html.ts";
 import { inspectMailLink } from "./link-warning.ts";
-import { autoTables, tableTags } from "./markdown-tables.ts";
+import { prepareBlocks, tableTags } from "./markdown-tables.ts";
 
 export type {
   Plugin as MarkdownPlugin,
@@ -999,10 +999,11 @@ const prepareTables = (input: string, options: MailMarkdownOptions) => {
   const mode =
     options.tables ?? (options.layoutBlocks === false ? "preserve" : "auto");
 
-  const grids =
-    mode === "auto" && !tableTags.some((tag) => options.tagOverrides?.[tag])
-      ? autoTables(input)
-      : undefined;
+  const grids = prepareBlocks(
+    input,
+    mode === "auto" && !tableTags.some((tag) => options.tagOverrides?.[tag]),
+    options.preformattedLines !== false && !options.tagOverrides?.pre
+  );
 
   const html = grids?.html ?? input;
 

@@ -46,9 +46,13 @@ htmlMailMarkdown(html, { tables: "preserve" }); // Native mdream handling for ev
 
 Auto mode evaluates each table separately, including reports inside newsletter layouts. It looks for a rectangular grid with column headers backed by column scope, a header section, repeated records or numeric values. A two-column bill with at least three plain item labels and amounts in the same currency gets an empty header so the first item stays a data row.
 
+In Word HTML, fully bold labels in a single `thead` row can introduce a grid of repeated records even when Word uses `td`. Empty `o:p` elements are harmless and their visible text survives. Auto mode also recognizes adjacent Office report sections. Each needs a bold title ending in a private-use symbol, at least four bold field labels and plain values for at least three quarters of them. A label directly followed by another label keeps an empty value. Short lists, links and ordinary paragraphs stay outside these grids.
+
 Empty cells keep their positions. A column containing only empty decorative spans or whitespace can disappear. Line breaks become spaces in column names and middle dots in values. Links and images use the usual conversion rules.
 
 Presentation tables, irregular spans, complex cells, ambiguous headers and unsupported markup stay in reading order as paragraphs. Auto detection skips messages over 1,000,000 UTF-16 code units or 20,000 apparent opening tags to bound DOM work. It also defers to custom table tag overrides. Without an explicit `tables` option, `layoutBlocks: false` retains the previous behavior of passing all tables to mdream.
+
+Multiline text in a plain `div` or `p` with inline `white-space: pre` can become a fenced code block. For `pre-wrap`, spacing must carry information. A monospace font alone needs both indentation and technical syntax. Links and rich content retain their normal handling. Set `preformattedLines: false` to skip this inference.
 
 ## Rules
 
