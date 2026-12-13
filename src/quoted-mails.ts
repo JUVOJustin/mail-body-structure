@@ -71,7 +71,6 @@ export const withoutMarkers = (line: string, depth: number) => {
 
   const rest = line.replace(new RegExp(`^ {0,3}(?:> ?){0,${depth}}`, "u"), "");
 
-  // What is left of a line that holds nothing but markers is no text.
   return plainLine(rest) ? rest : "";
 };
 
@@ -80,23 +79,17 @@ const mailboxes = new RegExp(mailbox.source, "gu");
 const emptyBrackets = /\[\s*\]|\(\s*\)/gu;
 const maxName = 80;
 
-// A sender field or an attribution is a short row. The patterns below look for a mailbox from
-// every character on, so a longer value is not read at all: it names no sender.
 const maxSenderText = 400;
 
-// Quotation marks around the whole name, as in `"Ward, Pip" <pip@harbor.example>`.
 const quotedName = /^["„“”«»](?<inner>[^"„“”«»]*)["„“”«»]$/u;
 
-/** The sender that a header value or an attribution names: a name, a mailbox or both. */
-const senderOf = (raw: string, text: string): QuotedSender | undefined => {
+const senderOf = (raw: string, text: string) => {
   if (text.length > maxSenderText) {
     return;
   }
 
-  // The row as written holds markers and formatting as well, so it may be a little longer.
   const written = raw.length > 2 * maxSenderText ? "" : raw;
 
-  // Without an at sign there is no mailbox to look for.
   const address =
     (text.includes("@") ? mailbox.exec(text)?.[0] : undefined) ??
     (written.includes("@") ? mailbox.exec(written)?.[0] : undefined);
@@ -109,7 +102,6 @@ const senderOf = (raw: string, text: string): QuotedSender | undefined => {
     .replaceAll(/\s+/gu, " ")
     .replaceAll(/^[\s,;:'‚‘’-]+|[\s,;:'‚‘’-]+$/gu, "");
 
-  // Marks inside the name stay as written: `Pip "The Crane" Ward`.
   const name = (quotedName.exec(bare)?.groups?.inner ?? bare).trim();
 
   const sender: QuotedSender = {};
@@ -127,7 +119,6 @@ const senderOf = (raw: string, text: string): QuotedSender | undefined => {
 
 const label = /^[^:：]*[:：]\s*/u;
 
-// A field value as written: without its label, formatting and the hard break that ends a row.
 const fieldValue = (lines: readonly string[], field: HeaderFieldRows) =>
   lines
     .slice(field.line, field.end)
@@ -142,7 +133,7 @@ const fieldValue = (lines: readonly string[], field: HeaderFieldRows) =>
 const headerOf = (
   lines: readonly string[],
   fields: readonly HeaderFieldRows[]
-): SplitHeader => {
+) => {
   const header: SplitHeader = { format: "header" };
 
   for (const field of fields) {
@@ -161,7 +152,6 @@ const headerOf = (
   return header;
 };
 
-// The wordings of `attribution` with the sender and the date that they hold.
 const attributionWordings = [
   /^(?<who>.+?) schrieb am (?<date>.+)$/iu,
   /^(?<who>.+?) hat am (?<date>.+?) (?:folgendes )?geschrieben$/iu,
@@ -173,20 +163,15 @@ const attributionWordings = [
 const datedWording =
   /^(?:On|Le|El|Il(?: giorno)?|Em) (?<rest>.+?) ?(?:wrote|a écrit|escribió|ha scritto|escreveu)$/iu;
 
-// The end of a date or a time, with the time zone and the punctuation after it. It starts
-// at the front of a number, so a long number is read once.
 const stampEnd =
   /(?<![\d:./-])(?<number>\d[\d:./-]*)(?<cjk>[年月日])?(?:\([月火水木金土日]\))?(?<clock>\s?(?:[AaPp]\.?[Mm]\.?|[Uu]hr|h)\b)?(?:\s*\(?(?:[A-Z]{2,5}|[+-]\d{4})\)?)?(?<mark>[,;])?\s+(?=\D)/gu;
 
-// A number of a date or a time: a year, digits with a separator between them, a time of day,
-// a CJK date unit, or a number that a comma ends. The number in "Harbor 24 GmbH" is none.
 const stamps = (groups: Record<string, string | undefined>) =>
   groups.clock !== undefined ||
   groups.cjk !== undefined ||
   groups.mark !== undefined ||
   /^\d{4}$|\d[:./-]\d/u.test(groups.number ?? "");
 
-// In these wordings the sender follows the date. Without a digit, a comma separates the two.
 const afterDate = (rest: string) => {
   let split = -1;
 
@@ -209,7 +194,7 @@ const afterDate = (rest: string) => {
   };
 };
 
-const attributionOf = (raw: string, text: string): SplitHeader => {
+const attributionOf = (raw: string, text: string) => {
   const line = text.replace(/\s*[:：]$/u, "");
   let found: { date?: string; who?: string } | undefined;
 
@@ -238,7 +223,6 @@ const attributionOf = (raw: string, text: string): SplitHeader => {
 };
 
 interface Mark {
-  /** The line below the boundary's last row. */
   end: number;
   contentDepth: number;
   header: SplitHeader;
@@ -246,12 +230,11 @@ interface Mark {
 
 interface Open {
   contentDepth: number;
-  /** Absent for history beyond a cap, which is kept as one range. */
+
   mail?: SplitMail;
   part?: SplitPart;
 }
 
-/** The mails that stayed open at the end of a history section, outermost first. */
 type Carry = readonly { contentDepth: number; sender?: QuotedSender }[];
 
 const maxBannerGap = 3;
@@ -259,41 +242,32 @@ const maxAttributionRow = 400;
 
 const maxSenderWords = 6;
 
-// Words between the parts of a name, which stand after its first word: "Ada van der Lind",
-// "Luc de La Fontaine", "Harbor Sales and Service", "Harbor GmbH & Co. KG".
 const nameParticle =
   /^(?:von|van|vom|zu|zur|de|del|della|der|den|des|di|da|dos|das|du|la|le|los|las|bin|ibn|al|el|ten|ter|and|und|et|e|y|via|of|&)$/iu;
 
-// Common articles and pronouns start no name and stand in none, with a capital letter or
-// without: "The customer", "Der Kunde", "Mir", "Su Abogado", "Quelqu'un".
 const functionWord = new RegExp(
   `^(?:${[
-    // English
     "the|this|that|these|those|me|us|my|our|we|you|your|he|she|they|his|her|its|their",
     "someone|somebody|anyone|anybody|everyone|everybody|nobody",
-    // German
+
     "der|die|das|dem|ein|eine|einen|einem|einer|mir|mich|uns|wir|ich|ihr|ihre|ihrem",
     "ihren|sie|er|unser|unsere|unserem|mein|meine|dein|deine|sein|seine|dieser|diese",
     "dieses|jemand|niemand|jeder|jede|alle|man|folgendes",
-    // French
+
     "les|un|une|nous|moi|vous|notre|votre|nos|vos|ce|cet|cette|ces|son|sa|ses|leur",
     "leurs|il|elle|ils|elles|quelqu['’]un|personne",
-    // Spanish
+
     "yo|lo|su|sus|este|esta|estos|estas|ese|esa|usted|ustedes|alguien|nadie|nuestro",
     "nuestra",
-    // Italian
+
     "il|gli|noi|lei|lui|loro|questo|questa|questi|queste|quello|quella|qualcuno",
     "nessuno|suo|sua|nostro|nostra",
   ].join("|")})$`,
   "iu"
 );
 
-// Words that are an article or a pronoun in one language and a name in another: "Le Van
-// Thanh", "La Toya Jones", "An Nguyen", "El Harbor Team". With a capital letter they start a
-// name of several words.
 const nameOrArticle = /^(?:A|An|Le|La|El|Los|Las|Mon|Ma|Mi|Tu)$/u;
 
-// A word in a script without letter case, as in "林小明" or "田中 太郎".
 const caseless = (word: string) =>
   /\p{L}/u.test(word) && !/[\p{Lu}\p{Ll}\p{Lt}]/u.test(word);
 
@@ -313,9 +287,6 @@ const nameWord = (word: string, at: number, count: number) => {
   return /^\p{Lu}/u.test(word) || caseless(word);
 };
 
-// A name as people and companies write it: a few words without a digit, each with a capital
-// letter first or in a script without case, apart from the particles inside it. A noun alone,
-// as in "Support" or "Kunde", reads like one; a name in lower case does not.
 const looksLikeName = (name: string) => {
   const words = name
     .replaceAll(/[(),|]/gu, " ")
@@ -330,21 +301,12 @@ const looksLikeName = (name: string) => {
   );
 };
 
-// Without quoted lines below it, an attribution inside history needs a time and a sender: a
-// mailbox, or a name. "On 12.03.2025 at 14:30 the system wrote:" and "Am Montag schrieb mir
-// der Kunde um 14:30 Max Muster:" are sentences of the quoted mail.
 const namesSender = (line: string, sender?: QuotedSender) =>
   /\d:\d\d/u.test(line) &&
   (sender?.mailbox !== undefined ||
     (sender?.name !== undefined && looksLikeName(sender.name)));
 
-// Rows that the reply's own sections class as history, at the very start of a history section
-// and directly above a quote block, introduce the mail in that block also in a wording that
-// `attribution` does not know: Gmail writes "2026-03-02 10:00 Robin <robin@prism.example>:".
-// They need a time of day, so that a typed line is no header. The sender follows the date: a
-// mailbox, or a name that reads like one. Anything else there is left out, not guessed, as
-// the word after the name in "pon., 3 mar 2025 o 10:00 Wren Holt napisał(a):".
-const leadHeader = (raw: string, text: string): SplitHeader | undefined => {
+const leadHeader = (raw: string, text: string) => {
   const { date, stamped, who } = afterDate(text.replace(/\s*[:：]$/u, ""));
 
   if (!(stamped && /\d:\d\d/u.test(date))) {
@@ -361,7 +323,6 @@ const leadHeader = (raw: string, text: string): SplitHeader | undefined => {
     header.from = sender;
   }
 
-  // Without a sender, a day has to stand beside the time: "Kam gestern um 10:30:" is typed.
   return header.from || /\d{4}|\d[./-]\d/u.test(date) ? header : undefined;
 };
 
@@ -397,9 +358,9 @@ class SectionSplitter {
   private readonly depths: number[];
   private readonly stack: Open[] = [];
   private readonly carry: Carry;
-  /** Whether rows at the start of the section can introduce the quote block below them. */
+
   private readonly lead: boolean;
-  /** Blank lines from here on belong to the mail that opens next. */
+
   private pending: number | undefined;
 
   constructor(
@@ -419,7 +380,6 @@ class SectionSplitter {
     this.depths = [];
 
     for (let i = start; i < end; i += 1) {
-      // A rule of underscores is a row of the mail, although its plain text is empty.
       this.texts.push(
         plainLine(lines[i]) || (formattingRule.test(lines[i]) ? "_" : "")
       );
@@ -490,8 +450,6 @@ class SectionSplitter {
     }
   }
 
-  // A line that is quoted less deeply than a mail ends it. Once the count cap is reached, the
-  // outermost mail stays open, so that everything below it remains inside it.
   private closeDeeper(depth: number, at: number, keep = 0) {
     const floor = Math.max(keep, this.capped ? 1 : 0);
 
@@ -563,10 +521,7 @@ class SectionSplitter {
     return true;
   }
 
-  // An attribution on up to three rows of one quote level. Inside history it needs quoted lines
-  // below it, or a time and a sender.
-  private attributionAt(at: number, depth: number): Mark | undefined {
-    // A row that is too long for an attribution is none, on any of its rows.
+  private attributionAt(at: number, depth: number) {
     const row = (k: number) => {
       const text = k < this.end && this.depth(k) === depth ? this.text(k) : "";
 
@@ -613,7 +568,6 @@ class SectionSplitter {
       .slice(at - this.start, end - this.start)
       .join(" ");
 
-    // Without quoted lines below and without a time, the row is none; the sender is not read.
     if (!(quotedBelow || /\d:\d\d/u.test(joined))) {
       return;
     }
@@ -633,9 +587,7 @@ class SectionSplitter {
     };
   }
 
-  // The first rows of a history section, up to three that end with a colon, directly above
-  // lines that are quoted more deeply. See `leadHeader`.
-  private leadAt(at: number, depth: number): Mark | undefined {
+  private leadAt(at: number, depth: number) {
     const closes = (k: number) => /[:：]$/u.test(this.text(k));
     const limit = Math.min(this.end, at + maxLeadRows);
     let end = at;
@@ -654,8 +606,6 @@ class SectionSplitter {
       return;
     }
 
-    // A wrapped row goes on in the next one: it ends no sentence, and no row below the first
-    // introduces a mail by itself.
     for (let k = at; k < end - 1; k += 1) {
       if (/[.!?。]$/u.test(this.text(k)) || this.boundaryAt(k + 1, depth)) {
         return;
@@ -680,9 +630,7 @@ class SectionSplitter {
     return header && { contentDepth: this.depth(below), end, header };
   }
 
-  // What introduces a quoted mail at a line: a header block, an attribution, or the banner of
-  // an original or a forwarded message with either of them or alone.
-  private boundaryAt(i: number, depth: number): Mark | undefined {
+  private boundaryAt(i: number, depth: number) {
     const header = quotedHeader(this.lines, i, this.end);
 
     if (header && this.sameDepth(i, header.end + 1, depth)) {
@@ -714,15 +662,14 @@ class SectionSplitter {
     }
 
     return banner
-      ? { contentDepth: depth, end: i + 1, header: { format: "banner" } }
+      ? ({
+          contentDepth: depth,
+          end: i + 1,
+          header: { format: "banner" },
+        } satisfies Mark)
       : undefined;
   }
 
-  // A run of blank lines, read with the line below it. A blank line never ends a mail by
-  // itself: clients quote the gap between two paragraphs with fewer markers. Where the next
-  // line does end mails, the blank lines from the first one that is quoted less deeply on
-  // belong to the mail that goes on. Where the next line is quoted more deeply, the blank
-  // lines of that depth open the deeper mail. Returns the last line of the run.
   private blanks(i: number) {
     let next = i;
 
@@ -732,7 +679,6 @@ class SectionSplitter {
 
     const top = this.top?.contentDepth;
 
-    // Blank lines above the first mail of the section belong to it.
     if (top === undefined) {
       return next - 1;
     }
@@ -773,7 +719,6 @@ class SectionSplitter {
 
     this.closeDeeper(depth, i);
 
-    // History beyond a cap is not read any further.
     if (this.top?.part) {
       this.append(i);
 
@@ -805,8 +750,6 @@ class SectionSplitter {
     return i;
   }
 
-  // Lines that nothing introduces: the start of a section, where a mail of the section above
-  // can continue, a deeper quote level, or lines outside the outermost mail after the cap.
   private openUnintroduced(start: number, depth: number) {
     if (!this.top) {
       const carried = this.mails.length
@@ -823,8 +766,7 @@ class SectionSplitter {
     }
   }
 
-  /** Split the section and return the mails that are still open at its end. */
-  split(): Carry {
+  split() {
     for (let i = this.start; i < this.end; i += 1) {
       i = this.text(i) ? this.line(i) : this.blanks(i);
     }
@@ -865,7 +807,7 @@ export const splitQuotedMails = (
   lines: readonly string[],
   sections: readonly SplitRange[],
   maxDepth = defaultHistoryDepth
-): (SplitMail[] | undefined)[] => {
+) => {
   const split: (SplitMail[] | undefined)[] = [];
   let count = 0;
   let carry: Carry = [];
@@ -920,7 +862,9 @@ export const splitQuotedMailsOnce = (
 };
 
 /** Every mail of a split with the mails that it quotes, in source order. */
-export const everyMail = (mails: readonly SplitMail[]): SplitMail[] =>
+export const everyMail: (mails: readonly SplitMail[]) => SplitMail[] = (
+  mails
+) =>
   mails.flatMap((mail) => [
     mail,
     ...mail.parts.flatMap((part) =>

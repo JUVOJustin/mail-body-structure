@@ -8,10 +8,13 @@ interface QuoteOptions {
 }
 
 /** Wrap selected body content for an outgoing reply, keeping the source document intact. */
-export const quoteMailBody = (
+export const quoteMailBody: (
   document: MailBodyDocument,
-  { includeSignatures = false, includeQuotes = true }: QuoteOptions = {}
-): MailBodyDocument => {
+  { includeSignatures, includeQuotes }?: QuoteOptions
+) => MailBodyDocument = (
+  document,
+  { includeSignatures = false, includeQuotes = true } = {}
+) => {
   assertRenderableDocument(document);
 
   const select = (nodes: BodyNode[], depth: number) => {
@@ -55,7 +58,6 @@ export const quoteMailBody = (
     return children;
   };
 
-  // The new reply quotation occupies the first level.
   const children = select(document.children, 2);
 
   return {

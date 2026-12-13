@@ -70,7 +70,6 @@ export interface MailMarkdownOptions {
 const blocks = ["address", "dd", "details", "dl", "dt", "summary"];
 const layoutTags = [...blocks, ...tableTags];
 
-/** Markup that Markdown cannot express, which a Markdown renderer would print literally. */
 const spanTags = ["ins", "mark", "sub", "sup", "u"];
 
 /** mdream tag overrides that turn layout tables and similar elements into paragraphs. */
@@ -88,7 +87,6 @@ export const contentId = (value: string) =>
     .replace(/^<(?<id>.*)>$/u, "$<id>")
     .trim();
 
-/** RFC 2392 `cid:` URLs are percent-encoded Content-IDs. */
 const cidTarget = (src: string) => {
   try {
     return contentId(decodeURIComponent(src.slice("cid:".length)));
@@ -103,7 +101,6 @@ const isElement = (node: Node): node is ElementNode =>
 const emptyStyle: ReadonlyMap<string, string> = new Map();
 const importantFlag = /!important/iu;
 
-/** Inline CSS declarations, by lowercase property name. */
 const declarations = (style = "") => {
   if (!style) {
     return emptyStyle;
@@ -131,10 +128,6 @@ const declarations = (style = "") => {
 
 const tinyLength = /^(?:0|1)(?:\.0+)?(?:px)?$/u;
 
-/**
- * `mso-hide:all` hides content from Outlook only, which usually reads a VML copy of it instead.
- * That copy is in a conditional comment, which the conversion drops, so the content stays.
- */
 const invisibleStyle = (style: ReadonlyMap<string, string>) =>
   style.get("display") === "none" || style.get("visibility") === "hidden";
 
@@ -221,12 +214,10 @@ export const contentImagePlugin = (
     },
   });
 
-// Browsers ignore whitespace and control characters in a scheme, so `java\tscript:` runs too.
 const ignoredInScheme = /[\p{Cc}\s]/gu;
 const unsafeScheme = /^(?:javascript|vbscript|data):/iu;
 const decodingRounds = 4;
 
-// The value an HTML attribute holds when `value` is its source text, decoded as a browser does.
 const decodeReferences = (value: string) => {
   const [element] = parseFragment(
     `<a title="${value.replaceAll('"', "&quot;")}">`
@@ -267,9 +258,6 @@ export const isUnsafeTarget = (target: string) => {
   return true;
 };
 
-// Browsers remove tabs and line breaks from a URL. Any other space, control character or angle
-// bracket would end or reopen a Markdown destination, so it is percent-encoded, as a browser
-// does with a space.
 const destinationBreak = /[\t\n\r]/gu;
 const destinationSpace = /[\p{Cc}\p{Z}\s<>]/gu;
 
@@ -305,14 +293,8 @@ export const unsafeTargetPlugin = () =>
     },
   });
 
-// An ampersand that starts something a Markdown renderer would read as a character reference.
 const referenceStart = /&(?=#\d{1,7};|#x[\da-f]{1,6};|[a-z][\da-z]{0,31};)/giu;
 
-/**
- * Cleanup rules whose URL rewrite also escapes each `&` that starts a character reference in a
- * link or image destination. A Markdown renderer decodes references there, so without the
- * escape `?a=1&amp;colon;b` would come back as `?a=1:b`; `?a=1&b=2` stays as it is.
- */
 const destinationRules = (options?: CleanOptions) => {
   const rules = clean({ emptyLinkText: true, emptyLinks: true, ...options });
   const rewrite = rules.url;
@@ -327,10 +309,6 @@ const destinationRules = (options?: CleanOptions) => {
   };
 };
 
-/**
- * Whether an element and all it holds are out of the layout: an inline `display:none`, or the
- * `hidden` attribute without an inline `display` that shows the element after all.
- */
 const outOfLayout = (node: ElementNode, style: ReadonlyMap<string, string>) => {
   const display = style.get("display");
 
@@ -359,7 +337,6 @@ export const isHiddenElement = (node: ElementNode) => {
   );
 };
 
-// A `visibility` value that shows an element inside a hidden one.
 const shownVisibility = new Set(["initial", "visible"]);
 const showsVisibility = /visibility\s*:\s*(?:initial|visible)/iu;
 
@@ -426,10 +403,6 @@ const privateUseCharacter = /\p{Co}/gu;
 const numericReference = /&#(?:x(?<hex>[\da-f]+)|(?<decimal>\d+))/giu;
 const firstMarkers = { close: "\uE001", open: "\uE000" };
 
-/**
- * Two private-use characters that neither `source` nor its character references hold, to mark
- * placeholders in the converted text. Throws if every pair is taken.
- */
 const markers = (source: string) => {
   if (
     !source.includes(firstMarkers.open) &&
@@ -463,7 +436,6 @@ const markers = (source: string) => {
   throw new RangeError("The body uses every private-use character.");
 };
 
-// mdream's tag ids of the elements it writes as code, where `<` stays as written, and of `a`.
 const codeTagIds = [23, 34, 46, 82, 92];
 const linkTagId = 26;
 
@@ -474,16 +446,11 @@ const inCode = (node: TextNode) => {
   return codeTagIds.some((id) => (parent?.depthMap[id] ?? 0) > 0);
 };
 
-/** Whether a text node is code or link text, where a renderer finds no addresses. */
 const inCodeOrLink = (node: TextNode) =>
   (node.parent && isElement(node.parent)
     ? (node.parent.depthMap[linkTagId] ?? 0) > 0
     : false) || inCode(node);
 
-// A web address ends at whitespace, `<`, `>`, `"`, an unmatched `]` and any punctuation outside
-// ASCII, such as typographic quotes and CJK full stops; one level of brackets inside it stays.
-// A mail address starts where its run of address characters starts, so a long run without an at
-// sign is read once.
 const addressCharacter = String.raw`(?:[!#-;=?-Z\\^-~]|(?![\p{P}\s])[^\0-\x7F])`;
 
 const address = new RegExp(
@@ -495,7 +462,6 @@ const addressStart = /^(?:(?:https?|ftp):\/\/|www\.)/iu;
 const trailingPunctuation = new Set("?!.,:;*_~'\"");
 const trailingReference = /&[\da-z]+;$/iu;
 
-/** The address without the trailing punctuation that GFM leaves out of an extended autolink. */
 const addressEnd = (text: string) => {
   let opens = 0;
   let closes = 0;
@@ -537,11 +503,6 @@ const destinationPunctuation = /[()\\|]/gu;
 const percent = (character: string) =>
   `%${(character.codePointAt(0) ?? 0).toString(16).toUpperCase().padStart(2, "0")}`;
 
-/**
- * A web address as an explicit link, which every CommonMark renderer reads the same and which
- * ends where the address ends. A `www.` address gets the `http:` target that GFM gives it and
- * keeps its text.
- */
 const explicitLink = (url: string) => {
   if (!url.toLowerCase().startsWith("www.")) {
     return `<${url}>`;
@@ -576,11 +537,9 @@ export const textAddresses = (source = "") => {
       return store(match);
     }
 
-    // mdream has already escaped each `&` that starts a character reference.
     const plain = match.replaceAll("\\&", "&");
     const url = addressEnd(plain);
 
-    // A `www.` that loses its dot, or an address prefix alone, is no address: it stays text.
     if (!addressStart.test(url) || url.replace(addressStart, "") === "") {
       return match;
     }
@@ -718,7 +677,6 @@ export const joinPreformattedLines = (markdown: string) => {
     }
 
     if (lines[next] === open) {
-      // The closing fence, the blank lines and the next opening fence disappear.
       i = next;
     } else {
       open = undefined;
@@ -729,15 +687,9 @@ export const joinPreformattedLines = (markdown: string) => {
   return kept.join("\n").trim();
 };
 
-// C0 controls other than whitespace and DEL show nothing in a mail client. NUL in stored text
-// breaks some databases.
 // oxlint-disable-next-line eslint/no-control-regex -- the rule removes exactly these characters
 const control = /[\0-\b\v\u000E-\u001F\u007F]/gu;
 
-/**
- * Text without lone surrogates, which UTF-8 cannot encode, and without invisible controls, with
- * line breaks normalized as an HTML parser does.
- */
 const wellFormed = (text: string) =>
   text
     .toWellFormed()
@@ -749,10 +701,6 @@ const markdownPunctuation = /[\\`*_[\]<>|~&]/gu;
 const blockMarker = /^(?<marker>[#=+-])/u;
 const orderedMarker = /^(?<number>\d+)(?<delimiter>[.)])/u;
 
-/**
- * Plain text as Markdown that shows it as written: punctuation that Markdown would read is
- * escaped, one line break stays a line break and blank lines separate paragraphs.
- */
 const plainMarkdown = (text: string) =>
   text
     .split(/\n[ \t]*\n\s*/u)
@@ -774,13 +722,8 @@ const plainMarkdown = (text: string) =>
     .filter(Boolean)
     .join("\n\n");
 
-// The starts of addresses that a GFM renderer links on its own.
 const autolinkStart = /(?<scheme>https?|ftp):\/\/|(?<www>www)\./giu;
 
-/**
- * Text as Markdown that shows it as written, on one line, also at the start of a line: block
- * markers are escaped, and an address stays text instead of a link with visible backslashes.
- */
 const inlineText = (text: string) =>
   text
     .replaceAll(/\s+/gu, " ")
@@ -805,9 +748,7 @@ const inlineText = (text: string) =>
 export const imageCaptions = (source = "") => {
   const { close, open } = markers(source);
   const captions: string[] = [];
-  // mdream drops the space after a plugin's output at the start of a block, so the image stays
-  // an image with placeholders until `restore` writes its caption. Their form differs from the
-  // placeholders of `textAddresses` and `textAngleBrackets`, which use the same characters.
+
   const target = `${open}-${close}`;
 
   const image = new RegExp(
@@ -835,7 +776,6 @@ export const imageCaptions = (source = "") => {
           return;
         }
 
-        // mdream calls this hook again when it leaves the image.
         if (node.name !== "img" || node.attributes.src?.trim()) {
           return;
         }
@@ -940,7 +880,6 @@ const linkText = (anchor: HtmlElement) => {
   return values.join("");
 };
 
-// Only the opt-in conversion needs an anchor's full label before writing its opening bracket.
 const applyLinkPolicy = (
   html: string,
   mode: MailMarkdownOptions["suspiciousLinks"]
@@ -981,7 +920,6 @@ const applyLinkPolicy = (
       ({ name }) => name !== "title" && (mode !== "remove" || name !== "href")
     );
 
-    // GFM would otherwise turn a removed URL back into a clickable link.
     if (mode === "remove" && /^(?:https?:\/\/|www\.)/iu.test(label.trim())) {
       node.tagName = "code";
       node.nodeName = "code";
@@ -1070,11 +1008,6 @@ const convert = (input: string, options: MailMarkdownOptions) => {
     : joinPreformattedLines(restored);
 };
 
-// Both marked Setext rules require an underline starting with = or - before the
-// first blank line. Their full regex is costly on long paragraphs in JavaScriptCore.
-// After marked strips quote and list prefixes, scan past lines starting with
-// letters only. Stop at other block markers too, to avoid repeatedly scanning
-// the whole document when consecutive blocks have no blank line between them.
 const setextBoundary = /\n(?:[ \t]*\n|(?<candidate>\P{L}))/u;
 
 class MailTokenizer extends Tokenizer {
@@ -1087,8 +1020,6 @@ class MailTokenizer extends Tokenizer {
 
 const reader = new Marked();
 
-// Elements and attributes that mdream writes as HTML inside Markdown, such as a list in a table
-// cell, and that carry nothing a browser runs.
 const htmlElements = new Set([
   "a",
   "b",
@@ -1143,8 +1074,6 @@ const htmlAttributes = new Set([
   "title",
 ]);
 
-// A start or end tag as the browser's tokenizer reads it. parse5's fragment parser drops `html`,
-// `head` and `body` tags with their attributes, which a page that inserts the HTML keeps.
 const rawTag = /<\/?(?<name>[a-z][^\s/>]*)/giu;
 
 const safeHtml = (html: string) => {
@@ -1213,7 +1142,6 @@ const readsSafely = (markdown: string, gfm: boolean) => {
  */
 export const isSafeMarkdown = (markdown: string) => {
   try {
-    // GFM and plain CommonMark read some text differently, such as a bare address.
     return readsSafely(markdown, true) && readsSafely(markdown, false);
   } catch {
     return false;
@@ -1232,7 +1160,6 @@ export const htmlMailMarkdown = (
   const input = wellFormed(html);
   const fallback = () => wellFormed(plainMarkdown(htmlToText(input)));
 
-  // Character references can write controls again, so the output is cleaned as well.
   try {
     const markdown = wellFormed(
       convert(applyLinkPolicy(input, options.suspiciousLinks), options)
@@ -1249,7 +1176,6 @@ const escapeHtml = (text: string) =>
 
 const quoteMarker = /[ \t]*>[ \t]?/uy;
 
-/** How many `>` markers a line starts with, and the line after them. */
 const quoteLevel = (line: string) => {
   let level = 0;
   let at = 0;
@@ -1264,11 +1190,6 @@ const quoteLevel = (line: string) => {
   return { level, rest: line.slice(at) };
 };
 
-/**
- * Text as HTML that shows it as written: blank lines separate paragraphs, every other line break
- * stays, and lines starting with `>` are a quotation, nested by their number of markers. Nothing
- * else is interpreted, so a reply typed between quoted lines stays the author's text.
- */
 const textHtml = (lines: readonly string[]) => {
   let html = "";
   let block: string[] = [];

@@ -8,11 +8,9 @@ import { parseEmailBody } from "./index.ts";
 import type { MailMention } from "./mentions.ts";
 import type { MailParseContext } from "./thread.ts";
 
-// Deeper prefixes stay visible as text instead of creating an unbounded tree.
 const prefix = /^ {0,3}(?:> ?){1,64}/u;
 const brackets = /<mailto:[^<>\s]+>/iuy;
 
-// Sections and mentions share UTF-16 offsets in the original decoded body.
 const textWriter = (source: string, mentions: MailMention[] = []) => {
   let index = 0;
 
@@ -116,13 +114,12 @@ const sectionNodes = (
   return children;
 };
 
-export const parseBodyText = (
+export const parseBodyText: (
   value: string,
   context?: MailParseContext
-): MailBodyDocument => {
+) => MailBodyDocument = (value, context) => {
   const children: BodyNode[] = [];
 
-  // A rich body does not hold the quoted mails of its history yet.
   const document = parseEmailBody(value, {
     ...context,
     history: { nested: false },

@@ -1,7 +1,6 @@
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 
-// Build both revisions, then run: node scripts/benchmark-signatures.mjs ../baseline/dist ./dist
 const [baselineDirectory, candidateDirectory] = process.argv.slice(2);
 
 if (!baselineDirectory || !candidateDirectory) {
@@ -91,7 +90,6 @@ const markdown = {
   value: `${short.value}\n\nBest,  \n**Robin Lane**  \nLantern Studio  \n[Phone](tel:+12025550148)  \n[Email](mailto:robin@example.test)`,
 };
 
-// One cycle is ten messages. This is a declared synthetic mix, not a production distribution.
 const workloads = [
   ["short prose", [short]],
   ["256 lines of prose", [long]],

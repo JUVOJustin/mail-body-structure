@@ -57,10 +57,10 @@ const redirectHost = (url: URL, displayed: string) => {
 };
 
 /** Compare a visible web address with its actual target without following any links. */
-export const inspectMailLink = (
+export const inspectMailLink: (
   label: string,
   href: string
-): MailLinkWarning | undefined => {
+) => MailLinkWarning | undefined = (label, href) => {
   if (!scheme.test(href) || !/[.。．｡]/u.test(label)) {
     return;
   }

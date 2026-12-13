@@ -21,10 +21,7 @@ const profilePath = /^\/?#user\/profile\/(?<id>[1-9]\d*)$/u;
 const httpLink = /^https?:\/\//iu;
 const unsafeUrl = /[\s\\\p{Cc}]/u;
 
-const mailboxTarget = (
-  name: string,
-  href: string
-): MentionTarget | undefined => {
+const mailboxTarget = (name: string, href: string) => {
   if (!prefixedName.test(name) || /[?#]/u.test(href)) {
     return;
   }
@@ -63,19 +60,20 @@ const mailboxTarget = (
     return;
   }
 
-  return { address, kind: "mailbox" };
+  return { address, kind: "mailbox" } satisfies MentionTarget;
 };
 
-const profileTarget = (
-  href: string,
-  markedId: string | undefined
-): MentionTarget | undefined => {
+const profileTarget = (href: string, markedId: string | undefined) => {
   if (markedId !== undefined && !positiveId.test(markedId)) {
     return;
   }
 
   if (!href && markedId) {
-    return { kind: "zammad-user", origin: null, userId: markedId };
+    return {
+      kind: "zammad-user",
+      origin: null,
+      userId: markedId,
+    } satisfies MentionTarget;
   }
 
   let path = href;
@@ -100,16 +98,16 @@ const profileTarget = (
   const userId = profilePath.exec(path)?.groups?.id;
 
   if (userId && (!markedId || userId === markedId)) {
-    return { kind: "zammad-user", origin, userId };
+    return { kind: "zammad-user", origin, userId } satisfies MentionTarget;
   }
 };
 
 /** Interpret an already-decoded anchor label and target without following the link. */
-export const mentionFromLink = (
+export const mentionFromLink: (
   label: string,
   href: string,
   attributes?: { zammadUserId?: string }
-): MentionTarget | undefined => {
+) => MentionTarget | undefined = (label, href, attributes) => {
   const name = label.trim();
 
   if (!name || /[\r\n]/u.test(name) || unsafeUrl.test(href)) {
@@ -127,11 +125,10 @@ export const mentionFromLink = (
   }
 };
 
-// Microsoft Graph documents this spelling in the message's plain body preview.
 const previewMention =
   /(?<![\p{L}\p{N}\p{M}_@.+-])(?<label>@[\p{L}\p{N}][\p{L}\p{N}\p{M} .'’-]{0,127})<(?<href>mailto:[^<>\s]+)>/giu;
 
-export const mentionsInText = (text: string): MailMention[] => {
+export const mentionsInText = (text: string) => {
   const mentions: MailMention[] = [];
 
   if (!/<mailto:/iu.test(text)) {

@@ -1,7 +1,3 @@
-// Quoted mails as evidence. A reply quotes earlier mails of its own sender, and the stored
-// copies of those mails often lack the footer that the delivered mail carried. The quoted
-// mails of a body are read here from the splitter's line ranges. They never enter the index
-// of a thread, so the rules that tell an inline answer from history do not see them.
 import { canonicalAddress } from "./contact-key.ts";
 import { tailKey } from "./layout-recurrence.ts";
 import type { Tail } from "./layout-recurrence.ts";
@@ -29,7 +25,6 @@ export const historyDepth = (maxDepth?: number) =>
 
 type Normalize = ((line: string) => string) | undefined;
 
-// The comparable rows of a mail's own lines in a line range.
 const rowsIn = (
   lines: readonly string[],
   mail: SplitMail,
@@ -63,11 +58,11 @@ const rowsIn = (
  * The authored parts of a quoted mail, as the recurrence pass reads those of a message: its
  * own rows above the first mail that it quotes and below the last one.
  */
-export const tailsOfMail = (
+export const tailsOfMail: (
   lines: readonly string[],
   mail: SplitMail,
   normalizeLine?: (line: string) => string
-): Tail[] => {
+) => Tail[] = (lines, mail, normalizeLine) => {
   const quotes = mail.parts.filter(({ type }) => type === "quote");
   const first = quotes[0]?.start ?? mail.end;
   const last = quotes.at(-1)?.end ?? mail.end;
@@ -107,7 +102,7 @@ export const historyRanges = (kinds: readonly string[]) => {
  * The authored parts of the mails that a body quotes from one mailbox. Only a header that
  * names the mailbox counts: a name alone can belong to a colleague.
  */
-export const quotedTails = (
+export const quotedTails: (
   lines: readonly string[],
   ranges: readonly SplitRange[],
   context: {
@@ -115,7 +110,7 @@ export const quotedTails = (
     maxDepth?: number;
     normalizeLine?: (line: string) => string;
   }
-): Tail[] =>
+) => Tail[] = (lines, ranges, context) =>
   splitQuotedMailsOnce(lines, ranges, context.maxDepth)
     .flatMap((mails) => everyMail(mails ?? []))
     .filter(({ sender }) => sender?.mailbox === context.mailbox)
@@ -156,17 +151,15 @@ export const quotedPeers = (
 };
 
 const copy = {
-  /** Characters from which one row alone tells a mail apart. */
   alone: 24,
-  /** Rows by which a quoted mail and the message must begin alike. */
+
   opening: 4,
-  /** Rows of a quoted mail that are compared. */
+
   rows: 24,
-  /** The row of the message by which the quoted mail must begin. */
+
   top: 1,
 };
 
-// The first comparable own rows of a quoted mail, as the index of a thread holds them.
 const firstRows = (
   lines: readonly string[],
   mail: SplitMail,
@@ -238,7 +231,6 @@ export const copiedMessage = (
   return best;
 };
 
-// A name by its words, in any order: "Lind, Ada" is "Ada Lind".
 const nameKey = (name: string) => {
   const words = name.toLowerCase().match(/[\p{L}\p{M}\d]+/gu) ?? [];
 

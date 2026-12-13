@@ -105,7 +105,7 @@ const integer = /^-?\d+$/u;
 const attr = (node: HtmlElement, name: string) =>
   node.attrs.find((attribute) => attribute.name === name)?.value;
 
-const element = (tag: BodyTag): BodyElement => ({
+const element: (tag: BodyTag) => BodyElement = (tag) => ({
   children: [],
   tag,
   type: "element",
@@ -204,7 +204,6 @@ const readCell = (result: BodyAttributes, node: HtmlElement, tag: BodyTag) => {
   }
 };
 
-// A forwarded message keeps its quotation without becoming history.
 const historyCitation = (node: HtmlElement) =>
   (isMailCitation(node) && !isForwardCitation(node)) || isGmailReplyQuote(node);
 
@@ -297,7 +296,6 @@ const describeAttributes = (
   return result;
 };
 
-// Scope each search to this table's row groups. A nested data table keeps its own semantics.
 const layoutTable = (table: HtmlElement) => {
   const role = attr(table, "role")?.trim().toLowerCase();
 
@@ -359,8 +357,6 @@ const isGmailAttribution = (sibling: HtmlNode) =>
   ("tagName" in sibling &&
     attr(sibling, "class")?.split(/\s+/u).includes("gmail_attr"));
 
-// Gmail and Yahoo wrap the attribution and the quoted reply in one block. A
-// forwarded message in the same wrapper stays an ordinary block.
 const wrapperTag = (node: HtmlElement) => {
   if (isGmailWrapper(node)) {
     return isGmailForward(node) || isGmailInterleaved(node)
@@ -374,7 +370,6 @@ const wrapperTag = (node: HtmlElement) => {
 };
 
 const semanticTag = (node: HtmlElement) => {
-  // Gmail places the real quotation inside an attributed quote wrapper.
   if (
     node.tagName === "blockquote" &&
     node.parentNode &&
@@ -505,7 +500,6 @@ const finishAnchor = (anchor: Anchor) => {
 };
 
 const normalizeSignatures = (root: MailBodyDocument) => {
-  // Read backwards within each quotation, retaining only enough following text for the attribution recognizer.
   const pending: (BodyNode | { restore: string })[] = [...root.children];
   let following = "";
 
@@ -554,7 +548,6 @@ const isHidden = (node: HtmlElement, css: ReadonlyMap<string, string>) =>
   css.get("visibility") === "hidden" ||
   css.get("mso-hide") === "all";
 
-// Apple Mail puts the attribution in a separate block just before its quoted reply.
 const isAttributionBlock = (node: BodyNode | undefined) => {
   if (node?.type !== "element" || (node.tag !== "div" && node.tag !== "p")) {
     return false;
@@ -590,8 +583,6 @@ const isAttributionBlock = (node: BodyNode | undefined) => {
   return attribution.test(text.trim());
 };
 
-// Thunderbird and Gmail mark their attribution blocks, so any language
-// qualifies. A hidden block leaves no output, so it marks nothing.
 const markedAttribution = (quote: HtmlElement) => {
   const before = previousElement(quote);
 
@@ -696,7 +687,6 @@ const appendText = (entry: Visit, text: string) => {
   output.push({ type: "text", value: text });
 };
 
-// Word-based Outlook wraps its bordered header in a block; the outer one starts the history.
 const isReplyDivider = (node: HtmlElement) =>
   isOutlookDivider(node) &&
   !(
@@ -766,8 +756,7 @@ const importElement = (node: HtmlElement, entry: Visit, state: ImportState) => {
   }
 };
 
-// A complete message can contain metadata in its head. Fragments keep parse5's contextual recovery.
-const bodyChildren = (value: string): HtmlNode[] => {
+const bodyChildren = (value: string) => {
   if (!/^\s*(?:<!doctype\s+html\b|<(?:html|head)\b)/iu.test(value)) {
     return parseFragment(value).childNodes;
   }
@@ -820,8 +809,6 @@ const newSection = (tag: "blockquote" | "signature", children: BodyNode[]) => {
   return section.children;
 };
 
-// An Outlook reply divider starts history at its sibling position. A signature ends when the
-// next explicit quotation starts. Both markers keep attachments, markup and nested history.
 const groupSiblings = (nodes: BodyNode[], dividers: Set<BodyElement>) => {
   const result: BodyNode[] = [];
   let history = result;
@@ -885,8 +872,6 @@ const groupBoundaries = (
   }
 };
 
-// Only the trailing authored region is eligible. Keep the original subtrees for the
-// AST; the projected text is evidence for choosing a sibling boundary.
 const protectedFooterTags = new Set([
   "blockquote",
   "signature",
@@ -905,9 +890,9 @@ const whitespaceNode = (node: BodyNode) =>
 interface FooterBudget {
   nodes: number;
   explicit: boolean;
-  /** Keep original link targets, and leave out what has no comparable text. */
+
   reference?: boolean;
-  /** Also keep the formatting that changes what a row says. */
+
   exact?: boolean;
 }
 
@@ -943,8 +928,6 @@ const footerLabel = (
   return blockTags.has(node.tag) ? `\n${label}\n` : label;
 };
 
-// Icon-and-value rows are common in contact cards. A row of ordinary data cells
-// is a barrier unless the sender marked the table as presentational.
 const footerRow = (
   node: BodyElement,
   layout: boolean,
@@ -972,19 +955,22 @@ const footerRow = (
   return `\n${parts.join("")}\n`;
 };
 
-// An image in the footer text. Its declared size rides along in the target's fragment, so the
-// layout pass can tell a logo from a screenshot.
 const projectedImage = ({ width, height }: BodyAttributes) =>
   Number.isInteger(width) && Number.isInteger(height)
     ? `![image](cid:image#size=${width}x${height})`
     : "![image](cid:image)";
 
-const footerProjection = (
+const footerProjection: (
   node: BodyNode,
   remaining: FooterBudget,
+  depth?: number,
+  inLayoutTable?: boolean
+) => string | undefined = (
+  node,
+  remaining,
   depth = 0,
   inLayoutTable = false
-): string | undefined => {
+) => {
   remaining.nodes -= 1;
 
   if (remaining.nodes < 0 || depth > 32) {
@@ -1066,15 +1052,12 @@ const footerReference = (
 };
 
 interface FooterProjection {
-  /** The lines with their link targets, as the conversation holds them. */
   exact: string[];
   floor: number;
   lines: string[];
   starts: (number | undefined)[];
 }
 
-// The pieces of a node with original link targets, one per piece of its footer text. An image,
-// or a link that no text can spell, leaves the node without a comparable row.
 const exactPieces = (node: BodyNode, count: number) => {
   const pieces = footerProjection(node, {
     exact: true,
@@ -1092,7 +1075,7 @@ const projectFooterSiblings = (
   nodes: BodyNode[],
   start: number,
   end: number
-): FooterProjection | undefined => {
+) => {
   const lines = [""];
   const exact = [""];
   const starts: (number | undefined)[] = [];
@@ -1119,8 +1102,6 @@ const projectFooterSiblings = (
     const exactParts = exactPieces(node, pieces.length);
 
     for (const [j, piece] of pieces.entries()) {
-      // Nested containers can contribute many consecutive visual breaks. One
-      // blank line records the paragraph boundary without exhausting the lookback.
       if (j && !(lines.at(-1) === "" && lines.at(-2) === "")) {
         lines.push("");
         exact.push("");
@@ -1144,9 +1125,6 @@ const projectFooterSiblings = (
   return budget.explicit ? undefined : { exact, floor, lines, starts };
 };
 
-// The layout pass for rich text that the card rules leave alone: the last marks, when they
-// reach the end of the text, become one signature. It stays visible unless the reader was
-// already shown every row of it.
 const layoutCandidate = (
   { exact, floor, lines }: FooterProjection,
   context: MailParseContext
@@ -1182,8 +1160,6 @@ const layoutCandidate = (
   };
 };
 
-// A rich body holds one signature element. When rows below the card's last contact, address,
-// notice or logo belong to it, one of them can be typed, so the element stays visible.
 const certainCard = <
   T extends { start: number; end: number; signatureEvidence?: string },
 >(
@@ -1236,7 +1212,6 @@ const markFooterSiblings = (
 
   const candidate =
     certainCard(
-      // The rows with their link targets, where a row has comparable ones.
       lines.map((line, i) => (exact[i]?.includes("\u0000") ? line : exact[i])),
       semanticSignatureStart(
         lines,
@@ -1294,7 +1269,6 @@ export const detectRichSignature = (
   source: string,
   context: MailParseContext = {}
 ) => {
-  // Two distinct channels always include an email or a website. Entities may encode either.
   if (!/(?:[@＠&]|:\/\/|：／／|www[.．])/iu.test(source)) {
     return document;
   }
@@ -1331,8 +1305,6 @@ export const detectRichSignature = (
     }
 
     if (end === start + 1 && only?.type === "element" && only.tag === "p") {
-      // A single paragraph can hold the whole email with BR-separated lines.
-      // Split its content into paragraphs on either side of the signature boundary.
       splitFooterParagraph(nodes, start, only, context);
     } else {
       markFooterSiblings(nodes, start, end, context);
@@ -1344,10 +1316,7 @@ export const detectRichSignature = (
   return document;
 };
 
-export const parseBodyHtml = (
-  value: string,
-  context?: MailParseContext
-): MailBodyDocument => {
+export const parseBodyHtml = (value: string, context?: MailParseContext) => {
   const document: MailBodyDocument = { children: [], type: "document" };
 
   const pending: (Visit | Close)[] = bodyChildren(value)

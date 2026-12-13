@@ -56,7 +56,7 @@ export const structureRanges = (
   text: string,
   lineCount: number,
   structure: MailStructure | undefined
-): MailStructureRange[] => {
+) => {
   if (
     structure?.version !== 1 ||
     !Array.isArray(structure.ranges) ||
@@ -77,11 +77,14 @@ export const structureRanges = (
 };
 
 /** Converts a line interval to UTF-16 offsets, including the line break after it. */
-export const lineSpan = (
+export const lineSpan: (
   offsets: readonly number[],
   length: number,
   { start, end }: TextRange
-): TextRange => ({ end: offsets[end] ?? length, start: offsets[start] });
+) => TextRange = (offsets, length, { start, end }) => ({
+  end: offsets[end] ?? length,
+  start: offsets[start],
+});
 
 /** Converts character ranges that start on line boundaries to line intervals. */
 export const lineRanges = <Range extends TextRange>(
@@ -105,8 +108,6 @@ export const lineRanges = <Range extends TextRange>(
   });
 };
 
-// Client markup outranks the text heuristic: client history is a quote even when the sender
-// omitted the attribution, and a forwarded message stays authored.
 export const markRanges = (
   document: MailDocument,
   text: string,
@@ -173,7 +174,6 @@ export const markRanges = (
   document.children = sections;
 };
 
-// Walk the recorded frontiers back from the end to recover the matched diagonals.
 const backtrack = (
   trace: readonly Int32Array[],
   distance: number,
@@ -230,8 +230,6 @@ const withPrefix = (prefix: number, tail: readonly [number, number][]) => {
   return pairs;
 };
 
-// Myers' O((N+M)D) difference algorithm. Returns matched index pairs in order,
-// or undefined when the sequences differ by more than `limit` edits.
 const commonPairs = (
   a: readonly string[],
   b: readonly string[],
@@ -240,8 +238,6 @@ const commonPairs = (
   const nTotal = a.length;
   const mTotal = b.length;
 
-  // Myers' d=0 snake always consumes the full common prefix first, so stripping it upfront
-  // produces identical pairs while avoiding Int32Array work on identical prefixes.
   let prefix = 0;
 
   while (prefix < nTotal && prefix < mTotal && a[prefix] === b[prefix]) {
@@ -337,7 +333,6 @@ const tokensFromWords = (
   return result;
 };
 
-// Blank lines never anchor an alignment.
 const lineKeysFromWords = (
   lineWords: readonly (readonly string[])[],
   side: string
@@ -353,11 +348,11 @@ const undecided = -2;
  * the lines around them agree. Returns undefined when `from` does not belong to the structure or
  * the renderings differ too much to align.
  */
-export const alignMailStructure = (
+export const alignMailStructure: (
   structure: MailStructure,
   from: string,
   to: string
-): MailStructure | undefined => {
+) => MailStructure | undefined = (structure, from, to) => {
   const source = sourceLines(from).lines;
   const ranges = structureRanges(from, source.length, structure);
 
@@ -374,7 +369,6 @@ export const alignMailStructure = (
     owner.fill(index, range.start, range.end);
   }
 
-  // Compute tokenized words once per line and reuse them for both line anchors and gap diffs.
   const sourceWords = source.map(words);
   const targetWords = target.map(words);
 
@@ -421,8 +415,6 @@ export const alignMailStructure = (
 
   alignGap(source.length, target.length);
 
-  // Link targets and escapes exist in only one rendering, so a line can match few of its words.
-  // Words from two different ranges make it ambiguous; it then stays in the message.
   const assigned = votes.map((line) => {
     if (!line.size) {
       return undecided;
@@ -431,8 +423,6 @@ export const alignMailStructure = (
     return line.size === 1 ? [...line.keys()][0] : message;
   });
 
-  // An unmatched line, such as an image reference, belongs to a range only between
-  // two lines of that range, or after the last one.
   for (let i = 0; i < assigned.length; i += 1) {
     if (assigned[i] !== undecided) {
       continue;

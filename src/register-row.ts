@@ -1,51 +1,35 @@
-// Rows of the commercial register, tax numbers and the management, as legal footers hold
-// them. Each check finds a label and then reads a bounded stretch of the row after it, step
-// by step, so that no row makes a pattern try its splits.
-
-// How many characters after a label are read, and how many words of a list of names.
 const span = 240;
 const nameWords = 40;
 
-// Where a label starts. The value after it decides whether the row is a register row.
 const labels =
   /(?:(?<section>HR ?[AB])|(?<trade>RCS|R\.C\.S\.)|(?<tax>USt|Umsatzsteuer|VAT|UID|MwSt|BTW|TVA|P\. ?IVA|Partita IVA)|(?<fiscal>Steuernummer|Steuer-?Nr\.?|St\.?-Nr\.?)|(?<company>Company (?:registration |reg\. )?(?:no|number)\.?|Company registration)|(?<chamber>KvK(?:[- ]?(?:nr|nummer)\.?)?|SIRET|SIREN)|(?<identity>CIF|NIF|NIP)|(?<court>Amtsgericht|Registergericht|Handelsregister)|(?<names>Geschäftsführ(?:er|erin|erinnen|ung)|Geschäftsführender? Gesellschafter(?:in)?|Managing Directors?|Vorstand|Vorstandsvorsitzender?|Aufsichtsratsvorsitzender?|Inhaber(?:in)?|Prokurist(?:in)?)|(?<seat>Sitz(?: der Gesellschaft)?)|(?<office>Registered office|Sede legale|Siège social|Domicilio social|Siedziba)|(?<registered>Registered in))(?!\p{L})/giu;
 
-// A label starts a word: "CHRB 12" holds none.
 const wordEnd = /[\p{L}\p{N}]/u;
 
 const separator = /^[,;·|•/()–-]/u;
 
-// Whether the row ends here or goes on with a separator, as "… · HRB 4711" does.
 const closes = (rest: string) => {
   const text = rest.trimStart();
 
   return text === "" || separator.test(text);
 };
 
-// The commercial register spells its section in capitals: "HRB 4711", not "HR B2B".
 const sectionLabel = /^HR ?[AB]$/u;
 
-// A word in lower case after the number makes a sentence: "HRB 5512 ist falsch".
 const sectionNumber =
   /^\s{0,3}(?:-?\s{0,3}Nr\.?)?\s{0,3}:?\s{0,3}\d{2,}(?![\p{L}\d])(?! (?!(?:beim?|am|im|des|vom) )\p{Ll}{2})/u;
 
-// "CIF: B12345678".
 const identityNumber = /^[\s.:]{0,6}[A-Z]?\d{7,10}[A-Z]?(?![\p{L}\d])/u;
 
-// The label in capitals; "nip 1234567 tak" is a sentence.
 const identityLabel = /^(?:CIF|NIF|NIP)$/u;
 
-// "RCS Paris B 123 456 789".
 const tradeNumber =
   /^ {1,3}\p{Lu}[\p{L}-]{1,30}(?: {1,3}[AB])? {1,3}\d{3} ?\d{3} ?\d{3}(?![\p{L}\d])/u;
 
-// The label in capitals: "RCS", "R.C.S.".
 const tradeLabel = /^R\.?C\.?S\.?$/u;
 
 const digits = /^[\s.:°]{0,6}(?<number>\d[\d /.-]{3,40})/u;
 
-// A number with at least `least` digits, below which the row ends: "Steuer-Nr. 5 fehlt" and
-// "Company no. is 0815" are sentences.
 const numbered = (rest: string, least: number) => {
   const match = digits.exec(rest);
   const number = match?.groups?.number ?? "";
@@ -62,8 +46,6 @@ const taxWord =
 
 const taxLead = /^[-.\s]{0,4}:?\s{0,4}/u;
 
-// A tax number starts with a country code in capitals or has eight digits. "VAT of 250 EUR"
-// and "USt in 2024" are neither.
 const taxNumber = /^(?:[A-Z]{2,3}[ -]?\d[\d .-]{4,40}|(?:\d[ /.-]?){8,40})/u;
 const date = /^\d{1,4}[-./]\d{1,2}[-./]\d{1,4}(?!\d)/u;
 const currency = /[€$£¥]|(?<!\p{L})(?:eur|euro|usd|chf|gbp)(?!\p{L})/iu;
@@ -86,7 +68,6 @@ const taxValue = (after: string) => {
 
   const number = taxNumber.exec(rest);
 
-  // A word in lower case after the number makes a sentence: "VAT 12345678 units".
   return (
     number !== null &&
     !date.test(rest) &&
@@ -102,8 +83,6 @@ const placeNext =
 
 const placeWords = 3;
 
-// A place of up to three words, below which `ends` holds: "Northport", "Frankfurt am
-// Main". "TBD" is none, and neither is a place that a sentence goes on from.
 const place = (rest: string, ends: (below: string) => boolean) => {
   let match = placeWord.exec(rest);
   let read = 0;
@@ -134,13 +113,9 @@ const connector = /^(?:und|and|et|y|&|&amp|von|van|de|der|den|zu)$/u;
 const nameWord = /^\p{Lu}[\p{L}'’.-]*$/u;
 const bracketed = /^\([^)]{1,12}\)$/u;
 
-// How the persons named represent the company: "…, beide einzelvertretungsberechtigt".
 const representation =
   /vertretungsberechtigt|vertretungsbefugt|geschäftsführend|gesellschafter|vorsitzend|authori[sz]ed|jointly/iu;
 
-// Names after the label: capitalized words with titles, "und" and commas between them, up to
-// the end of the row, a separator or a clause on how they represent the company. One word is
-// no list of names, and a verb makes a sentence: "Geschäftsführung: Freigabe erteilt".
 const named = (rest: string) => {
   const words = rest.trim().split(/\s+/u, nameWords);
   let names = 0;
@@ -182,7 +157,6 @@ const country = /^ {1,3}\p{Lu}\p{Ll}{2,30}(?: (?:and|&) \p{Lu}\p{Ll}{2,30})?/u;
 const afterCountry =
   /^\s{0,3}(?:$|[,;:.·|(–-]|(?:No|Number|Company|under|with)(?!\p{L}))/u;
 
-// "Registered in England and Wales", not "Registered in March".
 const registeredIn = (rest: string) => {
   const match = country.exec(rest);
 
@@ -266,7 +240,6 @@ export const registerRow = {
   test: (row: string) => {
     const text = row.replaceAll(/[*_]/gu, "");
 
-    // One pattern object walks the row; it starts at the front for every row.
     labels.lastIndex = 0;
 
     for (

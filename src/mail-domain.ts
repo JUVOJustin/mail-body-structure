@@ -1,7 +1,3 @@
-// Organizations by mail and web domain. A registry may sell names below a generic second
-// level, as in `quarry.co.uk`; the organization is then the label below it, not `co`.
-
-// Second-level labels below a country code that registries use as public suffixes.
 const publicSecondLevel = new Set([
   "ac",
   "asso",

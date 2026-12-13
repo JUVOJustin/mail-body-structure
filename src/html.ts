@@ -103,13 +103,11 @@ interface TextRange {
 }
 
 interface HtmlEvidence extends TextRange {
-  /** Link-derived text used to score contact fields. */
   replacement?: string;
-  /** Historical matching retains the original target as well as the visible text. */
+
   reference?: string;
 }
 
-// Shift sorted ranges after a normalization edit and discard ranges that the edit removes.
 const replaceRanges = <Range extends TextRange>(
   text: string,
   ranges: Range[],
@@ -181,19 +179,16 @@ const normalize = (part: Segment) => {
   return part;
 };
 
-// Synthetic containers around an Outlook header and the forwarded message after it.
 const forwardRuns = new WeakSet<DefaultTreeAdapterTypes.Element>();
 const outlookRuns = new WeakSet<DefaultTreeAdapterTypes.Element>();
 
 const historyCitation = (node: DefaultTreeAdapterTypes.Element) =>
   (isMailCitation(node) && !isForwardCitation(node)) || isGmailReplyQuote(node);
 
-// Client markup decides between reply history and a forwarded message. Other
-// quotations stay authored unless the text carries an attribution.
-const boundaryKind = (
+const boundaryKind: (
   node: DefaultTreeAdapterTypes.Element,
   attr: (name: string) => string | undefined
-): Pick<Boundary, "kind" | "source"> | undefined => {
+) => Pick<Boundary, "kind" | "source"> | undefined = (node, attr) => {
   if (forwardRuns.has(node)) {
     return { kind: "forward", source: "outlook-header" };
   }
@@ -215,8 +210,6 @@ const boundaryKind = (
       : { kind: "quote" };
   }
 
-  // Each attributed quotation inside Gmail's wrapper is a boundary of its own,
-  // so an answer typed between two of them stays authored.
   if (isGmailWrapper(node)) {
     return isGmailForward(node)
       ? { kind: "forward", source: "gmail-quote" }
@@ -243,7 +236,7 @@ const openBoundary = (
   node: DefaultTreeAdapterTypes.Element,
   start: number,
   quotes: number
-): Boundary | undefined => {
+) => {
   if (
     !node.attrs.length &&
     node.tagName !== "blockquote" &&
@@ -262,7 +255,7 @@ const openBoundary = (
 
     return {
       end: start,
-      // A quotation inside Gmail's reply wrapper is the boundary.
+
       gmailWrapper:
         kind === "quote" &&
         (attr("class")?.split(/\s+/u).includes("gmail_quote") ?? false),
@@ -288,7 +281,7 @@ const htmlAnchor = (
   node: DefaultTreeAdapterTypes.Element,
   start: number,
   allowOuterPrefix: boolean
-): AnchorRange | undefined => {
+) => {
   if (
     node.tagName !== "a" ||
     node.namespaceURI !== "http://www.w3.org/1999/xhtml"
@@ -319,8 +312,6 @@ const collectMentions = (text: string, anchors: AnchorRange[]) => {
     let label = raw.trim();
     let start = anchor.start + raw.length - raw.trimStart().length;
 
-    // Some HTML places the activator immediately outside the link. An adjacent
-    // word or email local part prevents interpreting it as a mention prefix.
     if (
       anchor.allowOuterPrefix &&
       start === anchor.start &&
@@ -493,23 +484,14 @@ const elementId = (node: HtmlNode) =>
     ? node.attrs.find(({ name }) => name === "id")?.value
     : undefined;
 
-// The empty send anchor and rule directly before the header belong to the history.
 const leadsReplyDivider = (node: HtmlNode) =>
   ("value" in node && node.nodeName === "#text" && !node.value.trim()) ||
   ("tagName" in node &&
     (node.tagName === "hr" ||
       /^(?:x_)*appendonsend$/iu.test(elementId(node) ?? "")));
 
-/**
- * Outlook places the history after its header as siblings rather than inside
- * a quotation element. Wrap that run in a mail citation, as other clients do,
- * or mark it as a forwarded message. Outlook on the web marks the header
- * `divRplyFwdMsg`, with an `x_` prefix in received copies; Word-based Outlook
- * draws it with a bordered block.
- */
 type SubjectKind = ReturnType<typeof subjectKind>;
 
-// The header that comes first in document order.
 const firstOutlookHeader = (root: DefaultTreeAdapterTypes.ParentNode) => {
   const pending: HtmlNode[] = root.childNodes.toReversed();
 
@@ -524,8 +506,6 @@ const firstOutlookHeader = (root: DefaultTreeAdapterTypes.ParentNode) => {
   }
 };
 
-// A reply quotes a forwarded message as history. A forward's first header introduces
-// the forwarded message. Without a subject, the header's own subject decides.
 const wrapReplyHistory = (
   root: DefaultTreeAdapterTypes.ParentNode,
   subject: SubjectKind
@@ -588,7 +568,6 @@ const wrapReplyHistory = (
   }
 };
 
-// Traverse the parsed HTML once. Boundaries and links share one decoded text buffer.
 interface ProjectOptions {
   linkWarnings?: MailLinkWarning[];
   protect?: boolean;
@@ -626,7 +605,6 @@ const project = (
     length += text.length;
   };
 
-  // A line ends with the last chunk that holds text.
   const atLineEnd = () => {
     for (let i = chunks.length - 1; i >= 0; i -= 1) {
       if (chunks[i]) {
@@ -637,9 +615,6 @@ const project = (
     return true;
   };
 
-  // A `pre` ends its last line. That break stands in for the next line break of the source or
-  // of a block, so the text reads as it did before: `<div><pre>a</pre></div><div>b</div>`
-  // and `<pre>a</pre>\n<p>b</p>` stay `a\nb`, and `<pre>a</pre> b` becomes `a\nb`.
   let preBreak = -1;
   let preDepth = 0;
 
@@ -660,7 +635,6 @@ const project = (
     return rest.slice(lineBreak[0].length);
   };
 
-  // A block or line break directly after a `pre` uses the line break the `pre` wrote.
   const takesPreBreak = () => {
     const taken = length === preBreak;
     preBreak = -1;
@@ -670,7 +644,7 @@ const project = (
 
   interface CloseElement {
     block: boolean;
-    /** Preformatted text ends its last line, unless the text already does. */
+
     endsLine?: boolean;
     boundary?: Boundary;
     anchor?: AnchorRange;
@@ -720,7 +694,6 @@ const project = (
     }
   };
 
-  // A `br` is a line break of its own; a `pre` counts its depth. True when the tag is done.
   const openLine = (tag: string) => {
     if (tag === "pre") {
       preDepth += 1;
@@ -810,7 +783,6 @@ const project = (
       const value = afterPreBreak(node.value.replaceAll("\u00A0", " "));
 
       if (protectedDepth) {
-        // One non-whitespace character per source line survives all whitespace normalization.
         for (const match of value.matchAll(/\S[^\r\n]*/gu)) {
           const start = length + match.index;
           evidence.push({ end: start + 1, start });
@@ -958,8 +930,6 @@ const htmlSegments = (
       continue;
     }
 
-    // Some clients keep the signature class on every line the sender types below it.
-    // A signature needs authored text above it, outside any signature container.
     if (kind === "signature" && !authoredBefore(text, boundaries, start)) {
       continue;
     }
@@ -1004,8 +974,6 @@ interface SectionRanges {
   subject: SubjectKind;
 }
 
-// Move a segment's ranges to its offset in the joined text. History and forward
-// ranges include the paragraph break after them, except after the last segment.
 const placeSection = (
   section: Segment,
   length: number,
@@ -1124,8 +1092,6 @@ export const htmlMailBody = (html: string) => renderBody(html, true);
  * client's signature begins. Marks that line with the standard separator.
  */
 export const plainMailText = (text: string, html: string | undefined) => {
-  // A signature marker contains "signature" literally or in an HTML-encoded
-  // attribute. Quotation markup alone cannot alter the plain alternative.
   if (!html || !/signature|&/iu.test(html) || !structured(html)) {
     return text;
   }
@@ -1288,7 +1254,6 @@ export const parseHtmlEmailBody = (
 
   const signature = htmlSignatureOptions(text, evidence);
 
-  // The text projection drops image sources, so it cannot corroborate a card containing one.
   const refs =
     context.thread?.confirmedFooters?.size && /<(?:img|svg)\b/iu.test(html)
       ? sourceLines(text).lines.fill("\u0000")
@@ -1297,14 +1262,12 @@ export const parseHtmlEmailBody = (
   const document = parseProjectedBody(text, {
     ...withNestedHistory(parseContext),
     ...signature,
-    // The text does not show which words are struck through, so no row counts as repeated.
+
     asFirst: /<(?:s|del|strike)\b|line-through/iu.test(html),
     signatureReferenceLines: refs,
     structure,
   });
 
-  // In HTML the original links supply identity. Angle-bracket notation in a
-  // text node can be an example and has no corresponding HTML link.
   if (mentions.length) {
     document.mentions = mentions;
   } else {

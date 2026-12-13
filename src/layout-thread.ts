@@ -10,10 +10,8 @@ const link = /(?<!!)\[(?<label>[^\][\n]*)\]\(<?(?<href>[^()<>\s]*)>?\)/gu;
 
 const image = /!\[[^\][\n]*\]\(<?(?<target>[^()<>\s]*)>?(?:\s[^()\n]*)?\)/gu;
 
-// A target that names the same picture in every message.
 const lastingImage = /^(?:https?:\/\/|data:|\/)/iu;
 
-// The scheme that a bare address stands for when a reader follows it.
 const impliedScheme = (label: string) => {
   if (label.includes("@")) {
     return "mailto:";
@@ -22,7 +20,6 @@ const impliedScheme = (label: string) => {
   return /^\+?[\d\s()./-]+$/u.test(label) ? "tel:" : "http://";
 };
 
-// Only the root of a site has the same address with and without its slash.
 const withoutRootSlash = (address: string) =>
   address.replace(/^(?<root>(?:https?:\/\/)?[^/?#]+)\/$/iu, "$<root>");
 
@@ -33,8 +30,6 @@ const showsItsTarget = (label: string, href: string) => {
   return shown === target || impliedScheme(shown) + shown === target;
 };
 
-// Text in brackets that is no link is a note or an image that only its own message resolves:
-// "Docs [1]", "[Docs][1]", "[image: image.png]", "[cid:image001.png]", "<image001.png>".
 const localReference =
   /\[[^\][]*\]|<(?![^<>]*(?:@|:\/\/|tel:))[^<>]+>|\bcid:/iu;
 
@@ -68,7 +63,6 @@ export const rowKey = (
     .replaceAll(/\s+/gu, " ")
     .trim();
 
-  // Most rows hold no link, image or reference.
   if (row && !/[[<]|cid:/iu.test(row)) {
     return row;
   }
@@ -84,8 +78,6 @@ type ThreadIndex = MailThread["index"];
 
 const rowIndexes = new WeakMap<ThreadIndex, Map<string, number[]>>();
 
-// The messages that hold each row, oldest first. Built once per conversation, and only when
-// the layout pass finds a block to compare.
 const messagesByRow = (index: ThreadIndex) => {
   let rows = rowIndexes.get(index);
 
@@ -143,7 +135,6 @@ export const senderWroteFirst = (
 
 const openingIndexes = new WeakMap<ThreadIndex, Map<string, number[]>>();
 
-// The messages that open with each row, oldest first. Built once per conversation.
 const messagesByOpening = (index: ThreadIndex) => {
   let openings = openingIndexes.get(index);
 
@@ -202,7 +193,7 @@ export type VisibleCards = (thread: MailThread) => readonly ShownCard[];
 
 interface CardKeys {
   above?: string;
-  /** The rows from the top. A row that cannot be compared is `undefined`. */
+
   rows: readonly (string | undefined)[];
   known: ReadonlySet<string | undefined>;
 }
@@ -234,18 +225,12 @@ const cardsOf = (thread: MailThread, visibleCards: VisibleCards) => {
   return cards;
 };
 
-// The latest copies decide; older ones are quoted along in them.
 const copies = 4;
 
-// How much of an earlier signature a block has to hold to be that signature again. The rest
-// leaves room for a row that changed.
 const sameCard = 0.75;
 
 const signsOff = (row = "") => isSignOff(plainLine(row));
 
-// Whether a block without a sign-off is an earlier signature again: it has the same first row
-// and the rest of that signature. Other known rows directly below text are an answer, such as
-// the address to ship to.
 const repeatsCard = (
   block: ReadonlySet<string | undefined>,
   card: CardKeys
@@ -268,11 +253,11 @@ export type RepeatedRows = (start: number, end: number) => ReadonlySet<number>;
  * the same mailbox holds the same row in a signature that stayed visible there. They count from
  * a sign-off on, or when the block repeats an earlier signature from its top.
  */
-export const shownInCard = (
+export const shownInCard: (
   lines: readonly string[],
   { from, thread }: MailParseContext,
   visibleCards: VisibleCards
-): RepeatedRows | undefined => {
+) => RepeatedRows | undefined = (lines, { from, thread }, visibleCards) => {
   if (
     !thread?.from ||
     (from !== undefined && canonicalAddress(from) !== thread.from)
@@ -330,7 +315,6 @@ export const shownInCard = (
       }
     }
 
-    // Any line counts as a sign-off that an earlier copy of the signature followed.
     const signOffs = new Set([...cards].map((card) => card.above));
 
     const opens = (line: string) => {
@@ -341,9 +325,6 @@ export const shownInCard = (
 
     const block = new Set(keys.values());
 
-    // A row that stands in the block more often than an earlier signature held it was typed
-    // once more: a name or a number above or below the signature is not the copy in it, and
-    // nothing tells the two apart, so neither counts as shown.
     const held = (key: string | undefined) =>
       Math.max(
         0,
@@ -358,8 +339,6 @@ export const shownInCard = (
       times.set(keys.get(i), (times.get(keys.get(i)) ?? 0) + 1);
     }
 
-    // Only the core of the block is certainly the card: what stands above the sender's name
-    // or below the last contact can be typed, however often it repeats.
     const rows = [...keys.keys()];
 
     const core = signatureCore(
@@ -381,7 +360,6 @@ export const shownInCard = (
         certain.has(i) && (times.get(keys.get(i)) ?? 0) <= held(keys.get(i))
     );
 
-    // A closing alone does not confirm the changed name that signs it.
     if (
       rows.length === 2 &&
       shown.length === 1 &&

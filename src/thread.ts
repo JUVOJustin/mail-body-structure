@@ -70,7 +70,6 @@ export interface MailThread {
   normalizeLine?: ThreadMessage["normalizeLine"];
 }
 
-// Ordinary prose with isolated ASCII spaces can use the original line.
 const needsNormalization = /[>[\\*_`]|[^\S ]| {2}/u;
 
 const stripLine = (line: string) => {
@@ -120,7 +119,6 @@ export const plainLine = (line: string) => {
   return normalized;
 };
 
-// Outlook sometimes adds a field label when quoting a bare contact address.
 const labelledMailbox = /^e-?mail\s*:\s*(?<address>[^\s<>@]+@[^\s<>@]+)$/iu;
 
 export const comparable = (
@@ -134,8 +132,6 @@ export const comparable = (
   return key.includes("@") ? key.replace(labelledMailbox, "$<address>") : key;
 };
 
-// The index reads messages again at parse time, so it keeps its own copy of everything that
-// the caller could still reorder or change.
 const copyMessage = ({
   author,
   body,
@@ -143,7 +139,7 @@ const copyMessage = ({
   id,
   normalizeLine,
   structure,
-}: ThreadMessage): ThreadMessage => ({
+}: ThreadMessage) => ({
   author,
   body,
   from,
@@ -271,7 +267,6 @@ export const createMailThreads = (correspondence: readonly ThreadMessage[]) => {
 export const seenBefore = (thread: MailThread, line: string) =>
   (thread.index.occurrences.get(line)?.[0]?.[0] ?? Infinity) < thread.at;
 
-// A quoted line with an answer typed after it still begins with the quoted text.
 export const extendsEarlierLine = (thread: MailThread, line: string) => {
   for (
     let end = line.indexOf(" ", 12);

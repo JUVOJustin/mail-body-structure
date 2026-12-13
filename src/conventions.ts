@@ -6,14 +6,9 @@ export const signatureDelimiter = /^\\?-\\?-[ \t]*$/u;
 
 export const quoted = /^ {0,3}>/u;
 
-// Webmail attributions that only differ by word order carry a time, which tells them apart from prose.
-// The span before a connecting word stops at its first occurrence, so a row that never closes is read once.
 export const attribution =
   /^(?:On .+ wrote:|Am .(?:(?! schrieb ).)* schrieb .+:|.(?:(?! schrieb am ).)* schrieb am .+:|Le .+ a écrit ?:|(?=.*\d:\d\d)(?:Am .(?:(?! hat ).)* hat .+ geschrieben|.(?:(?! hat am ).)* hat am .+ geschrieben|Op .(?:(?! schreef ).)* schreef .+|El .+ escribió|Il .+ ha scritto|Em .+ escreveu) ?:)$/iu;
 
-// Outlook writes a header block instead of an attribution line and quotes without markers.
-// A normalized header starts with one of these letters. Quote markers, whitespace,
-// Markdown syntax and separators can precede or wrap it in the source.
 const headerInitial = /^[adfov]/iu;
 const formattedInitial = /^[\s\\*_>`[!=-]/u;
 
@@ -22,8 +17,6 @@ const headerFrom = /^(?:von|absender|from|de|da|van|od|fra|från)\s*:\s*\S/iu;
 const headerDate =
   /^(?:gesendet(?: am)?|sent|date|datum|envoyé|enviado(?: el)?|enviada(?: em)?|fecha|data|inviato|verzonden|wysłano|odesláno|skickat|sendt)\s*:\s*\S/iu;
 
-// "Absender" and "Gesendet am" also label authored forms, so with them only a
-// date field that contains a digit marks a header.
 const formLabel = /^(?:absender|gesendet am)\s*:/iu;
 
 const datedField = (line: string, form: boolean) =>
@@ -36,8 +29,6 @@ export const headerField =
 const subjectLabel =
   "betreff|subject|objet|oggetto|asunto|assunto|onderwerp|temat|předmět|ämne|emne";
 
-// Forward prefixes: WG (de), FW/FWD (en), TR (fr), I (it), RV/REENV (es),
-// ENC (pt), DOORST (nl), PD (pl), VB (sv), VS (fi).
 const forwardSubject = new RegExp(
   `^(?:${subjectLabel})\\s*:\\s*(?:wg|fw|fwd|tr|wtr|rv|reenv|i|enc|doorst|pd|vb|vs)\\s*:`,
   "iu"
@@ -45,9 +36,6 @@ const forwardSubject = new RegExp(
 
 const subjectField = new RegExp(`^(?:${subjectLabel})\\s*:`, "iu");
 
-// Reply prefixes: RE (en, es, fr, it), AW/ANTWORT (de), ANTW (nl), SV (sv, da, no),
-// ODP (pl), R/RIF (it), RES (pt), YNT (tr), VÁ (cs), ОТВ (ru). VS is left out: it
-// also marks a forward.
 const replyPrefix =
   /^\s*(?:re|aw|antw(?:ort)?|sv|odp|r|rif|res|ynt|vá|отв)\s*(?:(?:\[\d+\]|\(\d+\))\s*)?:/iu;
 
@@ -81,8 +69,6 @@ const separator = new RegExp(
   "iu"
 );
 
-// A forwarded-message heading on its own line: between dashes, or a short line that ends with
-// a colon, as in "Begin forwarded message:".
 const forwardBanner = (line: string) =>
   line.length <= 100 &&
   forwardMarker.test(line) &&
@@ -97,8 +83,6 @@ export const messageBanner = (line: string) => {
   return forwardBanner(line) ? "forwarded" : undefined;
 };
 
-// A client wraps a long attribution after its date or mailbox. A sentence
-// that ends before a lead-in such as "Er schrieb:" is authored.
 export const wrappedAttribution = (first: string, second: string) =>
   Boolean(first) &&
   !/[.!?。]$/u.test(first) &&
@@ -120,8 +104,6 @@ const trailingMailboxColon =
 const attributionParticle =
   /^(?:von|van|vom|zu|zur|de|del|della|der|den|des|di|da|dos|das|du|la|le|los|las|bin|ibn|al|el|ten|ter|&)$/iu;
 
-// An imperative with a person's name ("Call Alice") can otherwise look like
-// that sender even when the mailbox agrees with its last word.
 const addressedRequest = /^(?:call|contact|email|send|please|bitte)\s/iu;
 
 const isAttributionName = (name: string) =>
@@ -134,8 +116,6 @@ const isAttributionName = (name: string) =>
         /^[\p{Lu}\p{Lt}\p{Lo}][\p{L}\p{M}’'·.-]*,?$/u.test(word)
     );
 
-// Compare whole name tokens or initials, never substrings or the organization.
-// A shared mailbox like team@ cannot vouch for a name ending in "Team".
 const matchesLocalPart = (name: string, local: string) => {
   const words = lettersOf(name);
   const [first] = words;
@@ -158,9 +138,6 @@ const matchesLocalPart = (name: string, local: string) => {
   );
 };
 
-// The whole line must be a dated sender and mailbox. A single quoted excerpt
-// can follow a typed label too, so require either a nested reply marker or a
-// mailbox that corroborates the name when there is no second quoted line.
 export const datedMailboxAttribution = (
   line: string,
   firstQuoted: string,
@@ -247,7 +224,7 @@ const headerTo = /^(?:an|bis|empfänger|to|à|a|para|aan|do|komu|till|til)\s*:/i
 
 const headerCopy = /^(?:cc|dw|kopie)\s*:/iu;
 
-const fieldKind = (line: string): HeaderFieldKind => {
+const fieldKind = (line: string) => {
   if (headerFrom.test(line)) {
     return "from";
   }
@@ -281,8 +258,7 @@ export const outlookHeader = (lines: string[], i: number) => {
   let dated = false;
   const sender = plainLine(lines[from]);
   const form = formLabel.test(sender);
-  // A mail header follows a separator or names a mailbox or a subject.
-  // "Von: Hamburg, An: Berlin, Datum: 12.05." is a form the author filled in.
+
   let mail = from !== i || sender.includes("@");
 
   for (let k = from + 1; k < Math.min(lines.length, from + 8); k += 1) {
@@ -315,9 +291,6 @@ export const outlookHeader = (lines: string[], i: number) => {
     : null;
 };
 
-// Without quote markers, only a time together with the quoted sender's mailbox
-// tells a webmail attribution apart from an authored lead-in such as
-// "Am 12.03.2025 um 14:30 schrieb mir Ihr Kollege, dass …:".
 const webmailStamp = (line: string) =>
   /\d:\d\d/u.test(line) && /\S@\S/u.test(line);
 
@@ -455,7 +428,6 @@ const pastedField = /^(?<label>\p{L}[\p{L}\p{M} .-]{0,24}?)\s?[:：]\s*\S/u;
 const timestamp = /\d:\d\d|\d{1,2}[./-]\d{1,2}[./-]\d{2,4}|\d{4}-\d{2}-\d{2}/u;
 const anyMailbox = /\S@[^\s@]+\.\S/u;
 
-// Header rows are short; a long recipient list is cut, which keeps every test on it linear.
 const maxHeaderRow = 400;
 
 const nextRows = (lines: readonly string[], from: number, count: number) => {
@@ -472,8 +444,6 @@ const nextRows = (lines: readonly string[], from: number, count: number) => {
   return rows;
 };
 
-// Three or more `Label: value` rows naming a mailbox and a time: a mail header in any
-// client language, as opposed to a filled-in form.
 const isHeaderBlock = (rows: readonly string[]) => {
   let fields = 0;
 
@@ -495,7 +465,6 @@ const isHeaderBlock = (rows: readonly string[]) => {
 const forwardHeader = (rows: readonly string[]) =>
   rows.some((row) => forwardSubject.test(row));
 
-// A dated attribution with a mailbox, followed by quoted lines.
 const pastedAttribution = (
   lines: readonly string[],
   i: number,
@@ -539,10 +508,8 @@ export const pastedMessage = (lines: readonly string[], i: number) => {
     return "forward";
   }
 
-  // The rule above a header is a separator or the two hyphens of a signature delimiter.
   const ruled = separator.test(line) || signatureDelimiter.test(lines[i]);
 
-  // Every header row and every attribution has a colon; most authored lines can stop here.
   if (!(ruled || /[:：]/u.test(line))) {
     return;
   }
@@ -570,7 +537,6 @@ export const pastedMessage = (lines: readonly string[], i: number) => {
 const listEnd = /[;,]$/u;
 const maxRecipientRows = 8;
 
-// A recipient list wraps onto rows that hold a mailbox or follow a row ending with a separator.
 const continuesRecipients = (
   field: HeaderFieldRows | undefined,
   row: string,
@@ -591,7 +557,6 @@ const nextRow = (lines: readonly string[], from: number, limit: number) => {
   return row;
 };
 
-// The field rows of a header block from line `first` on, with the last row of the block.
 const fieldRows = (lines: readonly string[], first: number, limit: number) => {
   const fields: HeaderFieldRows[] = [];
   let end = first;
@@ -602,7 +567,6 @@ const fieldRows = (lines: readonly string[], first: number, limit: number) => {
     const row = plainLine(lines[k].slice(0, maxHeaderRow));
 
     if (!row) {
-      // A header with a blank line between its rows is as long as one without.
       window += above ? 1 : 0;
       above = "";
       continue;
@@ -613,7 +577,6 @@ const fieldRows = (lines: readonly string[], first: number, limit: number) => {
     if (headerField.test(row)) {
       const kind = fieldKind(row);
 
-      // A second sender row starts the next header.
       if (kind === "from" && fields.some((field) => field.kind === "from")) {
         break;
       }
@@ -633,7 +596,6 @@ const fieldRows = (lines: readonly string[], first: number, limit: number) => {
   return { end, fields };
 };
 
-// A rule of characters that also mark formatting, which `plainLine` therefore drops.
 export const formattingRule = /^[\s>]*[_*]{3,}\s*$/u;
 
 /**
@@ -672,8 +634,6 @@ export const quotedHeader = (
       field.kind === "date" && datedField(plainLine(lines[field.line]), form)
   );
 
-  // As for `outlookHeader`: a mail header follows a banner or a rule, or names a mailbox or a
-  // subject. A filled-in form does neither.
   const mail =
     banner !== undefined ||
     from.includes("@") ||

@@ -8,15 +8,11 @@ const displayedPhone = /^[\p{Nd}\s+()./-]+$/u;
 export const isProjectedImage = (text: string) =>
   /^!\[image\]\(cid:image(?:#size=\d+x\d+)?\)$/u.test(text);
 
-// The visible text and original href stay in the document. Only the destination
-// can provide a mailbox for scoring ownership; an arbitrary link label cannot.
 export const signatureLinkText = (label: string, href: string) => {
-  // The address pattern backtracks over a long run without a mailbox sign, so the label length is capped.
   if (label.length > 2048) {
     return label;
   }
 
-  // Match the same visible aliases the contact scorer can recognize after width normalization.
   const comparable = /[\u3000\uFF01-\uFFEF]/u.test(label)
     ? label.normalize("NFKC")
     : label;

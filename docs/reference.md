@@ -425,7 +425,9 @@ pnpm run build
 
 `node scripts/benchmark-history.mjs ./dist` prints what nested history finds and costs on invented bodies after a build. With a second argument, a JSON file of `{ "body", "from" }` messages, it also prints counts and timings for those messages and never their text, so the file can hold real mail that stays on the machine.
 
-Ultracite checks formatting and lint rules, and TypeScript checks the source types. PR CI checks the proposed merge against the PR base commit. Push CI compares against the previous tip of `main`. Vitest runs changed test files and suites that import changed code. Documentation-only changes can select zero tests. Shared test configuration, dependency changes, deleted source files and unavailable comparison history trigger the full suite in CI. A manual CI run and release verification also run the full suite. The pre-push hook compares against the previous remote commit when available.
+`pnpm run check` runs Ultracite with the Core, Anti-Slop and Landmines presets, then type-checks the library and its TypeScript tests separately. Pre-push, CI and release verification use this command. Put tests in `test/` and shared test helpers in `*.test-utils.ts`. Keep public API documentation in TSDoc and implementation rationale in the documentation. The generated history cases run in three deterministic batches with Vitest’s default timeout. The Markdown stress tests measure CPU time on the parsing thread. The 5 MB cases check conversion and rendering separately against the same full Markdown fixture. Vitest’s default wall-clock timeout applies to each test.
+
+PR CI checks the proposed merge against the PR base commit. Push CI compares against the previous tip of `main`. Vitest runs changed test files and suites that import changed code. Documentation-only changes can select zero tests. Shared test configuration, dependency changes, deleted source files and unavailable comparison history trigger the full suite in CI. A manual CI run and release verification also run the full suite. The pre-push hook compares against the previous remote commit when available.
 
 ## npm releases
 

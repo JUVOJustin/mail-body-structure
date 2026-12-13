@@ -1,6 +1,3 @@
-// Per-line layout features. A line is described by its token shapes (case, digits, contact
-// targets), its punctuation and its length; the only vocabulary is the short list of words
-// that label a phone number.
 import { rowCache, maxCachedRows } from "./row-cache.ts";
 import { isDialWord } from "./signature-evidence.ts";
 
@@ -65,7 +62,6 @@ export interface LineFeatures {
 
 const maxLine = 2048;
 
-// Placeholders for removed contact targets and timestamps; private-use characters.
 const target = "";
 const stamp = "";
 const placeholders = /[]/gu;
@@ -76,7 +72,6 @@ const image = /!\[[^\][\n]*\]\((?<inner>[^()\n]*)\)/gu;
 const imageSize =
   /(?:^|[\s"#])size=(?<width>\d{1,5})x(?<height>\d{1,5})(?=["\s]|$)/u;
 
-// Signature logos and banners stay within these bounds; screenshots and photos exceed them.
 const logoWidth = 600;
 const logoHeight = 300;
 const logoArea = 120_000;
@@ -109,14 +104,11 @@ const entities = new Map([
   ["&quot;", '"'],
 ]);
 
-// Matches start only where a run of mailbox characters starts, so a long run without "@" is
-// scanned once instead of once per character.
 const mailbox =
   /(?<![\p{L}\p{N}._%+'-])[\p{L}\p{N}._%+'-]+@[\p{L}\p{N}-]+(?:\.[\p{L}\p{N}-]+)+/gu;
 
 const url = /(?:https?:\/\/|www\.)[^\s<>()[\]]+/giu;
 
-// A bare host such as `example.org/path`. The label needs two letters, so `z.B.` is no host.
 const bareHost =
   /(?<![\p{L}\p{N}@.-])(?:[\p{L}\p{N}][\p{L}\p{N}-]+\.)+[a-z]{2,10}(?:\/[^\s<>()[\]]*)?(?![\p{L}\p{N}@])/gu;
 
@@ -128,8 +120,6 @@ const phone = /(?<![#\p{L}\p{N}])(?:\+|00|\(0)?\d[\d\s()./–-]{5,22}\d/gu;
 const word = /[\p{L}\p{M}][\p{L}\p{M}\p{N}'’-]*/gu;
 const cellSeparator = /\s+(?:[│|｜·•‣▪●]|\/\/|[–—-])\s+|\s{3,}|\t/u;
 
-// A postal code and a town of up to five words. Hyphens join words or, with a space before
-// them, separate them; each split has one reading, so the match stays linear.
 const postal =
   /^(?:\p{Lu}{1,2}[- ])?\d{4,5}(?: ?\p{Lu}{2})?\s+\p{Lu}[\p{L}\p{M}.'’]*(?:-[\p{L}\p{M}.'’]+)*(?:(?:\s*\/\s*|\s+-\s*|\s+)\(?[\p{L}\p{M}.'’]+(?:-[\p{L}\p{M}.'’]+)*\)?){0,4}$/u;
 
@@ -140,15 +130,12 @@ const postalLength = 80;
 const isPostal = (cell: string) =>
   cell.length <= postalLength && (postal.test(cell) || cjkPostal.test(cell));
 
-// A street ends with a house number, or starts with one.
 const street =
   /^(?:(?:\p{L}[\p{L}\p{M}.'’-]*\s+){0,4}\p{L}[\p{L}\p{M}.'’-]*\.?\s+\d{1,4}(?:\s?[a-zA-Z])?(?:\s?[-/]\s?\d{1,4})?|\d{1,4}(?:bis|ter)?,?\s+(?:\p{L}[\p{L}\p{M}.'’-]*\s+){1,4}\p{L}[\p{L}\p{M}.'’-]*)$/u;
 
 const particles =
   /^(?:von|van|de|der|den|del|della|di|da|dos|du|la|le|ten|ter|zu|zur|af|av|y|e|und|and|et|&)$/iu;
 
-// "Dr.", "Dipl.-Ing." or "Prof.Dr.": every part after the first ends at a dot, except the
-// last, so each token has one reading.
 const titleToken =
   /^(?:\p{Lu}\p{L}{0,5}\.(?:-?\p{Lu}\p{L}{0,5}\.)*(?:-?\p{Lu}\p{L}{0,5})?|\p{Lu}\.)$/u;
 
@@ -165,7 +152,7 @@ interface Stripped {
   text: string;
 }
 
-const strip = (raw: string): Stripped => {
+const strip = (raw: string) => {
   const hrefs: string[] = [];
   let images = 0;
   let largeImages = 0;
@@ -177,12 +164,11 @@ const strip = (raw: string): Stripped => {
       images,
       largeImages,
       text: raw.replaceAll(/\s+/gu, " ").trim(),
-    };
+    } satisfies Stripped;
   }
 
   let text = raw.replace(quotePrefix, "");
 
-  // Most rows hold no Markdown at all; the checks skip the replacements they would not need.
   if (text.includes("](")) {
     text = text
       .replaceAll(image, (_: string, inner: string) => {
@@ -228,7 +214,7 @@ const strip = (raw: string): Stripped => {
     .replaceAll(/\s+/gu, " ")
     .trim();
 
-  return { emphasized, hrefs, images, largeImages, text };
+  return { emphasized, hrefs, images, largeImages, text } satisfies Stripped;
 };
 
 const digitCount = (value: string) =>
@@ -241,7 +227,10 @@ const hostOf = (value: string) =>
     .split(/[/?#:]/u, 1)[0]
     .toLowerCase();
 
-const emptyFeatures = (index: number, raw: string): LineFeatures => ({
+const emptyFeatures: (index: number, raw: string) => LineFeatures = (
+  index,
+  raw
+) => ({
   blank: true,
   capital: 0,
   caseless: 0,
@@ -309,7 +298,6 @@ const proseScore = (f: LineFeatures) => {
     return f.words >= 3 ? 1 : 0.7;
   }
 
-  // Scripts without case: length and punctuation are all there is.
   if (!(f.lower + f.capital + f.upper) && f.caseless) {
     return Math.min(
       1,
@@ -341,8 +329,6 @@ const hrefTargets = (hrefs: readonly string[], found: Targets) => {
 const fieldStart = /[,;:：|│｜·•\t]|\s[–—-]\s/u;
 const leadWord = /\p{L}[\p{L}\p{M}.'’-]*/u;
 
-// Digits are a phone number on their own, after a field separator or under a dial label. After
-// any other word, as in "Customer no. 4711 2233", they are a reference.
 const dialled = (match: string, before: string) => {
   if (/^[+(]/u.test(match)) {
     return true;
@@ -354,7 +340,6 @@ const dialled = (match: string, before: string) => {
   return label === undefined || isDialWord(label);
 };
 
-// Replace contact targets and timestamps by placeholders and record what they were.
 const extractTargets = (f: LineFeatures, hrefs: readonly string[]) => {
   let phones = 0;
   let rest = f.text;
@@ -417,9 +402,6 @@ const extractTargets = (f: LineFeatures, hrefs: readonly string[]) => {
   return { phones, rest };
 };
 
-// Explicit dotted company legal forms ("S.r.l.", "Sp. z o.o.", "s.r.o.") are not
-// sequences of short lowercase function words. Lookup uses a Set so 100 KB of ordinary
-// dotted abbreviations ("e.g.", "i.e.") stays strictly linear and untouched.
 const dottedLegalForms = new Set([
   "s.à.r.l.",
   "s.c.a.r.l.",
@@ -512,7 +494,6 @@ const punctuation = (f: LineFeatures, rest: string) => {
   f.question = /[?？؟]/u.test(rest);
   f.exclamation = /[!！]/u.test(rest);
 
-  // "Inc." and "s.r.o." end a company row, not a sentence.
   f.endsSentence =
     /[.!?…。！？؟]$/u.test(ending) &&
     !/\b\p{Lu}\p{L}{0,3}\.$/u.test(ending) &&
@@ -531,9 +512,6 @@ const punctuation = (f: LineFeatures, rest: string) => {
   return ending;
 };
 
-// What remains of the row once contact targets and separators are gone.
-// Some cards separate cells with a lowercase "l", as in "Mill Lane 12 l 40210 Northport l T:
-// +49 …". Two of them make a row of cells; one alone may be a litre.
 const letterSeparator = /\sl\s/gu;
 
 const cellsOf = (rest: string) => {
@@ -637,7 +615,7 @@ const closingRow = (f: LineFeatures, end: string) =>
   f.cells <= 1 &&
   !/[.…]$/u.test(end);
 
-const describe = (source: string, index: number, gap = 0): LineFeatures => {
+const describeLine = (source: string, index: number, gap = 0) => {
   const raw = source.length > maxLine ? source.slice(0, maxLine) : source;
   const { emphasized, hrefs, images, largeImages, text } = strip(raw);
   const f = emptyFeatures(index, source);
@@ -683,11 +661,7 @@ const describe = (source: string, index: number, gap = 0): LineFeatures => {
 };
 
 /** Describe one nonblank source line. `gap` counts the blank lines directly above it. */
-export const lineFeatures = (
-  source: string,
-  index: number,
-  gap = 0
-): LineFeatures => {
+export const lineFeatures = (source: string, index: number, gap = 0) => {
   const cache = rowCache()?.features;
   const cached = cache?.get(source);
 
@@ -695,7 +669,7 @@ export const lineFeatures = (
     return { ...cached, gap: cached.blank ? 0 : gap, index };
   }
 
-  const result = describe(source, index, gap);
+  const result = describeLine(source, index, gap);
 
   if (cache && cache.size < maxCachedRows && source.length <= maxLine) {
     cache.set(source, result);

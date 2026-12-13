@@ -130,14 +130,11 @@ const codePlaceholder = "\u0000";
 
 const delimiter = signatureDelimiter;
 
-// Fixed lines that mobile clients append, per client language.
 const mobileSignature =
   /^(?:Sent from my (?:iPhone|iPad)|(?:Sent from|Get) Outlook for (?:iOS|Android)|Von meinem (?:iPhone|iPad) gesendet|Von meine[mr] (?:Samsung )?Galaxy(?: Smartphone)? gesendet|Gesendet von Outlook für (?:iOS|Android)|Outlook für (?:iOS|Android) beziehen|Envoyé de mon (?:iPhone|iPad)|(?:Envoyé de|Obtenir) Outlook pour (?:iOS|Android)|Verstuurd vanaf mijn (?:iPhone|iPad)|(?:Verzonden vanuit|Download) Outlook voor (?:iOS|Android)|Enviado desde mi (?:iPhone|iPad)|(?:Enviado desde|Obtener) Outlook para (?:iOS|Android)|Inviato da (?:iPhone|iPad)|Inviato dal mio (?:iPhone|iPad)|(?:Inviato da|Scarica) Outlook per (?:iOS|Android)|Enviado do meu (?:iPhone|iPad)|(?:Enviado do|Obter o) Outlook para (?:iOS|Android)|Wysłane z mojego (?:iPhone['’]?a|iPad['’]?a)|Pobierz aplikację Outlook dla systemu (?:iOS|Android))\.?$/iu;
 
 const postscript = /^P\.?\s*S[.:]\s/iu;
 
-// Only an attribution, an attributed quote or an earlier one in the same thread marks a reply
-// history. Any other quotation is the author's content and stays visible, however long.
 const markQuotes = (lines: string[], kinds: SectionKind[]) => {
   let inThread = false;
 
@@ -207,8 +204,6 @@ const matchOutlookLines = (lines: string[], thread: MailThread) => {
 
     let joined = line;
 
-    // Outlook can hard-wrap one earlier line. Match whole adjacent lines, not
-    // partial prefixes, and never join across a blank line or a header field.
     for (let j = i + 1; j < Math.min(i + 4, lines.length); j += 1) {
       if (!lines[j] || lines[j] === codePlaceholder || known[j]) {
         break;
@@ -231,8 +226,6 @@ const letters = (line: string) => line.replaceAll(/[^\p{L}\p{N}]+/gu, "");
 const words = (line: string) =>
   line.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
 
-// Preview words the quoted lines do not repeat. A truncated last word only
-// needs to start a repeated one.
 const unrepeated = (preview: string[], following: readonly string[]) => {
   const repeated = new Set(following.flatMap(words));
 
@@ -246,10 +239,6 @@ const unrepeated = (preview: string[], following: readonly string[]) => {
   );
 };
 
-// Outlook can repeat the start of the quoted mail as one flattened preview line.
-// The lines below must repeat it word for word. Up to two short words may be
-// missing, such as a field label the quoted card shows as an icon, so a
-// sentence added to copied text stays authored.
 const previewsHistory = (tail: readonly string[], nonempty: number[]) => {
   const line = tail[nonempty[0]] ?? "";
   const preview = letters(line);
@@ -313,9 +302,6 @@ const previousCard = (card: string[], thread: MailThread) => {
     );
 };
 
-// A delivery service can repeat the quoted card with extra legal details.
-// Require the original delimited card in the same order, in both the quote
-// and one earlier message. Only the extra structured rows inherit its kind.
 const quotedDeliveryRows = (
   tail: string[],
   nonempty: number[],
@@ -392,8 +378,6 @@ const markOutlookAnswers = (
     .slice(start)
     .map((line) => comparable(line, thread.normalizeLine));
 
-  // A nested Outlook header belongs to the quoted copy. A standalone field
-  // can itself be an inline answer.
   for (let i = start; i < lines.length; i += 1) {
     const header = outlookHeader(lines, i);
 
@@ -405,7 +389,7 @@ const markOutlookAnswers = (
 
   const known = matchOutlookLines(tail, thread);
   const nonempty = tail.flatMap((text, i) => (text ? [i] : []));
-  // Images repeat with the quoted copy; one only answers along with its text.
+
   const image = (i: number) => isImage(lines[start + i].trim());
 
   if (previewsHistory(tail, nonempty)) {
@@ -442,7 +426,6 @@ const markOutlookAnswers = (
       }
     }
 
-    // Blank lines between two answers belong to them.
     let last = -1;
 
     for (const [j, line] of lines.entries()) {
@@ -461,10 +444,6 @@ const markOutlookAnswers = (
   }
 };
 
-/**
- * Everything from an Outlook header or a dated attribution on repeats earlier mail. When most of it matches messages
- * the conversation contains, the lines that don't are answers typed into the history and stay visible.
- */
 const markOutlookHistory = (
   lines: string[],
   kinds: SectionKind[],
@@ -481,7 +460,6 @@ const markOutlookHistory = (
       continue;
     }
 
-    // A header without authored text before it is a forwarded or pasted message.
     if (!lines.slice(0, header.start).some((line) => line.trim())) {
       return;
     }
@@ -508,11 +486,8 @@ const sameSignatureAuthor = (thread: MailThread, peer: number) =>
     : peer !== thread.at &&
       thread.index.authors[peer] === thread.index.authors[thread.at];
 
-// Every line was sent before by the same sender, outside the quotes of an
-// earlier message.
-const sentBeforeBy =
-  (lines: string[], thread: MailThread): SentBefore =>
-  (start, end) =>
+const sentBeforeBy: (lines: string[], thread: MailThread) => SentBefore =
+  (lines, thread) => (start, end) =>
     lines.slice(start, end).every((line) => {
       const text = comparable(line, thread.normalizeLine);
 
@@ -528,7 +503,6 @@ const sentBeforeBy =
       );
     });
 
-// Where the same sender ended an earlier message with these lines, outside its quotes.
 const earlierCopies = (thread: MailThread, candidate: readonly string[]) => {
   const { lines: others, occurrences } = thread.index;
 
@@ -542,9 +516,6 @@ const earlierCopies = (thread: MailThread, candidate: readonly string[]) => {
   );
 };
 
-// A recurring closing and sender label can identify a short signature without contacts.
-// A thread may also repeat a supplier's address or an entire set of instructions. Returns
-// the line below the closing and the name: what follows them stays visible.
 const markRepeatedSignature = (
   lines: string[],
   kinds: SectionKind[],
@@ -609,7 +580,6 @@ const markRepeatedSignature = (
       continue;
     }
 
-    // Without case, an unpunctuated instruction and a department name look alike.
     const needsDelimiter = labels.some((label) => !/\p{Lu}/u.test(label));
 
     const candidate = lines
@@ -623,15 +593,11 @@ const markRepeatedSignature = (
     if (delimited.some((marked) => marked || !needsDelimiter)) {
       kinds.fill("signature", start, end);
 
-      // The closing and the name are the signature. A row below the name looks like a
-      // title and can as well be a short answer, so it stays visible with them, unless
-      // the sender marked the whole block as a signature before.
       return delimited.some(Boolean) ? undefined : start + 2;
     }
   }
 };
 
-// The rows below the closing and the name of a repeated signature keep it in view.
 const withRepeatedSignature = (
   lines: string[],
   kinds: SectionKind[],
@@ -732,9 +698,6 @@ const canonicalDelimiter = /^\\?-\\?- $/u;
 const linkTargets = /\]\([^()\s]*\)|<?https?:\/\/[^\s<>)]+>?/giu;
 const bareDelimiterLimit = 30;
 
-// RFC 3676 ends the delimiter with a space. Converters drop it, and authors
-// type two hyphens as a divider. Without the space, a question or a long run
-// below it stays authored.
 const delimitsSignature = (
   lines: string[],
   kinds: SectionKind[],
@@ -770,7 +733,6 @@ const delimitsSignature = (
   return true;
 };
 
-// The words that name the sender, read once and only when a card asks for them.
 const senderOf = (from?: string, thread?: MailThread) => {
   let sender: Owner | undefined;
 
@@ -783,7 +745,6 @@ const senderOf = (from?: string, thread?: MailThread) => {
   };
 };
 
-// What the card scan reads besides the lines.
 const scanInput = (
   lines: string[],
   kinds: SectionKind[],
@@ -797,7 +758,7 @@ const scanInput = (
     from,
     images: options.isFooterImage ? new Set<string>() : undefined,
     owner: senderOf(from, options.thread),
-    // The rows with their link targets, where the text does not spell them.
+
     reference: options.signatureReferenceLines ?? lines,
     semantic: signatureLines(lines, options),
     sentBefore: options.thread && sentBeforeBy(lines, options.thread),
@@ -806,7 +767,6 @@ const scanInput = (
 
 const delimitedRuns = 64;
 
-// A quote, protected block or postscript closes the authored run.
 const markSignatures = (
   lines: string[],
   kinds: SectionKind[],
@@ -820,9 +780,7 @@ const markSignatures = (
   const { extension, from, images, owner, reference, semantic, sentBefore } =
     scanInput(lines, kinds, options);
 
-  // The rows from `certain` on stay a signature that the reader can open.
   const foldBelow = (certainOf: () => number, limit: number) => {
-    // A reading for the visible signatures of a message leaves these rows hidden.
     if (options.forCards) {
       return;
     }
@@ -840,11 +798,8 @@ const markSignatures = (
     }
   };
 
-  // Below a hidden card, the paragraphs up to the last notice, address or logo are hidden
-  // with it. What follows stays a signature that the reader can open.
   const foldTail = (tail: number, tailEnd: number, noticeEnd: number) =>
     foldBelow(() => {
-      // The rows at the end of the last notice paragraph can be typed as well.
       const rowsEnd =
         noticeEnd > tail
           ? closedEnd(reference, tail, noticeEnd, owner(), true)
@@ -878,8 +833,6 @@ const markSignatures = (
       return;
     }
 
-    // A card that is hidden ends at its last contact, address, notice or logo: a short
-    // line below it can be typed. A card that stays visible keeps what the scan found.
     const certain = range.signatureEvidence
       ? range.end
       : certainEnd(reference, range.start, range.end, owner());
@@ -913,8 +866,6 @@ const markSignatures = (
     }
   };
 
-  // With a known sender, a card above a delimited footer such as a legal
-  // notice still signs the message.
   const markBeforeDelimiter = (at: number) => {
     if (
       from &&
@@ -926,10 +877,6 @@ const markSignatures = (
     }
   };
 
-  // Below a delimiter, the card ends at its last contact, address, notice or logo as well.
-  // What follows stays a signature, and it stays visible: a line below it can be typed.
-  // A message holds a few delimiters. Beyond that the rows below one are not read for their
-  // core any more, and all of them stay visible.
   let readRuns = delimitedRuns;
 
   const markBelowDelimiter = (at: number, boundary: number) => {
@@ -989,8 +936,6 @@ const markSignatures = (
   return inferred.size ? inferred : undefined;
 };
 
-// A gap between structural sections belongs to its preceding section. Preserve
-// the whitespace itself in the source span without inventing authored content.
 const assignBlankLines = (lines: string[], kinds: SectionKind[]) => {
   let previous = -1;
 
@@ -1010,8 +955,6 @@ const assignBlankLines = (lines: string[], kinds: SectionKind[]) => {
   }
 };
 
-// A signature section holds text. Blank lines that the rules left as a signature of their own
-// join the section above, or turn into message text at the top of the body.
 const withoutBlankSignatures = (children: MailSection[]) => {
   const sections: MailSection[] = [];
 
@@ -1056,8 +999,6 @@ const sectionsFromLines = (
   for (let i = 1; i <= kinds.length; i += 1) {
     evidence ??= inferred?.get(i - 1);
 
-    // A possible signature that continues a confirmed one keeps its own section, and so
-    // does one below a hidden tail. A card that must stay authored keeps its tail as well.
     const next = inferred?.get(i);
 
     const weakerTail =
@@ -1093,9 +1034,6 @@ const sectionsFromLines = (
 const outlookHeaderLines = 8;
 const attributionLines = 2;
 
-// Where client markup marks the reply history, a heuristic history above it is authored
-// text, such as a pasted header, unless the client itself quoted it with ">". Only an
-// attribution line, or an Outlook header, can begin just above its own marked history.
 const keepStructuredMessage = (
   prose: string[],
   kinds: SectionKind[],
@@ -1141,8 +1079,6 @@ const keepStructuredMessage = (
     : historyStart;
 };
 
-// Some senders type into their client's signature container. Sentences at its top stay
-// authored, and the separator above them no longer starts a signature.
 const authoredObjections = new Set<CardObjection>([
   "first-person",
   "question",
@@ -1152,7 +1088,6 @@ const authoredObjections = new Set<CardObjection>([
 
 const listMarker = /^(?:[-*•]|\d{1,2}[.)])\s+/u;
 
-// A question, a request or a sentence that the author typed, list items included.
 const authoredRow = (line: string) => {
   if (isAuthoredSentence(line)) {
     return true;
@@ -1239,8 +1174,6 @@ const markConfirmedHistory = (
   return start;
 };
 
-// The heuristic reads a rule and the header below it as the start of history. Where client
-// markup marks that header as a forward, the rule belongs to the forward as well.
 const withForwardRule = (
   range: MailStructureRange,
   lines: readonly string[],
@@ -1261,7 +1194,6 @@ const withForwardRule = (
     : range;
 };
 
-// Mark client history and forwards on the sections, over the heuristic's boundaries.
 const markStructureRanges = (
   document: MailDocument,
   source: string,
@@ -1286,7 +1218,6 @@ const markStructureRanges = (
   }
 };
 
-// Lines that client markup or an adapter already decided.
 const coveredLines = (
   count: number,
   options: ProjectionOptions,
@@ -1305,8 +1236,6 @@ const coveredLines = (
   return covered;
 };
 
-// The layout pass reads what the rules above leave as message and adds signatures with
-// their own sections, so their evidence never mixes with a neighbouring signature's.
 const markLayout = (
   prose: string[],
   kinds: SectionKind[],
@@ -1336,7 +1265,6 @@ const markLayout = (
 
   const marked = new Set<number>();
 
-  // Every line carries its mark's evidence, so a section that starts at a blank line keeps it.
   const apply = (found: readonly LayoutMark[]) => {
     for (const { start, end, signatureEvidence } of found) {
       kinds.fill("signature", start, end);
@@ -1356,13 +1284,10 @@ const markLayout = (
 
   apply(marks);
 
-  // The mails that the message quotes from its own sender confirm a block as well. A quoted
-  // mail and the peers that the parser reads on its own have none.
   const quotedTails = options.quotedMail
     ? undefined
     : quotedPeers(prose, kinds, options);
 
-  // The recurrence pass reads what is left, with the layout signatures in place.
   if (
     tails &&
     (options.thread || quotedTails) &&
@@ -1380,7 +1305,7 @@ const markLayout = (
 
     const recurring = recurringSignatures({
       from: options.from,
-      // A line that client markup or an adapter decided bounds a block like history does.
+
       kind: (i) => (kinds[i] === "message" && covered[i] ? "quote" : kinds[i]),
       lines,
       open,
@@ -1395,9 +1320,6 @@ const markLayout = (
     marks.push(...recurring);
   }
 
-  // A mark ends before the next nonblank line, unless that line belongs to another mark. It
-  // also ends where the evidence changes: the recurrence pass can confirm the upper rows of
-  // a layout signature and leave the rest as the layout pass found it.
   for (const { end } of marks) {
     let next = end;
 
@@ -1422,8 +1344,6 @@ const withLayout = (
   layout?: Map<number, SignatureEvidence>
 ) => (layout ? new Map([...(inferred ?? []), ...layout]) : inferred);
 
-// A caller may veto the layout pass's sections; the earlier rules' sections then stand alone.
-// Blank lines join their neighbours either way.
 const markLayoutSections = (
   lines: string[],
   prose: string[],
@@ -1459,14 +1379,11 @@ const markLayoutSections = (
   return layout;
 };
 
-// A meeting invitation is content even where a rule put it into a signature: the signature
-// stops before the block and resumes below it with the evidence it had.
 const releaseMeetings = (
   prose: string[],
   kinds: SectionKind[],
   inferred?: Map<number, SignatureEvidence>
 ) => {
-  // The block's headings do not reach above the signature that it stands in.
   const opens = (line: number) =>
     kinds[line] === "signature" && kinds[line - 1] !== "signature";
 
@@ -1481,7 +1398,6 @@ const releaseMeetings = (
       continue;
     }
 
-    // The evidence of the signature that the block interrupts, read from its first line on.
     let first = from;
 
     while (first > 0 && kinds[first - 1] === "signature") {
@@ -1502,7 +1418,6 @@ const releaseMeetings = (
       }
     }
 
-    // Blank lines below the block with no signature line after them are no signature.
     let after = to;
 
     while (kinds[after] === "signature" && !prose[after].trim()) {
@@ -1524,13 +1439,8 @@ type ParseProjected = (
   options: ProjectionOptions
 ) => MailDocument;
 
-// Read an earlier message like a first one, by the same rules and its own client markup, and
-// keep the signatures that stayed visible in it, each with the line above it. What only the
-// recurrence pass would call a signature there is no proof that the reader saw one: a line
-// that somebody typed twice recurs as well, and a later message must never hide it.
-const visibleCardsOf =
-  (parse: ParseProjected): VisibleCards =>
-  (thread) => {
+const visibleCardsOf: (parse: ParseProjected) => VisibleCards =
+  (parse) => (thread) => {
     const message = thread.index.messages?.[thread.at];
     const cards: { above?: string; rows: string[] }[] = [];
 
@@ -1580,8 +1490,6 @@ const shownBeforeIn = (
         visibleCardsOf(parse)
       );
 
-// The authored parts of another message of the conversation, read by the rules that need no
-// other message: its history and the signatures that the card rules find.
 const messageTails: MessageTails = (thread) => {
   const message = thread.index.messages?.[thread.at];
 
@@ -1602,11 +1510,8 @@ const messageTails: MessageTails = (thread) => {
 const unsplitText = (source: string, { quotedMail }: ProjectionOptions) =>
   quotedMail ? "" : source;
 
-// A quoted mail is read like a first message from the sender that its header names, by the
-// rules that need no other message, or with the thread of the mails that were shown before
-// it. The caller's callbacks and its own thread are not applied.
-const readQuotedMail =
-  (layout?: boolean): ReadQuotedMail =>
+const readQuotedMail: (layout?: boolean) => ReadQuotedMail =
+  (layout) =>
   (text, { evidence, from, history, thread }) =>
     // oxlint-disable-next-line no-use-before-define -- the parser reads the mails it quotes
     parseProjectedBody(text, {
@@ -1619,8 +1524,6 @@ const readQuotedMail =
       thread,
     }).children;
 
-// With `history.nested`, each history section gets the mails that it quotes, and a message
-// section the mails that it forwards.
 const nestQuotedMails = (
   document: MailDocument,
   source: string,
@@ -1645,10 +1548,7 @@ const nestQuotedMails = (
   }
 };
 
-const parseSections = (
-  source: string,
-  options: ProjectionOptions = {}
-): MailDocument => {
+const parseSections = (source: string, options: ProjectionOptions = {}) => {
   const { lines, offsets } = sourceLines(source);
   const structure = structureRanges(source, lines.length, options.structure);
 
@@ -1675,11 +1575,10 @@ const parseSections = (
     document.mentions = mentions;
   }
 
-  const kinds = lines.map((): SectionKind => "message");
+  const kinds = lines.map<SectionKind>(() => "message");
 
   markConfirmedSignatures(prose, kinds, options, structure);
 
-  // In a quoted mail no rule looks for history: the splitter found it.
   const unsplit = unsplitText(source, options);
 
   if (unsplit.includes(">")) {
@@ -1719,7 +1618,6 @@ const parseSections = (
     messageTails
   );
 
-  // With layout sections, the caller has already accepted the split.
   if (
     options.canSplit &&
     !layout &&
@@ -1763,7 +1661,7 @@ const parseSections = (
 export const parseProjectedBody = (
   source: string,
   options: ProjectionOptions = {}
-): MailDocument => withRows(() => parseSections(source, options));
+) => withRows(() => parseSections(source, options));
 
 /** The signatures that the reader of an earlier message saw, for `shownInCard`. */
 export const visibleCards = visibleCardsOf(parseProjectedBody);
