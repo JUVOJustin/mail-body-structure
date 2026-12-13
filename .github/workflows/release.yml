@@ -34,7 +34,7 @@ jobs:
             throw new Error('Release tag and prerelease flag must match the package version');
           }
           JS
-      - uses: pnpm/action-setup@f40ffcd9367d9f12939873eb1018b921a783ffaa # v4
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
       - run: pnpm install --frozen-lockfile
       - run: pnpm run check
       - run: pnpm test
