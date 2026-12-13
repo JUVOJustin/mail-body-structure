@@ -120,7 +120,17 @@ const withoutImageIdentity = (row: string) => {
       .join("");
   }
 
-  return text.includes("![") ? text.replaceAll(markdownImage, imageKey) : text;
+  if (text.includes("![")) {
+    text = text.replaceAll(markdownImage, imageKey);
+  }
+
+  // A converter may place the address beside the icon instead of wrapping it.
+  return text.includes(imageKey)
+    ? text.replaceAll(
+        /\[\]\(<?(?<href>https?:\/\/[^()<>\s]+)>?\)/giu,
+        " $<href>"
+      )
+    : text;
 };
 
 export const tailKey = (
@@ -559,7 +569,7 @@ const deepLink = (row: string) => {
 const opens = ({ key, line }: Row, lines: readonly string[], owner: Owner) => {
   const row = lines[line];
 
-  if (imagesOnly(key) || typed(row) || foreignMailbox(row, owner)) {
+  if (key.includes(imageKey) || typed(row) || foreignMailbox(row, owner)) {
     return false;
   }
 
@@ -686,13 +696,17 @@ const ownRows = (
 ) => {
   const text = rows.map(({ line }) => lines[line]);
 
+  const kinds = elementKinds(text);
+
   return (
     (joins &&
       (signsOff(text[0]) ||
         rows.every(
           ({ key, line }) => imagesOnly(key) || identityRow(lines[line], owner)
         ))) ||
-    (elementKinds(text).size >= limits.kinds && tied(text, owner))
+    (kinds.size >= limits.kinds &&
+      !(kinds.size === 2 && kinds.has("logo") && kinds.has("link")) &&
+      tied(text, owner))
   );
 };
 

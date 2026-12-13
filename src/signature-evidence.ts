@@ -795,6 +795,9 @@ const channelPolicy = (request: string) => {
   );
 };
 
+const policyReference =
+  /^refer to (?:our |the )?\[?privacy (?:policy|notice)\]?(?:(?:,| and| or) (?:our |the )?\[?(?:legal notice|contact page|terms of use)\]?){0,3}\.?$/iu;
+
 const noticeRequests = (text: string, misdirected: boolean) =>
   text
     .split(englishRequest)
@@ -803,6 +806,7 @@ const noticeRequests = (text: string, misdirected: boolean) =>
       const request = part.trimStart();
 
       return (
+        policyReference.test(request) ||
         /^do not (?:copy|disclose|distribute|forward|read|use)\b/iu.test(
           request
         ) ||
@@ -1822,6 +1826,10 @@ const leadsIn = (previous: string) => {
 
   return (
     introducedCard(text) ||
+    (/[?？]$/u.test(text) &&
+      /\b(?:this|following|below|diese[snrm]?|folgende[snrm]?|ce|cette|suivant[e]?)\s+(?:text|texte|wording|notice|disclaimer|signature?|footer|hinweis|formulierung|klausel)\b/iu.test(
+        text
+      )) ||
     (cardRequest.test(text) && !/[.!?。！？]["”»)]?$/u.test(text))
   );
 };

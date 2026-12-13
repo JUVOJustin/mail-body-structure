@@ -5,6 +5,7 @@
 // authored".
 import type { LineFeatures } from "./layout-features.ts";
 import { onDomain, organizationDomain } from "./mail-domain.ts";
+import { registerRow } from "./register-row.ts";
 import {
   briefReply,
   isSignOff,
@@ -329,7 +330,7 @@ const identityScore = (f: LineFeatures, sender: SenderIdentity | undefined) => {
       : { score: weights.name, tags: ["name"] };
   }
 
-  if (hits && f.words <= 9 && f.prose < 0.5) {
+  if (hits && !f.linkOnly && f.words <= 9 && f.prose < 0.5) {
     return { score: weights.senderName - 1, tags: ["sender-name"] };
   }
 
@@ -736,7 +737,30 @@ const anchorOnName = (lines: readonly Scored[]) => {
     (line) => line.f.nameLike && line.tags.includes("sender-name")
   );
 
-  for (const line of lines.slice(0, Math.max(0, anchor))) {
+  // A linked site and small icons above a ruled company register belong
+  // together. A standalone address above a person's name stays authored.
+  if (anchor < 1) {
+    return;
+  }
+
+  const icons = lines[anchor - 2]?.f;
+  const site = lines[anchor - 3];
+
+  const company =
+    anchor >= 4 &&
+    lines[anchor - 1].f.rule &&
+    icons.linkOnly &&
+    !icons.largeImage &&
+    icons.raw.includes("![") &&
+    site.f.linkOnly &&
+    site.f.hosts.length === 1 &&
+    site.tags.includes("sender-domain") &&
+    lines.slice(anchor + 1).some(({ f }) => registerRow.test(f.text));
+
+  const start = company ? anchor - 3 : anchor;
+
+  for (let i = 0; i < start; i += 1) {
+    const line = lines[i];
     const smallLogo = line.f.image && !line.f.largeImage;
 
     if (!line.repeated && !line.f.rule && !smallLogo) {
@@ -797,6 +821,18 @@ const cardShown = (verdict: Verdict, tags: ReadonlySet<string>) => {
   const repeated = verdict.card.some((line) => line.repeated);
 
   if ((known && !owned) || (verdict.continues && !owned && !repeated)) {
+    return false;
+  }
+
+  // A company word can match even when every linked field points elsewhere.
+  if (
+    sender?.site &&
+    tags.has("web") &&
+    channelCount(tags) === 1 &&
+    !verdict.card.some(
+      ({ f }) => ownDomain(f, sender) || senderNameHits(f, sender) > 1
+    )
+  ) {
     return false;
   }
 
