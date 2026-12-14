@@ -6,6 +6,7 @@ import {
   hasLocalizedClosing,
   hasLocalizedLegalHeading,
 } from "./signature-vocabulary.ts";
+import { teamFooterStart } from "./team-footer.ts";
 
 const closing =
   /^(?:(?:danke und |viele |liebe |beste |freundliche |herzliche )?gr(?:uß|üße|uss|üsse)|(?:und )?mit (?:den |den aller)?(?:besten|freundlichen|herzlichen) gr[üu](?:ß|ss)en)[,!.]?$/iu;
@@ -1216,6 +1217,31 @@ const lastCardRange = (
   );
 };
 
+const signedTeamFooter = (
+  lines: readonly string[],
+  lower: number,
+  end: number,
+  owner?: string
+) => {
+  if (!owner) {
+    return;
+  }
+
+  const team = teamFooterStart(lines, lower, end, owner);
+
+  if (team === undefined || team <= lower) {
+    return;
+  }
+
+  const above = lines[team - 1].trim();
+
+  if (isClosing(above) || courtesy.test(above.replace(/[,!.]$/u, ""))) {
+    const range: SignatureRange = { end, start: team };
+
+    return range;
+  }
+};
+
 export const semanticSignatureRange = (
   lines: readonly string[],
   end: number,
@@ -1293,7 +1319,8 @@ export const semanticSignatureRange = (
 
   return (
     (card && lastCardRange(card, lines, end, knownFooter, sentBefore)) ??
-    ownedPrefix
+    ownedPrefix ??
+    signedTeamFooter(lines, lower, end, owner)
   );
 };
 
