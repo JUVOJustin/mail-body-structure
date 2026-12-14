@@ -29,12 +29,12 @@ const history =
 
 const from = "iva.west@nimbus-valley.example";
 
-const project = (html: string, id: string) => {
+const project = (html: string, id: string, subject?: string) => {
   const body = htmlMailMarkdown(html, {
     contentImage: (cid) => `/files/${id}/${cid}#size=24x24`,
   });
 
-  const source = htmlMailStructure(html);
+  const source = htmlMailStructure(html, { subject });
 
   return {
     author: "Iva West",
@@ -191,4 +191,114 @@ test("a repeated closing alone does not split a changed name from the sign-off",
     project("<p>Kind regards</p><p>Iva West</p>", "1").body
   );
   expect(keepsAuthoredText(parts[1].signatureEvidence)).toBe(true);
+});
+
+const signed = [
+  "<p>Viele Grüße</p><p>Iva West</p><p>Project Manager</p>",
+  "<p>Nimbus Valley Print GmbH &amp; Co. KG</p><p>Hafenstraße 4</p><p>12345 Westhafen</p>",
+  "<p>Telefon: +49 30 555 0111</p><p>Mobil: +49 170 555 0111</p>",
+  '<p><a href="mailto:i.west@studio.example">i.west@studio.example</a></p>',
+].join("");
+
+const forward =
+  '<div id="divRplyFwdMsg"><b>Von:</b> Sam &lt;sam@paper.example&gt;<br><b>Gesendet:</b> Montag<br><b>Betreff:</b> Proof</div><p>When can we start?</p>';
+
+const readSigned = (tail: string, after = "") => {
+  const text =
+    "<p>Bitte die Farben prüfen.</p><p>Vielen Dank für die Hilfe.</p>";
+
+  const message = project(
+    text + signed + tail + after,
+    "7",
+    after === forward ? "FW: Proof" : undefined
+  );
+
+  const thread = createMailThreads([message]).get(message.id);
+
+  const parts = parseEmailBody(message.body, {
+    thread,
+    structure: message.structure,
+  }).children;
+
+  expect(parts.map((p) => p.value).join("")).toBe(message.body);
+  expect(parts[0].value).toContain(project(text, "7").body);
+
+  return parts;
+};
+
+test("a wrapped register stays in one visible card with or without icons, notices and history", () => {
+  for (const tail of [register, register.replaceAll(rule, "══════"), footer]) {
+    for (const after of ["", history, forward]) {
+      const parts = readSigned(tail, after);
+      const cards = parts.filter((p) => p.type === "signature");
+      expect(cards).toHaveLength(1);
+      const expected = project(signed + tail, "7").body;
+      const sharedRule = after === forward && expected.endsWith(rule);
+
+      expect(cards[0].value.trim()).toBe(
+        sharedRule
+          ? expected.slice(0, expected.lastIndexOf("\n")).trimEnd()
+          : expected
+      );
+      expect(keepsAuthoredText(cards[0].signatureEvidence)).toBe(true);
+
+      if (sharedRule) {
+        expect(parts.at(-1)?.value.trimStart().startsWith(`\\${rule}`)).toBe(
+          true
+        );
+      }
+
+      if (after === forward) {
+        expect(parts.at(-1)?.type).toBe("message");
+        expect(parts.at(-1)?.quoted?.[0]?.kind).toBe("forward");
+        expect(parts.at(-1)?.value).toContain("When can we start?");
+      } else if (after) {
+        expect(parts.at(-1)?.type).toBe("quote");
+      }
+    }
+  }
+});
+
+test("a list of titles and names must continue a management field", () => {
+  const attendees = "Dr. Tom Pine • Dr. Eva Clay";
+
+  const list = register.replace(
+    "Geschäftsführung:",
+    `${attendees}<br>Geschäftsführung:`
+  );
+
+  expect(
+    readSigned(list).some(
+      (p) => p.type === "message" && p.value.includes(attendees)
+    )
+  ).toBe(true);
+});
+
+test("inserting prose or a short answer interrupts a register anywhere in the block", () => {
+  for (const row of [
+    "Oui",
+    "Am Freitag",
+    "明日",
+    "We Can Ship",
+    "Send Invoice · Confirm Shipment",
+    "First Draft • Final Draft",
+    "Dr. Ada Winter | Click Here",
+    "Dr. Ada Winter · Please Call Tomorrow.",
+    "موافق",
+  ]) {
+    for (const tail of [
+      `<p>${row}</p>${register}`,
+      register.replace(directors, row),
+      register.replace("Geschäftsführung:", `${row}<br>Geschäftsführung:`),
+      footer.replace(directors, `${directors}<br>${row}`),
+      `${footer}<p>${row}</p>`,
+    ]) {
+      expect(
+        readSigned(tail).some(
+          (p) => p.type === "message" && p.value.includes(row)
+        ),
+        row
+      ).toBe(true);
+    }
+  }
 });

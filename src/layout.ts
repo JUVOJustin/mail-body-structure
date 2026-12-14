@@ -19,6 +19,7 @@ import {
 import type { RepeatedRows } from "./layout-thread.ts";
 import { onDomain, profileHost } from "./mail-domain.ts";
 import { meetingBlocks } from "./meeting.ts";
+import { signedRegisterEnd } from "./register-footer.ts";
 import {
   cardObjection,
   isSignOff,
@@ -643,7 +644,20 @@ const marksOf = (
   sender?: SenderIdentity
 ) => {
   const { lines } = input;
-  const bounded = beforeObjection(lines, found);
+  const card = beforeObjection(lines, found);
+
+  const end = signedRegisterEnd(
+    lines,
+    card.start,
+    card.end,
+    runEnd,
+    sender?.mailbox
+  );
+
+  const bounded =
+    end === undefined
+      ? card
+      : { ...card, cardEnd: Math.min(card.cardEnd, end), end };
 
   const split =
     bounded.end === found.end

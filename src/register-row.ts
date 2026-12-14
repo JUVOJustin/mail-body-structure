@@ -106,7 +106,7 @@ const afterCourt = (below: string) =>
 const courtLead = /^\s{0,3}(?::\s{0,3}|\s)/u;
 const colon = /^\s{0,3}:\s{0,3}/u;
 
-const title =
+export const nameTitle =
   /^(?:(?:Dr|Prof|Dipl|Ing|Herr|Frau|Mr|Mrs|Ms|MBA|LL\.M)\.?|(?:\p{L}{1,5}\.)+(?:-\p{L}{1,12}\.?)?)$/iu;
 
 const connector = /^(?:und|and|et|y|&|&amp|von|van|de|der|den|zu)$/u;
@@ -131,7 +131,7 @@ const named = (rest: string) => {
 
     if (nameWord.test(word)) {
       names += 1;
-    } else if (title.test(word)) {
+    } else if (nameTitle.test(word)) {
       titles += 1;
     } else if (!(bracketed.test(word) || connector.test(word))) {
       return (
@@ -237,6 +237,11 @@ const holds = (match: RegExpExecArray, rest: string) => {
  * number, a court's place, or the names after a colon have to follow.
  */
 export const registerRow = {
+  startsNames: (row: string) => {
+    labels.lastIndex = 0;
+
+    return labels.exec(row)?.groups?.names !== undefined;
+  },
   test: (row: string) => {
     const text = row.replaceAll(/[*_]/gu, "");
 

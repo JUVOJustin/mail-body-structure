@@ -2,6 +2,7 @@ import { canonicalAddress } from "./contact-key.ts";
 import { tailKey } from "./layout-recurrence.ts";
 import type { Tail } from "./layout-recurrence.ts";
 import { threadAuthorName } from "./layout-thread.ts";
+import { senderTip } from "./outlook-delivery.ts";
 import {
   defaultHistoryDepth,
   everyMail,
@@ -179,6 +180,15 @@ const firstRows = (
       );
 
       if (row) {
+        if (
+          !rows.length &&
+          mail.sender?.mailbox &&
+          senderTip(withoutMarkers(lines[i], mail.quoteDepth)) ===
+            mail.sender.mailbox
+        ) {
+          continue;
+        }
+
         rows.push(row);
       }
     }

@@ -132,7 +132,7 @@ const nameRow = (row: string, owner: Owner) => {
 const companyWords = 4;
 const companyRowWords = 8;
 
-const legalForm =
+export const legalForm =
   /^(?:&|\+|co\.?|kg|kgaa|ag|se|ug|ek|e\.k\.|gmbh|mbh|ltd\.?|inc\.?|llc|llp|plc|sarl|sas|sa|spa|srl|corp\.?|gbr|ohg|bv|nv|ab|oy|as)$/iu;
 
 const companyRow = (row: string, owner: Owner) => {
