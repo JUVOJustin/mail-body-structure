@@ -14,7 +14,8 @@ const profile = (line: string, site: string, accounts: Set<string>) => {
     target.search ||
     target.hash ||
     !onDomain(image.hostname, site) ||
-    !profileHost.test(target.hostname)
+    !profileHost.test(target.hostname) ||
+    target.hostname.replace(/^www\./u, "").split(".").length !== 2
   ) {
     return;
   }
@@ -88,7 +89,7 @@ const siteLinks = (line: string, site: string) => {
 
     const label = match.label.toLowerCase();
 
-    if (label.includes(".") && label !== url.hostname) {
+    if (label !== url.hostname && url.hostname !== `${label}.${site}`) {
       return false;
     }
 

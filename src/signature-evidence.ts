@@ -1233,6 +1233,16 @@ const signedTeamFooter = (
     return;
   }
 
+  let before = team - 2;
+
+  while (before >= lower && !lines[before].trim()) {
+    before -= 1;
+  }
+
+  if (before < lower || introducedCard(lines[before].trim())) {
+    return;
+  }
+
   const above = lines[team - 1].trim();
 
   if (isClosing(above) || courtesy.test(above.replace(/[,!.]$/u, ""))) {
