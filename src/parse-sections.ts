@@ -10,6 +10,7 @@ import {
   signatureDelimiter,
   wrappedAttribution,
 } from "./conventions.ts";
+import { lineFeatures } from "./layout-features.ts";
 import { recurringSignatures, tailsOfSections } from "./layout-recurrence.ts";
 import type { MessageTails } from "./layout-recurrence.ts";
 import { shownInCard, threadAuthorName } from "./layout-thread.ts";
@@ -21,6 +22,7 @@ import { mentionsInText } from "./mentions.ts";
 import type { MailMention } from "./mentions.ts";
 import { nestHistory } from "./nested-history.ts";
 import type { QuotedMail, ReadQuotedMail } from "./nested-history.ts";
+import { quotedDeliveryRows, senderTip } from "./outlook-delivery.ts";
 import { quotedPeers } from "./quoted-evidence.ts";
 import { withRows } from "./row-cache.ts";
 import { ownerOf } from "./sender-words.ts";
@@ -93,7 +95,7 @@ export interface ParseOptions extends MailParseContext {
     start: number,
     kinds: SectionKind[]
   ) => number | undefined;
-  /** Optionally refine an attributed reply after history matching. */
+  /** Refine remaining unmatched lines after comparing the attributed history and any complete copy. */
   refineQuotedFooter?: (
     lines: string[],
     kinds: SectionKind[],
@@ -266,113 +268,118 @@ const previewsHistory = (tail: readonly string[], nonempty: number[]) => {
   );
 };
 
-const cardContact =
-  /^(?:[^\s@]+@[^\s@]+\.[^\s@]+|(?:(?:tel(?:ephone)?|phone|fax|mobil)[.: ]+)?\+?[\d (][\d ()/-]{6,}\d)$/iu;
+const maxCopies = 8;
+const shortestCopy = 3;
 
-const deliveryField =
-  /^(?:(?:[Rr]epresented by|[Gg]eschäftsführ(?:er|ung)|[Vv]ertreten durch):\s*\p{Lu}[\p{L}.-]+(?:[ -]\p{Lu}[\p{L}.-]+){1,4}|(?:[A-Z]{1,3}-)?\d{4,6} \p{Lu}[\p{L}-]+(?:,? \p{Lu}[\p{L}-]+){0,4}|HR[AB] ?\d{1,10})$/u;
-
-const deliveryDetail = (raw: string) =>
-  raw.length <= 150 &&
-  !raw.includes("](") &&
-  deliveryField.test(plainLine(raw));
-
-const privacyHeading = /^(?:privacy notice|datenschutzhinweise?):?$/iu;
-
-const privacyText =
-  /^(?:we process your personal data to|wir verarbeiten ihre personenbezogenen daten (?:zur|um)) [^.!?;:]{3,160}\.$/iu;
-
-const previousCard = (card: string[], thread: MailThread) => {
-  if (
-    card.length < 4 ||
-    !card.some((row) => row.length <= 254 && cardContact.test(row))
-  ) {
-    return false;
-  }
-
-  const occurrences = thread.index.occurrences.get(card[1]) ?? [];
-
-  return occurrences
-    .slice(0, 32)
-    .some(
-      ([m, at]) =>
-        m < thread.at &&
-        at > 0 &&
-        card.every((row, k) => thread.index.lines[m][at - 1 + k] === row)
-    );
-};
-
-const quotedDeliveryRows = (
+const gapsInCopy = (
+  rows: number[],
   tail: string[],
-  nonempty: number[],
-  thread: MailThread,
-  raw: string[],
-  offset: number
+  source: readonly string[]
 ) => {
-  const extra = new Set<number>();
-  let prior = -1;
+  let at = 0;
+  const gaps = new Set<number>();
 
-  for (const [pos, i] of nonempty.entries()) {
-    if (tail[i] !== "--") {
-      continue;
+  for (const index of rows) {
+    const row = tail[index];
+
+    if (row === codePlaceholder || (at === source.length && row === "--")) {
+      break;
     }
 
-    const start = prior;
-    prior = pos;
+    if (row === source[at]) {
+      at += 1;
+    } else if (/[\p{L}\p{N}\p{Extended_Pictographic}]/u.test(row)) {
+      gaps.add(index);
+    }
+  }
+
+  return at === source.length ? gaps : undefined;
+};
+
+const copyCandidates = (
+  tail: string[],
+  rows: number[],
+  thread: MailThread,
+  sender?: string
+) => {
+  const first = new Set(rows.slice(0, 3).map((i) => tail[i]));
+  const candidates: number[] = [];
+  const { lines, mailboxes } = thread.index;
+  const oldest = Math.max(0, thread.at - maxCopies);
+
+  for (let m = thread.at - 1; m >= oldest; m -= 1) {
+    const source = lines[m];
 
     if (
-      start < 0 ||
-      pos - start > 24 ||
-      tail[nonempty[start + 1]] !== tail[nonempty[pos + 1]]
+      !(sender && mailboxes?.[m] && mailboxes[m] !== sender) &&
+      source.length >= shortestCopy &&
+      source.length <= rows.length &&
+      first.has(source[0]) &&
+      source.some((row) => row.length >= 12)
     ) {
-      continue;
-    }
-
-    const card = nonempty.slice(start, pos).map((index) => tail[index]);
-
-    if (!previousCard(card, thread)) {
-      continue;
-    }
-
-    let matched = 2;
-    const additions: number[] = [];
-
-    for (let j = pos + 2; j < Math.min(pos + 24, nonempty.length); j += 1) {
-      const index = nonempty[j];
-      const row = tail[index];
-
-      if (row === card[matched]) {
-        matched += 1;
-      } else if (deliveryDetail(raw[offset + index])) {
-        additions.push(index);
-      } else if (
-        matched === card.length &&
-        privacyHeading.test(row) &&
-        privacyText.test(tail[nonempty[j + 1]] ?? "")
-      ) {
-        additions.push(index, nonempty[j + 1]);
-        break;
-      } else {
-        break;
-      }
-    }
-
-    if (matched === card.length && additions.length >= 2) {
-      for (const row of additions) {
-        extra.add(row);
-      }
+      candidates.push(m);
     }
   }
 
-  return extra;
+  return candidates.toSorted((a, b) => lines[b].length - lines[a].length);
 };
 
-const markOutlookAnswers = (
+const alignedCopy = (
+  tail: string[],
+  rows: number[],
+  thread: MailThread,
+  sender?: string
+) => {
+  for (const m of copyCandidates(tail, rows, thread, sender)) {
+    const source = thread.index.lines[m];
+    const gaps = gapsInCopy(rows, tail, source);
+
+    if (gaps) {
+      const confirmed = sender && thread.index.mailboxes?.[m] === sender;
+
+      return { gaps, confirmedSource: confirmed ? source : undefined };
+    }
+  }
+};
+
+const anchoredCopy = (
+  tail: string[],
+  nonempty: number[],
+  known: boolean[],
+  thread: MailThread,
+  image: (i: number) => boolean
+) => {
+  const candidates = nonempty.filter((i) => tail[i].length >= 12 && !image(i));
+
+  const anchored = candidates.filter(
+    (i) => known[i] || extendsEarlierLine(thread, tail[i])
+  );
+
+  return anchored.length > 0 && anchored.length * 2 >= candidates.length;
+};
+
+const joinAnswers = (lines: string[], kinds: SectionKind[]) => {
+  let last = -1;
+
+  for (const [j, line] of lines.entries()) {
+    if (!line.trim()) {
+      continue;
+    }
+
+    if (kinds[j] === "message" && kinds[last] === "message") {
+      kinds.fill("message", last + 1, j);
+    }
+
+    last = j;
+  }
+};
+
+const outlookLines = (
   lines: string[],
-  kinds: SectionKind[],
   thread: MailThread,
   start: number,
-  isImage: (line: string) => boolean
+  isImage: (line: string) => boolean,
+  sender?: string
 ) => {
   const tail = lines
     .slice(start)
@@ -389,59 +396,90 @@ const markOutlookAnswers = (
 
   const known = matchOutlookLines(tail, thread);
   const nonempty = tail.flatMap((text, i) => (text ? [i] : []));
+  const raw = (i: number) => lines[start + i];
+  const image = (i: number) => isImage(raw(i).trim());
 
-  const image = (i: number) => isImage(lines[start + i].trim());
+  const prefixed =
+    (sender !== undefined &&
+      known[nonempty[1]] &&
+      senderTip(raw(nonempty[0])) === sender) ||
+    previewsHistory(tail, nonempty);
 
-  if (previewsHistory(tail, nonempty)) {
+  if (prefixed) {
     known[nonempty[0]] = true;
   }
 
-  const candidates = nonempty.filter((i) => tail[i].length >= 12 && !image(i));
-
-  const anchored = candidates.filter(
-    (i) => known[i] || extendsEarlierLine(thread, tail[i])
+  const copy = alignedCopy(
+    tail,
+    prefixed ? nonempty.slice(1) : nonempty,
+    thread,
+    sender
   );
 
-  if (anchored.length && anchored.length * 2 >= candidates.length) {
-    const delivery = quotedDeliveryRows(tail, nonempty, thread, lines, start);
+  return { tail, known, nonempty, copy, raw, image };
+};
 
-    for (const [j, i] of nonempty.entries()) {
-      if (known[i] || delivery.has(i) || tail[i] === codePlaceholder) {
-        continue;
-      }
+const markOutlookAnswers = (
+  lines: string[],
+  kinds: SectionKind[],
+  thread: MailThread,
+  start: number,
+  isImage: (line: string) => boolean,
+  sender?: string
+) => {
+  const marked = kinds.slice(start);
+  kinds.fill("quote", start);
 
-      if (image(i)) {
-        if (j > 0 && kinds[start + nonempty[j - 1]] === "message") {
-          kinds[start + i] = "message";
-        }
+  const { tail, known, nonempty, copy, raw, image } = outlookLines(
+    lines,
+    thread,
+    start,
+    isImage,
+    sender
+  );
 
-        continue;
-      }
-
-      if (
-        tail[i].length >= 12 ||
-        (known[nonempty[j - 1]] && known[nonempty[j + 1]])
-      ) {
-        kinds[start + i] = "message";
-      }
-    }
-
-    let last = -1;
-
-    for (const [j, line] of lines.entries()) {
-      if (!line.trim()) {
-        continue;
-      }
-
-      if (kinds[j] === "message" && kinds[last] === "message") {
-        kinds.fill("message", last + 1, j);
-      }
-
-      last = j;
-    }
-
-    return start;
+  if (!copy && !anchoredCopy(tail, nonempty, known, thread, image)) {
+    return;
   }
+
+  const delivery = quotedDeliveryRows(
+    tail,
+    nonempty,
+    thread,
+    raw,
+    copy?.confirmedSource
+  );
+
+  let uncertain = !copy;
+
+  for (const [j, i] of nonempty.entries()) {
+    const added = copy?.gaps.has(i) && !quoted.test(raw(i));
+
+    if (
+      marked[i] === "quote" ||
+      (known[i] && !added) ||
+      delivery.has(i) ||
+      tail[i] === codePlaceholder
+    ) {
+      continue;
+    }
+
+    const before = nonempty[j - 1];
+    const after = nonempty[j + 1];
+
+    const answer = image(i)
+      ? kinds[start + before] === "message"
+      : added || tail[i].length >= 12 || (known[before] && known[after]);
+
+    if (answer) {
+      kinds[start + i] = "message";
+      uncertain ||= !added;
+    }
+  }
+
+  joinAnswers(lines, kinds);
+
+  return uncertain ? start : undefined;
 };
 
 const markOutlookHistory = (
@@ -451,10 +489,12 @@ const markOutlookHistory = (
   isFooterImage?: (line: string) => boolean
 ) => {
   for (let i = 0; i < lines.length; i += 1) {
-    const header =
-      kinds[i] === "message"
-        ? (outlookHeader(lines, i) ?? datedAttribution(lines, i))
-        : null;
+    if (kinds[i] !== "message") {
+      continue;
+    }
+
+    const outlook = outlookHeader(lines, i);
+    const header = outlook ?? datedAttribution(lines, i);
 
     if (!header) {
       continue;
@@ -464,7 +504,7 @@ const markOutlookHistory = (
       return;
     }
 
-    kinds.fill("quote", header.start, lines.length);
+    kinds.fill("quote", header.start, thread ? header.end + 1 : lines.length);
 
     if (!thread) {
       return;
@@ -475,7 +515,8 @@ const markOutlookHistory = (
       kinds,
       thread,
       header.end + 1,
-      (line) => standaloneImage.test(line) || Boolean(isFooterImage?.(line))
+      (line) => standaloneImage.test(line) || Boolean(isFooterImage?.(line)),
+      outlook ? lineFeatures(outlook.sender, 0).mailboxes[0] : undefined
     );
   }
 };

@@ -287,7 +287,7 @@ const nameWord = (word: string, at: number, count: number) => {
   return /^\p{Lu}/u.test(word) || caseless(word);
 };
 
-const looksLikeName = (name: string) => {
+export const looksLikeName = (name: string) => {
   const words = name
     .replaceAll(/[(),|]/gu, " ")
     .split(/\s+/u)

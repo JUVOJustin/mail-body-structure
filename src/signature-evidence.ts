@@ -128,7 +128,7 @@ const domesticPhoneLabel =
 
 const sentence = /[?!。！？]|[.!]\s*$|[:：]$/u;
 
-const cardRequest =
+export const cardRequest =
   /(?:^|[^\p{L}])(?:bitte[nt]?|please|kindly|veuillez|merci de|s['’]il vous pla[iî]t|por favor|per favore|per cortesia|alstublieft|a\.u\.b|graag|gelieve|rückruf|call ?back|urgent|dringend|asap)(?=[^\p{L}]|$)/iu;
 
 const socialHeading =

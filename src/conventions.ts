@@ -287,7 +287,7 @@ export const outlookHeader = (lines: string[], i: number) => {
     .join(" ");
 
   return dated && mail && !forwardMarker.test(before)
-    ? { end, start: i }
+    ? { end, sender, start: i }
     : null;
 };
 
