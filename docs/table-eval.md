@@ -19,4 +19,4 @@ node scripts/evaluate-tables.mjs /path/to/templates /path/to/other/dist/markdown
 
 A missing grid can still have readable text. A changed grid has a cell mismatch. For headerless bills an empty Markdown header preserves the first item as data. These templates share layouts, so the results measure coverage of specific patterns. They do not estimate accuracy on a mailbox.
 
-The offline Vitest cases in `test/markdown-tables.test.ts` also cover the [MJML table example](https://github.com/mjmlio/mjml/tree/master/packages/mjml-table) using invented data.
+The offline Vitest cases under "tables" in `test/markdown.test.ts` and the table rows of `test/markdown.fixture.ts` also cover the [MJML table example](https://github.com/mjmlio/mjml/tree/master/packages/mjml-table) using invented data.

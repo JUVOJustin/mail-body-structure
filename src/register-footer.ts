@@ -2,7 +2,7 @@ import { lineFeatures } from "./layout-features.ts";
 import type { LineFeatures } from "./layout-features.ts";
 import { onDomain } from "./mail-domain.ts";
 import { looksLikeName } from "./quoted-mails.ts";
-import { nameTitle, registerRow } from "./register-row.ts";
+import { registerRow } from "./register-row.ts";
 import { lettersOf, ownerOf } from "./sender-words.ts";
 import type { Owner } from "./sender-words.ts";
 import { legalForm } from "./signature-core.ts";
@@ -12,6 +12,7 @@ import {
   isReferral,
   rowObjection,
 } from "./signature-evidence.ts";
+import { nameTitle } from "./signature-lexicon.ts";
 import { plainLine } from "./thread.ts";
 
 const features = (line: string) => lineFeatures(line, 0);

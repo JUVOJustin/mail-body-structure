@@ -1,13 +1,16 @@
+import { ownedCardStart } from "./closing-block.ts";
 import {
   attribution,
   datedAttribution,
   datedMailboxAttribution,
   isAttribution,
+  pastedMessage,
   isHeaderRule,
   outlookHeader,
   quoted,
   sourceLines,
   signatureDelimiter,
+  startsMail,
   wrappedAttribution,
 } from "./conventions.ts";
 import { lineFeatures } from "./layout-features.ts";
@@ -27,11 +30,15 @@ import { quotedPeers } from "./quoted-evidence.ts";
 import { withRows } from "./row-cache.ts";
 import { ownerOf } from "./sender-words.ts";
 import type { Owner } from "./sender-words.ts";
-import { certainEnd, closedEnd } from "./signature-core.ts";
+import { cardElement, certainEnd, closedEnd } from "./signature-core.ts";
 import {
   identityLine,
   isAuthoredSentence,
-  isClosing,
+  isCardField,
+  isFooterParagraph,
+  isShortDisclaimer,
+  isTemplateNotice,
+  isWrappedDisclaimer,
   keepsAuthoredText,
   rowObjection,
   semanticSignatureRange,
@@ -42,14 +49,27 @@ import type {
   SentBefore,
   SignatureEvidence,
 } from "./signature-evidence.ts";
+import {
+  closingOf,
+  isClosing,
+  isDatedAbsence,
+  isMobileClientLine,
+  isMotto,
+  isSignOff,
+  isThanks,
+  postscript,
+} from "./signature-lexicon.ts";
 import { lineSpan, markRanges, structureRanges } from "./structure.ts";
 import type { MailStructure, MailStructureRange } from "./structure.ts";
 import { knownThreadFooter } from "./thread-footer.ts";
 import {
   comparable,
   extendsEarlierLine,
+  heldEarlier,
+  holdsOnlyImages,
   plainLine,
   seenBefore,
+  withoutImageIds,
 } from "./thread.ts";
 import type { MailParseContext, MailThread } from "./thread.ts";
 
@@ -81,7 +101,8 @@ export interface ParseOptions extends MailParseContext {
   /** Client markup evidence for this exact text, from `htmlMailStructure` or `alignMailStructure`.
    * Its ranges take precedence over the text heuristic. */
   structure?: MailStructure;
-  /** Opaque source lines such as code blocks, zero-based half-open intervals. */
+  /** Opaque source lines such as code blocks, zero-based half-open intervals. Without it, the
+   * rows inside Markdown code fences are opaque. */
   protectedLines?: readonly (readonly [number, number])[];
   /** A format adapter may veto boundaries that split a structured block. It is asked once per
    * body; when it vetoes a split with layout signatures, it is asked once more about the split
@@ -132,69 +153,85 @@ const codePlaceholder = "\u0000";
 
 const delimiter = signatureDelimiter;
 
-const mobileSignature =
-  /^(?:Sent from my (?:iPhone|iPad)|(?:Sent from|Get) Outlook for (?:iOS|Android)|Von meinem (?:iPhone|iPad) gesendet|Von meine[mr] (?:Samsung )?Galaxy(?: Smartphone)? gesendet|Gesendet von Outlook für (?:iOS|Android)|Outlook für (?:iOS|Android) beziehen|Envoyé de mon (?:iPhone|iPad)|(?:Envoyé de|Obtenir) Outlook pour (?:iOS|Android)|Verstuurd vanaf mijn (?:iPhone|iPad)|(?:Verzonden vanuit|Download) Outlook voor (?:iOS|Android)|Enviado desde mi (?:iPhone|iPad)|(?:Enviado desde|Obtener) Outlook para (?:iOS|Android)|Inviato da (?:iPhone|iPad)|Inviato dal mio (?:iPhone|iPad)|(?:Inviato da|Scarica) Outlook per (?:iOS|Android)|Enviado do meu (?:iPhone|iPad)|(?:Enviado do|Obter o) Outlook para (?:iOS|Android)|Wysłane z mojego (?:iPhone['’]?a|iPad['’]?a)|Pobierz aplikację Outlook dla systemu (?:iOS|Android))\.?$/iu;
+const nonBlankAbove = (lines: readonly string[], at: number) => {
+  let above = at - 1;
 
-const postscript = /^P\.?\s*S[.:]\s/iu;
-
-const markQuotes = (lines: string[], kinds: SectionKind[]) => {
-  let inThread = false;
-
-  for (let i = 0; i < lines.length; i += 1) {
-    if (!quoted.test(lines[i])) {
-      continue;
-    }
-
-    const start = i;
-
-    while (i < lines.length && quoted.test(lines[i])) {
-      i += 1;
-    }
-
-    let previous = start - 1;
-
-    while (previous >= 0 && !lines[previous].trim()) {
-      previous -= 1;
-    }
-
-    let introduced = -1;
-
-    if (
-      previous >= 0 &&
-      (attribution.test(plainLine(lines[previous])) ||
-        datedMailboxAttribution(
-          plainLine(lines[previous]),
-          lines[start],
-          start + 1 < i
-        ))
-    ) {
-      introduced = previous;
-    } else if (previous > 0 && isAttribution(lines, previous)) {
-      introduced = previous - 1;
-    }
-
-    if (
-      inThread ||
-      introduced !== -1 ||
-      isAttribution(lines, start) ||
-      (start + 1 < i &&
-        (datedMailboxAttribution(
-          plainLine(lines[start]),
-          lines[start + 1],
-          start + 2 < i
-        ) ||
-          wrappedAttribution(
-            plainLine(lines[start]),
-            plainLine(lines[start + 1])
-          )))
-    ) {
-      kinds.fill("quote", introduced === -1 ? start : introduced, i);
-      inThread = true;
-    }
-
-    i -= 1;
+  while (above >= 0 && at - above <= 3 && !lines[above].trim()) {
+    above -= 1;
   }
+
+  return above >= 0 && lines[above].trim() ? above : -1;
 };
+
+const signerWords = 3;
+
+const signsName = (line: string) => {
+  const f = lineFeatures(line, 0);
+
+  return (
+    f.nameLike && f.words <= signerWords && closingOf(f.text) === undefined
+  );
+};
+
+const signedAboveClient = (
+  lines: readonly string[],
+  kinds: readonly SectionKind[],
+  at: number
+) => {
+  const name = nonBlankAbove(lines, at);
+  const above = name === -1 ? -1 : nonBlankAbove(lines, name);
+
+  if (
+    above === -1 ||
+    kinds[name] !== "message" ||
+    kinds[above] !== "message" ||
+    !signsName(lines[name])
+  ) {
+    return at;
+  }
+
+  const text = lines[above].trim();
+
+  if (isSignOff(text)) {
+    return nonBlankAbove(lines, above) === -1 ? at : above;
+  }
+
+  return /[.!?。！？]["”»)]?$/u.test(text) ? name : at;
+};
+
+const answeredBelow = (lines: string[], end: number) => {
+  let next = end;
+
+  while (next < lines.length && !lines[next].trim()) {
+    next += 1;
+  }
+
+  return (
+    next < lines.length &&
+    lines[next] !== codePlaceholder &&
+    !quoted.test(lines[next]) &&
+    !attribution.test(plainLine(lines[next])) &&
+    !isAttribution(lines, next)
+  );
+};
+
+const quotedText = (lines: readonly string[], start: number, end: number) =>
+  lines.slice(start, end).some((line) => /[\p{L}\p{N}]/u.test(line));
+
+const leadInAbove = (lines: readonly string[], start: number) => {
+  let previous = start - 1;
+
+  while (previous >= 0 && !lines[previous].trim()) {
+    previous -= 1;
+  }
+
+  return previous >= 0 && /[:：]$/u.test(plainLine(lines[previous]));
+};
+
+const quoteMarks = /^\s*>(?:[\s>]|$)/u;
+
+const quoteMarked = (lines: readonly string[], start: number, end: number) =>
+  lines.slice(start, end).every((line) => quoteMarks.test(line));
 
 const matchOutlookLines = (lines: string[], thread: MailThread) => {
   const known = lines.map((line) => Boolean(line) && seenBefore(thread, line));
@@ -221,6 +258,196 @@ const matchOutlookLines = (lines: string[], thread: MailThread) => {
   }
 
   return known;
+};
+
+const quotedLetters = 12;
+const quotedRowsRead = 40;
+
+const hasText = (row: string) => /[\p{L}\p{N}]/u.test(row);
+
+const heldRows = (rows: readonly string[], thread: MailThread) => {
+  const held = rows.map(() => false);
+  const read: number[] = [];
+
+  for (let i = 0; i < rows.length && read.length < quotedRowsRead; i += 1) {
+    if (hasText(rows[i])) {
+      read.push(i);
+      held[i] = rows[i].length >= quotedLetters && heldEarlier(thread, rows[i]);
+    }
+  }
+
+  for (const [k, i] of read.entries()) {
+    const before = read[k - 1];
+    const after = read[k + 1];
+
+    held[i] ||=
+      (before !== undefined &&
+        held[before] &&
+        heldEarlier(thread, `${rows[before]} ${rows[i]}`)) ||
+      (after !== undefined &&
+        held[after] &&
+        heldEarlier(thread, `${rows[i]} ${rows[after]}`));
+
+    if (before !== undefined && held[before] && held[i]) {
+      held.fill(true, before + 1, i);
+    }
+  }
+
+  return held;
+};
+
+const quotesThread = (
+  lines: readonly string[],
+  start: number,
+  end: number,
+  thread: MailThread
+) => {
+  const rows = lines
+    .slice(start, end)
+    .map((line) => comparable(line, thread.normalizeLine));
+
+  const text = rows.filter(hasText).join(" ");
+
+  if (text.length >= quotedLetters && heldEarlier(thread, text)) {
+    return true;
+  }
+
+  const held = heldRows(rows, thread);
+
+  return held.some(Boolean) ? held : false;
+};
+
+const quotesThreadAgain = (
+  lines: readonly string[],
+  start: number,
+  end: number,
+  thread: MailThread
+) => {
+  const text = lines
+    .slice(start, end)
+    .flatMap((line) => {
+      const row = comparable(line, thread.normalizeLine);
+
+      return hasText(row) ? [row] : [];
+    })
+    .join(" ");
+
+  return text.length < quotedLetters || quotesThread(lines, start, end, thread);
+};
+
+const firstPasted = (lines: string[]) => {
+  const last = lines.findLastIndex((line) => quoted.test(line));
+
+  for (let i = 0; i <= last; i += 1) {
+    if (!quoted.test(lines[i]) && lines[i].trim() && pastedMessage(lines, i)) {
+      return i;
+    }
+  }
+
+  return lines.length;
+};
+
+const answeredRows = (
+  lines: string[],
+  start: number,
+  end: number,
+  thread: MailThread
+) =>
+  quotedText(lines, start, end) &&
+  quoteMarked(lines, start, end) &&
+  !leadInAbove(lines, start) &&
+  answeredBelow(lines, end) &&
+  quotesThread(lines, start, end, thread);
+
+const fillHeld = (
+  kinds: SectionKind[],
+  start: number,
+  held: readonly boolean[]
+) => {
+  for (const [i, row] of held.entries()) {
+    if (row) {
+      kinds[start + i] = "quote";
+    }
+  }
+};
+
+const attributedInside = (lines: string[], start: number, end: number) =>
+  isAttribution(lines, start) ||
+  (start + 1 < end &&
+    (datedMailboxAttribution(
+      plainLine(lines[start]),
+      lines[start + 1],
+      start + 2 < end
+    ) ||
+      wrappedAttribution(
+        plainLine(lines[start]),
+        plainLine(lines[start + 1])
+      )));
+
+const introducedAt = (lines: string[], start: number, end: number) => {
+  let previous = start - 1;
+
+  while (previous >= 0 && !lines[previous].trim()) {
+    previous -= 1;
+  }
+
+  if (
+    previous >= 0 &&
+    (attribution.test(plainLine(lines[previous])) ||
+      datedMailboxAttribution(
+        plainLine(lines[previous]),
+        lines[start],
+        start + 1 < end
+      ))
+  ) {
+    return previous;
+  }
+
+  return previous > 0 && isAttribution(lines, previous) ? previous - 1 : -1;
+};
+
+const markQuotes = (
+  lines: string[],
+  kinds: SectionKind[],
+  thread?: MailThread
+) => {
+  let inThread = false;
+  let confirmed = false;
+  const pasted = thread ? firstPasted(lines) : -1;
+
+  for (let i = 0; i < lines.length; i += 1) {
+    if (!quoted.test(lines[i])) {
+      continue;
+    }
+
+    const start = i;
+
+    while (i < lines.length && quoted.test(lines[i])) {
+      i += 1;
+    }
+
+    const introduced = introducedAt(lines, start, i);
+
+    const attributed = introduced !== -1 || attributedInside(lines, start, i);
+
+    const answered =
+      !(inThread || attributed) &&
+      thread !== undefined &&
+      start < pasted &&
+      (confirmed
+        ? quotesThreadAgain(lines, start, i, thread)
+        : answeredRows(lines, start, i, thread));
+
+    if (Array.isArray(answered)) {
+      fillHeld(kinds, start, answered);
+    } else if (inThread || attributed || answered) {
+      kinds.fill("quote", introduced === -1 ? start : introduced, i);
+      inThread ||= attributed;
+      confirmed = true;
+    }
+
+    i -= 1;
+  }
 };
 
 const letters = (line: string) => line.replaceAll(/[^\p{L}\p{N}]+/gu, "");
@@ -271,13 +498,28 @@ const previewsHistory = (tail: readonly string[], nonempty: number[]) => {
 const maxCopies = 8;
 const shortestCopy = 3;
 
+const sameRow = (row: string, other = "") =>
+  row === other || withoutImageIds(row) === withoutImageIds(other);
+
 const gapsInCopy = (
   rows: number[],
   tail: string[],
   source: readonly string[]
 ) => {
   let at = 0;
+  let first = -1;
+  let last = -1;
   const gaps = new Set<number>();
+  const alike: number[] = [];
+
+  const imageAt = (k: number) =>
+    k < source.length && holdsOnlyImages(source[k]);
+
+  const skipImages = () => {
+    while (imageAt(at)) {
+      at += 1;
+    }
+  };
 
   for (const index of rows) {
     const row = tail[index];
@@ -286,14 +528,28 @@ const gapsInCopy = (
       break;
     }
 
-    if (row === source[at]) {
+    const image = holdsOnlyImages(row);
+
+    if (!(image || sameRow(row, source[at]))) {
+      skipImages();
+    }
+
+    if (sameRow(row, source[at]) || (image && imageAt(at))) {
+      if (row !== source[at]) {
+        alike.push(index);
+      }
+
       at += 1;
-    } else if (/[\p{L}\p{N}\p{Extended_Pictographic}]/u.test(row)) {
+      first = first === -1 ? index : first;
+      last = index;
+    } else if (!image && /[\p{L}\p{N}\p{Extended_Pictographic}]/u.test(row)) {
       gaps.add(index);
     }
   }
 
-  return at === source.length ? gaps : undefined;
+  skipImages();
+
+  return at === source.length ? { alike, first, gaps, last } : undefined;
 };
 
 const copyCandidates = (
@@ -332,12 +588,12 @@ const alignedCopy = (
 ) => {
   for (const m of copyCandidates(tail, rows, thread, sender)) {
     const source = thread.index.lines[m];
-    const gaps = gapsInCopy(rows, tail, source);
+    const found = gapsInCopy(rows, tail, source);
 
-    if (gaps) {
+    if (found) {
       const confirmed = sender && thread.index.mailboxes?.[m] === sender;
 
-      return { gaps, confirmedSource: confirmed ? source : undefined };
+      return { ...found, confirmedSource: confirmed ? source : undefined };
     }
   }
 };
@@ -416,6 +672,10 @@ const outlookLines = (
     sender
   );
 
+  for (const i of copy?.alike ?? []) {
+    known[i] = true;
+  }
+
   return { tail, known, nonempty, copy, raw, image };
 };
 
@@ -425,18 +685,13 @@ const markOutlookAnswers = (
   thread: MailThread,
   start: number,
   isImage: (line: string) => boolean,
-  sender?: string
+  sender?: string,
+  read = outlookLines(lines, thread, start, isImage, sender)
 ) => {
   const marked = kinds.slice(start);
   kinds.fill("quote", start);
 
-  const { tail, known, nonempty, copy, raw, image } = outlookLines(
-    lines,
-    thread,
-    start,
-    isImage,
-    sender
-  );
+  const { tail, known, nonempty, copy, raw, image } = read;
 
   if (!copy && !anchoredCopy(tail, nonempty, known, thread, image)) {
     return;
@@ -519,6 +774,99 @@ const markOutlookHistory = (
       outlook ? lineFeatures(outlook.sender, 0).mailboxes[0] : undefined
     );
   }
+};
+
+const headerInRange = (lines: string[], { start, end }: MailStructureRange) => {
+  for (let i = start, rows = 0; i < end && rows < 3; i += 1) {
+    if (lines[i].trim()) {
+      const header = outlookHeader(lines, i);
+
+      if (header) {
+        return header;
+      }
+
+      rows += 1;
+    }
+  }
+};
+
+const answersInStructuredHistory = (
+  lines: string[],
+  kinds: readonly SectionKind[],
+  structure: readonly MailStructureRange[],
+  options: ProjectionOptions
+) => {
+  const { thread, isFooterImage } = options;
+
+  const answers = new Set<number>();
+
+  if (!thread) {
+    return { answers, ranges: structure };
+  }
+
+  for (const range of structure) {
+    const header =
+      range.kind === "history" && range.source === "outlook-header"
+        ? headerInRange(lines, range)
+        : undefined;
+
+    if (!header) {
+      continue;
+    }
+
+    const view = kinds.slice(0, range.end);
+    const shown = lines.slice(0, range.end);
+    const start = header.end + 1;
+    const [sender] = lineFeatures(header.sender, 0).mailboxes;
+
+    const isImage = (line: string) =>
+      standaloneImage.test(line) || Boolean(isFooterImage?.(line));
+
+    const read = outlookLines(shown, thread, start, isImage, sender);
+    const { copy } = read;
+
+    if (!copy) {
+      continue;
+    }
+
+    markOutlookAnswers(shown, view, thread, start, isImage, sender, read);
+
+    for (let i = start + copy.first; i < start + copy.last; i += 1) {
+      if (view[i] === "message") {
+        answers.add(i);
+      }
+    }
+  }
+
+  if (!answers.size) {
+    return { answers, ranges: structure };
+  }
+
+  const ranges = structure.flatMap((range) => {
+    if (range.kind !== "history") {
+      return [range];
+    }
+
+    const pieces: MailStructureRange[] = [];
+
+    for (let i = range.start; i < range.end; i += 1) {
+      if (answers.has(i)) {
+        continue;
+      }
+
+      const last = pieces.at(-1);
+
+      if (last?.end === i) {
+        last.end = i + 1;
+      } else {
+        pieces.push({ ...range, end: i + 1, start: i });
+      }
+    }
+
+    return pieces;
+  });
+
+  return { answers, ranges };
 };
 
 const sameSignatureAuthor = (thread: MailThread, peer: number) =>
@@ -739,10 +1087,135 @@ const canonicalDelimiter = /^\\?-\\?- $/u;
 const linkTargets = /\]\([^()\s]*\)|<?https?:\/\/[^\s<>)]+>?/giu;
 const bareDelimiterLimit = 30;
 
+const questionLead = /^[^\s?？]+(?:\s[^\s?？]+)?\s*[?？]\s*(?<value>\S.*)$/u;
+
+const contactValue =
+  /\+?\d[\d\s()./-]{5,}\d|[^\s@]+@[^\s@]+\.\p{L}{2,}|https?:\/\/|www\.|\]\(/u;
+
+const labelWords = 6;
+
+const questionLabel = (row: string) => {
+  const value = questionLead.exec(row)?.groups?.value;
+
+  return (
+    value !== undefined &&
+    value.split(/\s+/u).length <= labelWords &&
+    contactValue.test(value)
+  );
+};
+
+const typedQuestion = (line: string) => {
+  const row = line.trim();
+
+  return (
+    /[?？]/u.test(row.replaceAll(linkTargets, "")) &&
+    !questionLabel(row) &&
+    !isFooterParagraph([row]) &&
+    !isTemplateNotice(row)
+  );
+};
+
+const typedObjections = new Set<CardObjection>([
+  "first-person",
+  "postscript",
+  "request",
+  "sentence",
+]);
+
+const typedBelowRule = (line: string, labels = false) => {
+  const objection = rowObjection(line);
+
+  if (objection === undefined || isMotto(line) || isMobileClientLine(line)) {
+    return false;
+  }
+
+  if (objection === "question") {
+    return typedQuestion(line);
+  }
+
+  return (
+    typedObjections.has(objection) ||
+    (labels && objection === "label" && !isCardField(line))
+  );
+};
+
+const paragraphRows = 8;
+const standingNoteWords = 8;
+
+const paragraphAt = (lines: readonly string[], at: number) => {
+  let start = at;
+  let end = at + 1;
+
+  while (start > 0 && at - start < paragraphRows && lines[start - 1].trim()) {
+    start -= 1;
+  }
+
+  while (end < lines.length && end - at < paragraphRows && lines[end].trim()) {
+    end += 1;
+  }
+
+  return lines.slice(start, end);
+};
+
+const thanksBelowCard = (lines: readonly string[], at: number) => {
+  if (at < 2 || lines[at - 1].trim() || !isThanks(lines[at].trim())) {
+    return false;
+  }
+
+  let above = at - 1;
+
+  while (above >= 0 && !lines[above].trim()) {
+    above -= 1;
+  }
+
+  return above >= 0 && !delimiter.test(lines[above]);
+};
+
+const endsDelimitedSignature = (
+  lines: readonly string[],
+  at: number,
+  sentBefore?: SentBefore
+) => {
+  const line = lines[at];
+
+  if (startsMail(lines, at) || thanksBelowCard(lines, at)) {
+    return true;
+  }
+
+  if (!typedBelowRule(line)) {
+    return false;
+  }
+
+  if (rowObjection(line) === "question") {
+    return true;
+  }
+
+  if (
+    line.trim().split(/\s+/u).length >= standingNoteWords &&
+    sentBefore?.(at, at + 1)
+  ) {
+    return false;
+  }
+
+  const paragraph = paragraphAt(lines, at).map((row) =>
+    row.replaceAll("\u00A0", " ")
+  );
+
+  return (
+    line.replaceAll(linkTargets, "") === line &&
+    !isTemplateNotice(line) &&
+    !isFooterParagraph(paragraph) &&
+    !isWrappedDisclaimer(paragraph) &&
+    !isShortDisclaimer(line)
+  );
+};
+
 const delimitsSignature = (
   lines: string[],
   kinds: SectionKind[],
-  at: number
+  at: number,
+  owner?: Owner,
+  sentBefore?: SentBefore
 ) => {
   if (!delimiter.test(lines[at]) || at + 1 >= lines.length) {
     return false;
@@ -753,9 +1226,10 @@ const delimitsSignature = (
   }
 
   let rows = 0;
+  let carded = false;
 
   for (let i = at + 1; i < lines.length; i += 1) {
-    if (isFooterBoundary(kinds[i], lines[i])) {
+    if (isFooterBoundary(kinds[i], lines[i]) || startsMail(lines, i)) {
       break;
     }
 
@@ -763,15 +1237,68 @@ const delimitsSignature = (
       rows += 1;
 
       if (
-        rows > bareDelimiterLimit ||
-        /[?？]/u.test(lines[i].replaceAll(linkTargets, ""))
+        (rows === 1 && typedBelowRule(lines[i], true)) ||
+        (!carded && endsDelimitedSignature(lines, i, sentBefore))
       ) {
+        return false;
+      }
+
+      carded ||=
+        cardElement(lines[i], owner) || Boolean(sentBefore?.(i, i + 1));
+
+      if (typedQuestion(lines[i])) {
+        return true;
+      }
+
+      if (rows > bareDelimiterLimit) {
         return false;
       }
     }
   }
 
   return true;
+};
+
+const mobileLineEnds = (
+  lines: readonly string[],
+  kinds: readonly SectionKind[]
+) => {
+  const ends = Array.from<boolean | undefined>({ length: lines.length });
+
+  const decide = (i: number) => {
+    const line = lines[i];
+
+    if (
+      isFooterBoundary(kinds[i], line) ||
+      delimiter.test(line) ||
+      startsMail(lines, i)
+    ) {
+      return true;
+    }
+
+    const row = line.trim();
+
+    return row && typedBelowRule(row, true) ? false : undefined;
+  };
+
+  const endsAuthoredRun = (at: number) => {
+    let i = at + 1;
+    let found: boolean | undefined;
+
+    while (i < lines.length && found === undefined) {
+      found = ends[i] ?? decide(i);
+      i += 1;
+    }
+
+    const result = found ?? true;
+
+    ends.fill(result, at + 1, i);
+
+    return result;
+  };
+
+  return (at: number) =>
+    isMobileClientLine(lines[at].trim()) && endsAuthoredRun(at);
 };
 
 const senderOf = (from?: string, thread?: MailThread) => {
@@ -807,6 +1334,33 @@ const scanInput = (
 };
 
 const delimitedRuns = 64;
+
+const rowLabel = (line: string) =>
+  /^\s*(?<label>\p{L}[\p{L} .-]{0,20}?)\s*[:：]/u
+    .exec(line)
+    ?.groups?.label.toLowerCase();
+
+const detachedRow = (
+  lines: readonly string[],
+  start: number,
+  from: number,
+  to: number
+) => {
+  let at = from;
+
+  while (at < to && !lines[at].trim()) {
+    at += 1;
+  }
+
+  const rows = lines.slice(at, to).filter((line) => line.trim());
+  const label = rows.length === 1 ? rowLabel(rows[0]) : undefined;
+
+  return (
+    at > from &&
+    label !== undefined &&
+    lines.slice(start, from).some((line) => rowLabel(line) === label)
+  );
+};
 
 const markSignatures = (
   lines: string[],
@@ -846,10 +1400,33 @@ const markSignatures = (
           ? closedEnd(reference, tail, noticeEnd, owner(), true)
           : tail;
 
-      return Math.max(
-        rowsEnd === tail ? noticeEnd : rowsEnd,
-        closedEnd(reference, tail, tailEnd, owner(), true)
-      );
+      let closedParagraphs = tail;
+
+      for (let p = tail; p < tailEnd;) {
+        while (p < tailEnd && !reference[p].trim()) {
+          p += 1;
+        }
+
+        let q = p;
+
+        while (q < tailEnd && reference[q].trim()) {
+          q += 1;
+        }
+
+        const closed = q === p ? p : closedEnd(reference, p, q, owner(), true);
+
+        if (closed > p) {
+          closedParagraphs = closed;
+        }
+
+        if (closed !== q) {
+          break;
+        }
+
+        p = q;
+      }
+
+      return Math.max(rowsEnd === tail ? noticeEnd : rowsEnd, closedParagraphs);
     }, tailEnd);
 
   const markRun = (runStart: number, boundary: number) => {
@@ -874,12 +1451,31 @@ const markSignatures = (
       return;
     }
 
-    const certain = range.signatureEvidence
-      ? range.end
-      : certainEnd(reference, range.start, range.end, owner());
+    const sender = owner();
+
+    if (sender) {
+      range.start = ownedCardStart(
+        lines,
+        range.start,
+        range.end,
+        sender.person
+      );
+    }
+
+    const closed = certainEnd(reference, range.start, range.end, sender);
+
+    const certain =
+      range.signatureEvidence &&
+      !detachedRow(lines, range.start, closed, range.end)
+        ? range.end
+        : closed;
 
     if (certain < range.end) {
       kinds.fill("signature", range.start, certain);
+
+      if (range.signatureEvidence) {
+        inferred.set(range.start, range.signatureEvidence);
+      }
 
       return;
     }
@@ -933,6 +1529,7 @@ const markSignatures = (
   };
 
   let delimiterAt = -1;
+  const endsWithMobileLine = mobileLineEnds(lines, kinds);
 
   for (let i = 0; i <= lines.length; i += 1) {
     const line = lines[i];
@@ -962,15 +1559,34 @@ const markSignatures = (
       images?.add(trimmed);
     }
 
-    if (!delimited && delimitsSignature(lines, kinds, i)) {
+    if (!delimited && delimitsSignature(lines, kinds, i, owner(), sentBefore)) {
       markBeforeDelimiter(i);
       delimited = true;
       delimiterAt = i;
     }
 
-    if (delimited || mobileSignature.test(trimmed)) {
+    if (
+      delimited &&
+      i > delimiterAt &&
+      endsDelimitedSignature(lines, i, sentBefore)
+    ) {
+      markBelowDelimiter(delimiterAt, i);
+      delimited = false;
+      continue;
+    }
+
+    if (delimited) {
       explicit = true;
       kinds[i] = "signature";
+    } else if (endsWithMobileLine(i)) {
+      const signed = signedAboveClient(lines, kinds, i);
+
+      explicit = true;
+      kinds.fill("signature", signed, i + 1);
+
+      if (signed < i) {
+        inferred.set(signed, "layout");
+      }
     }
   }
 
@@ -1024,6 +1640,89 @@ const withoutBlankSignatures = (children: MailSection[]) => {
   }
 
   return sections;
+};
+
+const lineAt = (offsets: readonly number[], offset: number) => {
+  let low = 0;
+  let high = offsets.length - 1;
+
+  while (low < high) {
+    const middle = Math.ceil((low + high) / 2);
+
+    if (offsets[middle] <= offset) {
+      low = middle;
+    } else {
+      high = middle - 1;
+    }
+  }
+
+  return low;
+};
+
+const sliced = (
+  source: string,
+  section: MailSection,
+  start: number,
+  end: number,
+  signatureEvidence = section.signatureEvidence
+) => {
+  const part = {
+    end,
+    start,
+    type: section.type,
+    value: source.slice(start, end),
+  } satisfies MailSection;
+
+  return signatureEvidence
+    ? ({ ...part, signatureEvidence } satisfies MailSection)
+    : part;
+};
+
+const withAbsencesShown = (
+  source: string,
+  offsets: readonly number[],
+  prose: readonly string[],
+  children: MailSection[]
+) => {
+  const sections: MailSection[] = [];
+
+  for (const section of children) {
+    if (
+      section.type !== "signature" ||
+      keepsAuthoredText(section.signatureEvidence) ||
+      !/\d/u.test(section.value)
+    ) {
+      sections.push(section);
+      continue;
+    }
+
+    let from = section.start;
+
+    for (
+      let i = lineAt(offsets, section.start);
+      i < prose.length && offsets[i] < section.end;
+      i += 1
+    ) {
+      if (isDatedAbsence(prose[i])) {
+        const end = Math.min(offsets[i + 1] ?? source.length, section.end);
+
+        if (offsets[i] > from) {
+          sections.push(sliced(source, section, from, offsets[i]));
+        }
+
+        sections.push(sliced(source, section, offsets[i], end, "layout"));
+        from = end;
+      }
+    }
+
+    if (from < section.end) {
+      sections.push(sliced(source, section, from, section.end));
+    }
+  }
+
+  return sections.length === children.length
+    ? sections
+    : withoutBlankSignatures(sections);
 };
 
 const sectionsFromLines = (
@@ -1184,12 +1883,44 @@ const markConfirmedSignatures = (
   options: ProjectionOptions,
   structure: readonly MailStructureRange[]
 ) => {
+  const folded = new Map<number, SignatureEvidence>();
+  const from = options.from ?? options.thread?.from;
+
+  const owner = from
+    ? ownerOf(from, threadAuthorName(options.thread))
+    : undefined;
+
   for (const [start, end] of [
     ...(options.confirmedSignatureLines ?? []),
     ...intervals(structure, "signature"),
   ]) {
-    kinds.fill("signature", authoredSignatureLead(prose, start, end), end);
+    const lead = authoredSignatureLead(prose, start, end);
+
+    kinds.fill("signature", lead, end);
+
+    let core = lead;
+
+    while (
+      core < end &&
+      (!prose[core].trim() || signatureDelimiter.test(prose[core].trim()))
+    ) {
+      core += 1;
+    }
+
+    if (!options.forCards && core < end) {
+      let below = certainEnd(prose, core, end, owner);
+
+      while (below < end && !prose[below].trim()) {
+        below += 1;
+      }
+
+      if (below < end) {
+        folded.set(below, "layout");
+      }
+    }
   }
+
+  return folded;
 };
 
 const markConfirmedHistory = (
@@ -1589,18 +2320,84 @@ const nestQuotedMails = (
   }
 };
 
-const parseSections = (source: string, options: ProjectionOptions = {}) => {
-  const { lines, offsets } = sourceLines(source);
-  const structure = structureRanges(source, lines.length, options.structure);
+const markHistory = (
+  prose: string[],
+  kinds: SectionKind[],
+  options: ProjectionOptions,
+  structure: readonly MailStructureRange[],
+  unsplit: string
+) => {
+  const typed = answersInStructuredHistory(prose, kinds, structure, options);
 
-  const prose =
-    options.protectedLines?.length || structure.length ? [...lines] : lines;
+  const historyStart = markConfirmedHistory(
+    prose,
+    kinds,
+    options,
+    typed.ranges,
+    unsplit.includes(":")
+      ? markOutlookHistory(prose, kinds, options.thread, options.isFooterImage)
+      : undefined
+  );
 
-  for (const [start, end] of options.protectedLines ?? []) {
+  for (const i of typed.answers) {
+    kinds[i] = "message";
+  }
+
+  return { historyStart, structure: typed.ranges };
+};
+
+const fenceOpen = /^ {0,3}(?<fence>`{3,5}(?!`)|~{3,5}(?!~))/u;
+
+const fencedLines = (lines: readonly string[]) => {
+  const ranges: [number, number][] = [];
+  let open: { at: number; fence: string } | undefined;
+
+  for (const [i, line] of lines.entries()) {
+    const fence = fenceOpen.exec(line)?.groups?.fence;
+
+    if (!fence) {
+      continue;
+    }
+
+    if (!open) {
+      open = { at: i, fence };
+    } else if (
+      fence[0] === open.fence[0] &&
+      fence.length >= open.fence.length &&
+      !line.trim().slice(fence.length)
+    ) {
+      ranges.push([open.at + 1, i]);
+      open = undefined;
+    }
+  }
+
+  return ranges;
+};
+
+const proseOf = (
+  lines: string[],
+  structured: boolean,
+  given: ProjectionOptions["protectedLines"]
+) => {
+  const protectedLines =
+    given ??
+    (lines.some((line) => fenceOpen.test(line)) ? fencedLines(lines) : []);
+
+  const prose = protectedLines.length || structured ? [...lines] : lines;
+
+  for (const [start, end] of protectedLines) {
     prose.fill(codePlaceholder, start, end);
   }
 
-  const mentions = /<mailto:/iu.test(source)
+  return prose;
+};
+
+const mentionsOf = (
+  source: string,
+  prose: readonly string[],
+  offsets: readonly number[]
+) =>
+  /<mailto:/iu.test(source)
     ? prose.flatMap((line, i) =>
         mentionsInText(line).map((mention) => ({
           ...mention,
@@ -1610,6 +2407,19 @@ const parseSections = (source: string, options: ProjectionOptions = {}) => {
       )
     : [];
 
+const plainQuoting = (options: ProjectionOptions) =>
+  options.structure === undefined &&
+  options.confirmedHistoryLines === undefined &&
+  options.signatureEvidenceLines === undefined &&
+  !options.quotedMail;
+
+const parseSections = (source: string, options: ProjectionOptions = {}) => {
+  const { lines, offsets } = sourceLines(source);
+  const structure = structureRanges(source, lines.length, options.structure);
+
+  const prose = proseOf(lines, structure.length > 0, options.protectedLines);
+  const mentions = mentionsOf(source, prose, offsets);
+
   const document: MailDocument = { children: [], type: "document" };
 
   if (mentions.length) {
@@ -1618,30 +2428,41 @@ const parseSections = (source: string, options: ProjectionOptions = {}) => {
 
   const kinds = lines.map<SectionKind>(() => "message");
 
-  markConfirmedSignatures(prose, kinds, options, structure);
+  const confirmedFolds = markConfirmedSignatures(
+    prose,
+    kinds,
+    options,
+    structure
+  );
 
   const unsplit = unsplitText(source, options);
 
   if (unsplit.includes(">")) {
-    markQuotes(prose, kinds);
+    markQuotes(
+      prose,
+      kinds,
+      plainQuoting(options) ? options.thread : undefined
+    );
   }
 
-  const historyStart = markConfirmedHistory(
+  const { historyStart, structure: ranges } = markHistory(
     prose,
     kinds,
     options,
     structure,
-    unsplit.includes(":")
-      ? markOutlookHistory(prose, kinds, options.thread, options.isFooterImage)
-      : undefined
+    unsplit
   );
 
-  const inferred = withRepeatedSignature(
+  const scanned = withRepeatedSignature(
     prose,
     kinds,
     options,
     markSignatures(prose, kinds, options)
   );
+
+  const inferred = confirmedFolds.size
+    ? new Map([...confirmedFolds, ...(scanned ?? [])])
+    : scanned;
 
   if (historyStart !== undefined && options.thread) {
     options.refineQuotedFooter?.(prose, kinds, historyStart, options.thread);
@@ -1654,7 +2475,7 @@ const parseSections = (source: string, options: ProjectionOptions = {}) => {
     prose,
     kinds,
     options,
-    structure,
+    ranges,
     shownBeforeIn(prose, options, parseSections),
     messageTails
   );
@@ -1675,14 +2496,19 @@ const parseSections = (source: string, options: ProjectionOptions = {}) => {
     return document;
   }
 
-  document.children = sectionsFromLines(
+  document.children = withAbsencesShown(
     source,
     offsets,
-    kinds,
-    withLayout(inferred, layout?.inferred),
-    layout?.breaks
+    prose,
+    sectionsFromLines(
+      source,
+      offsets,
+      kinds,
+      withLayout(inferred, layout?.inferred),
+      layout?.breaks
+    )
   );
-  markStructureRanges(document, source, offsets, structure, prose, kinds);
+  markStructureRanges(document, source, offsets, ranges, prose, kinds);
 
   nestQuotedMails(
     document,
@@ -1690,7 +2516,7 @@ const parseSections = (source: string, options: ProjectionOptions = {}) => {
     prose,
     offsets,
     options,
-    structure.flatMap((range) =>
+    ranges.flatMap((range) =>
       range.kind === "forward" ? [withForwardRule(range, prose, kinds)] : []
     )
   );
@@ -1702,7 +2528,7 @@ const parseSections = (source: string, options: ProjectionOptions = {}) => {
 export const parseProjectedBody = (
   source: string,
   options: ProjectionOptions = {}
-) => withRows(() => parseSections(source, options));
+) => withRows(() => parseSections(source, options), options.thread?.index);
 
 /** The signatures that the reader of an earlier message saw, for `shownInCard`. */
 export const visibleCards = visibleCardsOf(parseProjectedBody);

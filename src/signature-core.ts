@@ -1,6 +1,7 @@
 import { lineFeatures } from "./layout-features.ts";
 import { onDomain, profileHost } from "./mail-domain.ts";
 import { registerRow } from "./register-row.ts";
+import { perRow } from "./row-cache.ts";
 import {
   fillers,
   foreignMailbox,
@@ -12,18 +13,25 @@ import type { Owner } from "./sender-words.ts";
 import {
   continuesNotice,
   isFooterParagraph,
-  isSignOff,
   isTemplateNotice,
   rowObjection,
 } from "./signature-evidence.ts";
+import {
+  announcesBelow,
+  isClosingAbbreviation,
+  isRuleRow,
+  isSignOff,
+  startsWithThanks,
+} from "./signature-lexicon.ts";
 import { plainLine } from "./thread.ts";
-
-const thanks =
-  /^(?:many |vielen |besten |herzlichen |merci |muchas |mille )?(?:thanks|thank you|thx|danke|dank|merci|gracias|grazie|bedankt|obrigad[oa])(?=[^\p{L}]|$)/iu;
 
 const signsOff = (row: string) => isSignOff(plainLine(row));
 
-const marksOnly = /^\\?(?<mark>[-_=*~#:─━—–|+·•])(?:\s*\\?\k<mark>)+$/u;
+const repeatedMark = /^\\?(?<mark>[-_=*~#:─━—–|+·•])(?:\s*\\?\k<mark>)+$/u;
+
+const marksOnly = {
+  test: (row: string) => isRuleRow(row) || repeatedMark.test(row),
+};
 
 const amount =
   /[€$£¥]|(?<!\p{L})(?:eur|euro|usd|chf|gbp|stk|stück|pcs|pieces|kg|uhr)(?!\p{L})/iu;
@@ -49,7 +57,7 @@ const featuresOf = (row: string) => {
  * A row that nobody types below a card: a logo, a rule or other marks without a word, a
  * register entry, a legal notice or a print or terms notice.
  */
-export const fixture = (row: string) => {
+export const fixture = perRow((row) => {
   const f = featuresOf(row);
 
   return (
@@ -59,10 +67,10 @@ export const fixture = (row: string) => {
     isFooterParagraph([row]) ||
     isTemplateNotice(row)
   );
-};
+});
 
 const labelledLinks =
-  /^(?:\s*\[(?!https?:)[^\][\n]{1,30}\]\(<?https?:\/\/[^\s()<>]+>?\)\s*(?:\\?[|·•,/-])?)+$/iu;
+  /^\s*\[(?!https?:)[^\][\n]{1,30}\]\(<?https?:\/\/[^\s()<>]+>?\)(?:\s*(?:\\?[|·•,/-]\s*)?\[(?!https?:)[^\][\n]{1,30}\]\(<?https?:\/\/[^\s()<>]+>?\))*\s*(?:\\?[|·•,/-])?$/iu;
 
 const profileLinks = (row: string, hosts: readonly string[]) =>
   hosts.length > 0 &&
@@ -135,6 +143,21 @@ const companyRowWords = 8;
 export const legalForm =
   /^(?:&|\+|co\.?|kg|kgaa|ag|se|ug|ek|e\.k\.|gmbh|mbh|ltd\.?|inc\.?|llc|llp|plc|sarl|sas|sa|spa|srl|corp\.?|gbr|ohg|bv|nv|ab|oy|as)$/iu;
 
+/** A row that names a company by its legal form, as "ACME GmbH" does. */
+export const namesCompany = (row: string) =>
+  lineFeatures(row, 0)
+    .text.split(/\s+/u)
+    .some((word) => word.length > 2 && legalForm.test(word));
+
+/**
+ * Whether a row below a bare `--` is a part of a card: a contact, a legal or register row, a
+ * company with its legal form or the sender's full name.
+ */
+export const cardElement = (row: string, owner?: Owner) =>
+  closesCard(row, owner) ||
+  namesCompany(row) ||
+  (owner !== undefined && nameRow(row, owner));
+
 const companyRow = (row: string, owner: Owner) => {
   const words = plainLine(row).trim().split(/\s+/u);
   const [first] = lettersOf(words[0] ?? "");
@@ -162,7 +185,7 @@ const labelLike = (row: string) => {
     text.split(/\s+/u).length <= labelWords &&
     !/[.!?,;…。！？、]$/u.test(text) &&
     !/^\p{Ll}/u.test(text) &&
-    !(thanks.test(text) || signsOff(row))
+    !(startsWithThanks.test(text) || signsOff(row))
   );
 };
 
@@ -178,8 +201,6 @@ export interface LineAbove {
   /** No blank line stands between it and the block. */
   tight: boolean;
 }
-
-const closingAbbreviation = /^(?:lg|vg|bg|mfg|br|vlg|hg)$/iu;
 
 const closingRowWords = 12;
 
@@ -200,7 +221,7 @@ const signedBy = (row: string, owner: Owner) => {
     if (
       names.length > 0 &&
       names.every((word) => owner.person.has(word)) &&
-      (isSignOff(closing) || closingAbbreviation.test(closing))
+      isSignOff(closing)
     ) {
       return true;
     }
@@ -210,13 +231,7 @@ const signedBy = (row: string, owner: Owner) => {
 };
 
 const closesMessage = (row: string, owner: Owner) =>
-  signsOff(row) ||
-  closingAbbreviation.test(
-    plainLine(row)
-      .trim()
-      .replace(/[,;!.]+$/u, "")
-  ) ||
-  signedBy(row, owner);
+  signsOff(row) || signedBy(row, owner);
 
 const anchorOf = (
   rows: readonly BlockRow[],
@@ -270,7 +285,7 @@ const holdsSignOff = (text: string) => {
     return false;
   }
 
-  if (words.some((word) => closingAbbreviation.test(word))) {
+  if (words.some((word) => isClosingAbbreviation(word))) {
     return true;
   }
 
@@ -316,6 +331,10 @@ const introduced = (
     endsMessage(previous, owner)
   ) {
     return false;
+  }
+
+  if (announcesBelow(plainLine(previous))) {
+    return true;
   }
 
   return tight
@@ -509,7 +528,7 @@ export const signatureCore: (
   );
 
   let start =
-    anchor.signed && thanks.test(plainLine(rows[anchor.at].text))
+    anchor.signed && startsWithThanks.test(plainLine(rows[anchor.at].text))
       ? anchor.at + 1
       : anchor.at;
 

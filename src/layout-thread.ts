@@ -2,7 +2,7 @@ import { canonicalAddress } from "./contact-key.ts";
 import { fullName, ownerOf } from "./sender-words.ts";
 import type { Owner } from "./sender-words.ts";
 import { signatureCore } from "./signature-core.ts";
-import { isSignOff } from "./signature-evidence.ts";
+import { isSignOff } from "./signature-lexicon.ts";
 import { plainLine } from "./thread.ts";
 import type { MailParseContext, MailThread, ThreadMessage } from "./thread.ts";
 

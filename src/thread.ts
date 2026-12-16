@@ -72,6 +72,29 @@ export interface MailThread {
 
 const needsNormalization = /[>[\\*_`]|[^\S ]| {2}/u;
 
+const splitLink =
+  /\[[^\][\n]+\]\((?<target>[^()\s]+)\)(?:\s+\[[^\][\n]+\]\(\k<target>\))+/gu;
+
+const linkLabel = /\[(?<label>[^\][\n]+)\]/gu;
+
+const linkAddress = (target: string) =>
+  target
+    .replaceAll(/^<|>$/gu, "")
+    .replace(/^(?:mailto:|[a-z][\w+.-]*:\/\/)/iu, "")
+    .replace(/\/$/u, "")
+    .toLowerCase();
+
+const joinSplitLinks = (text: string) =>
+  text.replaceAll(splitLink, (pieces, target: string) => {
+    const label = [...pieces.matchAll(linkLabel)]
+      .map((piece) => piece.groups?.label ?? "")
+      .join("");
+
+    return label.toLowerCase() === linkAddress(target)
+      ? `[${label}](${target})`
+      : pieces;
+  });
+
 const stripLine = (line: string) => {
   let text = line;
 
@@ -80,6 +103,7 @@ const stripLine = (line: string) => {
   }
 
   if (text.includes("](")) {
+    text = joinSplitLinks(text);
     text = text.replaceAll(
       /!?\[(?<label>[^\][\n]*)\]\([^()\n]*\)/gu,
       "$<label>"
@@ -131,6 +155,37 @@ export const comparable = (
 
   return key.includes("@") ? key.replace(labelledMailbox, "$<address>") : key;
 };
+
+const identified = "\u0000";
+
+const markImages = (row: string, mark: string) =>
+  row
+    .split(identified)
+    .map((part, at) => {
+      if (at % 2 === 0) {
+        return part;
+      }
+
+      return part.startsWith("image:")
+        ? mark
+        : `${identified}${part}${identified}`;
+    })
+    .join("");
+
+/**
+ * A comparable row with each image that `normalizeLine` gave an identity, as
+ * `\u0000image:<id>\u0000`, reduced to one mark, since the same picture can carry another
+ * identity in a later copy of the mail.
+ */
+export const withoutImageIds = (row: string) =>
+  row.includes(`${identified}image:`)
+    ? markImages(row, "\u0000image\u0000")
+    : row;
+
+/** Whether a comparable row holds nothing but images that `normalizeLine` gave an identity. */
+export const holdsOnlyImages = (row: string) =>
+  row.includes(`${identified}image:`) &&
+  !/[\p{L}\p{N}]/u.test(markImages(row, ""));
 
 const copyMessage = ({
   author,
@@ -283,6 +338,30 @@ export const extendsEarlierLine = (thread: MailThread, line: string) => {
       thread.index.lengths.has(length) &&
       seenBefore(thread, line.slice(0, length))
     ) {
+      return true;
+    }
+  }
+
+  return false;
+};
+
+const messageTexts = new WeakMap<ThreadIndex, readonly string[]>();
+
+/**
+ * Whether an earlier message holds `text`, a comparable text with single spaces, anywhere in
+ * its own comparable lines joined by spaces, so that the wrapping of either side does not
+ * matter. The joined texts are built once per thread and searched from the newest message.
+ */
+export const heldEarlier = (thread: MailThread, text: string) => {
+  let texts = messageTexts.get(thread.index);
+
+  if (!texts) {
+    texts = thread.index.lines.map((rows) => rows.join(" "));
+    messageTexts.set(thread.index, texts);
+  }
+
+  for (let m = thread.at - 1; m >= 0; m -= 1) {
+    if (texts[m].includes(text)) {
       return true;
     }
   }

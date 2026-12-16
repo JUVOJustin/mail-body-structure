@@ -1,5 +1,6 @@
+import { profileHost } from "./mail-domain.ts";
 import { rowCache, maxCachedRows } from "./row-cache.ts";
-import { isDialWord } from "./signature-evidence.ts";
+import { isDialWord, isLogoText, isRuleRow } from "./signature-lexicon.ts";
 
 export interface LineFeatures {
   /** Source line index. */
@@ -17,7 +18,10 @@ export interface LineFeatures {
   lower: number;
   /** Lowercase words of at most three letters, a proxy for function words. */
   shortLower: number;
-  /** Words starting with an uppercase letter. */
+  /**
+   * Words starting with an uppercase letter, and the second half of a compound after a
+   * suspension hyphen, as "-trainerin" in "Beraterin und -trainerin" is.
+   */
   capital: number;
   /** Words written entirely in uppercase. */
   upper: number;
@@ -67,7 +71,7 @@ const stamp = "";
 const placeholders = /[]/gu;
 
 const quotePrefix = /^ {0,3}(?:> ?)+/u;
-const image = /!\[[^\][\n]*\]\((?<inner>[^()\n]*)\)/gu;
+const image = /!\[(?<alt>[^\][\n]*)\]\((?<inner>[^()\n]*)\)/gu;
 
 const imageSize =
   /(?:^|[\s"#])size=(?<width>\d{1,5})x(?<height>\d{1,5})(?=["\s]|$)/u;
@@ -76,11 +80,11 @@ const logoWidth = 600;
 const logoHeight = 300;
 const logoArea = 120_000;
 
-const isLargeImage = (inner: string) => {
+const isLargeImage = (alt: string, inner: string) => {
   const size = imageSize.exec(inner)?.groups;
 
   if (!size) {
-    return true;
+    return !isLogoText(alt);
   }
 
   const width = Number(size.width);
@@ -117,7 +121,7 @@ const date =
 
 const time = /(?<!\d)\d{1,2}:\d{2}(?::\d{2})?(?!\d)/gu;
 const phone = /(?<![#\p{L}\p{N}])(?:\+|00|\(0)?\d[\d\s()./–-]{5,22}\d/gu;
-const word = /[\p{L}\p{M}][\p{L}\p{M}\p{N}'’-]*/gu;
+const word = /(?:(?<=\s)-(?=\p{Ll}))?[\p{L}\p{M}][\p{L}\p{M}\p{N}'’-]*/gu;
 const cellSeparator = /\s+(?:[│|｜·•‣▪●]|\/\/|[–—-])\s+|\s{3,}|\t/u;
 
 const postal =
@@ -126,6 +130,8 @@ const postal =
 const cjkPostal = /^〒\s*\d{3}-?\d{4}(?:\s+\S.*)?$/u;
 
 const postalLength = 80;
+
+const postalWords = 10;
 
 const isPostal = (cell: string) =>
   cell.length <= postalLength && (postal.test(cell) || cjkPostal.test(cell));
@@ -138,8 +144,6 @@ const particles =
 
 const titleToken =
   /^(?:\p{Lu}\p{L}{0,5}\.(?:-?\p{Lu}\p{L}{0,5}\.)*(?:-?\p{Lu}\p{L}{0,5})?|\p{Lu}\.)$/u;
-
-const ruleRow = /^(?:[-_=*~─━═·•.]\s*){3,}$/u;
 
 const labelled =
   /^(?<name>\p{L}[\p{L}\p{M}.\-/ ]{0,24}?)\s?[:：]\s+(?<value>\S.*)$/u;
@@ -171,9 +175,9 @@ const strip = (raw: string) => {
 
   if (text.includes("](")) {
     text = text
-      .replaceAll(image, (_: string, inner: string) => {
+      .replaceAll(image, (_: string, alt: string, inner: string) => {
         images += 1;
-        largeImages += isLargeImage(inner) ? 1 : 0;
+        largeImages += isLargeImage(alt, inner) ? 1 : 0;
 
         return " ";
       })
@@ -226,6 +230,10 @@ const hostOf = (value: string) =>
     .replace(/^www\./iu, "")
     .split(/[/?#:]/u, 1)[0]
     .toLowerCase();
+
+const profileIcons = (images: number, hrefs: readonly string[]) =>
+  hrefs.length >= images &&
+  hrefs.every((href) => profileHost.test(hostOf(href)));
 
 const emptyFeatures: (index: number, raw: string) => LineFeatures = (
   index,
@@ -293,16 +301,24 @@ const casedProse = (f: LineFeatures) => {
   return Math.max(0, Math.min(1, score));
 };
 
+const caselessLetters = 16;
+
+const caselessProse = (f: LineFeatures) => {
+  const letters = (f.text.match(/\p{L}/gu) ?? []).length;
+
+  const score =
+    (letters >= caselessLetters ? 0.5 : 0.1) + (f.endsSentence ? 0.4 : 0);
+
+  return Math.min(1, score);
+};
+
 const proseScore = (f: LineFeatures) => {
   if (f.question) {
     return f.words >= 3 ? 1 : 0.7;
   }
 
   if (!(f.lower + f.capital + f.upper) && f.caseless) {
-    return Math.min(
-      1,
-      (f.chars >= 16 ? 0.5 : 0.1) + (f.endsSentence ? 0.4 : 0)
-    );
+    return caselessProse(f);
   }
 
   return casedProse(f);
@@ -473,7 +489,9 @@ const countCase = (f: LineFeatures, tokens: readonly string[]) => {
   for (const token of tokens) {
     const [first] = token;
 
-    if (/\p{Ll}/u.test(first)) {
+    if (first === "-") {
+      f.capital += 1;
+    } else if (/\p{Ll}/u.test(first)) {
       f.lower += 1;
       f.shortLower += token.length <= 3 ? 1 : 0;
     } else if (/\p{Lu}/u.test(first)) {
@@ -555,22 +573,42 @@ const residue = (f: LineFeatures, rest: string, phones: number) => {
   return { cells, linked: f.residueWords === 0 && !phones };
 };
 
+const commaParts = (plain: string) => {
+  const parts = plain.split(/,\s+/u);
+
+  return parts.length === 2 ? parts : [];
+};
+
 const placeRow = (f: LineFeatures, cells: readonly string[]) => {
   const plain = f.text.replace(/[,;]$/u, "");
+  const [place, locality] = commaParts(plain);
+  const commaPostal = locality !== undefined && isPostal(locality);
 
-  f.postal = cells.some((cell) => isPostal(cell.trim())) || isPostal(plain);
+  f.postal =
+    cells.some((cell) => isPostal(cell.trim())) ||
+    isPostal(plain) ||
+    commaPostal ||
+    (!f.endsSentence &&
+      f.words <= postalWords &&
+      plain.split(/,\s+/u).some((part) => isPostal(part)));
 
   f.street =
     !f.endsSentence &&
     f.words <= 6 &&
     f.lower <= 1 &&
-    (cells.some((cell) => street.test(cell.trim())) || street.test(plain));
+    (cells.some((cell) => street.test(cell.trim())) ||
+      street.test(plain) ||
+      (commaPostal && street.test(place)));
 };
+
+const caselessName = 6;
 
 const nameRow = (f: LineFeatures, tokens: readonly string[], end: string) => {
   const names = tokens.filter((token) => !particles.test(token));
 
-  const plainEnd = !/[.!?…]$/u.test(end.replace(/\b\p{Lu}\p{L}{0,5}\.$/u, ""));
+  const plainEnd = !/[.!?…。！？]$/u.test(
+    end.replace(/\b\p{Lu}\p{L}{0,5}\.$/u, "")
+  );
 
   const named =
     !f.digits &&
@@ -586,7 +624,7 @@ const nameRow = (f: LineFeatures, tokens: readonly string[], end: string) => {
     names.every(
       (token) =>
         /^\p{Lu}/u.test(token) ||
-        /^\p{Lo}/u.test(token) ||
+        (/^\p{Lo}/u.test(token) && token.length <= caselessName) ||
         titleToken.test(`${token}.`)
     );
 
@@ -629,7 +667,7 @@ const describeLine = (source: string, index: number, gap = 0) => {
   f.text = text;
   f.chars = text.length;
   f.emphasized = emphasized;
-  f.rule = ruleRow.test(text) && !/[\p{L}\p{N}]/u.test(text);
+  f.rule = isRuleRow(text) && !/[\p{L}\p{N}]/u.test(text);
 
   const { phones, rest } = extractTargets(f, hrefs);
   const tokens = collapseLegalForms(text).match(word) ?? [];
@@ -641,7 +679,7 @@ const describeLine = (source: string, index: number, gap = 0) => {
   const end = punctuation(f, rest);
 
   f.image = images > 0 && !/[\p{L}\p{N}]/u.test(text);
-  f.largeImage = largeImages > 0;
+  f.largeImage = largeImages > 0 && !profileIcons(images, hrefs);
 
   const { cells, linked } = residue(f, rest, phones);
   const targets = f.mailboxes.length + f.hosts.length + f.phones;

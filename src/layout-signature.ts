@@ -3,11 +3,21 @@ import { onDomain, organizationDomain } from "./mail-domain.ts";
 import { registerRow } from "./register-row.ts";
 import {
   briefReply,
-  isSignOff,
   isFooterParagraph,
   isReferral,
   isTemplateNotice,
+  isWrappedDisclaimer,
 } from "./signature-evidence.ts";
+import {
+  isOfficerLabel,
+  isOfficerRow,
+  isSignOff,
+  isSocialHeading,
+  isTeamSignature,
+  postscript,
+  requestWord,
+  speaksFirstPerson,
+} from "./signature-lexicon.ts";
 
 export interface SenderIdentity {
   mailbox?: string;
@@ -197,7 +207,14 @@ const placeRow = (f: LineFeatures, near: boolean) => {
   const heading = !row && !near && contentHeading.test(f.text);
 
   return {
-    leadIn: (f.endsColon && !row && !near) || referred || heading,
+    leadIn:
+      (f.endsColon &&
+        !row &&
+        !near &&
+        !isOfficerLabel(f.text) &&
+        !isSocialHeading(f.text)) ||
+      referred ||
+      heading,
     row,
   };
 };
@@ -391,14 +408,6 @@ const proseCost = (line: Partial, f: LineFeatures) => {
   }
 };
 
-const requestWord =
-  /(?:^|[^\p{L}])(?:bitte[nt]?|please|kindly|veuillez|merci de|s['’]il vous pla[iî]t|por favor|per favore|per cortesia|alstublieft|a\.u\.b|graag|gelieve|proszę|prosím|snälla|venligst|rückruf|call ?back|urgent|dringend|asap)(?=[^\p{L}]|$)/iu;
-
-const firstPerson =
-  /(?:^|[^\p{L}])(?:ich|mir|mich|mein(?:e[mnrs]?)?|i|me|my|je|j['’]|moi|ik|mij|mijn|yo|mi|mis|io|mio|mia|eu|meu|minha|ja|mnie|mój|moja|já|mně|můj|jag|jeg|mig|min)(?=[^\p{L}]|$)/iu;
-
-const postscript = /^P\.?\s*S\b[.:]?\s/iu;
-
 const vetoes = (line: Partial, f: LineFeatures) => {
   if (f.question) {
     line.card -= 10;
@@ -410,7 +419,7 @@ const vetoes = (line: Partial, f: LineFeatures) => {
     line.footer -= f.chars >= 200 ? 0 : 6;
   }
 
-  const personal = firstPerson.test(f.text) && f.prose >= 0.35;
+  const personal = speaksFirstPerson(f.text) && f.prose >= 0.35;
 
   if (postscript.test(f.text) || (personal && f.chars < 200)) {
     line.card -= 3;
@@ -461,6 +470,19 @@ const blocked = (line: Partial, card: boolean, footer: boolean) => {
   }
 };
 
+const imageSource = /!\[[^\][\n]*\]\(<?https?:\/\/(?<host>[^/\s)>]+)/giu;
+
+const ownImage = (f: LineFeatures, sender?: SenderIdentity) => {
+  const site = sender?.site;
+
+  return Boolean(
+    site &&
+    [...f.raw.matchAll(imageSource)].some(({ groups }) =>
+      onDomain(groups?.host ?? "", site)
+    )
+  );
+};
+
 const isContent = (
   f: LineFeatures,
   context: SegmentContext,
@@ -472,7 +494,7 @@ const isContent = (
     isSalutation(f) ||
     placement.leadIn ||
     placement.introduced ||
-    (f.largeImage && !seen) ||
+    (f.largeImage && !seen && !ownImage(f, context.sender)) ||
     Boolean(context.protectedLine?.(f.index));
 
   const remark = isRemark(f) && f.prose < 0.5;
@@ -493,6 +515,12 @@ const legalRow = (line: Partial, f: LineFeatures, content: boolean) => {
   if (legal) {
     line.footer = Math.max(line.footer, 0) + weights.repeated;
     line.card = Math.max(line.card, weights.legalField);
+  } else if (
+    !content &&
+    !f.question &&
+    (registerRow.test(f.text) || isOfficerRow(f.text))
+  ) {
+    line.footer = Math.max(line.footer, 0) + weights.legalField;
   }
 };
 
@@ -624,6 +652,14 @@ const nextRow = (lattice: Lattice, t: number, previous: readonly number[]) => {
       line.closing;
   }
 
+  if (line.closing !== never) {
+    best(row, from, closingState, [
+      [previous[closingState] + line.closing, closingState],
+    ]);
+  } else if (line.f.image && !line.f.largeImage) {
+    best(row, from, closingState, [[previous[closingState], closingState]]);
+  }
+
   const named = unnamed(line) ? weights.nameAfterClosing : 0;
   const belowClosing = lattice.lines[t - 1].f.closingForm ? named : 0;
 
@@ -718,7 +754,9 @@ const anchorOnName = (lines: readonly Scored[]) => {
     const line = lines[i];
     const smallLogo = line.f.image && !line.f.largeImage;
 
-    if (!line.repeated && !line.f.rule && !smallLogo) {
+    const signs = isSignOff(line.f.text) || isTeamSignature(line.f.text);
+
+    if (!line.repeated && !line.f.rule && !smallLogo && !signs) {
       line.card = never;
       line.footer = never;
     }
@@ -767,7 +805,12 @@ const cardShown = (verdict: Verdict, tags: ReadonlySet<string>) => {
   const owned = [...ownerTags].some((tag) => tags.has(tag));
   const repeated = verdict.card.some((line) => line.repeated);
 
-  if ((known && !owned) || (verdict.continues && !owned && !repeated)) {
+  const closedCard = verdict.closing && reachable(tags);
+
+  if (
+    (known && !owned) ||
+    (verdict.continues && !owned && !repeated && !closedCard)
+  ) {
     return false;
   }
 
@@ -789,6 +832,37 @@ const saidBefore = (lines: readonly Scored[], first: number, offset: number) =>
   offset > 0 ||
   lines.slice(0, first).some(({ f }) => !f.nameLike && !f.image && !f.rule);
 
+const holdsNotice = (lines: readonly Scored[]) =>
+  lines.length >= 2 &&
+  !lines.some(({ f }) => f.question) &&
+  isWrappedDisclaimer(lines.map(({ f }) => f.raw));
+
+const wrappedNotices = (lines: readonly Scored[]) => {
+  let start = 0;
+
+  for (let i = 1; i <= lines.length; i += 1) {
+    const joined =
+      i < lines.length &&
+      lines[i].f.gap === 0 &&
+      lines[i].f.index === lines[i - 1].f.index + 1;
+
+    if (joined) {
+      continue;
+    }
+
+    const paragraph = lines.slice(start, i);
+
+    if (holdsNotice(paragraph)) {
+      for (const line of paragraph) {
+        line.footer = Math.max(line.footer, 0) + weights.repeated;
+        line.card = Math.max(line.card, weights.legalField);
+      }
+    }
+
+    start = i;
+  }
+};
+
 const scoreLines = (run: readonly LineFeatures[], context: SegmentContext) => {
   const offset = Math.max(0, run.length - weights.horizon);
   const window = run.slice(offset);
@@ -806,6 +880,7 @@ const scoreLines = (run: readonly LineFeatures[], context: SegmentContext) => {
 
   const lines = window.map((f, k) => scoreLine(f, scoring, placed[offset + k]));
 
+  wrappedNotices(lines);
   anchorOnName(lines);
 
   return { lines, offset };

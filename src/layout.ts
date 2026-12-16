@@ -1,4 +1,20 @@
-import { pastedMessage, quoted } from "./conventions.ts";
+import { automatedFooter } from "./automated-footer.ts";
+import {
+  closedLeadStart,
+  detachedSignOff,
+  lastRow,
+  namedLeadStart,
+  signOffBlock,
+  titledLeadStart,
+} from "./closing-block.ts";
+import type { SignOffBlock } from "./closing-block.ts";
+import {
+  pastedMessage,
+  quoted,
+  signatureDelimiter,
+  startsWithHistory,
+} from "./conventions.ts";
+import { formWriter } from "./form-writer.ts";
 import { lineFeatures } from "./layout-features.ts";
 import type { LineFeatures } from "./layout-features.ts";
 import {
@@ -20,14 +36,31 @@ import type { RepeatedRows } from "./layout-thread.ts";
 import { onDomain, profileHost } from "./mail-domain.ts";
 import { meetingBlocks } from "./meeting.ts";
 import { signedRegisterEnd } from "./register-footer.ts";
+import { lettersOf, ownerOf } from "./sender-words.ts";
+import { legalForm } from "./signature-core.ts";
 import {
   cardObjection,
-  isSignOff,
+  isFooterParagraph,
   isReferenceLabel,
   isTemplateNotice,
   isWrappedDisclaimer,
   rowObjection,
+  signedLeadStart,
 } from "./signature-evidence.ts";
+import {
+  asksAboutBelow,
+  firstPerson,
+  isCompanyHeading,
+  isLegalHeading,
+  isRuleRow,
+  isSignOff,
+  isSocialHeading,
+  namesRegister,
+  postscript,
+  requestWord,
+  speaksFirstPerson,
+  startsWithThanks,
+} from "./signature-lexicon.ts";
 import { comparable, plainLine } from "./thread.ts";
 import type { MailThread } from "./thread.ts";
 
@@ -58,21 +91,42 @@ const placeholder = "\u0000";
 
 const signedReach = 24;
 
+const nonBlank = (lines: readonly string[], from: number, step: 1 | -1) => {
+  let at = from;
+
+  while (at >= 0 && at < lines.length && !lines[at].trim()) {
+    at += step;
+  }
+
+  return at;
+};
+
+const strongSeparator = /^\s*(?:\\?#){10,}\s*$|^\s*(?:\\?=){10,}\s*$/u;
+
+const piecesOf = (lines: readonly string[], start: number, end: number) => {
+  const pieces: [number, number][] = [];
+  let from = start;
+
+  for (let i = start; i < end; i += 1) {
+    if (strongSeparator.test(lines[i])) {
+      pieces.push([from, i]);
+      from = i + 1;
+    }
+  }
+
+  pieces.push([from, end]);
+
+  return pieces.filter(([a, b]) => nonBlank(lines, a, 1) < b);
+};
+
 const authoredRuns = (input: LayoutInput) => {
   const { lines } = input;
   const runs: [number, number, number][] = [];
-  const blank = (i: number) => !lines[i].trim();
-  let first = 0;
+  const first = nonBlank(lines, 0, 1);
+  const last = nonBlank(lines, lines.length - 1, -1);
 
-  while (first < lines.length && blank(first)) {
-    first += 1;
-  }
-
-  let last = lines.length - 1;
-
-  while (last >= 0 && blank(last)) {
-    last -= 1;
-  }
+  const shown = (at: number) =>
+    at >= 0 && at < lines.length && !input.history(at) && !input.open(at);
 
   for (let i = 0; i < lines.length; i += 1) {
     if (!input.open(i)) {
@@ -85,19 +139,20 @@ const authoredRuns = (input: LayoutInput) => {
       i += 1;
     }
 
-    const top = first >= start;
-    const bottom = last < i;
-    let next = i;
+    const next = nonBlank(lines, i, 1);
+    const signed = shown(next);
 
-    while (next < lines.length && blank(next)) {
-      next += 1;
-    }
+    const between =
+      (signed || input.history(next)) && shown(nonBlank(lines, start - 1, -1));
 
-    const signed =
-      next < lines.length && !input.history(next) && !input.open(next);
+    if (first >= start || last < i || between) {
+      const pieces = piecesOf(lines, start, i);
 
-    if (top || bottom) {
-      runs.push([start, i, signed ? signedReach : layoutHorizon + 8]);
+      for (const [from, to] of pieces) {
+        const reach = signed && to === i ? signedReach : layoutHorizon + 8;
+
+        runs.push([from, to, reach]);
+      }
     }
   }
 
@@ -263,16 +318,17 @@ const segmentContext = (
 ) => {
   const { lines, thread } = input;
   const repeats = thread && senderWroteFirst(thread, pasted);
+  const from = input.from ?? thread?.from;
+  const writer = formWriter(lines, from);
 
   return {
     protectedLine: (i) =>
       protect.has(i) || lines[i] === placeholder || quoted.test(lines[i]),
     repeatedBySender: repeats && ((f) => repeats(f.raw)),
     repeatedInHistory: (f) => inHistory(f.raw),
-    sender: senderIdentity(
-      input.from ?? thread?.from,
-      threadAuthorName(thread)
-    ),
+    sender: writer
+      ? senderIdentity(writer.mailbox, writer.name)
+      : senderIdentity(from, threadAuthorName(thread)),
   } satisfies SegmentContext;
 };
 
@@ -317,6 +373,10 @@ const repeatedBelow = (input: LayoutInput, split: LayoutSplit) => {
   }
 
   for (let i = split.end; i < lines.length; i += 1) {
+    if (strongSeparator.test(lines[i])) {
+      return false;
+    }
+
     if (!input.history(i) && rows.has(comparable(lines[i]))) {
       return true;
     }
@@ -328,8 +388,7 @@ const repeatedBelow = (input: LayoutInput, split: LayoutSplit) => {
 const writesOn = (lines: readonly string[], from: number, to: number) =>
   lines.slice(from, to).some((line) => rowObjection(line) !== undefined);
 
-const thanks =
-  /^(?:many |vielen |merci |muchas |mille )?(?:thanks|thank you|danke|dank|merci|gracias|grazie|bedankt|obrigad[oa])(?:[\s,.!]|$)/iu;
+const closesRow = (row: string) => isSignOff(row) || startsWithThanks.test(row);
 
 const closesBelow = (lines: readonly string[], split: LayoutSplit) => {
   const rows = lines.slice(split.start, split.end).flatMap((line) => {
@@ -338,7 +397,17 @@ const closesBelow = (lines: readonly string[], split: LayoutSplit) => {
     return row ? [row] : [];
   });
 
-  return rows.slice(1).some((row) => isSignOff(row) || thanks.test(row));
+  let lead = 1;
+
+  while (
+    lead < rows.length &&
+    isSignOff(rows[lead - 1]) &&
+    isSignOff(rows[lead])
+  ) {
+    lead += 1;
+  }
+
+  return rows.slice(lead).some(closesRow);
 };
 
 export const channelRow = (line: string) => {
@@ -368,13 +437,167 @@ export const identifierLike = (line: string) =>
   /\p{N}/u.test(line) || accessRow(line);
 
 const noticeRows = 40;
+const statementLength = 300;
+const subjectWords = 6;
+
+const companyStatement = (row: string) => {
+  const text = plainLine(row).replaceAll(/[*_]/gu, "");
+  const words = text.split(/\s+/u).slice(0, subjectWords);
+
+  return (
+    text.length <= statementLength &&
+    !/[?？]/u.test(text) &&
+    !firstPerson.test(text) &&
+    !requestWord.test(text) &&
+    namesRegister(text) &&
+    words.some(
+      (word, i) =>
+        i > 0 &&
+        /^\p{Lu}/u.test(word) &&
+        /^\p{Lu}/u.test(words[i - 1]) &&
+        legalForm.test(word.replace(/[,.;:]$/u, ""))
+    )
+  );
+};
+
+const linkRows = 8;
+const linkHeadingWords = 4;
+
+const linkRow = (row: string) => {
+  const f = lineFeatures(row, 0);
+  const objection = rowObjection(row);
+
+  return (
+    f.hosts.length > 0 &&
+    !f.mailboxes.length &&
+    f.residueWords <= linkHeadingWords &&
+    !f.endsSentence &&
+    (objection === undefined || objection === "label")
+  );
+};
+
+const linkParagraph = (rows: readonly string[]) =>
+  rows.length <= linkRows &&
+  rows.some(linkRow) &&
+  rows.every(
+    (row, i) =>
+      linkRow(row) ||
+      (i === 0 &&
+        lineFeatures(row, 0).endsColon &&
+        lineFeatures(row, 0).words <= linkHeadingWords &&
+        !rowObjection(row))
+  );
+
+const standingRows = 4;
+
+const socialParagraph = (rows: readonly string[]) =>
+  rows.some((row) => !isSocialHeading(row)) &&
+  rows.every((row) => {
+    const f = lineFeatures(row, 0);
+
+    return (
+      isSocialHeading(row) ||
+      (f.linkOnly &&
+        f.hosts.length > 0 &&
+        f.hosts.every((host) => profileHost.test(host)))
+    );
+  });
+
+const promoParagraph = (rows: readonly string[], site?: string) =>
+  site !== undefined &&
+  rows.every((row) => {
+    const f = lineFeatures(row, 0);
+    const text = plainLine(row);
+
+    return (
+      f.hosts.length > 0 &&
+      f.hosts.every((host) => onDomain(host, site)) &&
+      !f.question &&
+      !speaksFirstPerson(text) &&
+      !postscript.test(text) &&
+      !requestWord.test(text)
+    );
+  });
+
+const standingParagraph = (rows: readonly string[]) =>
+  rows.length <= standingRows &&
+  rows.every((row) => {
+    const text = plainLine(row);
+    const objection = rowObjection(row);
+
+    return (
+      objection !== "question" &&
+      objection !== "postscript" &&
+      !speaksFirstPerson(text)
+    );
+  });
+
+const footerKind = (rows: readonly string[], site?: string) => {
+  if (rows.some((row) => quoted.test(row))) {
+    return;
+  }
+
+  if (
+    (isFooterParagraph(rows) && !rows.some((row) => rowObjection(row))) ||
+    (rows.length === 1
+      ? isTemplateNotice(rows[0])
+      : isWrappedDisclaimer(rows)) ||
+    rows.every(companyStatement) ||
+    socialParagraph(rows) ||
+    promoParagraph(rows, site)
+  ) {
+    return "notice";
+  }
+
+  if (rows.every(isLegalHeading)) {
+    return "section";
+  }
+
+  if (
+    rows.every((row) => isCompanyHeading(row) || isSocialHeading(row)) ||
+    linkParagraph(rows)
+  ) {
+    return "heading";
+  }
+
+  return standingParagraph(rows) ? "standing" : undefined;
+};
+
+const paragraphEnd = (lines: readonly string[], start: number, end: number) => {
+  let stop = start;
+
+  while (stop < end && lines[stop].trim() && stop - start < noticeRows) {
+    stop += 1;
+  }
+
+  return stop;
+};
+
+const paragraphKind = (
+  rows: readonly string[],
+  site: string | undefined,
+  section: boolean
+) => {
+  if (rows.length === 1 && isRuleRow(plainLine(rows[0]))) {
+    return "heading";
+  }
+
+  const kind = footerKind(rows, site);
+
+  return section && kind === "standing" ? "notice" : kind;
+};
 
 const throughNotices = (
   lines: readonly string[],
   split: LayoutSplit,
-  runEnd: number
+  runEnd: number,
+  site?: string
 ) => {
   let { end } = split;
+  const extra: [number, number][] = [];
+  let heading: number | undefined;
+  let detached = false;
+  let section = false;
 
   for (let start = end; start < runEnd;) {
     if (!lines[start].trim()) {
@@ -382,39 +605,39 @@ const throughNotices = (
       continue;
     }
 
-    let stop = start;
+    const stop = paragraphEnd(lines, start, runEnd);
+    const kind = paragraphKind(lines.slice(start, stop), site, section);
 
-    while (stop < runEnd && lines[stop].trim() && stop - start < noticeRows) {
-      stop += 1;
-    }
-
-    const rows = lines.slice(start, stop);
-
-    const notice =
-      rows.length === 1
-        ? isTemplateNotice(rows[0])
-        : rows.every((row) => !quoted.test(row)) && isWrappedDisclaimer(rows);
-
-    if (!notice) {
+    if (!kind) {
       break;
     }
 
-    end = stop;
+    section ||= kind === "section";
+
+    if (kind === "standing") {
+      detached = true;
+      heading = undefined;
+    } else if (kind === "heading" || kind === "section") {
+      heading ??= start;
+    } else if (detached) {
+      extra.push([heading ?? start, stop]);
+      heading = undefined;
+    } else {
+      end = stop;
+    }
+
     start = stop;
   }
 
-  return end === split.end ? split : { ...split, end };
+  return { extra, split: end === split.end ? split : { ...split, end } };
 };
-
-const shortClosing = /^(?:br|kr|lg|mfg|vg)[,.!]?$/iu;
 
 const signsOff = (line: string) => {
   const row = plainLine(line);
 
   return (
     isSignOff(row) ||
-    shortClosing.test(row) ||
-    (row.length <= 40 && thanks.test(row) && !rowObjection(line))
+    (row.length <= 40 && startsWithThanks.test(row) && !rowObjection(line))
   );
 };
 
@@ -557,6 +780,27 @@ const ownRows = (
     : { ...split, cardEnd: end, end };
 };
 
+const wrappedNoticeEnd = (
+  lines: readonly string[],
+  at: number,
+  [top, bottom]: readonly [number, number]
+) => {
+  let first = at;
+  let last = at + 1;
+
+  while (first > top && lines[first - 1].trim()) {
+    first -= 1;
+  }
+
+  while (last < bottom && lines[last].trim()) {
+    last += 1;
+  }
+
+  return last - first >= 2 && isWrappedDisclaimer(lines.slice(first, last))
+    ? last
+    : undefined;
+};
+
 const beforeObjection = (lines: readonly string[], split: LayoutSplit) => {
   let below = split.cardEnd;
 
@@ -569,7 +813,12 @@ const beforeObjection = (lines: readonly string[], split: LayoutSplit) => {
   for (let i = below; i < split.end; i += 1) {
     const objection = rowObjection(lines[i]);
 
-    if (objection) {
+    const notice =
+      objection && wrappedNoticeEnd(lines, i, [split.start, split.end]);
+
+    if (notice) {
+      i = notice - 1;
+    } else if (objection) {
       const inCard = i < split.cardEnd;
 
       if (inCard && (objection !== "label" || identifierLike(lines[i]))) {
@@ -583,6 +832,16 @@ const beforeObjection = (lines: readonly string[], split: LayoutSplit) => {
   }
 
   return split;
+};
+
+const beforeLeadIn = (lines: readonly string[], start: number, end: number) => {
+  let last = trimEnd(lines, start, end);
+
+  while (last > start && lineFeatures(lines[last - 1], 0).endsColon) {
+    last = trimEnd(lines, start, last - 1);
+  }
+
+  return last;
 };
 
 const partsOf = (input: LayoutInput, start: number, end: number) => {
@@ -609,6 +868,32 @@ const partsOf = (input: LayoutInput, start: number, end: number) => {
   return marks;
 };
 
+const askedRows = 3;
+
+const askedAbove = (lines: readonly string[], runStart: number, at: number) => {
+  if (isSignOff(plainLine(lines[at]))) {
+    return false;
+  }
+
+  for (
+    let i = nonBlank(lines, at - 1, -1), rows = 0;
+    i >= runStart && rows < askedRows;
+    i = nonBlank(lines, i - 1, -1), rows += 1
+  ) {
+    const row = plainLine(lines[i]);
+
+    if (asksAboutBelow(row)) {
+      return true;
+    }
+
+    if (isSignOff(row) || lineFeatures(lines[i], i).nameLike) {
+      return false;
+    }
+  }
+
+  return false;
+};
+
 const isObjected = (
   input: LayoutInput,
   runStart: number,
@@ -633,8 +918,70 @@ const isObjected = (
       split.owned.size > 0
     ) !== undefined ||
     repeatedBelow(input, split) ||
-    closesBelow(lines, split)
+    closesBelow(lines, split) ||
+    askedAbove(lines, runStart, split.start)
   );
+};
+
+const closedAbove = (
+  input: LayoutInput,
+  runStart: number,
+  split: LayoutSplit,
+  runEnd: number,
+  sender?: SenderIdentity
+) => {
+  const { lines } = input;
+  const [lead] = leadRows(lines, runStart, split.start);
+
+  return (
+    (signsOff(lines[split.start]) || (lead !== undefined && signsOff(lead))) &&
+    !(sender && closesMessage(lines.slice(split.end, runEnd), sender))
+  );
+};
+
+const senderPerson = (input: LayoutInput) =>
+  ownerOf(input.from ?? input.thread?.from, threadAuthorName(input.thread))
+    .person;
+
+const leadOf = (input: LayoutInput, start: number, card: number) => {
+  const { lines } = input;
+  const signed = signedLeadStart(lines, start, { start: card });
+
+  if (signed !== card) {
+    return { lead: closedLeadStart(lines, start, signed) };
+  }
+
+  const named = namedLeadStart(lines, start, card, senderPerson(input));
+  const titled = titledLeadStart(lines, start, named);
+
+  const detached =
+    titled === named ? detachedSignOff(lines, start, named) : undefined;
+
+  return {
+    detached: detached?.block,
+    lead: detached?.top ?? closedLeadStart(lines, start, titled),
+  };
+};
+
+const withParts = (
+  input: LayoutInput,
+  marks: readonly LayoutMark[],
+  extra: readonly (readonly [number, number])[],
+  detached?: { start: number; end: number }
+) => {
+  if (!marks.length) {
+    return [];
+  }
+
+  const above: LayoutMark[] = detached
+    ? [{ ...detached, signatureEvidence: "layout" }]
+    : [];
+
+  return [
+    ...above,
+    ...marks,
+    ...extra.flatMap(([from, to]) => partsOf(input, from, to)),
+  ];
 };
 
 const marksOf = (
@@ -659,16 +1006,17 @@ const marksOf = (
       ? card
       : { ...card, cardEnd: Math.min(card.cardEnd, end), end };
 
-  const split =
+  const { extra, split } =
     bounded.end === found.end
-      ? throughNotices(lines, bounded, runEnd)
-      : bounded;
+      ? throughNotices(lines, bounded, runEnd, sender?.site)
+      : { extra: [], split: bounded };
 
-  if (
-    !isObjected(input, start, split) &&
-    !writesOn(lines, Math.max(found.end, split.end), runEnd)
-  ) {
-    return partsOf(input, split.start, split.end);
+  const objected = isObjected(input, start, split);
+  const typed = writesOn(lines, Math.max(found.end, split.end), runEnd);
+  const { detached, lead } = leadOf(input, start, split.start);
+
+  if (!(objected || typed)) {
+    return withParts(input, partsOf(input, lead, split.end), extra, detached);
   }
 
   const own =
@@ -676,16 +1024,32 @@ const marksOf = (
       ? ownRows(lines, found, runEnd, sender)
       : undefined;
 
-  return own && !isObjected(input, start, own)
-    ? [
-        {
-          end: own.end,
-          signatureEvidence: "layout",
-          start: own.start,
-          typedBelow: true,
-        } satisfies LayoutMark,
-      ]
-    : [];
+  if (own && !isObjected(input, start, own)) {
+    return [
+      {
+        end: own.end,
+        signatureEvidence: "layout",
+        start: own.start,
+        typedBelow: true,
+      } satisfies LayoutMark,
+    ];
+  }
+
+  return objected || !closedAbove(input, start, split, runEnd, sender)
+    ? []
+    : withParts(
+        input,
+        [
+          {
+            end: beforeLeadIn(lines, lead, split.end),
+            signatureEvidence: "layout",
+            start: lead,
+            typedBelow: true,
+          },
+        ],
+        extra,
+        detached
+      );
 };
 
 const linkAlone =
@@ -730,23 +1094,35 @@ const beforeContentLink = (
   return split;
 };
 
+type Authored = ReturnType<typeof authoredEnd>;
+
 const splitRun = (
   input: LayoutInput,
-  [start, runEnd, reach]: readonly [number, number, number],
+  [start, , reach]: readonly [number, number, number],
+  authored: Authored,
   inHistory: (line: string) => boolean,
-  pasted?: ReadonlySet<number>
+  pasted?: ReadonlySet<number>,
+  repetition = true
 ) => {
   const { lines } = input;
   const protect = new Set<number>();
-  const authored = authoredEnd(lines, start, runEnd);
-  const context = segmentContext(input, protect, inHistory, pasted);
+  const full = segmentContext(input, protect, inHistory, pasted);
+  const repeats = full.repeatedBySender;
+
+  const context = repetition ? full : { ...full, repeatedBySender: undefined };
+
   const site = context.sender?.site;
 
   const end = meetingCut(lines, start, authored.end, protect);
 
-  const run = mayHoldCard(lines, start, end, reach)
-    ? describeRun(lines, start, end, reach)
-    : [];
+  const run =
+    (repetition || repeats) && mayHoldCard(lines, start, end, reach)
+      ? describeRun(lines, start, end, reach)
+      : [];
+
+  if (!(repetition || run.some((f) => repeats?.(f)))) {
+    return;
+  }
 
   const found =
     run.length >= 2
@@ -758,7 +1134,8 @@ const splitRun = (
   const signs =
     !authored.forward ||
     (split !== undefined &&
-      aloneInRun(lines, start, split.start) &&
+      (aloneInRun(lines, start, split.start) ||
+        isSignOff(plainLine(lines[split.start]))) &&
       split.end === trimEnd(lines, start, end) &&
       signsForward(lines, split.start, split.end, context.sender?.mailbox));
 
@@ -767,18 +1144,317 @@ const splitRun = (
   }
 };
 
+const withFooter = (
+  input: LayoutInput,
+  [start, runEnd]: readonly [number, number],
+  marks: readonly LayoutMark[]
+) => {
+  const { lines } = input;
+  const end = trimEnd(lines, start, runEnd);
+  const footer = automatedFooter(lines, start, end);
+
+  if (!footer || authoredEnd(lines, start, end).end < end) {
+    return marks;
+  }
+
+  const held = (i: number) =>
+    marks.some((mark) => mark.start <= i && i < mark.end);
+
+  const added: LayoutMark[] = [];
+
+  for (let i = footer.start; i < footer.end; i += 1) {
+    if (held(i) || !lines[i].trim()) {
+      continue;
+    }
+
+    let last = i + 1;
+
+    for (let j = last; j < footer.end && !held(j); j += 1) {
+      if (lines[j].trim()) {
+        last = j + 1;
+      }
+    }
+
+    added.push(...partsOf(input, i, last));
+    i = last - 1;
+  }
+
+  return added.length
+    ? [...marks, ...added].toSorted((a, b) => a.start - b.start)
+    : marks;
+};
+
+const runMarks = (
+  input: LayoutInput,
+  run: readonly [number, number, number],
+  authored: Authored,
+  inHistory: (line: string) => boolean,
+  pasted: ReadonlySet<number> | undefined,
+  repetition: boolean
+) => {
+  const found = splitRun(input, run, authored, inHistory, pasted, repetition);
+
+  return found
+    ? marksOf(input, [run[0], found.end], found.split, found.sender)
+    : [];
+};
+
+const unionOf = (
+  lines: readonly string[],
+  marks: readonly LayoutMark[],
+  other: readonly LayoutMark[],
+  joins: (line: string) => boolean
+) => {
+  const marked = (all: readonly LayoutMark[]) => {
+    const rows = new Map<number, LayoutMark>();
+
+    for (const mark of all) {
+      for (let i = mark.start; i < mark.end; i += 1) {
+        if (lines[i].trim()) {
+          rows.set(i, mark);
+        }
+      }
+    }
+
+    return rows;
+  };
+
+  const own = marked(marks);
+
+  const added = [...marked(other)].flatMap(([i, mark]) =>
+    own.has(i) || !joins(lines[i])
+      ? []
+      : [[i, { ...mark, signatureEvidence: "layout" as const }] as const]
+  );
+
+  if (!added.length) {
+    return marks;
+  }
+
+  const rows = [...new Map([...added, ...own])].toSorted(([a], [b]) => a - b);
+  const kept: LayoutMark[] = [];
+
+  for (const [i, mark] of rows) {
+    const last = kept.at(-1);
+
+    if (
+      last &&
+      last.signatureEvidence === mark.signatureEvidence &&
+      last.typedBelow === mark.typedBelow &&
+      lines.slice(last.end, i).every((line) => !line.trim())
+    ) {
+      last.end = i + 1;
+    } else {
+      kept.push({ ...mark, end: i + 1, start: i });
+    }
+  }
+
+  return kept;
+};
+
+const sentOutside = (
+  lines: readonly string[],
+  [start, end]: readonly [number, number, number],
+  marks: readonly LayoutMark[],
+  sent: (line: string) => boolean
+) => {
+  for (let i = start; i < end; i += 1) {
+    if (
+      lines[i].trim() &&
+      !marks.some((mark) => mark.start <= i && i < mark.end) &&
+      sent(lines[i])
+    ) {
+      return true;
+    }
+  }
+
+  return false;
+};
+
+const sameSender = (thread: MailThread, at: number) => {
+  const { authors, mailboxes } = thread.index;
+
+  return thread.from
+    ? mailboxes?.[at] === thread.from
+    : authors[at] === authors[thread.at];
+};
+
+const sentEarlier =
+  (thread: MailThread, pasted?: ReadonlySet<number>) => (line: string) => {
+    const key = comparable(line, thread.normalizeLine);
+
+    return Boolean(
+      key &&
+      thread.index.occurrences
+        .get(key)
+        ?.some(
+          ([at]) => at < thread.at && !pasted?.has(at) && sameSender(thread, at)
+        )
+    );
+  };
+
+const historyRows = 11;
+
+const nextRow = (rows: readonly string[], from: number) => {
+  let at = from;
+
+  while (at < rows.length && !rows[at].trim()) {
+    at += 1;
+  }
+
+  return at;
+};
+
+const endsWithRows = (
+  body: string,
+  keys: readonly [string, string],
+  normalizeLine?: MailThread["normalizeLine"]
+) => {
+  const rows = body.split(/\r\n|[\r\n]/u);
+
+  for (const [i, row] of rows.entries()) {
+    if (comparable(row, normalizeLine) !== keys[0]) {
+      continue;
+    }
+
+    const name = nextRow(rows, i + 1);
+
+    if (comparable(rows[name] ?? "", normalizeLine) !== keys[1]) {
+      continue;
+    }
+
+    const rest = nextRow(rows, name + 1);
+
+    if (
+      rest === rows.length ||
+      signatureDelimiter.test(rows[rest]) ||
+      startsWithHistory(rows.slice(rest, rest + historyRows).join("\n"))
+    ) {
+      return true;
+    }
+  }
+
+  return false;
+};
+
+const signedOffEarlier = (
+  thread: MailThread,
+  closing: string,
+  name: string
+) => {
+  const keys = [
+    comparable(closing, thread.normalizeLine),
+    comparable(name, thread.normalizeLine),
+  ] as const;
+
+  const { lines, messages, occurrences } = thread.index;
+
+  return (occurrences.get(keys[0]) ?? []).some(
+    ([at, position]) =>
+      at < thread.at &&
+      sameSender(thread, at) &&
+      lines[at][position + 1] === keys[1] &&
+      messages !== undefined &&
+      endsWithRows(messages[at].body, keys, messages[at].normalizeLine)
+  );
+};
+
+const namesSender = (input: LayoutInput, row: string) => {
+  const person = senderPerson(input);
+
+  return person.size > 0 && lettersOf(row).some((word) => person.has(word));
+};
+
+const signedBefore = (input: LayoutInput, block: SignOffBlock) =>
+  input.thread !== undefined &&
+  block.name !== undefined &&
+  signedOffEarlier(
+    input.thread,
+    input.lines[block.start],
+    input.lines[block.name]
+  );
+
+const signerConfirmed = (input: LayoutInput, block: SignOffBlock) =>
+  (!block.named || namesSender(input, input.lines[block.start])) &&
+  (block.name === undefined ||
+    namesSender(input, input.lines[block.name]) ||
+    signedBefore(input, block));
+
+const signOffMarks = (input: LayoutInput, block: SignOffBlock) => {
+  const hidden =
+    block.exact && signerConfirmed(input, block)
+      ? (block.name ?? block.start) + 1
+      : block.start;
+
+  const marks: LayoutMark[] = [];
+
+  if (hidden > block.start) {
+    marks.push({ end: hidden, start: block.start });
+  }
+
+  const folded =
+    hidden > block.start ? nonBlank(input.lines, hidden, 1) : hidden;
+
+  if (folded < block.end) {
+    marks.push({ end: block.end, signatureEvidence: "layout", start: folded });
+  }
+
+  return marks;
+};
+
+const withSignOff = (
+  input: LayoutInput,
+  start: number,
+  { end }: Authored,
+  marks: readonly LayoutMark[]
+) => {
+  const { lines } = input;
+  const last = lastRow(lines, start, end);
+
+  if (marks.some((mark) => mark.start <= last && last < mark.end)) {
+    return marks;
+  }
+
+  const block = signOffBlock(lines, start, end);
+
+  if (
+    !block ||
+    marks.some((mark) => mark.start < block.end && block.start < mark.end)
+  ) {
+    return marks;
+  }
+
+  return [...marks, ...signOffMarks(input, block)].toSorted(
+    (a, b) => a.start - b.start
+  );
+};
+
 const signaturesOf = (input: LayoutInput, pasted?: ReadonlySet<number>) => {
   const marks: LayoutMark[] = [];
   const inHistory = historyKeys(input);
+  const repeats = input.thread && sentEarlier(input.thread, pasted);
 
-  for (const [start, runEnd, reach] of authoredRuns(input)) {
-    const found = splitRun(input, [start, runEnd, reach], inHistory, pasted);
+  for (const run of authoredRuns(input)) {
+    const authored = authoredEnd(input.lines, run[0], run[1]);
+    const found = runMarks(input, run, authored, inHistory, pasted, true);
 
-    if (found) {
-      marks.push(
-        ...marksOf(input, [start, found.end], found.split, found.sender)
-      );
-    }
+    const own =
+      repeats && sentOutside(input.lines, run, found, repeats)
+        ? unionOf(
+            input.lines,
+            found,
+            runMarks(input, run, authored, inHistory, pasted, false),
+            repeats
+          )
+        : found;
+
+    marks.push(
+      ...withFooter(
+        input,
+        [run[0], run[1]],
+        withSignOff(input, run[0], authored, own)
+      )
+    );
   }
 
   return marks;
