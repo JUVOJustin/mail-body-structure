@@ -1,36 +1,42 @@
 import { canonicalAddress } from "./contact-key.ts";
+import { lineFeatures } from "./layout-features.ts";
 import { onDomain, organizationDomain, roleMailbox } from "./mail-domain.ts";
 import { registerRow } from "./register-row.ts";
-import { signatureLinkText } from "./signature-links.ts";
+import { perRow } from "./row-cache.ts";
 import {
-  hasLocalizedClosing,
-  hasLocalizedLegalHeading,
-} from "./signature-vocabulary.ts";
+  asksReader,
+  closingOf,
+  disclaimerStart,
+  disclaimerTerm,
+  firstPerson,
+  isCardAddressLabel,
+  isDeliveryLabel,
+  isClosing,
+  isDialWord,
+  isMailLabel,
+  isNamedClosing,
+  isRuleRow,
+  isSignOff,
+  isThanks,
+  isThanksClosing,
+  isTitleList,
+  isPageLabel,
+  isRegistrationNotice,
+  isRoleLabel,
+  isSocialHeading,
+  isTeamSignature,
+  isWebLabel,
+  nameTitle,
+  namesTeam,
+  postscript,
+  requestWord,
+  speaksFirstPerson,
+  unauthorisedThirdParty,
+  withoutWriterNotice,
+} from "./signature-lexicon.ts";
+import { signatureLinkText } from "./signature-links.ts";
+import { hasLocalizedLegalHeading } from "./signature-vocabulary.ts";
 import { teamFooterStart } from "./team-footer.ts";
-
-const closing =
-  /^(?:(?:danke und |viele |liebe |beste |freundliche |herzliche )?gr(?:uß|üße|uss|üsse)|(?:und )?mit (?:den |den aller)?(?:besten|freundlichen|herzlichen) gr[üu](?:ß|ss)en)[,!.]?$/iu;
-
-const namedClosing =
-  /^(?:Grüße,\s+\p{Lu}[\p{L}\p{M}'’-]*(?: +\p{Lu}[\p{L}\p{M}'’-]*)?|[\p{Script=Hangul}]{2,6}\s+(?:올림|드림))[,.]?$/u;
-
-export const isClosing = (line: string) =>
-  line.length <= 80 &&
-  (closing.test(line) || namedClosing.test(line) || hasLocalizedClosing(line));
-
-const looseClosing =
-  /^(?:(?:danke und )?(?:viele|liebe|beste|freundliche|herzliche)[nr]? gr(?:uß|üßen?|uss|üssen?)|mit (?:vielen|lieben?|besten?|freundliche[nm]?|herzliche[nm]?) gr[üu](?:ß|ss)(?:en?)?)[,!.]?$/iu;
-
-const shortSignOff =
-  /^(?:lg|vg|bg|mfg|br|kr|cdlt|un saludo|un saluto|groet|pzdr)[,!.]?$/iu;
-
-/**
- * A sign-off for the layout pass, which keeps what it finds visible. The card rules hide a card
- * below a closing, so they only take the exact forms of `isClosing`.
- */
-export const isSignOff = (line: string) =>
-  isClosing(line) ||
-  (line.length <= 80 && (looseClosing.test(line) || shortSignOff.test(line)));
 
 const legalField =
   /^(?:registergericht|amtsgericht|(?:vertretungsberechtigter? )?geschäftsführ(?:er(?:in)?|ung)|registered office|company registration|confidential(?:ity)?(?: notice| correspondence)|siège social|domicilio social|siedziba)(?<colon>\s*[:：])?(?:[ .,]|$)/iu;
@@ -39,6 +45,7 @@ const legalProse =
   /(?:^|\s)(?!(?:und|and|et|von|van|der|den|des|de|in|of|no|nr)[\s.,])\p{Ll}{3,}/u;
 
 const noticeField = /^confidential/iu;
+const courtField = /^(?:registergericht|amtsgericht)(?!\s*[:：])/iu;
 const englishRequest = /\b(?:please|kindly)\b/iu;
 
 const addressField =
@@ -52,6 +59,10 @@ const isLegalField = (label: string) => {
     (noticeField.test(label) && englishRequest.test(label))
   ) {
     return false;
+  }
+
+  if (courtField.test(label)) {
+    return registerRow.test(label);
   }
 
   const value = label.slice(match[0].length);
@@ -91,17 +102,28 @@ export const standaloneImage =
   /^(?:!\[[^\][\n]*\]\([^)\n]+\)|\[cid:[^\]\n]+\])$/iu;
 
 const identity =
-  /^(?:\p{Lu}[\p{L}\p{M}’'-]*(?: +(?:\p{Lu}[\p{L}\p{M}’'-]*|de|van|von|da)){0,4}|\p{Lo}[\p{Lo}\p{M}’'·-]*(?: +\p{Lo}[\p{Lo}\p{M}’'·-]*){0,3})$/u;
-
-const ornamentalRule = /^(?:[─━═_=-]{3,80}|[✦✧◆◇•·](?:\s*[✦✧◆◇•·]){2,24})$/u;
+  /^(?:\p{Lu}[\p{L}\p{M}’'-]*(?: +(?:\p{Lu}[\p{L}\p{M}’'-]*|de|van|von|da|der|den|del|della|di|dos|du|ten|ter|zu|zur)){0,4}|\p{Lo}[\p{Lo}\p{M}’'·-]*(?: +\p{Lo}[\p{Lo}\p{M}’'·-]*){0,3})$/u;
 
 export const identityLine = (line: string) => {
-  if (line.length > 80) {
+  if (line.length > 80 || isSignOff(line)) {
     return false;
   }
 
-  if (identity.test(line)) {
+  if (identity.test(line) || isTeamSignature(line)) {
     return true;
+  }
+
+  if (/\.|,/u.test(line)) {
+    const words = line.split(/\s+/u).map((word) => word.replace(/,$/u, ""));
+    const names = words.filter((word) => !nameTitle.test(word));
+
+    if (
+      names.length &&
+      names.length < words.length &&
+      identity.test(names.join(" "))
+    ) {
+      return true;
+    }
   }
 
   if (!/[│|｜·•]/u.test(line)) {
@@ -127,12 +149,6 @@ const domesticPhoneLabel =
   /^(?:t[eé]l(?:efon|éphone|ephone)?|fon|phone|mobile?|fax)\s*(?:\.\s*:|[.: ])\s*/iu;
 
 const sentence = /[?!。！？]|[.!]\s*$|[:：]$/u;
-
-export const cardRequest =
-  /(?:^|[^\p{L}])(?:bitte[nt]?|please|kindly|veuillez|merci de|s['’]il vous pla[iî]t|por favor|per favore|per cortesia|alstublieft|a\.u\.b|graag|gelieve|rückruf|call ?back|urgent|dringend|asap)(?=[^\p{L}]|$)/iu;
-
-const socialHeading =
-  /^(?:follow us|social media|suivez-nous|síguenos|folgen sie uns)\s*[:：]$/iu;
 
 const profileLink =
   /^(?<label>[a-z\d-]{1,32})\s+https?:\/\/(?:www\.)?\k<label>\.[a-z]{2,}(?:\/[^\s]*)?$/iu;
@@ -191,6 +207,7 @@ const referral = [
   /\b(?:contact (?:this|the following|our supplier)|(?:their|her|his) contact details|(?:the following|the selected) contact)\b/iu,
   /\b(?:kontaktdaten (?:von|unser)|(?:seine|ihre|deren) kontaktdaten|(?:ses|leurs) coordonnées|coordonnées (?:du|de notre)|datos de contacto de)\b/iu,
   /(?:对方|對方)的(?:联系方式|聯絡方式)|(?:担当者|先方)の連絡先/u,
+  /(?:こちら|以下|下記)(?:の(?:通り|とおり))?(?:です|になります)[。．.]?$|(?:如下|以下)[。：:]?$/u,
 ];
 
 /** A heading that refers to other people's contact details, as opposed to the sender's own. */
@@ -199,6 +216,39 @@ export const isReferral = (line: string) =>
 
 const introducedCard = (line: string) =>
   /[:：]$/u.test(line) || isReferral(line);
+
+const headingWords = 8;
+
+const cellSeparators = /\s\\?[|│]\s.*\s\\?[|│]\s/u;
+
+const cardEvidenceRow = (row: string) => {
+  const f = lineFeatures(row, 0);
+
+  return (
+    f.postal ||
+    f.street ||
+    f.image ||
+    f.phones > 0 ||
+    f.hosts.length > 0 ||
+    f.mailboxes.length > 0 ||
+    registerRow.test(f.text) ||
+    cellSeparators.test(row)
+  );
+};
+
+const footerHeading = (line: string) => {
+  const text = line.replaceAll(/[*_\\]/gu, "").trim();
+
+  return (
+    /[:：]$/u.test(text) &&
+    !isReferral(text) &&
+    !isDeliveryLabel(text.slice(0, -1)) &&
+    text.split(/\s+/u).length <= headingWords &&
+    !/[.!?？](?:\s|$)/u.test(text.slice(0, -1)) &&
+    !firstPerson.test(text) &&
+    !asksReader(text)
+  );
+};
 
 const findAnchor = (
   raw: string,
@@ -216,9 +266,9 @@ const findAnchor = (
   const signoff = isClosing(label);
 
   const decorated =
-    standaloneImage.test(raw) || images?.has(raw) || ornamentalRule.test(raw);
+    standaloneImage.test(raw) || images?.has(raw) || isRuleRow(raw);
 
-  const name = identityLine(label);
+  const name = identityLine(label) || isNamedClosing(label);
 
   if (
     (signoff ||
@@ -237,7 +287,7 @@ const findAnchor = (
       lastContact: 0,
       legal: false,
       mail: false,
-      name: namedClosing.test(label) || (name && !signoff),
+      name: isNamedClosing(label) || (name && !signoff),
       needsOwner: false,
       phone: false,
       rows: 0,
@@ -266,11 +316,27 @@ const containsTarget = (
   return false;
 };
 
+const pageLink = /^(?<name>[^:：[\]]{2,48})[:：]\s*(?<target>\S+)\.?$/u;
+
+const pageLinkRow = (raw: string) => {
+  const match = pageLink.exec(raw.replaceAll(/[*_]/gu, "").trim())?.groups;
+
+  return Boolean(
+    match &&
+    isPageLabel(match.name) &&
+    /^(?:\[[^\]\n]*\]\(\S+\)|<?https?:\/\/\S+>?|www\.\S+)\.?$/u.test(
+      match.target
+    )
+  );
+};
+
 const isLegalNotice = (label: string, raw: string) =>
   !/[?？]/u.test(label) &&
   (hasLocalizedLegalHeading(label) ||
     taxId.test(label) ||
     isLegalField(label) ||
+    pageLinkRow(raw) ||
+    isRegistrationNotice(label) ||
     (noticeIntro.test(label) && noticeLink.test(raw)));
 
 const contactIcon = /^(?:[☎☏✆📞📱✉📧📨📩🌐🔗]\uFE0F?)\s*/u;
@@ -278,11 +344,7 @@ const phoneIcon = /^[☎☏✆📞📱]/u;
 const webTarget = /(?:https?:\/\/|www\.)[^\s<>)]*/giu;
 const markdownLink = /\[(?<label>[^\][\n]*)\]\(<?(?<href>[^()<>\s]+)>?\)/gu;
 
-const labelWord =
-  /^(?:e[ -]?mail(?: address)?|mail|work email|courriel|adresse (?:mail|électronique)|البريد(?: الإلكتروني)?|إيميل|ایمیل|البريد الالكتروني|ईमेल|संपर्क|メール(?:アドレス)?|電郵|邮箱|郵箱|website|site(?: web)?|web(?:site)?|webseite|homepage|الموقع(?: الإلكتروني)?|ウェブサイト|ホームページ|公式サイト|[ew])[:.]?$/iu;
-
-const phoneWord =
-  /^(?:call|tel|phone|mobile?|fax|t[eé]l[eé]phone|telefon|t[eé]l|هاتف|الهاتف|الجوال|تلفن|電話(?:番号)?|携帯(?:電話)?|电话|手机|移动电话|[mt])[:：.]?$/iu;
+const dialLead = /^(?<word>\p{L}+)\.?\s*[:：]?\s*(?=[+(\p{Nd}])/u;
 
 const dialString = /(?:\+|\()?\p{Nd}[\p{Nd} ()./-]*\p{Nd}/u;
 
@@ -292,6 +354,24 @@ const contactText = (raw: string) => {
     : raw;
 
   return width.replaceAll(/[\u061C\u200E\u200F\u2066-\u2069]/gu, "");
+};
+
+const dialValue = (label: string) => {
+  const uri = /^(?:(?<label>[\p{L}\p{M}'-]+) )?tel:/iu.exec(label);
+
+  if (uri) {
+    return uri.groups?.label && !isDialWord(uri.groups.label)
+      ? undefined
+      : { uri: true, value: label.slice(uri[0].length) };
+  }
+
+  const lead = dialLead.exec(label);
+
+  if (lead?.groups && isDialWord(lead.groups.word)) {
+    return { uri: false, value: label.slice(lead[0].length) };
+  }
+
+  return { uri: false, value: label.replace(domesticPhoneLabel, "") };
 };
 
 const phoneField = (raw: string) => {
@@ -305,17 +385,9 @@ const phoneField = (raw: string) => {
     .replace(contactIcon, "")
     .replace(/^\*{1,2}(?<label>[^*]{1,30})\*{1,2}(?=\s|:)/u, "$<label>");
 
-  const uri = /^(?:(?<label>[\p{L}\p{M}'-]+) )?tel:/iu.exec(label);
-
-  if (uri?.groups?.label && !phoneWord.test(uri.groups.label)) {
-    return;
-  }
-
-  const value = uri
-    ? label.slice(uri[0].length)
-    : label.replace(domesticPhoneLabel, "");
-
-  const match = dialString.exec(value);
+  const dialled = dialValue(label);
+  const value = dialled?.value ?? "";
+  const match = dialled && dialString.exec(value);
 
   if (!match) {
     return;
@@ -323,7 +395,7 @@ const phoneField = (raw: string) => {
 
   const digits = match[0].replaceAll(/[^\p{Nd}]/gu, "").length;
   const rest = value.slice(0, match.index).trim();
-  const labelled = icon || uri !== null || value !== label;
+  const labelled = icon || dialled.uri || value !== label;
 
   if (
     digits < (labelled ? 6 : 7) ||
@@ -337,12 +409,15 @@ const phoneField = (raw: string) => {
     return;
   }
 
-  if (rest && !(phoneWord.test(rest) && (icon || /[:：]$/u.test(rest)))) {
+  if (rest && !(isDialWord(rest) && (icon || /[:：]$/u.test(rest)))) {
     return;
   }
 
   return match[0];
 };
+
+const labelsTarget = (residue: string, web: boolean) =>
+  isMailLabel(residue) || isWebLabel(residue) || (web && isPageLabel(residue));
 
 const contactField = (raw: string, profiles?: boolean) => {
   const line = raw.replace(contactIcon, "");
@@ -366,7 +441,7 @@ const contactField = (raw: string, profiles?: boolean) => {
 
     if (
       residue &&
-      !labelWord.test(residue) &&
+      !labelsTarget(residue, web) &&
       !(profiles && web && isProfileLink(line))
     ) {
       return;
@@ -387,6 +462,22 @@ const isSharedOrganizationMailbox = (
     onDomain(address, orgSite ?? "") &&
     roleMailbox.test(address.split("@")[0])
   );
+};
+
+const mailOwnership = (mail: string, senderAddress: string) => {
+  const address = canonicalAddress(mail);
+  const matches = address === senderAddress;
+
+  const shared =
+    address !== undefined &&
+    isSharedOrganizationMailbox(address, senderAddress);
+
+  const site = organizationDomain(senderAddress);
+
+  const colleague =
+    address !== undefined && Boolean(site) && onDomain(address, site ?? "");
+
+  return { foreign: !(matches || shared || colleague), matches };
 };
 
 const addContact = (card: Candidate, raw: string) => {
@@ -421,15 +512,10 @@ const addContact = (card: Candidate, raw: string) => {
     mail ||= Boolean(field.mail);
 
     if (field.mail && card.senderAddress) {
-      const address = canonicalAddress(field.mail);
-      const matches = address === card.senderAddress;
+      const owned = mailOwnership(field.mail, card.senderAddress);
 
-      const shared =
-        address !== undefined &&
-        isSharedOrganizationMailbox(address, card.senderAddress);
-
-      senderMatch ||= matches;
-      foreignMail ||= !(matches || shared);
+      senderMatch ||= owned.matches;
+      foreignMail ||= owned.foreign;
     }
 
     tel ||= field.tel;
@@ -477,7 +563,11 @@ const isIdentityRow = (raw: string, label: string, card: Candidate) => {
 
   const words = label.split(/\s+/u, 10).length;
 
-  if (sentence.test(label) || words === 10 || cardRequest.test(label)) {
+  if (
+    (sentence.test(label) && !identityLine(label)) ||
+    words === 10 ||
+    requestWord.test(label)
+  ) {
     return false;
   }
 
@@ -518,7 +608,7 @@ const appendRow = (
     card.spacedName = gap;
   }
 
-  if (socialHeading.test(label) && confirmed(card)) {
+  if (isSocialHeading(label) && confirmed(card)) {
     card.profiles = true;
 
     return true;
@@ -616,14 +706,6 @@ const tailLimit = { characters: 1200, paragraphs: 3 };
 
 const linkTarget = /\]\([^()\s]*\)|<?https?:\/\/[^\s<>)]+>?/giu;
 
-const tailRequest =
-  /[?？]|(?:^|[^\p{L}])(?:bitte[nt]?|please|kindly|veuillez|merci de|il faut|graag|gelieve|alstublieft|moet(?:en)?|por favor|per favore|per cortesia|vi prego|muss|müssen|must|spätestens|uiterlijk|necesit\p{L}*|precis\p{L}*|deve(?:m|n|no)?|debe(?:n|mos)?)(?=[^\p{L}]|$)|(?:^|[.!:]\s+)(?:#\S+\s+)?\p{L}+n\s+sie\b/iu;
-
-const firstPerson =
-  /(?:^|[^\p{L}])(?:ich|mir|mich|mein(?:e[mnrs]?)?|i|me|my|je|j['’]|moi|ik|mij|mijn|yo|mi|mis|io|mio|mia|eu|meu|minha)(?=[^\p{L}]|$)/iu;
-
-const postscriptStart = /^p\.?\s*s\b/iu;
-
 const historyRow =
   /^(?:(?:von|from|de|da|van|od|an|to|cc|gesendet|sent|date|datum|envoyé|enviado|betreff|subject|objet|asunto)\s*[:：]|[-_*=]{3,}|--.*--$)/iu;
 
@@ -657,6 +739,11 @@ const introducesContact = (rows: readonly string[], i: number) => {
   return Boolean(field?.tel || field?.mail);
 };
 
+const headsCardRows = (rows: readonly string[], at: number) =>
+  at < rows.length - 1 &&
+  footerHeading(rows[at]) &&
+  rows.slice(at + 1).some(cardEvidenceRow);
+
 const isTemplateParagraph = (rows: readonly string[]) => {
   if (rows.length === 1 && actionLink.test(rows[0])) {
     return false;
@@ -669,9 +756,9 @@ const isTemplateParagraph = (rows: readonly string[]) => {
     .trim();
 
   return !(
-    tailRequest.test(text) ||
+    asksReader(text) ||
     firstPerson.test(text) ||
-    postscriptStart.test(text) ||
+    postscript.test(text) ||
     isClosing(rows[0]) ||
     rows.some(
       (row, i) =>
@@ -680,15 +767,21 @@ const isTemplateParagraph = (rows: readonly string[]) => {
         historyRule(rows, i) ||
         introducesContact(rows, i) ||
         forwardedHeading.test(row) ||
-        introducedCard(row)
+        (introducedCard(row) && !headsCardRows(rows, i))
     )
   );
 };
 
+const germanAddressee =
+  "\\b(?:nur|ausschließlich) für (?:den|die) (?:\\p{L}+ )?(?:adressat|adressiert|empfänger)";
+
 const disclaimer = [
   [
     /\bvertraulich/iu,
-    /(?:irrtümlich|fälschlich|versehentlich|\b(?:wenn|falls) sie nicht\b|\bnicht (?:der|die) (?:richtige|beabsichtigte|vorgesehene)|\b(?:nur|ausschließlich) für (?:den|die) (?:\p{L}+ )?(?:adressat|empfänger))/iu,
+    new RegExp(
+      `(?:irrtümlich|fälschlich|versehentlich|\\b(?:wenn|falls) sie nicht\\b|\\bnicht (?:der|die) (?:richtige|beabsichtigte|vorgesehene)|${germanAddressee})`,
+      "iu"
+    ),
   ],
   [
     /\bvertrouwelijk/iu,
@@ -707,6 +800,19 @@ const disclaimer = [
     /(?:par erreur|si vous n['’]êtes pas|si vous avez reçu|destinataire (?:prévu|visé|désigné)|(?:exclusivement|uniquement) (?:à l['’]usage|destiné))/iu,
   ],
 ] as const;
+
+const germanMailFrame =
+  /(?<!\p{L})(?:diese[rsm]?|der) (?:e-?mail|nachricht)(?!\p{L})/iu;
+
+const germanRecipient = new RegExp(
+  `(?:${germanAddressee}|\\bnicht (?:der|die) (?:\\p{L}+ )?(?:adressat|empfänger))`,
+  "iu"
+);
+
+const germanAddresseeNotice = (text: string) =>
+  unauthorisedThirdParty.test(text) &&
+  germanMailFrame.test(text) &&
+  germanRecipient.test(text);
 
 const englishDisclaimerLength = 60;
 
@@ -779,7 +885,7 @@ const englishDisclaimer = (text: string) => {
   if (
     text.length < englishDisclaimerLength ||
     !englishDisclaimerFrame.test(text) ||
-    !englishDisclaimerTopic.test(text)
+    !(englishDisclaimerTopic.test(text) || unauthorisedThirdParty.test(text))
   ) {
     return false;
   }
@@ -808,6 +914,24 @@ const cjkDisclaimerAddressee =
 const cjkDisclaimerMisdelivery =
   /(?:如误收|如誤收|误收(?:本|此)|誤収(?:本|此)|誤って(?:受信|お受け取り))/u;
 
+const cjkDisclaimer = (text: string) => {
+  if (
+    text.length < cjkDisclaimerLength ||
+    !cjkDisclaimerFrame.test(text) ||
+    !cjkDisclaimerTopic.test(text)
+  ) {
+    return false;
+  }
+
+  const hasAddressee = cjkDisclaimerAddressee.test(text);
+  const hasMisdelivery = cjkDisclaimerMisdelivery.test(text);
+
+  return (
+    (hasAddressee && hasMisdelivery) ||
+    (cjkDisclaimerHeading.test(text) && (hasAddressee || hasMisdelivery))
+  );
+};
+
 const matchesDisclaimer = (text: string) => {
   const trimmed = text.trim();
 
@@ -816,47 +940,32 @@ const matchesDisclaimer = (text: string) => {
     polishDisclaimerFrame.test(trimmed) &&
     polishDisclaimerTopic.test(trimmed);
 
-  if (firstPerson.test(polish ? trimmed.replaceAll(/\bi\b/gu, "") : trimmed)) {
-    return false;
-  }
+  const disclaims =
+    englishDisclaimer(trimmed) ||
+    (polish &&
+      polishDisclaimerScope.test(trimmed) &&
+      !unrelatedPolishRequest.test(trimmed)) ||
+    cjkDisclaimer(trimmed) ||
+    germanAddresseeNotice(trimmed) ||
+    disclaimer.some(
+      ([topic, scope]) => topic.test(trimmed) && scope.test(trimmed)
+    );
 
-  if (englishDisclaimer(trimmed)) {
-    return true;
-  }
-
-  if (
-    polish &&
-    polishDisclaimerScope.test(trimmed) &&
-    !unrelatedPolishRequest.test(trimmed)
-  ) {
-    return true;
-  }
-
-  if (
-    trimmed.length >= cjkDisclaimerLength &&
-    cjkDisclaimerFrame.test(trimmed) &&
-    cjkDisclaimerTopic.test(trimmed)
-  ) {
-    const hasAddressee = cjkDisclaimerAddressee.test(trimmed);
-    const hasMisdelivery = cjkDisclaimerMisdelivery.test(trimmed);
-
-    if (
-      (hasAddressee && hasMisdelivery) ||
-      (cjkDisclaimerHeading.test(trimmed) && (hasAddressee || hasMisdelivery))
-    ) {
-      return true;
-    }
-  }
-
-  return disclaimer.some(
-    ([topic, scope]) => topic.test(trimmed) && scope.test(trimmed)
+  return (
+    disclaims &&
+    !firstPerson.test(
+      withoutWriterNotice(polish ? trimmed.replaceAll(/\bi\b/gu, "") : trimmed)
+    )
   );
 };
 
-const ruleOnly = (rows: readonly string[]) =>
-  rows.every((row) => /^[-_=*─━═\s]{3,}$/u.test(row));
+const ruleOnly = (rows: readonly string[]) => rows.every(isRuleRow);
 
 const decorative = (row: string) => {
+  if (!/!\[/u.test(row)) {
+    return false;
+  }
+
   let rest = row;
 
   for (let pass = 0; pass < 2; pass += 1) {
@@ -865,7 +974,7 @@ const decorative = (row: string) => {
       .replaceAll(/\[\s*\]\(<?[^()\s<>]*>?\)/gu, "");
   }
 
-  return /!\[/u.test(row) && !/[^\s|·•/\\]/u.test(rest);
+  return !/[^\s|·•/\\]/u.test(rest);
 };
 
 const thisMail =
@@ -880,9 +989,6 @@ const printPhrase = new RegExp(
   `^(?:please )?think before (?:you print|printing)$|^bitte (?:prüfen|überlegen) sie,? ob ${thisMail} (?:wirklich |tatsächlich )?(?:aus)?gedruckt werden (?:muss|soll(?:te)?)$`,
   "iu"
 );
-
-const courtesy =
-  /^(?:thank you|thanks|danke|vielen dank|merci|gracias|grazie)$/iu;
 
 const isNotice = (part: string) =>
   printNotice.test(part) || printPhrase.test(part);
@@ -899,7 +1005,7 @@ const isPrintNotice = (row: string) => {
 
   return (
     parts.some(isNotice) &&
-    parts.every((part) => isNotice(part) || courtesy.test(part))
+    parts.every((part) => isNotice(part) || isThanks(part))
   );
 };
 
@@ -929,12 +1035,6 @@ export const isTemplateNotice = (raw: string) => {
   return row.length <= maxLine && (isPrintNotice(row) || isTermsNotice(row));
 };
 
-const disclaimerTerm =
-  /confiden|privileged|vertraulich|vertrouwelijk|riservat|recipient|addressee|adressat|empfänger|destinat|geadresseerde|ontvanger|unauthori[sz]ed|unbefugt|unerlaubt|untersagt|prohibited|forbidden|non autoris|no autorizad|non autorizzat|opinions or advice/iu;
-
-const disclaimerStart =
-  /^(?:(?:this|the (?:information|contents?)(?: \p{L}+){0,3}) |(?:it|access|any|if you|unauthori[sz]ed) |confidential|(?:diese[rs]?|der inhalt(?: dieser)?|die informationen?(?: in dieser)?) (?:e-?mail|mail|nachricht|ist|sind)|die informationen? |(?:sie ist|jeglicher|jede|wenn sie|falls sie|sollten sie|das unerlaubte|die unbefugte|unbefugte) |(?:ce|cet|cette|les informations|si vous|toute) |(?:este|esta|la información|si (?:usted|no)|cualquier) |(?:questo|questa|le informazioni|se (?:non|avete)|qualsiasi) |(?:dit|deze|de informatie|indien|als u) |(?:a informação|se você|qualquer) )/iu;
-
 const mailWord = /(?<!\p{L})(?:e-?mail|mail|message|nachricht)(?!\p{L})/iu;
 const wrappedWidth = 45;
 const endsSentence = (row: string) => /[.!]$/u.test(row);
@@ -952,7 +1052,7 @@ export const isWrappedDisclaimer = (source: readonly string[]) => {
   const rows = source.flatMap((line) => {
     const row = line.replaceAll(/[*_\\]/gu, "").trim();
 
-    return ornamentalRule.test(row) ? [] : [row];
+    return isRuleRow(row) ? [] : [row];
   });
 
   const text = rows.join(" ");
@@ -965,24 +1065,57 @@ export const isWrappedDisclaimer = (source: readonly string[]) => {
       (row, i) =>
         i === 0 || endsSentence(rows[i - 1]) || continuesRow(rows[i - 1], row)
     ) &&
-    text
-      .split(/[.!]\s+/u)
-      .every((part) => disclaimerStart.test(part) && disclaimerTerm.test(part))
+    disclaimerSentences(text)
   );
 };
 
-/** Legal notices, confidentiality disclaimers and rows of logos, which follow a card at any length. */
-export const isFooterParagraph = (rows: readonly string[]) => {
+const disclaimerSentences = (text: string) =>
+  text
+    .split(/[.!]\s+/u)
+    .every((part) => disclaimerStart.test(part) && disclaimerTerm.test(part));
+
+const disclaimerRowLength = 240;
+
+/**
+ * A sentence of a confidentiality notice short enough to stand on one row below a card, as
+ * "Diese E-Mail kann vertrauliche Informationen enthalten." does: every sentence starts like a
+ * disclaimer and speaks of confidentiality, the addressee or what is forbidden, and nothing in
+ * it asks, requests or speaks of the writer.
+ */
+export const isShortDisclaimer = (raw: string) => {
+  const text = raw.replaceAll(/[*_\\]/gu, "").trim();
+
+  return (
+    text.length <= disclaimerRowLength &&
+    !/[\d?？]/u.test(text) &&
+    endsSentence(text) &&
+    !requestWord.test(text) &&
+    !firstPerson.test(withoutWriterNotice(text)) &&
+    disclaimerSentences(text)
+  );
+};
+
+const legalRow = perRow((row) =>
+  isLegalNotice(row.replaceAll(/[*_]/gu, "").trim(), row)
+);
+
+const footerParagraph = (rows: readonly string[]) => {
   const text = rows.join(" ").replaceAll(linkTarget, "]");
 
   return (
     rows.every(decorative) ||
     (!/[?？]/u.test(text) &&
-      !postscriptStart.test(text) &&
+      !postscript.test(text) &&
       matchesDisclaimer(text)) ||
-    rows.some((row) => isLegalNotice(row.replaceAll(/[*_]/gu, "").trim(), row))
+    rows.some(legalRow)
   );
 };
+
+const footerRow = perRow((row) => footerParagraph([row]));
+
+/** Legal notices, confidentiality disclaimers and rows of logos, which follow a card at any length. */
+export const isFooterParagraph = (rows: readonly string[]) =>
+  rows.length === 1 ? footerRow(rows[0]) : footerParagraph(rows);
 
 /** Whether the sender sent source lines `start` to `end` before, outside quotes. */
 export type SentBefore = (start: number, end: number) => boolean;
@@ -1069,62 +1202,91 @@ const typedAtEnd = (rows: readonly string[]) => {
   return false;
 };
 
-const templateTail = (
-  from: number,
-  lines: readonly string[],
-  end: number,
-  sentBefore?: SentBefore
-) => {
+const paragraphsOf = (lines: readonly string[], from: number, end: number) => {
+  const found: { at: number; rows: string[] }[] = [];
   let paragraph: string[] = [];
-  let paragraphs = 0;
-  let characters = 0;
-  let tailEnd: number | undefined;
-  let authored = false;
-  const ends: [number, boolean][] = [];
-  let footer = false;
-  let rule: number | undefined;
 
   for (let i = from; i <= end; i += 1) {
     const row = i < end ? lines[i].trim() : "";
 
     if (row) {
       paragraph.push(row);
-      continue;
+    } else if (paragraph.length) {
+      found.push({ at: i, rows: paragraph });
+      paragraph = [];
     }
+  }
 
-    if (!paragraph.length) {
-      continue;
-    }
+  return found;
+};
 
-    const rows = paragraph;
-    paragraph = [];
+const headsTemplate = (rows: readonly string[], next?: readonly string[]) =>
+  rows.length === 1 &&
+  footerHeading(rows[0]) &&
+  next !== undefined &&
+  next.some(cardEvidenceRow) &&
+  isTemplateParagraph(next);
 
+const tailBudget = () => {
+  let paragraphs = 0;
+  let characters = 0;
+
+  return (rows: readonly string[]) => {
+    paragraphs += 1;
+    characters += rows.join("").length;
+
+    return (
+      paragraphs > tailLimit.paragraphs || characters > tailLimit.characters
+    );
+  };
+};
+
+const typedTemplate = (
+  rows: readonly string[],
+  at: number,
+  sentBefore?: SentBefore
+) =>
+  isTemplateParagraph(rows) &&
+  !rows.some((row) => isTypedReference(row)) &&
+  (!isProse(rows) || sentBefore?.(at - rows.length, at) === true);
+
+const templateTail = (
+  from: number,
+  lines: readonly string[],
+  end: number,
+  sentBefore?: SentBefore
+) => {
+  const exceeds = tailBudget();
+  let tailEnd: number | undefined;
+  let authored = false;
+  const ends: [number, boolean][] = [];
+  let footer = false;
+  let rule: number | undefined;
+
+  const found = paragraphsOf(lines, from, end);
+
+  for (const [n, { at: i, rows }] of found.entries()) {
     if (ruleOnly(rows)) {
-      rule = i;
+      rule = rows.join("").includes("\\") ? undefined : i;
       continue;
     }
 
-    const notice = isFooterParagraph(rows);
+    const notice =
+      isFooterParagraph(rows) || rows.every((text) => isTemplateNotice(text));
+
     footer ||= notice;
 
-    if (!footer) {
-      paragraphs += 1;
-      characters += rows.join("").length;
+    const heading = headsTemplate(rows, found[n + 1]?.rows);
+    const cardLike = heading || rows.every(cardEvidenceRow);
 
-      if (
-        paragraphs > tailLimit.paragraphs ||
-        characters > tailLimit.characters
-      ) {
-        return { complete: false };
-      }
+    if (!(footer || cardLike) && exceeds(rows)) {
+      return { complete: false };
     }
 
-    const template =
-      notice ||
-      (isTemplateParagraph(rows) &&
-        (!isProse(rows) || sentBefore?.(i - rows.length, i) === true));
-
-    if (!authored && template) {
+    if (
+      !authored &&
+      (notice || heading || typedTemplate(rows, i, sentBefore))
+    ) {
       tailEnd = i;
       ends.push([i, notice && !typedAtEnd(rows)]);
     } else {
@@ -1196,7 +1358,7 @@ const ownedRange = (
   );
 
   if (!(card.senderMatch || (complete && tailEnd !== undefined))) {
-    return;
+    return { ...range, signatureEvidence: "layout" as const };
   }
 
   return tailEnd === undefined ? range : { ...range, noticeEnd, tailEnd };
@@ -1245,12 +1407,112 @@ const signedTeamFooter = (
 
   const above = lines[team - 1].trim();
 
-  if (isClosing(above) || courtesy.test(above.replace(/[,!.]$/u, ""))) {
+  if (isClosing(above) || isThanks(above)) {
     const range: SignatureRange = { end, start: team };
 
     return range;
   }
 };
+
+const leadRows = 4;
+const leadNameWords = 3;
+
+const nameParticle =
+  /^(?:de|van|von|da|der|den|del|della|di|dos|du|ten|ter|zu|zur)$/u;
+
+const leadRowOf = (raw: string) => {
+  const label = cardLabel(raw);
+  const closing = raw === "\u0000" ? undefined : closingOf(label);
+
+  if (closing?.tier === "exact" || closing?.tier === "loose") {
+    return "closing";
+  }
+
+  if (closing?.tier === "thanks") {
+    return "thanks";
+  }
+
+  const name =
+    identityLine(label) &&
+    label.split(/\s+/u).filter((word) => !nameParticle.test(word)).length <=
+      leadNameWords &&
+    !/\p{N}/u.test(label);
+
+  return name || isRuleRow(raw) ? "name" : undefined;
+};
+
+const fullNameWords = 4;
+
+const thankedName = (lines: readonly string[], at: number, top: number) => {
+  const name = cardLabel(lines[top] ?? "");
+  const words = name.split(/\s+/u).length;
+
+  return (
+    isThanksClosing(lines[at]) &&
+    top - at <= 2 &&
+    identityLine(name) &&
+    !namesTeam(name) &&
+    words >= 2 &&
+    words <= fullNameWords &&
+    !/\p{N}/u.test(name)
+  );
+};
+
+/**
+ * Where the rows that sign a card start: the sign-off, the writer's name and small marks that
+ * stand directly above the card the scan found, as "Danke und viele Grüße" and "David" above
+ * a card that repeats the name. A row that only thanks stays out, because "Thanks" alone can
+ * be the whole answer; the names below it still join.
+ */
+export const signedLeadStart = (
+  lines: readonly string[],
+  lower: number,
+  range: { start: number }
+) => {
+  let top = range.start;
+  let rows = 0;
+  const first = lines[range.start]?.trim() ?? "";
+  const signed = closingOf(cardLabel(first)) !== undefined;
+
+  for (let i = range.start - 1; i >= lower && rows < leadRows; i -= 1) {
+    const raw = lines[i].trim();
+    const kind = raw ? leadRowOf(raw) : "blank";
+
+    if (kind === "blank") {
+      continue;
+    }
+
+    if (!kind || (kind !== "name" && signed && !rows)) {
+      break;
+    }
+
+    if (kind === "closing") {
+      return i;
+    }
+
+    if (kind === "thanks") {
+      return thankedName(lines, i, top) ? i : top;
+    }
+
+    top = i;
+    rows += 1;
+  }
+
+  return range.start;
+};
+
+const withSignedLead = (
+  lines: readonly string[],
+  lower: number,
+  range: SignatureRange
+) => {
+  const start = signedLeadStart(lines, lower, range);
+
+  return start === range.start ? range : { ...range, start };
+};
+
+const forwardedRow = (raw: string) =>
+  raw.length < 100 && forwardedHeading.test(raw);
 
 export const semanticSignatureRange = (
   lines: readonly string[],
@@ -1288,7 +1550,7 @@ export const semanticSignatureRange = (
       continue;
     }
 
-    if (raw.length < 100 && forwardedHeading.test(raw)) {
+    if (forwardedRow(raw)) {
       return;
     }
 
@@ -1327,11 +1589,12 @@ export const semanticSignatureRange = (
     previous = raw;
   }
 
-  return (
+  const range =
     (card && lastCardRange(card, lines, end, knownFooter, sentBefore)) ??
     ownedPrefix ??
-    signedTeamFooter(lines, lower, end, owner)
-  );
+    signedTeamFooter(lines, lower, end, owner);
+
+  return range && withSignedLead(lines, lower, range);
 };
 
 export const semanticSignatureStart = (
@@ -1405,7 +1668,7 @@ const visibleText = (row: string) =>
 const isDecoration = (row: string) =>
   standaloneImage.test(row) ||
   decorative(row) ||
-  ornamentalRule.test(row) ||
+  isRuleRow(row) ||
   ruleOnly([row]);
 
 const linkedMailbox = /^mailto:(?<address>[^?#]+)/iu;
@@ -1459,21 +1722,6 @@ const contactCells = (row: string) => {
     .every((cell) => contactField(cell.trim()) !== undefined);
 };
 
-const dialLabel =
-  /^(?:direkt|direct|durchwahl|zentrale|switchboard|mobil|mob|handy|cell|b[üu]ro|office|hotline|fax|telefax|fon|tel|telefon|phone|t[eé]l[eé]phone|mobile)\.?$/iu;
-
-const dialPrefix =
-  /^(?:tel|tele|telef|telefon|telefono|tel[eé]fono|telephone|t[eé]l[eé]phone|telefonnummer|rufnummer|ruf|fon|phone|ph|mob|mobil|mobile|mobiel|mobilnummer|mobiltelefon|handy|handynummer|cell|cellphone|cellulare|fax|faxnummer|telefax|direct|direkt|durchwahl|zentrale|switchboard|hotline|whatsapp|gsm|portable|m[óo]vil|sms|signal|[tfmpdoe])\.?$/iu;
-
-const cjkDialPrefix = /^(?:電話(?:番号)?|携帯(?:電話)?|电话|手机|移动电话)$/u;
-
-/**
- * Whether a word labels a phone number, such as "Tel.", "Mobile" or "T". Digits under any
- * other word, such as "Customer no. 4711 2233", are a reference the author typed.
- */
-export const isDialWord = (word: string) =>
-  dialLabel.test(word) || dialPrefix.test(word) || cjkDialPrefix.test(word);
-
 const numberLabel =
   /^(?:postfach|pf|po|p\.o\.|box|bp|apartado|casella|postbus|skrytka|hr[ab]|ust|ust-?id|vat|uid|steuer\p{L}*|st\.?-?nr\.?|tax|reg\.?|register\p{L}*|registered|amtsgericht|handelsregister|kvk|siret|siren|rcs|nip|regon|krs|ičo|dič|cvr|abn|acn|company|firmenbuch|fn|zvr|iban|bic|swift|bank\p{L}*|konto\p{L}*|blz|account|sort)$/iu;
 
@@ -1488,7 +1736,7 @@ const referenceNumber = (text: string) => {
       ? numberedRow.exec(text)?.groups
       : undefined;
 
-  if (!groups || digitsOf(groups.number).length < 5) {
+  if (!groups || digitsOf(groups.number).length < 5 || registerRow.test(text)) {
     return false;
   }
 
@@ -1499,19 +1747,13 @@ const referenceNumber = (text: string) => {
   );
 };
 
-const webLabel =
-  /^(?:bluesky|facebook|github|instagram|internet|linkedin|mastodon|threads|tiktok|twitter|web|website|webseite|homepage|www|xing|youtube)$/iu;
-
-const mailLabel =
-  /^(?:e-?mail|mail|courriel|メール(?:アドレス)?|電郵|邮箱|郵箱)$/iu;
-
 const registerLabel =
   /^(?:managing directors?|directors?|ceo|board|executive board|vorstand|aufsichtsrat(?:svorsitz(?:ende[rn]?)?)?|gesch[äa]ftsf[üu]hr(?:er(?:in)?|ende|ung)|inhaber(?:in)?|handelsregister|register(?:gericht| court)?|court of registration|registration(?: court| no\.?| number)?|company (?:no\.?|number|registration)|hr[ab](?: nr\.?)?|ust\.?-?id(?:\.?-?nr\.?)?|vat(?: id| no\.?| number| reg(?:istration)?(?: no\.?)?)?|tax id|steuer-?nr\.?|steuernummer|sitz(?: der gesellschaft)?|gerichtsstand)$/iu;
 
 const dialNumber = /^\+?[\d ()./-]{6,}$/u;
 
 const dialNumbers = (value: string) =>
-  value.split(/[,;]\s+/u).every((part, i) => {
+  value.split(/[,;]\s+|\s+[/|]\s+/u).every((part, i) => {
     if (i === 0) {
       return dialNumber.test(part);
     }
@@ -1534,11 +1776,11 @@ const reachable = (name: string, value: string) => {
     return dialNumbers(visibleText(value).replaceAll(/[[\]]/gu, ""));
   }
 
-  if (webLabel.test(first)) {
+  if (isWebLabel(first)) {
     return /\]\(|https?:\/\/|www\./iu.test(value);
   }
 
-  return mailLabel.test(first) && mailbox.test(` ${value}`);
+  return isMailLabel(first) && mailbox.test(` ${value}`);
 };
 
 const referenceLabel =
@@ -1562,6 +1804,29 @@ const isOfficeLabel = (name: string) => {
   );
 };
 
+const cardFieldWords = 6;
+
+/**
+ * A field of a card that names the sender's role or office with a short value, as
+ * "Abteilung: Vertrieb", "Position: Head of Sales" or "Büro: Hauptstr. 1" does.
+ */
+export const isCardField = (raw: string) => {
+  const field = fieldLabel.exec(visibleText(raw.trim()))?.groups;
+
+  if (!field) {
+    return false;
+  }
+
+  const name = field.name.trim();
+
+  return (
+    (isRoleLabel(name) ||
+      name.split(/\s+/u).every((word) => officeWord.test(word))) &&
+    field.value.split(/\s+/u).length <= cardFieldWords &&
+    !/[.!?？…]$/u.test(field.value.trim())
+  );
+};
+
 const officeValue = (name: string, value: string) =>
   isOfficeLabel(name) &&
   /(?:^|[\s,|])(?:(?:\p{Lu}{1,2}[- ])?\d{4,5}\s+\p{Lu}|\p{Lu}{2} \d{5}(?:-\d{4})?(?!\d))/u.test(
@@ -1573,7 +1838,7 @@ const seatLabel =
   /^(?:postanschrift|hausanschrift|firmenanschrift|besucher(?:adresse|anschrift)|(?:postal|mailing|visiting|visitors?) address|adresse postale|bezoekadres|postadres)$/iu;
 
 const seatValue = (name: string, value: string) =>
-  seatLabel.test(name.trim()) &&
+  (seatLabel.test(name.trim()) || isCardAddressLabel(name)) &&
   value.length <= 100 &&
   /\d/u.test(value) &&
   !legalProse.test(value);
@@ -1590,7 +1855,7 @@ const unknownField = (row: string) => {
   }
 
   return !(
-    socialHeading.test(label) ||
+    isSocialHeading(label) ||
     contactCells(row) ||
     reachable(field.name, field.value) ||
     officeValue(field.name, field.value) ||
@@ -1655,18 +1920,18 @@ const isCardLegalRow = (plain: string) => {
 };
 
 const sentenceObjection = (row: string, text: string) => {
-  if (postscriptStart.test(text)) {
+  if (postscript.test(text)) {
     return "postscript";
   }
 
-  if (cardRequest.test(text) && !contactCells(row)) {
+  if (requestWord.test(text) && !contactCells(row)) {
     return "request";
   }
 
   const plain = text.replaceAll(/(?<!\S)\S*@\S+|\bwww\.\S+/giu, " ").trim();
   const words = plain.split(/\s+/u);
 
-  if (words.length >= 5 && firstPerson.test(plain)) {
+  if (words.length >= 5 && speaksFirstPerson(plain)) {
     return "first-person";
   }
 
@@ -1674,7 +1939,7 @@ const sentenceObjection = (row: string, text: string) => {
     return "introduced";
   }
 
-  if (isCardLegalRow(plain)) {
+  if (isCardLegalRow(plain) || isTitleList(plain)) {
     return;
   }
 
@@ -1694,42 +1959,63 @@ const linkRow = (row: string) =>
   );
 
 /** Why one row cannot belong to the sender's card. */
-export const rowObjection: (raw: string) => CardObjection | undefined = (
-  raw
-) => {
-  const row = raw.trim();
+export const rowObjection: (raw: string) => CardObjection | undefined = perRow(
+  (raw) => {
+    const row = raw.trim();
 
-  if (!row || row === "\u0000" || row.length > maxLine || isDecoration(row)) {
-    return;
+    if (!row || row === "\u0000" || row.length > maxLine || isDecoration(row)) {
+      return;
+    }
+
+    const text = visibleText(row);
+
+    if (/[?？]/u.test(text)) {
+      return "question";
+    }
+
+    if (closingOf(text) || isTeamSignature(text)) {
+      return;
+    }
+
+    if (linkRow(row)) {
+      return mismatchedLink(row) ? "link" : undefined;
+    }
+
+    if (isFooterParagraph([row]) || isTemplateNotice(row)) {
+      return;
+    }
+
+    const objection = sentenceObjection(row, text);
+
+    if (objection) {
+      return objection;
+    }
+
+    if (mismatchedLink(row)) {
+      return "link";
+    }
+
+    if (unknownField(row) || referenceNumber(text)) {
+      return "label";
+    }
   }
+);
 
-  const text = visibleText(row);
+const dialLength = 7;
 
-  if (/[?？]/u.test(text)) {
-    return "question";
-  }
+/**
+ * A field that names an order, an invoice or a ticket for this mail, such as `Order: 4711-22`,
+ * rather than a row of a company template. A phone number under such a label does not count.
+ */
+export const isTypedReference = (raw: string) => {
+  const field = fieldLabel.exec(visibleText(raw.trim()))?.groups;
 
-  if (linkRow(row)) {
-    return mismatchedLink(row) ? "link" : undefined;
-  }
-
-  if (isFooterParagraph([row]) || isTemplateNotice(row)) {
-    return;
-  }
-
-  const objection = sentenceObjection(row, text);
-
-  if (objection) {
-    return objection;
-  }
-
-  if (mismatchedLink(row)) {
-    return "link";
-  }
-
-  if (unknownField(row) || referenceNumber(text)) {
-    return "label";
-  }
+  return (
+    field !== undefined &&
+    isReferenceLabel(field.name) &&
+    digitsOf(field.value).length < dialLength &&
+    rowObjection(raw) === "label"
+  );
 };
 
 const cardLabel = (row: string) => row.replaceAll(/[*_]/gu, "").trim();
@@ -1761,7 +2047,7 @@ const leadsIn = (previous: string) => {
       /\b(?:this|following|below|diese[snrm]?|folgende[snrm]?|ce|cette|suivant[e]?)\s+(?:text|texte|wording|notice|disclaimer|signature?|footer|hinweis|formulierung|klausel)\b/iu.test(
         text
       )) ||
-    (cardRequest.test(text) && !/[.!?。！？]["”»)]?$/u.test(text))
+    (requestWord.test(text) && !/[.!?。！？]["”»)]?$/u.test(text))
   );
 };
 

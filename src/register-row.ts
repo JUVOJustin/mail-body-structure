@@ -1,8 +1,10 @@
+import { nameTitle } from "./signature-lexicon.ts";
+
 const span = 240;
 const nameWords = 40;
 
 const labels =
-  /(?:(?<section>HR ?[AB])|(?<trade>RCS|R\.C\.S\.)|(?<tax>USt|Umsatzsteuer|VAT|UID|MwSt|BTW|TVA|P\. ?IVA|Partita IVA)|(?<fiscal>Steuernummer|Steuer-?Nr\.?|St\.?-Nr\.?)|(?<company>Company (?:registration |reg\. )?(?:no|number)\.?|Company registration)|(?<chamber>KvK(?:[- ]?(?:nr|nummer)\.?)?|SIRET|SIREN)|(?<identity>CIF|NIF|NIP)|(?<court>Amtsgericht|Registergericht|Handelsregister)|(?<names>Geschäftsführ(?:er|erin|erinnen|ung)|Geschäftsführender? Gesellschafter(?:in)?|Managing Directors?|Vorstand|Vorstandsvorsitzender?|Aufsichtsratsvorsitzender?|Inhaber(?:in)?|Prokurist(?:in)?)|(?<seat>Sitz(?: der Gesellschaft)?)|(?<office>Registered office|Sede legale|Siège social|Domicilio social|Siedziba)|(?<registered>Registered in))(?!\p{L})/giu;
+  /(?:(?<section>HR ?[AB])|(?<trade>RCS|R\.C\.S\.)|(?<tax>USt|Umsatzsteuer|VAT|UID|MwSt|BTW|TVA|P\. ?IVA|Partita IVA|C\. ?F\.|Codice Fiscale)|(?<fiscal>Steuernummer|Steuer-?Nr\.?|St\.?-Nr\.?)|(?<company>Company (?:registration |reg\. )?(?:no|number)\.?|Company registration)|(?<chamber>KvK(?:[- ]?(?:nr|nummer)\.?)?|SIRET|SIREN)|(?<economic>R\.?E\.?A\.?)|(?<identity>CIF|NIF|NIP)|(?<court>Amtsgericht|Registergericht|Handelsregister)|(?<names>Geschäftsführ(?:er|erin|erinnen|ung)|Geschäftsführender? Gesellschafter(?:in)?|Managing Directors?|Vorstand|Vorstandsvorsitzender?|Aufsichtsratsvorsitzender?|Inhaber(?:in)?|Prokurist(?:in)?)|(?<seat>Sitz(?: der Gesellschaft)?)|(?<office>Registered office|Sede legale|Siège social|Domicilio social|Siedziba)|(?<registered>Registered in))(?!\p{L})/giu;
 
 const wordEnd = /[\p{L}\p{N}]/u;
 
@@ -12,6 +14,22 @@ const closes = (rest: string) => {
   const text = rest.trimStart();
 
   return text === "" || separator.test(text);
+};
+
+const anyLabel = new RegExp(labels.source, "iu");
+
+const lowerWord = /(?<![\p{L}\p{N}])\p{Ll}/u;
+
+const endsPlace = (rest: string) => {
+  const text = rest.trimStart();
+
+  if (!separator.test(text)) {
+    return text === "";
+  }
+
+  const after = text.slice(1);
+
+  return !lowerWord.test(after) || anyLabel.test(after);
 };
 
 const sectionLabel = /^HR ?[AB]$/u;
@@ -28,6 +46,9 @@ const tradeNumber =
 
 const tradeLabel = /^R\.?C\.?S\.?$/u;
 
+const economicNumber =
+  /^[\s.:]{0,4}(?:n\.?\s{0,2})?(?:[A-Z]{2}\s{0,2}[- ]?\s{0,2})?\d{5,8}(?![\p{L}\d])/u;
+
 const digits = /^[\s.:°]{0,6}(?<number>\d[\d /.-]{3,40})/u;
 
 const numbered = (rest: string, least: number) => {
@@ -42,7 +63,7 @@ const numbered = (rest: string, least: number) => {
 };
 
 const taxWord =
-  /^[-.\s/]{0,4}(?:Identifikationsnummer|IdNr|Ident|Id|Nr|No|Nummer|number|Reg|registration|intracommunautaire)(?!\p{L})/iu;
+  /^[-.\s/]{0,4}(?:Identifikationsnummer|IdNr|Ident|Id|Nr|No|Nummer|number|Reg|registration|intracommunautaire|(?:e|and|und|et|y|&)\s{1,3}(?:C\. ?F\.|Codice Fiscale))(?!\p{L})/iu;
 
 const taxLead = /^[-.\s]{0,4}:?\s{0,4}/u;
 
@@ -101,13 +122,10 @@ const place = (rest: string, ends: (below: string) => boolean) => {
 };
 
 const afterCourt = (below: string) =>
-  closes(below) || /^\s{0,3}HR/u.test(below);
+  endsPlace(below) || /^\s{0,3}HR/u.test(below);
 
 const courtLead = /^\s{0,3}(?::\s{0,3}|\s)/u;
 const colon = /^\s{0,3}:\s{0,3}/u;
-
-export const nameTitle =
-  /^(?:(?:Dr|Prof|Dipl|Ing|Herr|Frau|Mr|Mrs|Ms|MBA|LL\.M)\.?|(?:\p{L}{1,5}\.)+(?:-\p{L}{1,12}\.?)?)$/iu;
 
 const connector = /^(?:und|and|et|y|&|&amp|von|van|de|der|den|zu)$/u;
 const nameWord = /^\p{Lu}[\p{L}'’.-]*$/u;
@@ -181,6 +199,15 @@ const checks = Object.entries({
 
     return value !== undefined && place(value, afterCourt);
   },
+  economic: (rest, label) => {
+    const match = economicNumber.exec(rest);
+
+    return (
+      /^R\.?E\.?A\.?$/u.test(label) &&
+      match !== null &&
+      closes(rest.slice(match[0].length))
+    );
+  },
   fiscal: (rest) => numbered(rest, 5),
   identity: (rest, label) => {
     const match = identityNumber.exec(rest);
@@ -205,7 +232,7 @@ const checks = Object.entries({
   seat: (rest) => {
     const value = below(rest, colon);
 
-    return value !== undefined && place(value, closes);
+    return value !== undefined && place(value, endsPlace);
   },
   section: (rest, label) =>
     sectionLabel.test(label) && sectionNumber.test(rest),

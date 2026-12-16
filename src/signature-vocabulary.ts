@@ -1,13 +1,36 @@
 const vocabulary = [
   [
-    ["مع خالص التحية", "مع أطيب التحيات"],
+    [
+      "مع خالص التحية",
+      "مع أطيب التحيات",
+      "مع التحية",
+      "مع وافر التحية",
+      "مع فائق الاحترام",
+      "وتفضلوا بقبول فائق الاحترام",
+      "وتفضلوا بقبول فائق الاحترام والتقدير",
+      "تفضلوا بقبول فائق الاحترام",
+      "وتقبلوا فائق الاحترام",
+      "تحياتي",
+    ],
     ["إشعار السرية", "إشعار الخصوصية"],
   ],
 
   [["শুভেচ্ছান্তে"], ["গোপনীয়তা নীতি"]],
 
   [
-    ["顺祝商祺", "順祝商祺", "祝好", "此致敬礼", "此致敬禮"],
+    [
+      "顺祝商祺",
+      "順祝商祺",
+      "顺颂商祺",
+      "順頌商祺",
+      "顺颂时祺",
+      "祝好",
+      "此致",
+      "敬礼",
+      "敬禮",
+      "此致敬礼",
+      "此致敬禮",
+    ],
     ["保密声明", "保密聲明", "隐私政策", "隱私政策"],
   ],
 
@@ -84,7 +107,15 @@ const vocabulary = [
   ],
 
   [
-    ["敬具", "よろしくお願いいたします", "何卒よろしくお願いいたします"],
+    [
+      "敬具",
+      "よろしくお願いいたします",
+      "よろしくお願い致します",
+      "よろしくお願いします",
+      "何卒よろしくお願いいたします",
+      "引き続きよろしくお願いいたします",
+      "今後ともよろしくお願いいたします",
+    ],
     ["機密保持に関する注意事項", "プライバシーポリシー"],
   ],
 
@@ -126,9 +157,12 @@ const vocabulary = [
   [["trân trọng", "trân trọng kính chào"], ["chính sách bảo mật"]],
 ] as const;
 
+const escaped = (text: string) =>
+  text.replaceAll(/[.*+?^${}()|[\]\\]/gu, "\\$&");
+
 const linePattern = (terms: readonly string[]) => {
   const alternatives = terms.map((term) =>
-    term.replaceAll(/[.*+?^${}()|[\]\\]/gu, "\\$&").replaceAll(" ", "\\s+")
+    escaped(term).replaceAll(" ", "\\s+")
   );
 
   return new RegExp(
@@ -148,6 +182,23 @@ const matchesLine = (line: string, terms: RegExp) =>
 
 export const hasLocalizedClosing = (line: string) =>
   matchesLine(line, closings);
+
+const longestWord = (term: string) => {
+  let longest = "";
+
+  for (const word of term.split(" ")) {
+    if (word.length > longest.length) {
+      longest = word;
+    }
+  }
+
+  return longest;
+};
+
+/** The longest word of every localized closing, as patterns: a closing holds its word. */
+export const localizedClosingWords = vocabulary.flatMap(([terms]) =>
+  terms.map((term) => escaped(longestWord(term)))
+);
 
 export const hasLocalizedLegalHeading = (line: string) =>
   matchesLine(line, legalHeadings);

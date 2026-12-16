@@ -1,5 +1,5 @@
 import { canonicalAddress } from "./contact-key.ts";
-import { pastedMessage, quoted } from "./conventions.ts";
+import { pastedMessage, quoted, signatureDelimiter } from "./conventions.ts";
 import { lineFeatures } from "./layout-features.ts";
 import { threadAuthorName } from "./layout-thread.ts";
 import type { RepeatedRows } from "./layout-thread.ts";
@@ -22,9 +22,13 @@ import { fixture } from "./signature-core.ts";
 import {
   cardObjection,
   isFooterParagraph,
-  isSignOff,
   rowObjection,
 } from "./signature-evidence.ts";
+import {
+  isNamedClosing,
+  isSignOff,
+  startsWithThanks,
+} from "./signature-lexicon.ts";
 import { comparable, plainLine } from "./thread.ts";
 import type { MailThread } from "./thread.ts";
 
@@ -328,16 +332,13 @@ const bounded = (
   return rows.slice(from);
 };
 
-const thanks =
-  /^(?:many |vielen |besten |herzlichen |merci |muchas |mille )?(?:thanks|thank you|thx|danke|dank|merci|gracias|grazie|bedankt|obrigad[oa])(?=[^\p{L}]|$)/iu;
-
 const typed = (line: string) => {
   const f = features(line);
 
   return (
     !signsOff(line) &&
     (objectionOf.of(line) !== undefined ||
-      thanks.test(plainLine(line)) ||
+      startsWithThanks.test(plainLine(line)) ||
       f.endsSentence ||
       f.exclamation ||
       f.question ||
@@ -556,9 +557,16 @@ const blockStart = (
   rows: readonly Row[],
   owner: Owner
 ) => {
-  const signOff = rows.findIndex(({ line }) => signsOff(lines[line]));
+  let signOff = rows.findIndex(({ line }) => signsOff(lines[line]));
 
   if (signOff !== -1) {
+    while (
+      signOff + 1 < rows.length &&
+      signsOff(lines[rows[signOff + 1].line])
+    ) {
+      signOff += 1;
+    }
+
     return signOff;
   }
 
@@ -812,7 +820,16 @@ const blockOf = (
     cardObjection([], lines.slice(Math.max(0, first - 3), first), true) ===
     "introduced";
 
-  if (!introduced && ownRows(lines, opening, signed !== -1, owner)) {
+  const head = signed === -1 ? undefined : lines[block[signed].line];
+
+  const closedCard =
+    head !== undefined && (signsOff(head) || signatureDelimiter.test(head));
+
+  const joins =
+    head !== undefined &&
+    !(closedCard && isNamedClosing(plainLine(lines[first])));
+
+  if (!introduced && ownRows(lines, opening, joins, owner)) {
     return { added, all };
   }
 
@@ -826,6 +843,182 @@ const blockOf = (
   return rest.length
     ? { added: rest, all: all.filter(({ line }) => line >= end) }
     : undefined;
+};
+
+const repeatsOf = (
+  input: RecurrenceInput,
+  keys: readonly string[],
+  thread: MailThread | undefined,
+  others: readonly number[]
+) => {
+  const ends = (tail: Tail) =>
+    tail.length > keys.length &&
+    keys.every((key, i) => tail[tail.length - keys.length + i] === key);
+
+  const inThread = thread
+    ? others.filter((at) =>
+        cachedTails(thread, at, input.tails).some(({ keys: tail }) =>
+          ends(tail)
+        )
+      ).length
+    : 0;
+
+  return Math.max(inThread, (input.quoted?.() ?? []).filter(ends).length);
+};
+
+const writtenRow = (row: string) => {
+  const f = features(row);
+  const objection = objectionOf.of(row);
+
+  return (
+    f.chars < limits.footer &&
+    !signsOff(row) &&
+    ((objection !== undefined &&
+      !(objection === "first-person" && f.lower === 0)) ||
+      startsWithThanks.test(plainLine(row)) ||
+      f.question ||
+      f.exclamation ||
+      f.endsSentence)
+  );
+};
+
+const titleRow = (row: string) => {
+  const text = plainLine(row);
+
+  return (
+    /\p{L}/u.test(text) &&
+    !/\p{N}/u.test(text) &&
+    !(text.match(/\p{L}+/gu) ?? []).some((word) => /^\p{Ll}/u.test(word))
+  );
+};
+
+const elementRow = ({ key, line }: Row, lines: readonly string[]) =>
+  imagesOnly(key) || elementKinds([lines[line]]).size > 0;
+
+const repeatedHead = (
+  lines: readonly string[],
+  rows: readonly Row[],
+  owner: Owner
+) => {
+  const signOff = rows.findIndex(({ line }) => signsOff(lines[line]));
+
+  const named =
+    signOff === -1
+      ? rows.findIndex(({ line }) => fullName(lines[line], owner))
+      : signOff;
+
+  return named === -1
+    ? {
+        at: rows.findIndex(
+          (row) => elementRow(row, lines) || titleRow(lines[row.line])
+        ),
+        named: false,
+      }
+    : { at: named, named: true };
+};
+
+const asks = (row: string) => {
+  const objection = objectionOf.of(row);
+
+  return objection === "question" || objection === "request";
+};
+
+const askedAbout = (
+  lines: readonly string[],
+  common: readonly Row[],
+  first: number
+) => {
+  let above = Math.min(first, common[0]?.line ?? first) - 1;
+
+  while (above >= 0 && !lines[above].trim()) {
+    above -= 1;
+  }
+
+  return (
+    (above >= 0 && asks(lines[above])) ||
+    common.some(({ line }) => line < first && asks(lines[line]))
+  );
+};
+
+const repeatedBlock = (
+  input: RecurrenceInput,
+  common: readonly Row[],
+  others: readonly number[],
+  owner: Owner
+) => {
+  const { lines, thread } = input;
+
+  const written = common.findLastIndex(({ line }) => writtenRow(lines[line]));
+  const untyped = common.slice(written + 1);
+
+  const fixed = untyped.some(
+    ({ line }) =>
+      !input.open(line) &&
+      !(input.kind(line) === "signature" && input.revisable(line))
+  );
+
+  const head = repeatedHead(lines, untyped, owner);
+  const block = untyped.slice(Math.max(head.at, 0));
+
+  const rows = block.slice(
+    0,
+    block.findLastIndex(
+      (row) =>
+        elementRow(row, lines) ||
+        features(lines[row.line]).chars >= limits.footer
+    ) + 1
+  );
+
+  if (
+    fixed ||
+    head.at === -1 ||
+    rows.length < limits.block ||
+    askedAbout(lines, common, rows[0].line)
+  ) {
+    return;
+  }
+
+  const text = rows.map(({ line }) => lines[line]);
+
+  const described =
+    head.named ||
+    rows.some(
+      (row) =>
+        !elementRow(row, lines) &&
+        features(lines[row.line]).chars < limits.footer
+    );
+
+  const evident =
+    described &&
+    elementKinds(text).size >= limits.kinds &&
+    tied(text, owner) &&
+    repeatsOf(
+      input,
+      block.map(({ key }) => key),
+      thread,
+      others
+    ) > (head.named ? 0 : 1);
+
+  return evident ? ({ added: rows, all: rows } satisfies Block) : undefined;
+};
+
+const byLine = (rows: readonly Row[]) =>
+  new Map(rows.map((row) => [row.line, row]));
+
+const union = (a: readonly Row[], b: readonly Row[]) =>
+  [...new Map([...byLine(a), ...byLine(b)]).values()].toSorted(
+    (x, y) => x.line - y.line
+  );
+
+const joinBlocks = (block?: Block, repeated?: Block) => {
+  if (!(block && repeated)) {
+    return block ?? repeated;
+  }
+
+  return {
+    added: union(block.added, repeated.added),
+    all: union(block.all, repeated.all),
+  };
 };
 
 const marksOf = (input: RecurrenceInput, { added, all }: Block) => {
@@ -903,7 +1096,10 @@ export const recurringSignatures = (input: RecurrenceInput) => {
 
       const block =
         kept >= limits.block
-          ? blockOf(input, rows, rows.length - kept, owner)
+          ? joinBlocks(
+              blockOf(input, rows, rows.length - kept, owner),
+              repeatedBlock(input, common, others, owner)
+            )
           : undefined;
 
       if (block) {

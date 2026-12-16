@@ -1,4 +1,4 @@
-import { isClosing } from "./signature-evidence.ts";
+import { isClosing } from "./signature-lexicon.ts";
 import { plainLine } from "./thread.ts";
 
 const joinLink =

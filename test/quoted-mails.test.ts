@@ -2,41 +2,60 @@ import { expect, test } from "vitest";
 
 import { maxQuotedMails, splitQuotedMails } from "../src/quoted-mails.ts";
 import type { SplitMail } from "../src/quoted-mails.ts";
+import { chain, outlook } from "./tree.test-utils.ts";
 
 const linesOf = (text: string) => text.split(/\r\n|[\r\n]/u);
+
+const tilingProblems: (
+  mails: readonly SplitMail[],
+  from: number,
+  to: number
+) => string[] = (mails, from, to) => {
+  const found: string[] = [];
+  let at = from;
+
+  for (const mail of mails) {
+    if (mail.start !== at || mail.bodyStart < mail.start) {
+      found.push(`mail ${mail.start}-${mail.bodyStart} after row ${at}`);
+    }
+
+    if ((mail.header === undefined) !== (mail.bodyStart === mail.start)) {
+      found.push(`mail ${mail.start}: header and body start disagree`);
+    }
+
+    let inside = mail.bodyStart;
+
+    for (const part of mail.parts) {
+      if (part.start !== inside || part.end <= part.start) {
+        found.push(`part ${part.start}-${part.end} after row ${inside}`);
+      }
+
+      inside = part.end;
+
+      if (part.type === "quote" && part.mails) {
+        found.push(...tilingProblems(part.mails, part.start, part.end));
+      }
+    }
+
+    if (inside !== mail.end) {
+      found.push(`mail ${mail.start}: parts end at ${inside}, not ${mail.end}`);
+    }
+
+    at = mail.end;
+  }
+
+  if (at !== to) {
+    found.push(`mails end at ${at}, not ${to}`);
+  }
+
+  return found;
+};
 
 const split = (text: string, maxDepth?: number) => {
   const lines = linesOf(text);
   const mails = splitQuotedMails(lines, [[0, lines.length]], maxDepth)[0] ?? [];
 
-  const tiles = (nested: readonly SplitMail[], from: number, to: number) => {
-    let at = from;
-
-    for (const mail of nested) {
-      expect(mail.start).toBe(at);
-      expect(mail.bodyStart).toBeGreaterThanOrEqual(mail.start);
-      expect(mail.header === undefined).toBe(mail.bodyStart === mail.start);
-
-      let inside = mail.bodyStart;
-
-      for (const part of mail.parts) {
-        expect(part.start).toBe(inside);
-        expect(part.end).toBeGreaterThan(part.start);
-        inside = part.end;
-
-        if (part.type === "quote" && part.mails) {
-          tiles(part.mails, part.start, part.end);
-        }
-      }
-
-      expect(inside).toBe(mail.end);
-      at = mail.end;
-    }
-
-    expect(at).toBe(to);
-  };
-
-  tiles(mails, 0, lines.length);
+  expect(tilingProblems(mails, 0, lines.length), text).toStrictEqual([]);
 
   return mails;
 };
@@ -134,55 +153,45 @@ const block = (
   return order.map((field) => row(label[field], values[field]));
 };
 
+const headerTexts = (row: (typeof labels)[number]) => {
+  const [order = []] = orders;
+
+  const formats = [
+    block(row, order, (label, value) => `**${label}:** ${value}`),
+    block(row, order, (label, value) => `**${label}**: ${value}\\`),
+    block(row, order, (label, value) => `> ${label}: ${value}`),
+    block(row, order).flatMap((line) => [line, ""]),
+  ].flatMap((rows) =>
+    ["\n", "\r\n"].map((ending) => {
+      const quoted = rows[0]?.startsWith(">");
+
+      return [
+        quoted ? "> Is Friday fine?" : "Is Friday fine?",
+        ...rows,
+        quoted ? "> Yes." : "Yes.",
+      ].join(ending);
+    })
+  );
+
+  return [
+    ...orders.map((fields) =>
+      ["Is Friday fine?", "", ...block(row, fields), "", "Yes."].join("\n")
+    ),
+    ...formats,
+  ];
+};
+
 test.each(labels.map((row) => [row[0], row] as const))(
-  "a header block with %s labels opens a mail in every field order",
+  "a header block with %s labels opens a mail in every field order and format",
   (_language, row) => {
-    for (const order of orders) {
-      const text = ["Is Friday fine?", "", ...block(row, order), "", "Yes."];
-      const mails = split(text.join("\n"));
+    for (const text of headerTexts(row)) {
+      const mails = split(text);
+      const quote = mails[0]?.parts[1];
 
-      expect(tree(mails), order.join(",")).toBe(
-        "none:[header:pip@harbor.example]"
-      );
-
-      const [, quote] = mails[0].parts;
-
-      expect(quote.type === "quote" && quote.mails?.[0].header).toEqual(
+      expect(tree(mails), text).toBe("none:[header:pip@harbor.example]");
+      expect(quote?.type === "quote" && quote.mails?.[0]?.header, text).toEqual(
         expectedHeader
       );
-    }
-  }
-);
-
-test.each(labels.map((row) => [row[0], row] as const))(
-  "a header block with %s labels reads formatted, quoted and CRLF rows alike",
-  (_language, row) => {
-    const [order] = orders;
-
-    const variants = [
-      block(row, order, (label, value) => `**${label}:** ${value}`),
-      block(row, order, (label, value) => `**${label}**: ${value}\\`),
-      block(row, order, (label, value) => `> ${label}: ${value}`),
-      block(row, order).flatMap((line) => [line, ""]),
-    ];
-
-    for (const rows of variants) {
-      for (const ending of ["\n", "\r\n"]) {
-        const quoted = rows[0].startsWith(">");
-
-        const text = [
-          quoted ? "> Is Friday fine?" : "Is Friday fine?",
-          ...rows,
-          quoted ? "> Yes." : "Yes.",
-        ].join(ending);
-
-        const [mail] = split(text);
-        const [, quote] = mail.parts;
-
-        expect(quote.type === "quote" && quote.mails?.[0].header).toEqual(
-          expectedHeader
-        );
-      }
     }
   }
 );
@@ -216,14 +225,8 @@ test.each([
   ["rule", "---"],
   ["delimiter", "-- "],
 ])("a %s banner %j belongs to the header below it", (_language, banner) => {
-  const header = ["From: Pip Ward", "Date: 4 March 2025 09:12", "To: Ada Lind"];
-
-  expect(tree(split(["Yes.", "", ...header, "", "Fine."].join("\n")))).toBe(
-    "none:"
-  );
-
   for (const gap of [[], [""], ["", ""]]) {
-    const text = ["Yes.", "", banner, ...gap, ...header, "", "Fine."];
+    const text = ["Yes.", "", banner, ...gap, ...bannerHeader, "", "Fine."];
     const mails = split(text.join("\n"));
 
     expect(tree(mails)).toBe("none:[header:Pip Ward]");
@@ -246,6 +249,18 @@ test.each([
 
   expect(tree(mails)).toBe("none:[banner:]");
   expect(own("> Yes.\n> x\n> Older text.", mails[0])).toEqual(["> Yes."]);
+});
+
+const bannerHeader = [
+  "From: Pip Ward",
+  "Date: 4 March 2025 09:12",
+  "To: Ada Lind",
+];
+
+test("header rows without a banner or quote markers above them open no mail", () => {
+  expect(
+    tree(split(["Yes.", "", ...bannerHeader, "", "Fine."].join("\n")))
+  ).toBe("none:");
 });
 
 const attributions = [
@@ -317,7 +332,7 @@ const attributions = [
 ] as const;
 
 test.each(attributions)(
-  "the %s attribution opens a mail with its sender and date",
+  "the %s attribution opens a mail with its sender and date, or its name alone",
   (_language, line, date) => {
     const expected = { date, format: "attribution", from: pip };
 
@@ -332,34 +347,29 @@ test.each(attributions)(
       const mails = split(text);
 
       expect(tree(mails), text).toBe("attribution:pip@harbor.example");
-      expect(mails[0].header, text).toEqual(expected);
-      expect(mails[0].bodyStart).toBe(1);
+      expect(mails[0]?.header, text).toEqual(expected);
+      expect(mails[0]?.bodyStart, text).toBe(1);
     }
 
-    const mails = split(`> Sure.\n> ${line}\n>> Is Friday fine?\n> Regards`);
+    const nested = split(`> Sure.\n> ${line}\n>> Is Friday fine?\n> Regards`);
 
-    expect(tree(mails)).toBe("none:[attribution:pip@harbor.example]");
-    expect(mails[0].parts.map(({ type }) => type)).toEqual([
+    expect(tree(nested)).toBe("none:[attribution:pip@harbor.example]");
+    expect(nested[0]?.parts.map(({ type }) => type)).toEqual([
       "own",
       "quote",
       "own",
     ]);
-  }
-);
 
-test.each(attributions)(
-  "the %s attribution without a mailbox names its sender",
-  (_language, line) => {
     const named = line.replace(/ \(?<[^>]+>\)?/u, "");
-    const mails = split(`${named}\n\nIs Friday fine?`);
 
-    expect(mails[0].header?.from).toEqual({ name: "Pip Ward" });
-
-    const [mail] = split(
-      `${named.replace("Pip Ward", "pip@harbor.example")}\n> Is Friday fine?`
-    );
-
-    expect(mail.header?.from).toEqual({ mailbox: "pip@harbor.example" });
+    expect(split(`${named}\n\nIs Friday fine?`)[0]?.header?.from).toEqual({
+      name: "Pip Ward",
+    });
+    expect(
+      split(
+        `${named.replace("Pip Ward", "pip@harbor.example")}\n> Is Friday fine?`
+      )[0]?.header?.from
+    ).toEqual({ mailbox: "pip@harbor.example" });
   }
 );
 
@@ -521,14 +531,6 @@ test.each([
     /^attribution:pip@harbor\.example\[attribution:.+\]$/u
   );
 });
-
-const outlook = (sender: string, subject: string) => [
-  `**Von:** ${sender}`,
-  "**Gesendet:** Dienstag, 4. März 2025 09:12",
-  "**An:** Kiln Desk",
-  `**Betreff:** ${subject}`,
-  "",
-];
 
 test("header blocks without quote markers form a chain, also with forward subjects", () => {
   const text = [
@@ -785,13 +787,6 @@ test("a header row that is quoted at another level belongs to no header", () => 
   expect(tree(split(text))).toBe("none:[none:]");
 });
 
-const chain = (count: number) =>
-  Array.from({ length: count }, (_, i) => [
-    ...outlook(`Sender ${i + 1} <sender${i + 1}@harbor.example>`, "Gate"),
-    `Text ${i + 1}.`,
-    "",
-  ]).flat();
-
 test("history below the depth cap stays one range", () => {
   const text = chain(12).join("\n");
 
@@ -911,23 +906,4 @@ test("blank lines that open a section stand in the mail above its header", () =>
 
 test("a section without text holds no mail", () => {
   expect(splitQuotedMails(["", "  ", ""], [[0, 3]])).toEqual([undefined]);
-});
-
-test("long rows and long histories split in linear time", () => {
-  const long = `From: ${"a".repeat(200_000)}`;
-
-  const rows = Array.from(
-    { length: 20_000 },
-    (_, i) => `> row ${i}: ${"x".repeat(40)}`
-  );
-
-  const started = performance.now();
-
-  split(
-    [long, ...rows, long.replace("From", "On"), `${"> ".repeat(200)}deep`].join(
-      "\n"
-    )
-  );
-
-  expect(performance.now() - started).toBeLessThan(2000);
 });

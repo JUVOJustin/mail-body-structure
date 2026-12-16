@@ -1,6 +1,6 @@
 import { canonicalAddress } from "./contact-key.ts";
 import { onDomain, organizationDomain } from "./mail-domain.ts";
-import { cardRequest } from "./signature-evidence.ts";
+import { isPrivacyNotice, requestWord } from "./signature-lexicon.ts";
 import { plainLine } from "./thread.ts";
 import type { MailThread } from "./thread.ts";
 
@@ -71,12 +71,6 @@ const fieldKey = (row: string) =>
       "$<place>"
     );
 
-const policy =
-  /(?:verarbeit\w* .{0,80}personenbezogen|personenbezogen\w* .{0,80}verarbeit|process(?:ing)? .{0,80}personal data)/iu;
-
-const statute = /\b(?:gdpr|dsgvo)\b/iu;
-const article = /\bart(?:icle|ikel)?\.?\s*\d/iu;
-
 const objection = /[?？!]|(?:^|\s)(?:p\.?s[.:]|ich |i |my |meine? )/iu;
 
 const reference =
@@ -96,10 +90,8 @@ const linkedPolicy = (raw: string, site: string) => {
   return Boolean(
     host &&
     onDomain(host, site) &&
-    policy.test(text) &&
-    statute.test(text) &&
-    article.test(text) &&
-    !cardRequest.test(text) &&
+    isPrivacyNotice(text) &&
+    !requestWord.test(text) &&
     !objection.test(text)
   );
 };

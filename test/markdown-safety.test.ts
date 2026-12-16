@@ -1,14 +1,16 @@
-import { Marked } from "marked";
+import { Marked, marked } from "marked";
 import { parseFragment } from "parse5";
 import type { DefaultTreeAdapterTypes } from "parse5";
-import { expect, test } from "vitest";
+import { describe, expect, test } from "vitest";
 
 import {
   htmlMailMarkdown,
   isSafeMarkdown,
+  isUnsafeTarget,
   textMailMarkdown,
 } from "../src/markdown.ts";
-import type { MailMarkdownOptions } from "../src/markdown.ts";
+import type { MailMarkdownOptions, MarkdownPlugin } from "../src/markdown.ts";
+import { generator, pick } from "./random.test-utils.ts";
 
 const renderer = new Marked({ gfm: true });
 const plainRenderer = new Marked({ gfm: false });
@@ -497,15 +499,115 @@ test("Markdown that a renderer would read as script or HTML falls back to escape
   ).toBe("Ready now");
 });
 
-const generator = (seed: number) => {
-  let state = seed;
+const scriptTargets =
+  '<p><a href="javascript:alert(1)">Run</a> <a href=" JaVa\tScript:x">Tab</a> <a href="jav&#x61;script:x">Ref</a> <a href="vbscript:x">VB</a> <a href="data:text/html,hi">Doc</a> <img src="javascript:alert(1)" alt="Pic"> <img src="VBScript:x" alt="Old"> <a href="javascript:x"><img src="https://img.example/a.png" alt="Logo"></a> <a href="https://ok.example/">Ok</a></p>';
 
-  return () => {
-    state = (state * 48_271) % 2_147_483_647;
+test.each([
+  {},
+  { clean: {} },
+  { clean: { urls: true } },
+  { clean: { emptyLinkText: false, emptyLinks: false } },
+])(
+  "script and data targets never reach the Markdown with clean %j",
+  (option) => {
+    expect(htmlMailMarkdown(scriptTargets, option)).toBe(
+      "Run Tab Ref VB Doc Pic Old ![Logo](https://img.example/a.png) [Ok](https://ok.example/)"
+    );
+  }
+);
 
-    return state / 2_147_483_647;
+test("a plugin or contentImage cannot write a script target", () => {
+  const injected: MarkdownPlugin = {
+    processAttributes(node) {
+      if (node.name === "a") {
+        // oxlint-disable-next-line eslint/no-script-url -- the conversion must drop it
+        node.attributes.href = "javascript:alert(2)";
+      }
+    },
   };
+
+  expect(
+    htmlMailMarkdown('<a href="https://ok.example/">Ok</a>', {
+      plugins: [injected],
+    })
+  ).toBe("Ok");
+  expect(
+    htmlMailMarkdown('<img src="cid:plan@example.test" alt="Plan">', {
+      // oxlint-disable-next-line eslint/no-script-url -- the conversion must drop it
+      contentImage: () => "javascript:alert(3)",
+    })
+  ).toBe("Plan");
+  expect(isUnsafeTarget("  data:image/png;base64,AAAA")).toBe(true);
+  expect(isUnsafeTarget("https://ok.example/javascript:")).toBe(false);
+});
+
+const linkTargets = (html: string) => {
+  const found: string[] = [];
+
+  const pending: DefaultTreeAdapterTypes.ChildNode[] = [
+    ...parseFragment(html).childNodes,
+  ];
+
+  while (pending.length) {
+    const node = pending.pop();
+
+    if (node && "attrs" in node) {
+      for (const { name, value } of node.attrs) {
+        if (name === "href" || name === "src") {
+          found.push(value);
+        }
+      }
+    }
+
+    if (node && "childNodes" in node) {
+      pending.push(...node.childNodes);
+    }
+  }
+
+  return found;
 };
+
+test.each([
+  ['<a href="javascript&colon;alert(1)">colon</a>', "colon"],
+  ['<a href="java&Tab;script:alert(1)">tab</a>', "tab"],
+  ['<a href="&Tab;javascript:alert(1)">lead</a>', "lead"],
+  ['<a href="javascript&NewLine;:alert(1)">line</a>', "line"],
+  ['<a href="data&colon;text/html,hi">data</a>', "data"],
+  ['<a href="vbscript&#58;x">vb</a>', "vb"],
+  ['<a href="javascript&amp;colon;alert(1)">once</a>', "once"],
+  ['<a href="javascript&amp;amp;colon;alert(1)">twice</a>', "twice"],
+  ['<img src="javascript&colon;alert(1)" alt="pic">', "pic"],
+  ['<img src="java&Tab;script:alert(1)" alt="tab pic">', "tab pic"],
+])("character references cannot hide a script target: %s", (html, text) => {
+  const markdown = htmlMailMarkdown(html, { clean: { urls: true } });
+
+  expect(markdown).toBe(text);
+  expect(
+    linkTargets(marked.parse(markdown, { async: false })).filter((target) =>
+      runsScript(target)
+    )
+  ).toStrictEqual([]);
+});
+
+test("a tag override cannot bring in a script target, and destinations keep their ampersands", () => {
+  expect(
+    htmlMailMarkdown('<span href="javascript&colon;x">t</span>', {
+      tagOverrides: { span: "a" },
+    })
+  ).toBe("t");
+
+  const kept = htmlMailMarkdown(
+    '<a href="https://ok.example/?a=1&amp;colon;b&amp;c=2">q</a> <img src="https://img.example/a.png?x=1&amp;y=2&amp;amp;z" alt="i">'
+  );
+
+  expect(kept).toBe(
+    "[q](https://ok.example/?a=1&amp;colon;b&c=2) ![i](https://img.example/a.png?x=1&y=2&amp;amp;z)"
+  );
+  expect(linkTargets(marked.parse(kept, { async: false }))).toStrictEqual([
+    "https://img.example/a.png?x=1&y=2&amp;z",
+    "https://ok.example/?a=1&colon;b&c=2",
+  ]);
+});
 
 const prefixes = [
   "",
@@ -557,30 +659,64 @@ const wrappers: ((inner: string, target: string) => string)[] = [
   (inner, target) => `<a href="https://a.example/">${inner}</a>${target}`,
 ];
 
-test("generated bodies render without script, event handlers or other elements", () => {
+interface GeneratedBody {
+  html: string;
+  inner: string;
+  key: string;
+  option: MailMarkdownOptions;
+}
+
+const generatedBodies = () => {
   const draw = generator(70_170);
+  const bodies = new Map<string, GeneratedBody>();
 
-  const pick = <T>(values: readonly T[]) =>
-    values[Math.floor(draw() * values.length)];
+  while (bodies.size < 3000) {
+    const inner = `${pick(draw, prefixes)}${pick(draw, separators)}${pick(draw, payloads)}`;
+    const target = `${pick(draw, ["https://a.example/", "/x", "#", "", "mailto:a@a.example"])}${pick(draw, separators)}${pick(draw, payloads)}`;
 
-  const inputs = new Set<string>();
+    const html =
+      pick(draw, wrappers)?.(inner, target.replaceAll('"', "&quot;")) ?? "";
 
-  while (inputs.size < 3000) {
-    const inner = `${pick(prefixes)}${pick(separators)}${pick(payloads)}`;
-    const target = `${pick(["https://a.example/", "/x", "#", "", "mailto:a@a.example"])}${pick(separators)}${pick(payloads)}`;
-    const html = pick(wrappers)(inner, target.replaceAll('"', "&quot;"));
-    const option = pick(options);
+    const option = pick(draw, options) ?? {};
     const key = `${html}\u0000${JSON.stringify(option)}`;
 
-    if (inputs.has(key)) {
-      continue;
+    if (!bodies.has(key)) {
+      bodies.set(key, { html, inner, key, option });
     }
-
-    inputs.add(key);
-
-    expect(problems(htmlMailMarkdown(html, option)), key).toEqual([]);
-    expect(problems(textMailMarkdown(inner, option)), inner).toEqual([]);
   }
 
-  expect(inputs.size).toBe(3000);
+  return [...bodies.values()];
+};
+
+const bodies = generatedBodies();
+
+const chunkSize = 500;
+
+const chunks = Array.from(
+  { length: Math.ceil(bodies.length / chunkSize) },
+  (_, at) =>
+    [
+      at * chunkSize,
+      bodies.slice(at * chunkSize, (at + 1) * chunkSize),
+    ] as const
+);
+
+describe("generated bodies", () => {
+  test("are 3000 distinct inputs", () => {
+    expect(new Set(bodies.map(({ key }) => key)).size).toBe(3000);
+  });
+
+  test.each(chunks)(
+    "from %i render without script, event handlers or other elements",
+    (_, chunk) => {
+      const failures = chunk.flatMap(({ html, inner, key, option }) =>
+        [
+          [key, problems(htmlMailMarkdown(html, option))] as const,
+          [inner, problems(textMailMarkdown(inner, option))] as const,
+        ].filter(([, found]) => found.length > 0)
+      );
+
+      expect(failures).toStrictEqual([]);
+    }
+  );
 });

@@ -1,4 +1,4 @@
-import type { MailSection, QuotedMail } from "../src/index.ts";
+import type { MailSection, MailStructure, QuotedMail } from "../src/index.ts";
 
 const atLineStart = (source: string, offset: number) =>
   offset === 0 ||
@@ -254,4 +254,74 @@ export const evidenceProblems = (
   }
 
   return found;
+};
+
+const sectionOutline: (section: MailSection) => string = (section) => {
+  const evidence = section.signatureEvidence
+    ? `.${section.signatureEvidence}`
+    : "";
+
+  return `${section.type}${evidence}${section.quoted ? `[${outline(section.quoted)}]` : ""}`;
+};
+
+/**
+ * One line per tree of quoted mails: `format:sender(sections)` per mail, where the format is
+ * the header format, `none` or `continues`, a forward is marked `forward/`, a linked earlier
+ * message `#id`, and every section is its type with `.evidence` and its own mails in brackets.
+ */
+export const outline: (mails: readonly QuotedMail[]) => string = (mails) =>
+  mails
+    .map((mail) => {
+      const format = mail.continues
+        ? "continues"
+        : (mail.header?.format ?? "none");
+
+      const sender =
+        mail.header?.from?.mailbox ?? mail.header?.from?.name ?? "";
+
+      const kind = mail.kind === "forward" ? "forward/" : "";
+      const link = mail.messageId ? `#${mail.messageId}` : "";
+
+      return `${kind}${format}:${sender}${link}(${mail.children.map(sectionOutline).join(" ")})`;
+    })
+    .join(" ");
+
+/** The sections of a body in the form of `outline`. */
+export const documentOutline = (children: readonly MailSection[]) =>
+  children.map(sectionOutline).join(" ");
+
+/** The rows of an Outlook header block in bold, with a blank row below it. */
+export const outlook = (sender: string, subject: string, to = "Kiln Desk") => [
+  `**Von:** ${sender}`,
+  "**Gesendet:** Dienstag, 4. März 2025 09:12",
+  `**An:** ${to}`,
+  `**Betreff:** ${subject}`,
+  "",
+];
+
+/** A chain of `count` Outlook header blocks of numbered senders, each with one row of text. */
+export const chain = (count: number, subject = "Gate", to = "Kiln Desk") =>
+  Array.from({ length: count }, (_, i) => [
+    ...outlook(`Sender ${i + 1} <sender${i + 1}@harbor.example>`, subject, to),
+    `Text ${i + 1}.`,
+    "",
+  ]).flat();
+
+/** Text quoted one level deeper: `> ` before every row, `>` for a blank one. */
+export const marked = (text: string) =>
+  text
+    .split("\n")
+    .map((row) => (row ? `> ${row}` : ">"))
+    .join("\n");
+
+/** The client markup range of a forward, from the first row starting with `row` to the end. */
+export const forwarded = (text: string, row: string) => {
+  const lines = text.split("\n");
+
+  return {
+    end: lines.length,
+    kind: "forward",
+    source: "outlook-header",
+    start: lines.findIndex((line) => line.startsWith(row)),
+  } satisfies MailStructure["ranges"][number];
 };

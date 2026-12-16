@@ -534,6 +534,20 @@ export const pastedMessage = (lines: readonly string[], i: number) => {
   return pastedAttribution(lines, i, line) ? "reply" : undefined;
 };
 
+/**
+ * Whether a forwarded or pasted mail starts at line `i`: a worded banner, a header block or a
+ * pasted attribution. A sentence that only mentions a forwarded message starts none.
+ */
+export const startsMail = (lines: readonly string[], i: number) => {
+  const line = plainLine(lines[i]);
+
+  if (messageBanner(line)) {
+    return true;
+  }
+
+  return !forwardMarker.test(line) && pastedMessage(lines, i) !== undefined;
+};
+
 const listEnd = /[;,]$/u;
 const maxRecipientRows = 8;
 
