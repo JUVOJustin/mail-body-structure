@@ -1,6 +1,6 @@
 # Tests
 
-The suite runs with `pnpm test`. `pnpm run test:coverage` runs it with V8 coverage of `src/` and fails below 97 % of lines and statements, 98 % of functions and 94 % of branches.
+The suite runs with `pnpm test`. `pnpm run test:coverage` runs it with V8 coverage of `src/` and fails below 97 % of lines and statements, 98 % of functions and 94 % of branches. The coverage run leaves out the `*linear-time` files, because their growth checks measure CPU time and V8 instrumentation slows them past the 5 s default.
 
 ## Where a case goes
 

@@ -48,7 +48,7 @@
     "test": "vitest run",
     "fix": "ultracite fix",
     "test:changed": "vitest run --passWithNoTests --changed",
-    "test:coverage": "vitest run --coverage"
+    "test:coverage": "vitest run --coverage --exclude \"**/*linear-time.test.ts\" --exclude \"**/node_modules/**\""
   },
   "dependencies": {
     "@mdream/js": "2.2.1",
