@@ -104,9 +104,9 @@ export interface ParseOptions extends MailParseContext {
   /** Opaque source lines such as code blocks, zero-based half-open intervals. Without it, the
    * rows inside Markdown code fences are opaque. */
   protectedLines?: readonly (readonly [number, number])[];
-  /** A format adapter may veto boundaries that split a structured block. It is asked once per
-   * body; when it vetoes a split with layout signatures, it is asked once more about the split
-   * without them. */
+  /** A format adapter may veto boundaries that split a structured block. It can be asked about
+   * the layout split, the fallback without layout signatures and a proposed trailing footer.
+   * Reuse any expensive format analysis within a parse. */
   canSplit?: (lines: string[], kinds: SectionKind[]) => boolean;
   isFooterImage?: (line: string) => boolean;
   /** After confirming a signature, extend to an exclusive line index within the authored run.

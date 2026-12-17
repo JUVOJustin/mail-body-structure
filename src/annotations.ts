@@ -1,5 +1,6 @@
-import type { QuotedMail } from "./nested-history.ts";
+import type { QuotedMail, QuotedMailHeader } from "./nested-history.ts";
 import type { MailSection } from "./parse-sections.ts";
+import type { SignatureEvidence } from "./signature-evidence.ts";
 import { keepsAuthoredText } from "./signature-evidence.ts";
 
 export interface MailAnnotationOptions {
@@ -596,4 +597,332 @@ export const annotateMailBody = (
   return stripMailAnnotations(annotated) === expected
     ? annotated
     : write(fence + 1);
+};
+
+const directiveVersion = ":::mail-body{version=1}";
+
+const sectionDirective =
+  /^:::(?<tag>message|signature|history)\{end=(?<end>\d+)(?: evidence=(?<evidence>layout|position|recurring|sender))?\}$/u;
+
+const mailDirective =
+  /^:::mail\{start=(?<start>\d+) end=(?<end>\d+) quoteDepth=(?<quoteDepth>\d+)(?: header=(?<format>attribution|banner|header):(?<headerStart>\d+):(?<headerEnd>\d+))?(?<continues> continues=true)?\}$/u;
+
+const isSignatureEvidence = (
+  value: string | undefined
+): value is SignatureEvidence =>
+  value !== undefined && evidenceValues.has(value);
+
+const sectionType = (tag: string | undefined) => {
+  if (tag === "history") {
+    return "quote";
+  }
+
+  return tag === "signature" ? "signature" : "message";
+};
+
+const headerFormat: (
+  format: string | undefined
+) => QuotedMailHeader["format"] = (format) => {
+  if (format === "banner" || format === "header") {
+    return format;
+  }
+
+  return "attribution";
+};
+
+interface SectionDirective {
+  type: MailSection["type"];
+  end: number;
+  evidence?: SignatureEvidence;
+}
+
+const parseSectionDirective: (line: string) => SectionDirective | undefined = (
+  line
+) => {
+  const groups = sectionDirective.exec(line)?.groups;
+
+  if (!groups) {
+    return;
+  }
+
+  const { tag, end, evidence } = groups;
+
+  if (evidence && tag !== "signature") {
+    return;
+  }
+
+  const type = sectionType(tag);
+  const stop = Number(end);
+
+  return isSignatureEvidence(evidence)
+    ? { type, end: stop, evidence }
+    : { type, end: stop };
+};
+
+interface MailDirective {
+  start: number;
+  end: number;
+  quoteDepth: number;
+  header?: QuotedMailHeader;
+  continues: boolean;
+}
+
+const parseMailDirective: (line: string) => MailDirective | undefined = (
+  line
+) => {
+  const groups = mailDirective.exec(line)?.groups;
+
+  if (!groups) {
+    return;
+  }
+
+  const { start, end, quoteDepth, format, headerStart, headerEnd, continues } =
+    groups;
+
+  const header =
+    format === undefined
+      ? undefined
+      : {
+          format: headerFormat(format),
+          start: Number(headerStart),
+          end: Number(headerEnd),
+        };
+
+  return {
+    start: Number(start),
+    end: Number(end),
+    quoteDepth: Number(quoteDepth),
+    header,
+    continues: Boolean(continues),
+  };
+};
+
+const mailFits = (
+  mail: MailDirective,
+  offset: number,
+  end: number,
+  previous: number | undefined,
+  type: MailSection["type"],
+  sourceLength: number
+) =>
+  mail.start >= offset &&
+  mail.end >= mail.start &&
+  mail.end <= end &&
+  mail.quoteDepth <= sourceLength &&
+  mail.start === (previous ?? (type === "quote" ? offset : mail.start));
+
+const headerFits = (
+  header: QuotedMailHeader | undefined,
+  start: number,
+  stop: number
+) =>
+  header === undefined ||
+  (header.start >= start && header.end >= header.start && header.end <= stop);
+
+const sectionFits = (
+  section: SectionDirective | undefined,
+  offset: number,
+  limit: number
+): section is SectionDirective =>
+  section !== undefined && section.end >= offset && section.end <= limit;
+
+const mailAllowed = (
+  directive: MailDirective | undefined,
+  type: MailSection["type"],
+  sectionEnd: number,
+  offset: number,
+  previous: number | undefined,
+  sourceLength: number
+): directive is MailDirective =>
+  directive !== undefined &&
+  type !== "signature" &&
+  mailFits(directive, offset, sectionEnd, previous, type, sourceLength) &&
+  headerFits(directive.header, directive.start, directive.end);
+
+const buildMail = (
+  directive: MailDirective,
+  type: MailSection["type"],
+  children: MailSection[],
+  depth: number,
+  source: string
+) => {
+  const mail: QuotedMail = {
+    type: "mail",
+    kind: type === "quote" ? "history" : "forward",
+    start: directive.start,
+    end: directive.end,
+    value: source.slice(directive.start, directive.end),
+    children,
+    depth,
+    quoteDepth: directive.quoteDepth,
+  };
+
+  if (directive.header) {
+    mail.header = directive.header;
+  }
+
+  if (directive.continues) {
+    mail.continues = true;
+  }
+
+  return mail;
+};
+
+/** Persist section boundaries, evidence and nesting, without message text or identifiers. */
+export const writeMailDirectives = (
+  source: string,
+  sections: readonly MailSection[]
+) => {
+  checkCover(source, sections, 0, source.length, true);
+
+  const lines = [directiveVersion];
+
+  const write = (parts: readonly MailSection[]) => {
+    for (const part of parts) {
+      const tag = part.type === "quote" ? "history" : part.type;
+
+      const evidence = part.signatureEvidence
+        ? ` evidence=${part.signatureEvidence}`
+        : "";
+
+      lines.push(`:::${tag}{end=${part.end}${evidence}}`);
+
+      for (const mail of part.quoted ?? []) {
+        const { header } = mail;
+
+        const fields = header
+          ? ` header=${header.format}:${header.start}:${header.end}`
+          : "";
+
+        const continuation = mail.continues ? " continues=true" : "";
+
+        lines.push(
+          `:::mail{start=${mail.start} end=${mail.end} quoteDepth=${mail.quoteDepth}${fields}${continuation}}`
+        );
+        write(mail.children);
+        lines.push(":::");
+      }
+    }
+  };
+
+  write(sections);
+
+  return lines.join("\n");
+};
+
+/**
+ * Rehydrate a matching snapshot without running the detector. Callers must verify source
+ * and thread freshness. Header ranges and formats survive, parsed field values and
+ * referenced message IDs do not. Unknown versions and invalid ranges return undefined.
+ */
+export const readMailDirectives = (source: string, directives: string) => {
+  const lines = directives.split("\n");
+
+  if (lines[0] !== directiveVersion) {
+    return;
+  }
+
+  let at = 1;
+
+  const read: (
+    from: number,
+    limit: number,
+    depth: number
+  ) => MailSection[] | undefined = (from, limit, depth) => {
+    if (depth > 32) {
+      return;
+    }
+
+    let offset = from;
+
+    const parts: MailSection[] = [];
+
+    while (at < lines.length && lines[at] !== ":::") {
+      const line = lines[at];
+
+      at += 1;
+
+      const section = parseSectionDirective(line);
+
+      if (!sectionFits(section, offset, limit)) {
+        return;
+      }
+
+      const part: MailSection = {
+        type: section.type,
+        start: offset,
+        end: section.end,
+        value: source.slice(offset, section.end),
+      };
+
+      if (section.evidence) {
+        part.signatureEvidence = section.evidence;
+      }
+
+      while (lines[at]?.startsWith(":::mail{")) {
+        const mailLine = lines[at];
+
+        at += 1;
+
+        const directive = parseMailDirective(mailLine);
+        const previous = part.quoted?.at(-1)?.end;
+
+        if (
+          !mailAllowed(
+            directive,
+            section.type,
+            section.end,
+            offset,
+            previous,
+            source.length
+          )
+        ) {
+          return;
+        }
+
+        const children = read(
+          directive.header?.end ?? directive.start,
+          directive.end,
+          depth + 1
+        );
+
+        if (!children) {
+          return;
+        }
+
+        const close = lines[at];
+
+        at += 1;
+
+        if (close !== ":::") {
+          return;
+        }
+
+        (part.quoted ??= []).push(
+          buildMail(directive, section.type, children, depth + 1, source)
+        );
+      }
+
+      parts.push(part);
+      offset = section.end;
+    }
+
+    return offset === limit ? parts : undefined;
+  };
+
+  const children = read(0, source.length, 0);
+
+  if (!children || at !== lines.length) {
+    return;
+  }
+
+  try {
+    checkCover(source, children, 0, source.length, true);
+
+    return children;
+  } catch (error) {
+    if (!(error instanceof RangeError)) {
+      throw error;
+    }
+  }
 };
