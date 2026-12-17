@@ -1,39 +1,31 @@
 import { rowObjection } from "./signature-evidence.ts";
-
-const confidentiality = /\b(?:confidential\w*|vertraulich\w*)\b/iu;
-
-const recipient =
-  /\b(?:intended|addressee|recipient|empfänger\w*|adressat\w*|nur für)\b/iu;
-
-const misdelivery =
-  /\b(?:error|mistake|irrtümlich|versehentlich|fälschlicherweise|unbeabsichtigt)\b/iu;
-
-const automation =
-  /\b(?:automat\w*|system[ -]generated|machine[ -]generated)\b/iu;
-
-const suppressReply =
-  /\b(?:do not|don['’]t|not to|nicht|keine)\s+(?:directly |direkt )?(?:reply|respond|antwort\w*)\b/iu;
+import {
+  addresseeWord as recipient,
+  automationWord as automation,
+  changeRequest,
+  confidentialityWord as confidentiality,
+  disclaimerAction as legalAction,
+  endsWithThanks,
+  exampleWord,
+  mailNoun as mailObject,
+  noReplyRequest as suppressReply,
+  tellsOfError,
+} from "./signature-lexicon.ts";
 
 const separator = /^-{3,}$/u;
 const stars = /^(?:\\?\*){3,}(?:\s|$)/u;
 
-const example =
-  /(?:\b(?:example (?:text|footer|notice)|sample|template|vorlage|beispieltext|entwurf|mustertext)\b|:\s*$)/iu;
+const example = (text: string) => exampleWord.test(text) || /:\s*$/u.test(text);
 
-const objection =
-  /(?:\?|^\s*(?:>|\u0060{3}|~{3}|P\.?S[.:])|\b(?:please (?:change|confirm|correct|reply)|bitte (?:ändern|bestätigen|korrigieren))\b)/imu;
-
-const mailObject =
-  /\b(?:e-?mail|message|nachricht|attachments|anhänge|sender|absender|copies|kopien)\b/iu;
-
-const legalAction =
-  /\b(?:delete|destroy|notify|disclos\w*|distribut\w*|views|opinions?|ansichten|meinung\w*|prohibited|privileged|löschen|vernichten|benachrichtigen|weitergabe|verbreitung|untersagt)\b/iu;
+const objection = (paragraph: string) =>
+  /(?:\?|^\s*(?:>|\u0060{3}|~{3}|P\.?S[.:]))/mu.test(paragraph) ||
+  changeRequest.test(paragraph);
 
 const legalSentence = (sentence: string) =>
   !/\p{L}/u.test(sentence) ||
   confidentiality.test(sentence) ||
   recipient.test(sentence) ||
-  misdelivery.test(sentence) ||
+  tellsOfError(sentence) ||
   (legalAction.test(sentence) && mailObject.test(sentence));
 
 const authoredLine = (line: string) => {
@@ -49,8 +41,8 @@ const authoredLine = (line: string) => {
 const legalParagraph = (paragraph: string) =>
   confidentiality.test(paragraph) &&
   recipient.test(paragraph) &&
-  /\b(?:e-?mail|message|nachricht|attachments|anhänge)\b/iu.test(paragraph) &&
-  !objection.test(paragraph) &&
+  mailObject.test(paragraph) &&
+  !objection(paragraph) &&
   !paragraph.split("\n").some(authoredLine) &&
   paragraph.split(/(?<=[.!])\s+/u).every(legalSentence);
 
@@ -63,15 +55,13 @@ const legalTail = (tail: string) => {
   }
 
   const framed = closing
-    ? block
-        .slice(0, closing.index)
-        .replace(/\s+(?:thank you|thanks|vielen dank|danke)[.!]?$/iu, "")
+    ? block.slice(0, closing.index).replace(endsWithThanks, "")
     : block;
 
   const content = framed.replace(/^(?:\\?\*){3,}\s+/u, "");
   const paragraphs = content.split(/\r?\n[ \t]*\r?\n/u);
 
-  return misdelivery.test(tail) && paragraphs.every(legalParagraph);
+  return tellsOfError(tail) && paragraphs.every(legalParagraph);
 };
 
 const automatedNotice = (prefix: string) => {
@@ -81,22 +71,22 @@ const automatedNotice = (prefix: string) => {
   return (
     automation.test(notice) &&
     suppressReply.test(notice) &&
-    !example.test(notice) &&
-    !example.test(blocks.at(-2) ?? "")
+    !example(notice) &&
+    !example(blocks.at(-2) ?? "")
   );
 };
 
 const introducesExample = (prefix: string) => {
   const preceding = prefix.trimEnd().split("\n").at(-1)?.trimStart() ?? "";
 
-  return !preceding.startsWith(">") && example.test(preceding);
+  return !preceding.startsWith(">") && example(preceding);
 };
 
 export const disclaimerStart = (body: string, afterQuote: boolean) => {
   const floor = Math.max(0, body.length - 2500);
   const tail = body.slice(floor);
 
-  if (!confidentiality.test(tail) || !misdelivery.test(tail)) {
+  if (!confidentiality.test(tail) || !tellsOfError(tail)) {
     return;
   }
 

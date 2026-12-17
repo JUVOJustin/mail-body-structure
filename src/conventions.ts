@@ -12,7 +12,9 @@ export const attribution =
 const headerInitial = /^[adfov]/iu;
 const formattedInitial = /^[\s\\*_>`[!=-]/u;
 
-const headerFrom = /^(?:von|absender|from|de|da|van|od|fra|från)\s*:\s*\S/iu;
+/** The sender field of a header block, as "Von: Ada" or "From: Ada" is. */
+export const headerFrom =
+  /^(?:von|absender|from|de|da|van|od|fra|från)\s*:\s*\S/iu;
 
 const headerDate =
   /^(?:gesendet(?: am)?|sent|date|datum|envoyé|enviado(?: el)?|enviada(?: em)?|fecha|data|inviato|verzonden|wysłano|odesláno|skickat|sendt)\s*:\s*\S/iu;

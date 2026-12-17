@@ -1,17 +1,18 @@
 import type { MailSection } from "./parse-sections.ts";
 import { isFooterParagraph, rowObjection } from "./signature-evidence.ts";
+import {
+  officerNamesStart,
+  opensWithSeat,
+  registerNumberRow,
+} from "./signature-lexicon.ts";
 import { plainLine } from "./thread.ts";
 
 const rule = /^\\?-{5,}$/u;
 
-export const registerNumber =
-  /\b(?:HR\s*[AB]|VR|PR|GnR|company (?:number|no\.?))\s*[:#]?\s*\d+/iu;
-
-const officer = /^(?:Geschäftsführ(?:er|ung)|Managing Directors?)\s*:/iu;
 const objections = new Set(["postscript", "question", "request"]);
 
 export const registerCorrection = (line: string) =>
-  registerNumber.test(line) &&
+  registerNumberRow.test(line) &&
   line.split(/[.!;]\s+/u).some((part) => {
     const reason = rowObjection(part);
 
@@ -40,9 +41,9 @@ const visibleTail = (value: string) => {
       seat = false;
     } else if (line) {
       if (divider >= 0) {
-        leadership ||= officer.test(plainLine(line));
-        seat ||= /^(?:Sitz|Registered office)\b/iu.test(line);
-        registered ||= registerNumber.test(line);
+        leadership ||= officerNamesStart(plainLine(line)) !== -1;
+        seat ||= opensWithSeat.test(line);
+        registered ||= registerNumberRow.test(line);
       }
 
       const reason = rowObjection(line);

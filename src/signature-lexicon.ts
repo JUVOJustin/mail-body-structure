@@ -30,8 +30,13 @@ const looseWords = /^(?:un saludo|un saluto|groet|pzdr|grüßle|grüessli)$/iu;
 
 const koreanClosing = /^[\p{Script=Hangul}]{2,6}\s+(?:올림|드림)$/u;
 
-const thanksForm =
-  /^(?:(?:many|vielen|besten|herzlichen|tausend|merci|muchas|mille) )?(?:thanks|thank you|thx|danke(?: schön| sehr)?|dank|merci(?: beaucoup)?|gracias|grazie|bedankt|obrigad[oa])(?: (?:again|nochmals|vielmals|in advance|im voraus|dir|euch|ihnen))?$/iu;
+const thanksWords =
+  "(?:(?:many|vielen|besten|herzlichen|tausend|merci|muchas|mille) )?(?:thanks|thank you|thx|danke(?: schön| sehr)?|dank|merci(?: beaucoup)?|gracias|grazie|bedankt|obrigad[oa])(?: (?:again|nochmals|vielmals|in advance|im voraus|dir|euch|ihnen))?";
+
+const thanksForm = new RegExp(`^${thanksWords}$`, "iu");
+
+/** Thanks at the end of a text, as " Thank you." or " Vielen Dank!" closes a framed notice. */
+export const endsWithThanks = new RegExp(`\\s+${thanksWords}[.!]?$`, "iu");
 
 const farewell =
   /^(?:bis (?:dann|bald|später|morgen|nächste woche)|schönen? (?:tag|abend|feierabend|sonntag)|schönes wochenende|have a (?:nice|good|great) (?:day|weekend|evening)|see you(?: soon)?|ciao|tschüss|servus|cheers|bonne (?:journée|soirée|fin de journée)|belle journée|bon week-end|(?:à|a) bientôt|fijne dag|fijn weekend|tot (?:snel|morgen|ziens))$/iu;
@@ -526,8 +531,16 @@ const pageWord =
 export const isPageLabel = (label: string) =>
   pageWord.test(label.trim().replace(labelEnd, ""));
 
-const officerWord =
-  /^(?:(?:vertretungsberechtigte?r? )?geschäftsführ(?:er|erin|erinnen|ung)|geschäftsführende?r? gesellschafter(?:in)?|managing directors?|ceo|vorstand|inhaber(?:in)?|prokurist(?:in)?|persönlich haftende gesellschafter(?:in)?|personally liable partner|vertreten durch|represented by)$/iu;
+const officerTitles =
+  "(?:vertretungsberechtigte?r? )?geschäftsführ(?:er|erin|erinnen|ung)|geschäftsführende?r? gesellschafter(?:in)?|managing directors?|directors?|ceo|vorstand|inhaber(?:in)?|prokurist(?:in)?|persönlich haftende gesellschafter(?:in)?|personally liable partner|vertreten durch|represented by";
+
+const officerWord = new RegExp(`^(?:${officerTitles})$`, "iu");
+
+/** A row that opens with an officer heading, as "Geschäftsführer:" or "persönlich haftende Gesellschafterin" does. */
+export const opensWithOfficer = new RegExp(
+  `^(?:${officerTitles})(?:\\s*[:：]|\\s|$)`,
+  "iu"
+);
 
 /** A heading of the company's officers, as "Geschäftsführer:" above a list of names is. */
 export const isOfficerLabel = (label: string) =>
@@ -536,19 +549,25 @@ export const isOfficerLabel = (label: string) =>
 const officerNames =
   /^(?:\p{Lu}[\p{L}\p{M}.'’-]*|und|and|&|von|van|de|der|zu)(?:,?\s+(?:\p{Lu}[\p{L}\p{M}.'’-]*|und|and|&|von|van|de|der|zu))*$/u;
 
-/** A row that names the company's officers, as "CEO: Jens Ahlers" does. */
-export const isOfficerRow = (text: string) => {
+/**
+ * Where the names after an officer heading start, as after "Geschäftsführer:" in
+ * "Geschäftsführer: Dr. Mira Beispiel", or -1 when the row opens with no such heading.
+ */
+export const officerNamesStart = (text: string) => {
   const colon = text.search(/[:：]/u);
 
-  return (
-    colon > 0 &&
-    isOfficerLabel(text.slice(0, colon)) &&
-    officerNames.test(text.slice(colon + 1).trim())
-  );
+  return colon > 0 && isOfficerLabel(text.slice(0, colon)) ? colon + 1 : -1;
+};
+
+/** A row that names the company's officers, as "CEO: Jens Ahlers" does. */
+export const isOfficerRow = (text: string) => {
+  const start = officerNamesStart(text);
+
+  return start !== -1 && officerNames.test(text.slice(start).trim());
 };
 
 const socialWords =
-  /(?:^|\s)(?:follow us|social media|social networks|find us on|soziale[nr]? (?:medien|netzwerke[nr]?)|folgen sie uns|besuchen sie uns (?:auch )?auf|suivez-nous|réseaux sociaux|síguenos|redes sociales|seguici)(?=[\s:：]|$)/iu;
+  /(?:^|\s)(?:follow us|social media|social networks|find us(?: on)?|soziale[nr]? (?:medien|netzwerke[nr]?)|folgen sie uns|besuchen sie uns(?: auch auf| auf)?|suivez-nous|réseaux sociaux|síguenos|redes sociales|seguici)(?=[\s:：]|$)/iu;
 
 const headingWords = 8;
 
@@ -563,8 +582,9 @@ export const isSocialHeading = (line: string) => {
   );
 };
 
-const processesPersonalData =
-  /(?:verarbeit\w* .{0,80}personenbezogen|personenbezogen\w* .{0,80}verarbeit|process(?:ing)? .{0,80}personal data)/iu;
+/** Text that speaks of processing personal data, as "wir verarbeiten personenbezogene Daten" does. */
+export const processesPersonalData =
+  /(?:verarbeit\p{L}* .{0,80}personenbezogen|personenbezogen.{0,80}verarbeit|process(?:ing)? .{0,80}personal data)/iu;
 
 const dataStatute = /\b(?:gdpr|dsgvo)\b/iu;
 const statuteArticle = /\bart(?:icle|ikel)?\.?\s*\d/iu;
@@ -578,12 +598,74 @@ export const isPrivacyNotice = (text: string) =>
   dataStatute.test(text) &&
   statuteArticle.test(text);
 
+const confidentialStems =
+  "confiden(?:ti|ci|zi)|privileged|vertraulich|vertrouwelijk|riservat";
+
+const addresseeStems =
+  "recipient|addressee|adressat|empfänger|destinat|geadresseerde|ontvanger";
+
+const unauthorisedStems =
+  "unauthori[sz]ed|unbefugt|unberechtigt|non autoris|no autorizad|non autorizzat";
+
+const prohibitionStems =
+  "unzulässig|unerlaubt|untersagt|prohibited|forbidden|nicht (?:erlaubt|gestattet|zulässig)|not (?:permitted|allowed)";
+
 /**
  * A word by which a sentence of a confidentiality notice speaks of confidentiality, the addressee
  * or what is forbidden, as "Adressat", "unberechtigt" or "prohibited" do.
  */
-export const disclaimerTerm =
-  /confiden|privileged|vertraulich|vertrouwelijk|riservat|recipient|addressee|adressat|empfänger|destinat|geadresseerde|ontvanger|unauthori[sz]ed|unbefugt|unberechtigt|unzulässig|unerlaubt|untersagt|prohibited|forbidden|non autoris|no autorizad|non autorizzat|opinions or advice|nicht (?:erlaubt|gestattet|zulässig)|not (?:permitted|allowed)/iu;
+export const disclaimerTerm = new RegExp(
+  `${confidentialStems}|${addresseeStems}|${unauthorisedStems}|${prohibitionStems}|opinions or advice`,
+  "iu"
+);
+
+/** A word that calls a text confidential or privileged, as "vertraulichen" or "Confidentiality" does. */
+export const confidentialityWord = new RegExp(
+  `(?<!\\p{L})(?:${confidentialStems})`,
+  "iu"
+);
+
+/**
+ * A word for the one a mail is meant for, as "Empfänger", "addressee" or "intended" does, or
+ * "nur für" before that one.
+ */
+export const addresseeWord = new RegExp(
+  `(?<!\\p{L})(?:${addresseeStems}|intended|nur für)`,
+  "iu"
+);
+
+/** A word of a confidentiality notice for what the reader must do or must not do with a mail. */
+export const disclaimerAction = new RegExp(
+  `(?<!\\p{L})(?:delete|destroy|notify|disclos\\p{L}*|distribut\\p{L}*|löschen|vernichten|benachrichtigen|weitergabe|verbreitung|views|opinions?|ansichten|meinung\\p{L}*|privileged|${prohibitionStems})(?!\\p{L})`,
+  "iu"
+);
+
+/** A noun for a mail or a part of it, as "Nachricht", "attachments", "Absender" or "copies" is. */
+export const mailNoun =
+  /(?<!\p{L})(?:e-?mail|mail|message|nachricht|attachments|anhänge|sender|absender|copies|kopien)(?!\p{L})/iu;
+
+/** A word that calls a mail automated or generated by a system, as "automatisch" does. */
+export const automationWord =
+  /(?<!\p{L})(?:automat\p{L}*|(?:system|machine|auto)[ -]generated|maschinell|systemseitig)(?!\p{L})/iu;
+
+/** A request not to reply, as "Bitte nicht direkt antworten" or "Do not reply" is. */
+export const noReplyRequest =
+  /(?<!\p{L})(?:(?:do not|don['’]t|not to) (?:directly )?(?:reply|respond)|(?:nicht|keine) (?:direkt )?antwort\p{L}*|antworten sie nicht|ne pas répondre|no (?:responda|conteste)|non rispondere|niet (?:op deze \p{L}+ )?(?:beantwoorden|antwoorden))(?!\p{L})/iu;
+
+/** A word that calls a text an example or a draft, as "Beispieltext" or "template" does. */
+export const exampleWord =
+  /(?<!\p{L})(?:example (?:text|footer|notice)|sample|template|vorlage|beispieltext|entwurf|mustertext)(?!\p{L})/iu;
+
+/** A request to change, confirm or answer something, as "please confirm" or "bitte ändern" is. */
+export const changeRequest =
+  /(?<!\p{L})(?:please|bitte) (?:change|confirm|correct|reply|ändern|bestätigen|korrigieren)(?!\p{L})/iu;
+
+/**
+ * A word by which a row asks for a correction or a check, as "korrigieren", "stimmt nicht" or
+ * "update" does.
+ */
+export const correctionWord =
+  /(?:^|[^\p{L}])(?:korrigier|änder|berichtig|aktualisier|prüfen|bestätigen|falsch|fehlerhaft|stimmt nicht|nicht korrekt|incorrect|wrong|correct|change|update|confirm|check)\p{L}*/iu;
 
 /**
  * How a sentence of a confidentiality notice starts, as "Der Inhalt dieser E-Mail",
@@ -855,15 +937,18 @@ export const isCompanyHeading = (line: string) =>
     line.replaceAll(/[*_]/gu, "").trim().replace(labelEnd, "").trim()
   );
 
+/** A heading of how the company uses personal data, as "Datenschutzhinweise" is. */
+export const isPrivacyHeading = (line: string) =>
+  privacyHeading.test(
+    line.replaceAll(/[*_]/gu, "").trim().replace(labelEnd, "").trim()
+  );
+
 /**
  * A heading of a legal section below a card: the company's details or how it uses personal
  * data, as "Unternehmens-Information" or "Nutzung Ihrer personenbezogenen Daten" is.
  */
 export const isLegalHeading = (line: string) =>
-  isCompanyHeading(line) ||
-  privacyHeading.test(
-    line.replaceAll(/[*_]/gu, "").trim().replace(labelEnd, "").trim()
-  );
+  isCompanyHeading(line) || isPrivacyHeading(line);
 
 const registerTerm =
   /(?:^|[^\p{L}])(?:amtsgericht|registergericht|handelsregister|firmenbuch|sitz|registered (?:in|office|at|under)|company (?:number|no)|registre du commerce|siège social|kamer van koophandel|registro (?:delle imprese|mercantil)|hr[ab] ?\d)(?![\p{L}])/iu;
@@ -887,7 +972,7 @@ export const opensNotice = (sentence: string) =>
   noticeOpeners.some((pattern) => pattern.test(sentence));
 
 const errorWord =
-  /(?<!\p{L})(?:by mistake|in error|by accident|accidentally|mistakenly|wrong(?:ly)?|versehentlich|irrtümlich|fälschlich(?:erweise)?|aus versehen|falsche[nmrs]?|par erreur|par accident|por error|por equivocación|per errore|per sbaglio|per vergissing|abusivement)(?!\p{L})/iu;
+  /(?<!\p{L})(?:by (?:mistake|error)|in error|(?:in case|because) of (?:an )?error|due to an? (?:error|mistake)|by accident|accidentally|mistakenly|erroneously|wrong(?:ly)?|versehentlich|irrtümlich|fälschlich(?:erweise)?|aus versehen|unbeabsichtigt|falsche[nmrs]?|par erreur|par accident|por error|por equivocación|per errore|per sbaglio|per vergissing|abusivement)(?!\p{L})/iu;
 
 /** Text that tells of a mistake, as "This email was sent to the wrong recipient by mistake." does. */
 export const tellsOfError = (text: string) => errorWord.test(text);
@@ -954,3 +1039,90 @@ const referenceLabel =
  */
 export const isMessageReferenceLabel = (label: string) =>
   referenceLabel.test(label.trim());
+
+/** A register number with its register, as "HRB 1234" or "Company number: 7842" is. */
+export const registerNumberRow =
+  /(?<!\p{L})(?:HR\s*[AB]|VR|PR|GnR|company (?:number|no\.?))\s*[:#]?\s*\d+/iu;
+
+const seatWords =
+  "sitz|registered office|siège social|domicilio social|siedziba";
+
+/** A row that opens with the company's registered seat, as "Sitz Teststadt" does. */
+export const opensWithSeat = new RegExp(`^(?:${seatWords})(?!\\p{L})`, "iu");
+
+const seatPlace = /^[: ]+\p{Lu}[\p{L} .'-]*$/u;
+
+/** The seat and a place, as "Sitz: Teststadt" or "Registered office Northport" is. */
+export const isSeatRow = (text: string) => {
+  const seat = opensWithSeat.exec(text);
+
+  return seat !== null && seatPlace.test(text.slice(seat[0].length));
+};
+
+const courtWords =
+  "amtsgericht|registergericht|handelsregister|company number|kommanditgesellschaft";
+
+/** A row that opens with a register, its court or a spelled-out company form. */
+export const opensWithRegister = new RegExp(
+  `^(?:${courtWords}|${seatWords}|hr\\s*[ab])(?!\\p{L})`,
+  "iu"
+);
+
+const legalForms =
+  "gmbh|mbh|ag|kg|ohg|ug|gbr|se|ltd|limited|llc|llp|inc|plc|corp|bv|nv|sarl|sas|sa|spa|srl";
+
+/** A company name that ends in its legal form, as "Beispiel Systeme GmbH" does. */
+export const endsWithLegalForm = new RegExp(
+  `(?<!\\p{L})(?:${legalForms})\\.?$`,
+  "iu"
+);
+
+/** A label of an order or a case the author refers to, followed by its number, as "Order #4567" is. */
+export const orderReference =
+  /^(?:bestellung|auftrag|order|invoice|rechnung|ticket|case|vorgang|commande|pedido|ordine)\s+#?\d/iu;
+
+const pageWords =
+  "(?:geschäfts|nutzungs|liefer|einkaufs)?bedingungen|datenschutz\\p{L}*|impressum|agb|privacy polic(?:y|ies)|terms (?:and|&) conditions|terms of (?:use|service)|imprint|legal notice|mentions légales|politique de confidentialité|política de privacidad";
+
+/** Text that names a page of terms, privacy or the imprint, as "Datenschutzerklärung" does. */
+export const namesPolicyPage = new RegExp(`(?<!\\p{L})(?:${pageWords})`, "iu");
+
+const referLead =
+  "bitte beachten sie unsere|please refer to our|please (?:read|see) our";
+
+/** A row that refers the reader to the company's terms or privacy policy. */
+export const policyNotice = new RegExp(
+  `^(?:${referLead})(?!\\p{L}).*(?:${pageWords})[.\\s]*$`,
+  "iu"
+);
+
+/** A row that opens a link to the company's terms or policies, as "Bitte beachten" or "AGB" does. */
+export const opensPolicyLink =
+  /^(?:bitte beachten|please refer|datenschutz|privacy|terms|agb)(?!\p{L})/iu;
+
+/** A word of a newsletter or its subscription, as "Newsletter" or "abonnieren" is. */
+export const newsletterWord =
+  /(?<!\p{L})(?:newsletter|mailing list|subscribe|abonnieren)(?!\p{L})/iu;
+
+/** A word that points to a link, as "hier", "lesen" or "subscribe" does. */
+export const linkPrompt =
+  /(?<!\p{L})(?:hier|here|finden|find|lesen|read|subscribe)(?!\p{L})/iu;
+
+/** A word that names an event, as "Kongress", "webinar" or "save the date" does. */
+export const eventWord =
+  /(?<!\p{L})(?:kongress|tagung|messe|webinar|konferenz|veranstaltung|findet|conference|event|save the date)(?!\p{L})/iu;
+
+/** A word that negates, cancels or replaces something, as "entfällt", "postponed" or "stattdessen" does. */
+export const cancelWord =
+  /(?<!\p{L})(?:nicht|kein\p{L}*|entfällt|abgesagt|verschoben|stattdessen|not|cancel+ed|postponed|rescheduled|instead|no longer)(?!\p{L})/iu;
+
+/** A word that opens a notice to the reader, as "Achtung" or "Important" does. */
+export const opensAttention =
+  /^(?:achtung|hinweis|wichtig|notice|important)(?!\p{L})/iu;
+
+/** A word for an address, as "Anschrift" or "address" is. */
+export const addressWord = /(?:anschrift|adresse|address)/iu;
+
+/** A word that tells where or since when the sender is, as "Umzug", "seit" or "moved" does. */
+export const relocationWord =
+  /(?<!\p{L})(?:seit|ab|standort|umzug|erreichbar|ist|located|moved)(?!\p{L})/iu;

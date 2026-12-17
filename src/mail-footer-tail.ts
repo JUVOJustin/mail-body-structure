@@ -1,52 +1,57 @@
 import { sourceLines } from "./conventions.ts";
 import { disclaimerStart } from "./mail-disclaimer.ts";
-import { registerCorrection, registerNumber } from "./mail-footer-safety.ts";
+import { registerCorrection } from "./mail-footer-safety.ts";
 import type { MailSection, ParseOptions } from "./parse-sections.ts";
 import { rowObjection } from "./signature-evidence.ts";
+import {
+  addressWord,
+  cancelWord,
+  correctionWord as correction,
+  endsWithLegalForm as legalForm,
+  eventWord as event,
+  isDialWord,
+  isSeatRow,
+  isSocialHeading,
+  linkPrompt,
+  namesPolicyPage as terms,
+  newsletterWord as newsletter,
+  officerNamesStart,
+  opensAttention,
+  opensPolicyLink,
+  opensWithRegister as registerLabel,
+  registerNumberRow as registerNumber,
+  relocationWord,
+} from "./signature-lexicon.ts";
 import { plainLine } from "./thread.ts";
 
 const rule = /^\\?[-_=─━═—–]{3,}$/u;
 
 const imageRow = /^(?:\[?!\[[^\]]*\]\([^)]+\)(?:\]\([^)]+\))?\s*)+$/u;
 
-const correction =
-  /(?:^|[^\p{L}])(?:korrigier|änder|berichtig|aktualisier|prüfen|bestätigen|falsch|fehlerhaft|stimmt nicht|nicht korrekt|incorrect|wrong|correct|change|update|confirm|check)\p{L}*/iu;
-
-const legalForm = /\b(?:GmbH|AG|KG|OHG|UG|Ltd|LLC|Inc|PLC|BV|SARL)\.?$/iu;
-
-const registerLabel =
-  /^(?:Kommanditgesellschaft|Amtsgericht|Registergericht|Handelsregister|Sitz|Registered office|Company number|HR\s*[AB])\b/iu;
-
-const officer =
-  /^(?:Geschäftsführ(?:er(?:in)?|ung)|Vorstand|Managing Directors?|Directors?|Represented by|Vertreten durch)\s*:/iu;
-
 const nameToken = /^(?:\p{Lu}[\p{L}.'’-]*|\(\p{Lu}+\)|von|van|de|und|and)$/u;
-
-const newsletter = /\b(?:newsletter|mailing list|subscribe|abonnieren)\b/iu;
-
-const social =
-  /^(?:besuchen sie uns|folgen sie uns|find us|follow us)\b.{0,50}:$/iu;
-
-const terms =
-  /(?:bedingungen|Datenschutz|privacy policy|terms (?:and|&) conditions|impressum)/iu;
-
-const event =
-  /\b(?:kongress|tagung|messe|webinar|konferenz|veranstaltung|findet|conference|event|save the date)\b/iu;
-
-const eventChange =
-  /\b(?:nicht|kein\w*|entfällt|abgesagt|verschoben|stattdessen|not|cancelled|canceled|postponed|rescheduled)\b/iu;
 
 const date = /\b\d{1,2}[./]?(?:\s*\p{L}+\s*|[./-])\d{4}\b/u;
 
-const phone =
-  /^(?:tel(?:efon)?|phone|mobile?|fax|fon|durchwahl)[:. ]+\+?[\d ()/-]{6,}$/iu;
+const phone = /^(?<label>[\p{L}]+)[:. ]+\+?[\d ()/-]{6,}$/u;
+
+const officerPeople = (plain: string, continuation: boolean) => {
+  const start = officerNamesStart(plain);
+
+  if (start !== -1) {
+    return plain.slice(start).trim();
+  }
+
+  return continuation && /\s/u.test(plain) && !rowObjection(plain)
+    ? plain
+    : undefined;
+};
 
 const legalSignal = (plain: string, continuation: boolean) => {
   if (registerLabel.test(plain) && registerNumber.test(plain)) {
     return "register";
   }
 
-  if (/^(?:Sitz|Registered office)[: ]+\p{Lu}[\p{L} .'-]*$/u.test(plain)) {
+  if (isSeatRow(plain)) {
     return "seat";
   }
 
@@ -54,24 +59,20 @@ const legalSignal = (plain: string, continuation: boolean) => {
     return "company";
   }
 
-  if (
-    officer.test(plain) ||
-    (continuation && /\s/u.test(plain) && !rowObjection(plain))
-  ) {
-    const people = plain.replace(officer, "").trim();
+  const people = officerPeople(plain, continuation);
 
-    if (
-      people.length <= 240 &&
-      people
-        .split(/[ ,;·&/\s]+/u)
-        .filter(Boolean)
-        .every((token) => nameToken.test(token))
-    ) {
-      return "officer";
-    }
+  if (
+    people !== undefined &&
+    people.length <= 240 &&
+    people
+      .split(/[ ,;·&/\s]+/u)
+      .filter(Boolean)
+      .every((token) => nameToken.test(token))
+  ) {
+    return "officer";
   }
 
-  if (phone.test(plain)) {
+  if (isDialWord(phone.exec(plain)?.groups?.label ?? "")) {
     return "contact";
   }
 };
@@ -79,51 +80,35 @@ const legalSignal = (plain: string, continuation: boolean) => {
 const campaignSignal = (raw: string, plain: string) => {
   const linked = raw.includes("](");
 
-  if (
-    linked &&
-    terms.test(plain) &&
-    /^(?:Bitte beachten|Please refer|Datenschutz|Privacy|Terms|AGB)/iu.test(
-      plain
-    )
-  ) {
+  if (linked && terms.test(plain) && opensPolicyLink.test(plain)) {
     return "terms";
   }
 
   if (
     linked &&
-    (newsletter.test(plain) ||
-      (newsletter.test(raw) &&
-        /\b(?:hier|finden|lesen|read|subscribe)\b/iu.test(plain)))
+    (newsletter.test(plain) || (newsletter.test(raw) && linkPrompt.test(plain)))
   ) {
     return "newsletter";
   }
 
-  if (social.test(plain)) {
+  if (isSocialHeading(plain)) {
     return "social";
   }
 
-  if (event.test(plain) && date.test(plain) && !eventChange.test(plain)) {
+  if (event.test(plain) && date.test(plain) && !cancelWord.test(plain)) {
     return "event";
   }
 
   if (/^(?:\*\*|__).*?(?:\*\*|__)$/u.test(raw)) {
-    if (/^(?:Achtung|Hinweis|Wichtig|Notice|Important)\b/iu.test(plain)) {
+    if (opensAttention.test(plain)) {
       return "heading";
     }
 
-    if (
-      /(?:anschrift|adresse|address)/iu.test(plain) &&
-      /\d{4,5}/u.test(plain)
-    ) {
+    if (addressWord.test(plain) && /\d{4,5}/u.test(plain)) {
       return "address";
     }
 
-    if (
-      /\d/u.test(plain) &&
-      /\b(?:seit|ab|standort|umzug|erreichbar|ist|located|moved)\b/iu.test(
-        plain
-      )
-    ) {
+    if (/\d/u.test(plain) && relocationWord.test(plain)) {
       return "detail";
     }
   }

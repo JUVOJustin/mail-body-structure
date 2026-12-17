@@ -1,23 +1,48 @@
-import { signatureDelimiter as delimiter } from "./conventions.ts";
+import { signatureDelimiter as delimiter, headerFrom } from "./conventions.ts";
 import { isMeetingLink } from "./meeting.ts";
 import type { QuotedMail } from "./nested-history.ts";
 import type { SectionKind, ParseOptions } from "./parse-sections.ts";
 import { cardObjection } from "./signature-evidence.ts";
+import {
+  closingOf,
+  endsWithLegalForm,
+  isDialWord,
+  isMailLabel,
+  isPrivacyHeading,
+  officerNamesStart,
+  opensWithOfficer,
+  opensWithRegister,
+  orderReference,
+  policyNotice,
+  postscript,
+  processesPersonalData,
+  registerNumberRow,
+} from "./signature-lexicon.ts";
 import { plainLine, comparable, extendsEarlierLine } from "./thread.ts";
 import type { MailThread } from "./thread.ts";
 
-const headerFrom = /^(?:von|from|de|da|van|od)\s*:\s*\S/iu;
+const labelled =
+  /^(?<label>[\p{L}.-]+(?: [\p{L}.-]+)?)\s*[:.]?\s*(?<value>.*)$/u;
 
-const postscript = /^P\.?\s*S[.:]\s/iu;
+const taxLabel = /^(?:st\.?nr\.?|ust\.?-?id\.?|hrb)$/iu;
 
-const privacyHeading =
-  /^(?:datenschutz(?:informationen|hinweise)|privacy (?:information|notice))[:.]?$/iu;
+const placeField = /^\d{4,5}\s+[\p{L} ,-]+$/u;
 
-const privacyBoilerplate =
-  /(?:verarbeit\S* .{0,80}personenbezogen|personenbezogen.{0,80}verarbeit|process(?:ing)? .{0,80}personal data)/iu;
+const streetField =
+  /^[\p{L} .-]+(?:straße|strasse|street|road|weg)\s+\d+\p{L}?$/iu;
 
-const contactField =
-  /^(?:vertreten durch:|represented by:|(?:tel(?:efon)?|phone|fax)[:.]?\s*\+?\d|e-?mail:\s*\S+@|(?:st\.?nr\.?|ust\.?-?id\.?|hrb)\s*[:.]?\s*\d|\d{4,5}\s+[\p{L} ,-]+$|[\p{L} .-]+(?:straße|strasse|street|road|weg)\s+\d+[\p{L}]?$)/iu;
+const contactField = (field: string) => {
+  const { label = "", value = "" } = labelled.exec(field)?.groups ?? {};
+
+  return (
+    officerNamesStart(field) !== -1 ||
+    (isDialWord(label) && /^\+?\d/u.test(value)) ||
+    (isMailLabel(label) && /^\S+@/u.test(value)) ||
+    (taxLabel.test(label) && /^\d/u.test(value)) ||
+    placeField.test(field) ||
+    streetField.test(field)
+  );
+};
 
 const seenInAnotherMessage = (thread: MailThread, field: string) => {
   const hits = thread.index.occurrences.get(field);
@@ -44,7 +69,7 @@ export const markQuotedLegalFooter = (
       footer = -1;
     }
 
-    if (footer === -1 || !privacyHeading.test(line)) {
+    if (footer === -1 || !isPrivacyHeading(line)) {
       continue;
     }
 
@@ -56,7 +81,7 @@ export const markQuotedLegalFooter = (
 
     if (
       end === lines.length ||
-      !privacyBoilerplate.test(plainLine(lines[end])) ||
+      !processesPersonalData.test(plainLine(lines[end])) ||
       (kinds[end] === "message" &&
         extendsEarlierLine(
           thread,
@@ -72,7 +97,7 @@ export const markQuotedLegalFooter = (
       if (
         kinds[j] !== "message" ||
         !field ||
-        (contactField.test(field) && seenInAnotherMessage(thread, field))
+        (contactField(field) && seenInAnotherMessage(thread, field))
       ) {
         kinds[j] = "signature";
       }
@@ -84,13 +109,9 @@ export const markQuotedLegalFooter = (
 };
 
 const registerRule = /^-{5,}$/u;
-const registerNumber = /\bHR[AB]\s*\d+\b/iu;
 
-const registerField =
-  /^(?:Kommanditgesellschaft\b|(?:persönlich haftende|geschäftsführende) Gesellschafter|Sitz\b|Amtsgericht\b|Registergericht\b|Geschäftsführ(?:er|ung)\s*:)/iu;
-
-const termsNotice =
-  /^(?:Bitte beachten Sie unsere\b.*(?:bedingungen|Datenschutzerklärung)|Please refer to our\b.*(?:terms and conditions|privacy policy))[.\s]*$/iu;
+const registerField = (field: string) =>
+  opensWithRegister.test(field) || opensWithOfficer.test(field);
 
 const registerFooterEnd = (
   lines: string[],
@@ -118,15 +139,15 @@ const registerFooterEnd = (
 
   if (
     !company ||
-    !/\b(?:GmbH|AG|KG|OHG|UG)$/u.test(company) ||
-    !fields.some((field) => registerNumber.test(field))
+    !endsWithLegalForm.test(company) ||
+    !fields.some((field) => registerNumberRow.test(field))
   ) {
     return start;
   }
 
   const allFields = fields.every(
     (field, i) =>
-      registerField.test(field) ||
+      registerField(field) ||
       (fields[i - 1]?.endsWith("·") && /^(?:Dr\.|Prof\.|Dipl\.-)/u.test(field))
   );
 
@@ -145,7 +166,7 @@ const registerFooterEnd = (
       continue;
     }
 
-    if (!termsNotice.test(plainLine(lines[i]))) {
+    if (!policyNotice.test(plainLine(lines[i]))) {
       break;
     }
 
@@ -154,8 +175,6 @@ const registerFooterEnd = (
 
   return end;
 };
-
-const orderReference = /^(?:Bestellung|Auftrag|Order)\s+#?\d/iu;
 
 export const footerOptions: (options: ParseOptions) => ParseOptions = (
   options
@@ -186,12 +205,15 @@ export const isForwardHeader = (source: string, mail: QuotedMail) =>
     )
   );
 
-const closing =
-  /^(?:mit (?:besten|freundlichen|herzlichen) grüßen|(?:viele|beste|liebe|freundliche|herzliche) grüße|lg|vg|mfg|(?:kind|best|warm) regards|regards|best wishes|yours sincerely|cheers)[,!]?$/iu;
+const isPreviewClosing = (line: string) => {
+  const tier = closingOf(line)?.tier;
+
+  return tier !== undefined && tier !== "thanks";
+};
 
 export const withoutClosing = (text: string) => {
   const lines = text.split("\n");
-  const index = lines.findLastIndex((line) => closing.test(line.trim()));
+  const index = lines.findLastIndex((line) => isPreviewClosing(line.trim()));
 
   if (index === -1 || lines.length - index > 10) {
     return text;

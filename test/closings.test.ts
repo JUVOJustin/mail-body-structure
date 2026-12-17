@@ -14,7 +14,26 @@ test("a preview without its closing keeps postscripts", () => {
 });
 
 test.each([
+  ["original", "Done.\n\nBest regards\nAda", "Done."],
+  [
+    "invariant Dutch closing",
+    "Klaar.\n\nMet vriendelijke groet\nAda",
+    "Klaar.",
+  ],
+  ["invariant named closing", "Fertig.\n\nViele Grüße, Ada", "Fertig."],
+  [
+    "counterexample thanks above a name",
+    "Done.\n\nThanks\nAda",
+    "Done.\n\nThanks\nAda",
+  ],
+])("a preview closing in every language: %s", (_, text, preview) => {
+  expect(withoutClosing(text)).toBe(preview);
+});
+
+test.each([
   "Order #4567",
+  "Bestellung 4567",
+  "Ticket 4567",
   "https://meet.google.com/abc-defg-hij",
   "Can we reschedule?",
 ])("a preview keeps its closing above %j", (tail) => {
