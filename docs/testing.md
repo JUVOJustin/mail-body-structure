@@ -17,12 +17,13 @@ Tests are grouped by behaviour. A `*.fixture.ts` file holds cases as data, and t
 | HTML of mail clients | `clients.fixture.ts` | `clients.test.ts` |
 | Markdown conversion | `markdown.fixture.ts` | `markdown.test.ts` |
 | Rendering a body tree | `render.fixture.ts` | `body.test.ts` |
+| Words of the language catalogs, per concept and language | `lexicon-*.fixture.ts` | `lexicon.test.ts` |
 
 Add a mail example as a case in the fixture of its behaviour. Write a focused test only for the public API, rendering, invariants over many bodies, a helper on its own, or a linear-time check.
 
 ## Section cases
 
-The first five fixtures share one case format, `SectionCase` in `sections.test-utils.ts`. A case lists the rows of the mail under test, each with one code:
+The first five fixtures and the `lexicon-*` fixtures share one case format, `SectionCase` in `sections.test-utils.ts`. A case lists the rows of the mail under test, each with one code:
 
 | Code | The row is |
 | --- | --- |
@@ -38,6 +39,12 @@ The first five fixtures share one case format, `SectionCase` in `sections.test-u
 Prefer `F` or `H` to `S` where the docs promise one of them. A row can carry another code for one format, as in `["F", "Ada Lind", { html: "H" }]`. The `rows` template tag reads one row per line, the code first.
 
 `formats` lists the formats a case runs in: `text` by default, and `html`, `markdown` or `stored`. `input` gives the exact body of a format where it is not built from the rows. `from`, `thread`, `layout: false`, `structure`, `protectedLines`, `history` and `quoted` pass the parse options and pin the quoted mails.
+
+## Language catalogs
+
+The vocabulary lives in `src/lexicon/`: one `concept` per meaning, a table of its words keyed by language. Every concept covers German, English, French, Spanish, Italian, Dutch, Portuguese and Polish, or gives the reason why a language has no such words as `{ notApplicable: "…" }`. `lexicon.test.ts` checks this, checks that every word compiles without capturing groups, and fails when a file in `src/` outside `src/lexicon/` holds a regular expression or string that alternates natural-language words; its `structural` list allows HTML, CSS, URL and other syntax, each with a reason.
+
+The `lexicon-*.fixture.ts` files hold section cases with the id `<concept>:<language>:<kind>`, optionally followed by `:<variant>`. For every language with words, a concept needs an `original` case, where the word does its job in its usual structure, and a `counterexample`, where the same word stands in typed text and must not decide. Each concept also needs an `invariant`: the original with a change that must not matter, such as CRLF line endings, another name or an extra blank line. A language that does not work yet keeps its cases with a `gap`. A short, generic or ambiguous word needs a counterexample of its own before it joins a catalog.
 
 ## Known gaps
 
