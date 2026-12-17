@@ -4,6 +4,17 @@ import {
   localizedClosingWords,
 } from "./signature-vocabulary.ts";
 
+export {
+  Concept,
+  concept,
+  foldDotted,
+  languages,
+  startPattern,
+  wordPattern,
+} from "./lexicon/catalog.ts";
+
+export type { Terms } from "./lexicon/catalog.ts";
+
 const closingLength = 80;
 
 const germanClosing =
