@@ -7277,6 +7277,818 @@ const signedCardFooters: SectionCase[] = [
   },
 ];
 
+const contactSender = { author: "Mira Beispiel", from: "mira@example.test" };
+const contactIntro = "Die Freigabe steht noch aus.";
+const contactCompany = "Beispiel Systeme GmbH";
+const contactAddress = [contactCompany, "Mühlweg 7", "12345 Teststadt"];
+const contactPhone = "Tel. +49 30 5550101";
+const contactRegister = "Amtsgericht Teststadt, HRB 1234";
+const contactSeat = "Sitz Teststadt";
+const contactRule = "\\----------------------------------------";
+const contactDirectors = "Geschäftsführer: Dr. Mira Beispiel, Jonas Muster";
+
+const contactRows = [
+  contactAddress.join("\n"),
+  contactPhone,
+  "mira@example.test",
+  "www.example.test",
+];
+
+const contactTerms = [
+  "*Bitte beachten Sie unsere [Geschäftsbedingungen](https://example.test/agb) und [Datenschutzerklärung](https://example.test/privacy).*",
+  "**Please refer to our [terms and conditions](https://example.test/terms) and [Privacy Policy](https://example.test/privacy).**",
+];
+
+const contactMarketing = [
+  "Neuigkeiten finden Sie in unserem [Newsletter](https://example.test/news).",
+  "[Hier entlang](https://example.test/news) zum Newsletter.",
+  "Unser Kongress findet vom 3. bis 5. Juni 2027 statt.",
+  "Besuchen Sie uns:",
+  "[![Foto](https://example.test/a.png)](https://example.test/social) [![Profil](https://example.test/b.png)](https://example.test/social)",
+];
+
+const contactLegal = (
+  fields: readonly string[] = [contactRegister, contactSeat],
+  directors: readonly string[] = [contactDirectors]
+) => [
+  contactRule,
+  `**${contactCompany}**`,
+  ...fields,
+  ...directors,
+  contactRule,
+];
+
+const contactBlocks = (
+  blocks: readonly (string | readonly string[])[],
+  join = "\n\n"
+) =>
+  blocks
+    .map((block) => [block].flat().join("\n"))
+    .join(join)
+    .split("\n");
+
+const contactCard = (
+  cardRows: readonly string[] = contactRows,
+  join = "\n\n"
+) => contactBlocks(["Viele Grüße", "Mira Beispiel", ...cardRows], join);
+
+const contactCodes = (
+  lines: readonly string[],
+  code: Code,
+  own: Readonly<Record<string, Code>> = {}
+) =>
+  lines.map((line) =>
+    line === "" ? ("" satisfies Row) : ([own[line] ?? code, line] satisfies Row)
+  );
+
+interface ContactMail {
+  above?: readonly string[];
+  card?: readonly string[];
+  footer?: readonly (string | readonly string[])[];
+  below?: readonly string[];
+  codes?: readonly [Code, Code];
+  own?: Readonly<Record<string, Code>>;
+}
+
+const blankRow: Row = "";
+
+const gap = (lines: readonly string[]) => (lines.length ? [blankRow] : []);
+
+const contactCase = (
+  id: string,
+  scenario: string,
+  {
+    above = [contactIntro],
+    below = [],
+    card = contactCard(),
+    codes: [cardCode, footerCode] = ["F", "F"],
+    footer = [],
+    own = {},
+  }: ContactMail
+) => {
+  const footerLines = footer.length ? contactBlocks(footer) : [];
+
+  return {
+    ...contactSender,
+    id: `contact-footer-${id}`,
+    lang: "de",
+    rows: [
+      ...contactCodes(above, "T"),
+      ...gap(above),
+      ...contactCodes(card, cardCode, own),
+      ...gap(footerLines),
+      ...contactCodes(footerLines, footerCode, own),
+      ...gap(below),
+      ...contactCodes(below, "T"),
+    ],
+    scenario,
+    source: "contact footer matrix of the mail-boundary review",
+    thread: [],
+  } satisfies SectionCase;
+};
+
+const contactFull = [...contactMarketing, contactLegal(), contactTerms];
+
+const contactFooters: SectionCase[] = [
+  contactCase(
+    "original",
+    "a closing, name, address, phone, mailbox and website fold below the reply",
+    {}
+  ),
+  contactCase(
+    "reordered-rows",
+    "invariant: the contact rows in another order",
+    {
+      card: contactCard([
+        contactPhone,
+        "mira@example.test",
+        "www.example.test",
+        contactAddress.join("\n"),
+      ]),
+      codes: ["S", "S"],
+    }
+  ),
+  contactCase(
+    "optional-closing",
+    "invariant: the card without a closing above the name",
+    { card: contactCard().slice(2) }
+  ),
+  contactCase(
+    "billing-heading",
+    "counterexample: a typed billing address heading above the card keeps all of it typed",
+    { above: [contactIntro, "", "Billing address:"], codes: ["T", "T"] }
+  ),
+  contactCase(
+    "trailing-postscript",
+    "counterexample: a postscript below the card stays typed while the card folds",
+    { below: ["P.S. Die Rechnung folgt."] }
+  ),
+  contactCase(
+    "register",
+    "a register block between rules below the card folds with it",
+    { footer: [contactLegal()] }
+  ),
+  contactCase(
+    "register-reordered",
+    "invariant: seat above the register number",
+    {
+      footer: [contactLegal([contactSeat, contactRegister])],
+    }
+  ),
+  contactCase(
+    "register-without-seat",
+    "invariant: the register block without the optional seat",
+    { footer: [contactLegal([contactRegister])] }
+  ),
+  contactCase(
+    "register-prose",
+    "counterexample: a typed sentence that names the register number stays typed",
+    {
+      above: [
+        contactIntro,
+        "",
+        "Die Handelsregisternummer HRB 1234 beim Amtsgericht Teststadt steht im Impressum.",
+      ],
+      card: [],
+    }
+  ),
+  contactCase(
+    "register-inline-correction",
+    "counterexample: a request to correct the register number keeps the register block typed",
+    {
+      codes: ["F", "*"],
+      footer: [
+        contactLegal([
+          `${contactRegister}. Bitte korrigieren Sie HRB 1234 auf HRB 5678.`,
+          contactSeat,
+        ]),
+      ],
+      own: {
+        [`${contactRegister}. Bitte korrigieren Sie HRB 1234 auf HRB 5678.`]:
+          "T",
+      },
+    }
+  ),
+  contactCase(
+    "register-request-after-number",
+    "counterexample: a request after another register format keeps the block typed",
+    {
+      codes: ["F", "*"],
+      footer: [
+        contactLegal(["Company number: 7842. Please send me the documents."]),
+      ],
+      own: { "Company number: 7842. Please send me the documents.": "T" },
+    }
+  ),
+  contactCase(
+    "marketing",
+    "newsletter, event, social heading and icons below the card fold with it",
+    { footer: contactMarketing }
+  ),
+  contactCase(
+    "marketing-reversed",
+    "invariant: the campaign blocks in reverse order",
+    { footer: contactMarketing.toReversed() }
+  ),
+  contactCase(
+    "marketing-single-newlines",
+    "invariant: the campaign blocks without blank lines between them",
+    { footer: [contactMarketing] }
+  ),
+  contactCase(
+    "marketing-without-social",
+    "invariant: the campaign without its social block",
+    { footer: [contactMarketing[0], contactMarketing[2]] }
+  ),
+  contactCase(
+    "event-alone",
+    "counterexample: a typed sentence about an event stays typed",
+    { above: [contactIntro, "", contactMarketing[2]], card: [] }
+  ),
+  ...(
+    [
+      [
+        "event-negated",
+        "Der Kongress findet nicht am 3. bis 5. Juni 2027 statt.",
+      ],
+      [
+        "newsletter-request",
+        "Bitte senden Sie mir unseren [Newsletter](https://example.test/news).",
+      ],
+      ["event-postponed", "The conference on 5 June 2027 was postponed."],
+      ["event-cancelled", "Die Tagung am 5. Juni 2027 entfällt."],
+    ] as const
+  ).map(([id, typed]) =>
+    contactCase(
+      id,
+      `counterexample: a typed change below the campaign keeps the campaign typed (${id})`,
+      {
+        codes: ["F", "M"],
+        footer: [...contactMarketing, typed],
+        own: { [typed]: "T" },
+      }
+    )
+  ),
+  ...(
+    [
+      [
+        "full-reordered-fields",
+        {
+          footer: [
+            ...contactMarketing,
+            contactLegal([contactSeat, contactRegister]),
+            contactTerms,
+          ],
+        },
+      ],
+      [
+        "full-contact-first",
+        {
+          card: contactCard(
+            [
+              "mira@example.test",
+              contactPhone,
+              "www.example.test",
+              contactAddress.join("\n"),
+            ],
+            "\n"
+          ),
+          codes: ["S", "S"],
+          footer: contactFull,
+        },
+      ],
+      [
+        "full-interleaved-rows",
+        {
+          card: contactCard([
+            contactCompany,
+            contactPhone,
+            "Mühlweg 7",
+            "12345 Teststadt",
+            "www.example.test",
+            "mira@example.test",
+          ]),
+          footer: contactFull,
+        },
+      ],
+      [
+        "full-reordered-blocks",
+        { footer: [contactLegal(), contactTerms, ...contactMarketing] },
+      ],
+      [
+        "extra-numbers",
+        {
+          card: contactCard([
+            contactAddress.join("\n"),
+            "Tel. +49 30 5550201",
+            "Mobil +49 30 5550202",
+            "Fax +49 30 5550203",
+            "mira@example.test",
+            "www.example.test",
+          ]),
+          footer: contactFull,
+        },
+      ],
+      [
+        "extra-numbers-single-newlines",
+        {
+          card: contactCard(
+            [
+              "mira@example.test",
+              "Tel. +49 30 5550201",
+              "Mobil +49 30 5550202",
+              "Fax +49 30 5550203",
+              contactCompany,
+              "Mühlweg 7",
+              "12345 Teststadt",
+              "www.example.test",
+            ],
+            "\n"
+          ),
+          codes: ["S", "S"],
+          footer: contactFull,
+        },
+      ],
+      [
+        "directors-one-row",
+        {
+          footer: [
+            ...contactMarketing,
+            contactLegal(undefined, [
+              "Geschäftsführer: Dr. Mira Beispiel, Jonas Muster, Kim Probe",
+            ]),
+            contactTerms,
+          ],
+        },
+      ],
+      [
+        "directors-wrapped",
+        {
+          footer: [
+            ...contactMarketing,
+            contactLegal(undefined, [
+              "Geschäftsführer: Dr. Mira Beispiel,",
+              "Jonas Muster,",
+              "Kim Probe",
+            ]),
+            contactTerms,
+          ],
+        },
+      ],
+      [
+        "directors-labelled",
+        {
+          footer: [
+            ...contactMarketing,
+            contactLegal(undefined, [
+              "Geschäftsführer: Dr. Mira Beispiel",
+              "Geschäftsführer: Jonas Muster",
+              "Geschäftsführerin: Kim Probe",
+            ]),
+            contactTerms,
+          ],
+        },
+      ],
+      ["legal-and-terms", { footer: [contactLegal(), contactTerms] }],
+      ["legal-only", { footer: [contactLegal()] }],
+      [
+        "partial-campaign",
+        { footer: [contactMarketing[0], contactLegal(), contactTerms] },
+      ],
+      [
+        "three-campaign-blocks",
+        {
+          footer: [
+            ...contactMarketing.slice(0, 3),
+            contactLegal(),
+            contactTerms,
+          ],
+        },
+      ],
+    ] satisfies [string, ContactMail][]
+  ).map(([id, mail]) =>
+    contactCase(
+      id,
+      `invariant: the card, campaign, register and terms fold as one footer (${id})`,
+      mail
+    )
+  ),
+  contactCase(
+    "legal-request",
+    "counterexample: a request to update the legal details with the rows typed below it",
+    {
+      above: [
+        "Bitte aktualisieren Sie unsere Angaben im Impressum:",
+        contactCompany,
+        contactRegister,
+        contactSeat,
+        "Geschäftsführer: Dr. Mira Beispiel",
+        "Ist das so vollständig?",
+      ],
+      card: [],
+    }
+  ),
+  contactCase(
+    "register-prose-and-request",
+    "counterexample: register prose and a request about the officers stay typed",
+    {
+      above: [
+        "Die Handelsregisternummer HRB 1234 beim Amtsgericht Teststadt steht im Impressum.",
+        "",
+        "Bitte prüfen Sie, ob die Geschäftsführer-Angabe noch stimmt.",
+      ],
+      card: [],
+    }
+  ),
+  contactCase(
+    "incomplete-legal",
+    "counterexample: officers and seat without a register number stay typed below the card",
+    {
+      codes: ["F", "M"],
+      footer: [
+        [
+          contactRule,
+          "Geschäftsführer: Dr. Mira Beispiel",
+          contactSeat,
+          contactRule,
+        ],
+      ],
+      own: { "Geschäftsführer: Dr. Mira Beispiel": "T", [contactSeat]: "T" },
+    }
+  ),
+  contactCase(
+    "trailing-request",
+    "counterexample: a request below the card stays typed",
+    { below: ["Bitte schicken Sie mir vorher die Unterlagen."] }
+  ),
+  contactCase(
+    "correction-in-full-footer",
+    "counterexample: a correction inside the register block keeps the footer typed",
+    {
+      codes: ["F", "M"],
+      footer: [
+        ...contactMarketing,
+        contactLegal([
+          `${contactRegister}. Bitte korrigieren Sie das auf HRB 5678.`,
+          contactSeat,
+        ]),
+        contactTerms,
+      ],
+      own: {
+        [`${contactRegister}. Bitte korrigieren Sie das auf HRB 5678.`]: "T",
+      },
+    }
+  ),
+  contactCase(
+    "trailing-correction",
+    "counterexample: a correction below the full footer stays typed",
+    {
+      below: ["Bitte korrigieren Sie HRB 1234 auf HRB 5678."],
+      codes: ["F", "*"],
+      footer: contactFull,
+    }
+  ),
+  contactCase(
+    "question-in-card",
+    "counterexample: a question between the contact rows stays typed",
+    {
+      card: contactCard([
+        contactAddress.join("\n"),
+        contactPhone,
+        "Ist die Durchwahl noch aktuell?",
+        "mira@example.test",
+        "www.example.test",
+      ]),
+      codes: ["*", "*"],
+      footer: contactFull,
+      own: { "Ist die Durchwahl noch aktuell?": "T" },
+    }
+  ),
+  contactCase(
+    "question-in-register",
+    "counterexample: a question inside the register block keeps the footer typed",
+    {
+      codes: ["F", "M"],
+      footer: [
+        ...contactMarketing,
+        contactLegal([
+          contactRegister,
+          contactSeat,
+          "Ist die HRB-Nummer noch aktuell?",
+        ]),
+        contactTerms,
+      ],
+      own: { "Ist die HRB-Nummer noch aktuell?": "T" },
+    }
+  ),
+  contactCase(
+    "trailing-question",
+    "counterexample: a question below the full footer stays typed",
+    {
+      below: ["Können Sie die neue Nummer bestätigen?"],
+      codes: ["F", "M"],
+      footer: contactFull,
+    }
+  ),
+];
+
+const noticeReply = "Die Unterlagen sind angehängt.";
+const noticeAttribution = "Am Montag schrieb Alex:";
+
+const confidentialityNotice = [
+  "Diese E-Mail ist vertraulich und nur für die Empfängerin bestimmt.",
+  "Wurde sie irrtümlich an Sie gesendet, löschen Sie diese Nachricht bitte.",
+];
+
+const automationNotice = [
+  "Diese Nachricht wurde automatisch erstellt.",
+  "Bitte nicht direkt antworten.",
+];
+
+const noticeCase = (
+  id: string,
+  scenario: string,
+  noticeRows: readonly Row[],
+  crlf = false
+) => {
+  const item: SectionCase = {
+    ...contactSender,
+    id: `notice-${id}`,
+    lang: "de",
+    rows: noticeRows,
+    scenario,
+    source: "disclaimer matrix of the mail-boundary review",
+    thread: [],
+  };
+
+  if (crlf) {
+    item.input = { text: textOf(noticeRows).replaceAll("\n", "\r\n") };
+  }
+
+  return item;
+};
+
+const afterQuote = (
+  separator: string,
+  notice: readonly Row[],
+  quoted = "> Bitte prüfen Sie die Fassung.",
+  between: readonly Row[] = []
+) =>
+  [
+    ["T", noticeReply],
+    "",
+    ["Q", noticeAttribution],
+    ["Q", quoted],
+    "",
+    ...between,
+    ["H", separator],
+    ...notice,
+  ] satisfies Row[];
+
+const wrappedConfidentiality: readonly Row[] = [
+  ["H", confidentialityNotice[0]],
+  ["H", `   ${confidentialityNotice[1]}`],
+];
+
+const typedNotice = (code: Code) =>
+  [["M", confidentialityNotice.join(" ")]].map(
+    ([, text]) => [code, text] as const
+  );
+
+const automatedMail = (
+  marker: string,
+  {
+    above = [],
+    blank = false,
+    below = [],
+    notice = automationNotice.join(" "),
+    typed,
+  }: {
+    above?: readonly Row[];
+    blank?: boolean;
+    below?: readonly Row[];
+    notice?: string;
+    typed?: Row;
+  } = {}
+) =>
+  [
+    ["M", "Hallo Mira,"],
+    "",
+    ["T", "anbei die Unterlagen."],
+    "",
+    ...above,
+    ...notice.split("\n").map((line) => ["M", line] as const),
+    "",
+    ...(typed ? [typed, blankRow] : []),
+    ["H", marker],
+    ...(blank ? [blankRow] : []),
+    ["H", confidentialityNotice.join(" ")],
+    ...below,
+  ] satisfies Row[];
+
+const visibleNotice = (row: Row) =>
+  row !== "" && row[0] === "H" ? (["M", row[1]] satisfies Row) : row;
+
+const legalReply = "Freigabe 😀";
+
+const legalNotice =
+  "Diese Nachricht ist vertraulich und nur für den Empfänger bestimmt. Falls Sie sie irrtümlich erhalten haben, löschen Sie sie.";
+
+const legalPrefix = [
+  ["T", legalReply],
+  "",
+  ["Q", noticeAttribution],
+  ["Q", "> Alte Frage"],
+  "",
+  ["H", "---"],
+  "",
+] satisfies Row[];
+
+const framedRows = [
+  ["M", "Status updated."],
+  "",
+  ["M", "Automatically generated notification. Do not reply."],
+  "",
+] satisfies Row[];
+
+const framed =
+  "*** This message is confidential and intended only for the recipient. If received in error, notify the sender.";
+
+const noticeMatrix: SectionCase[] = [
+  noticeCase(
+    "after-quote",
+    "a confidentiality notice below a separator after quoted history is hidden",
+    afterQuote("---", [["H", confidentialityNotice.join(" ")]])
+  ),
+  ...[false, true].map((crlf) =>
+    noticeCase(
+      `after-quote-wrapped${crlf ? "-crlf" : ""}`,
+      "invariant: the notice wrapped and indented below a padded separator",
+      afterQuote("  ---  ", wrappedConfidentiality),
+      crlf
+    )
+  ),
+  noticeCase(
+    "after-quote-colon",
+    "invariant: a quoted line ending in a colon does not introduce the notice",
+    afterQuote(
+      "---",
+      [["H", confidentialityNotice.join(" ")]],
+      "> Bitte prüfen Sie die Fassung:"
+    )
+  ),
+  ...["\n\n", "\n"].map((spacing, at) =>
+    noticeCase(
+      `after-quote-addition-${at}`,
+      "counterexample: a typed addition below the notice keeps it all visible",
+      [
+        ...afterQuote("---", typedNotice("M")).map(visibleNotice),
+        ...(spacing === "\n\n" ? [blankRow] : []),
+        ["T", "Bitte ändern Sie den Termin auf Freitag."],
+      ] satisfies Row[]
+    )
+  ),
+  ...[":", "."].map((end) =>
+    noticeCase(
+      `after-quote-example${end === ":" ? "-colon" : ""}`,
+      "counterexample: a typed line that introduces an example keeps the notice visible",
+      afterQuote("---", typedNotice("M"), undefined, [
+        ["T", `Hier ist ein Beispieltext für den Footer${end}`],
+        "",
+      ]).map(visibleNotice)
+    )
+  ),
+  noticeCase(
+    "automated",
+    "a confidentiality notice behind stars below an automation notice is hidden",
+    automatedMail("*** ")
+  ),
+  ...[false, true].map((crlf) =>
+    noticeCase(
+      `automated-wrapped${crlf ? "-crlf" : ""}`,
+      "invariant: the automation notice wrapped and indented, stars padded",
+      automatedMail("  ***  ", {
+        notice: `${automationNotice[0]}\n   ${automationNotice[1]}`,
+      }),
+      crlf
+    )
+  ),
+  noticeCase(
+    "automated-bare-stars",
+    "invariant: the stars without a trailing space",
+    automatedMail("***")
+  ),
+  noticeCase(
+    "automated-blank-after-stars",
+    "invariant: a blank line between the stars and the notice",
+    automatedMail("*** ", { blank: true })
+  ),
+  noticeCase(
+    "automated-addition-above",
+    "counterexample: a typed request between the automation notice and the stars keeps all visible",
+    automatedMail("*** ", {
+      below: [],
+      typed: ["T", "Bitte ändern Sie den Termin auf Freitag."],
+    }).map(visibleNotice)
+  ),
+  noticeCase(
+    "automated-addition-below",
+    "counterexample: a typed request below the framed notice keeps all visible",
+    automatedMail("*** ", {
+      below: ["", ["T", "Bitte ändern Sie den Termin auf Freitag."]],
+    }).map(visibleNotice)
+  ),
+  noticeCase(
+    "automated-example-heading",
+    "counterexample: an automation notice below an example heading keeps the notice visible",
+    automatedMail("*** ", { above: [["T", "Beispieltext:"], ""] }).map(
+      visibleNotice
+    )
+  ),
+  noticeCase(
+    "automated-example-inline",
+    "counterexample: an automation notice introduced as an example keeps the notice visible",
+    automatedMail("*** ", {
+      notice: `Beispieltext: ${automationNotice.join(" ")}`,
+    }).map(visibleNotice)
+  ),
+  ...(
+    [
+      ["legal-original", legalNotice, undefined],
+      ["legal-wrapped", legalNotice.replace(" Falls", "\nFalls"), undefined],
+      [
+        "legal-unfinished-request",
+        legalNotice.slice(0, -1),
+        "Bitte senden Sie mir den Vertrag.",
+      ],
+      [
+        "legal-unfinished-personal",
+        legalNotice.slice(0, -1),
+        "Ich habe das Angebot angenommen.",
+      ],
+      ["legal-first-person", legalNotice, "Ich habe das Angebot angenommen."],
+      ["legal-request", legalNotice, "Bitte senden Sie mir den Vertrag."],
+      ["legal-unrelated-action", legalNotice, "Please delete my account."],
+      ["legal-statement", legalNotice, "Die Lieferung erfolgt am Freitag."],
+    ] as const
+  ).map(([id, text, answer]) =>
+    noticeCase(
+      id,
+      answer
+        ? "counterexample: a typed row in the notice's paragraph keeps it visible"
+        : "a notice below quoted history and a separator is hidden",
+      answer
+        ? [
+            ...legalPrefix.map((row) => visibleNotice(row)),
+            ...text.split("\n").map((line) => ["M", line] as const),
+            ["T", answer],
+          ]
+        : [
+            ...legalPrefix,
+            ...text.split("\n").map((line) => ["H", line] as const),
+          ]
+    )
+  ),
+  noticeCase(
+    "legal-short-answer",
+    "counterexample: a short answer on the notice's own row keeps it visible",
+    [
+      ...legalPrefix.map((row) => visibleNotice(row)),
+      ["T", `${legalNotice} I approve the draft.`],
+    ]
+  ),
+  ...(
+    [
+      ["framed", [`${framed} ***`]],
+      [
+        "framed-attribution",
+        [
+          `${framed} Views expressed in this message belong to the sender. Thank you. ***`,
+        ],
+      ],
+      [
+        "framed-wrapped",
+        [framed, "Please notify the sender and delete this email. ***"],
+      ],
+      [
+        "framed-warning",
+        [`${framed} Distribution of this email is prohibited. ***`],
+      ],
+    ] as const
+  ).map(([id, lines]) =>
+    noticeCase(
+      id,
+      "a notice framed by stars below an automation notice is hidden",
+      [...framedRows, ...lines.map((line) => ["H", line] as const)]
+    )
+  ),
+  noticeCase(
+    "framed-text-beyond",
+    "counterexample: text after the closing stars keeps the framed notice visible",
+    [...framedRows, ["T", `${framed} *** Please delete my account.`]]
+  ),
+];
+
 /** Business cards and company footers: register and legal rows, disclaimers and notices, automated and address footers. */
 export const cases: readonly SectionCase[] = [
   ...disclaimers,
@@ -7371,4 +8183,6 @@ export const cases: readonly SectionCase[] = [
   ...knownCardGaps,
   ...semanticCards,
   ...signedCardFooters,
+  ...contactFooters,
+  ...noticeMatrix,
 ];

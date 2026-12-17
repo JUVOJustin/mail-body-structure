@@ -14,7 +14,12 @@ import {
 } from "../src/markdown.ts";
 import { cases } from "./markdown.fixture.ts";
 import type { MarkdownCase } from "./markdown.fixture.ts";
-import { gapMessage, gapState } from "./sections.test-utils.ts";
+import {
+  gapMessage,
+  gapState,
+  preparedPaths,
+  renderedMarkdown,
+} from "./sections.test-utils.ts";
 
 const convert = ({ input, options, source }: MarkdownCase) => {
   const run = source === "text" ? textMailMarkdown : htmlMailMarkdown;
@@ -368,4 +373,116 @@ describe("marked canaries", () => {
       ).toBe(true);
     }
   );
+});
+
+describe("malformed HTML and Markdown", () => {
+  test("well-formed HTML converts and reads alike on every prepared path", () => {
+    const markdown = htmlMailMarkdown(
+      "<p>Hallo <b>Welt</b></p><p>Zweite Zeile</p>"
+    );
+
+    const paths = preparedPaths(markdown);
+
+    expect(markdown).toBe("Hallo **Welt**\n\nZweite Zeile");
+    expect(paths.problems).toStrictEqual([]);
+    expect(paths.text).toMatch(/Hallo Welt/u);
+    expect(paths.text).toMatch(/Zweite Zeile/u);
+  });
+
+  test.each([
+    [
+      "<p>Hallo <b>Welt</p><p>Zweite <i>Zeile</b></i></div>",
+      ["Hallo", "Welt", "Zweite", "Zeile"],
+    ],
+    ["<p>Dritte <b>Zeile", ["Dritte", "Zeile"]],
+  ])("broken nesting in %j keeps its text", (html, phrases) => {
+    const markdown = htmlMailMarkdown(html);
+    const paths = preparedPaths(markdown);
+
+    expect(markdown).not.toMatch(/<\/?(?:b|i|p|div)\b/u);
+    expect(paths.problems).toStrictEqual([]);
+
+    for (const phrase of phrases) {
+      expect(paths.text).toContain(phrase);
+      expect(paths.html).toContain(phrase);
+    }
+  });
+
+  test("an unclosed comment, styles and scripts drop the text they hide", () => {
+    const comment = htmlMailMarkdown("<p>Vorher</p><!-- offen <p>Nachher</p>");
+
+    const hidden = htmlMailMarkdown(
+      "<style>.x{color:red}</style><p>Text</p><script>alert(1)</script>"
+    );
+
+    expect({ comment, hidden }).toStrictEqual({
+      comment: "Vorher",
+      hidden: "Text",
+    });
+    expect(preparedPaths(comment).problems).toStrictEqual([]);
+    expect(preparedPaths(hidden).problems).toStrictEqual([]);
+  });
+
+  test("Markdown headings, lists and fences render on every prepared path", () => {
+    const body = [
+      "## Ablauf",
+      "",
+      "- **Erster** Punkt",
+      "- Zweiter Punkt",
+      "",
+      "```js",
+      "const x = 1;",
+      "```",
+    ].join("\n");
+
+    const paths = preparedPaths(body);
+
+    expect(paths.problems).toStrictEqual([]);
+    expect(paths.html).toMatch(/<h2>Ablauf<\/h2>/u);
+    expect(paths.html).toMatch(/<strong>Erster<\/strong>/u);
+    expect(paths.text).toMatch(/Zweiter Punkt/u);
+    expect(paths.text).toMatch(/const x = 1;/u);
+  });
+
+  test.each([
+    ["Text **fett\n\nNächster Absatz", ["Text **fett", "Nächster Absatz"]],
+    [
+      "Text [Link](https://example.test/x\n\nNächster Absatz",
+      ["Link", "https://example.test/x", "Nächster Absatz"],
+    ],
+    ["Text \\", ["Text", "\\"]],
+  ])("unclosed Markdown in %j keeps its text", (body, phrases) => {
+    const paths = preparedPaths(body);
+
+    expect(paths.problems).toStrictEqual([]);
+    expect(paths.html).toMatch(/Text/u);
+
+    for (const phrase of phrases) {
+      expect(paths.text).toContain(phrase);
+    }
+  });
+
+  test("an unsafe link and a script render without either", () => {
+    const paths = preparedPaths(
+      "Text [Link](javascript:alert(1)) und <script>alert(1)</script>"
+    );
+
+    expect(paths.problems).toStrictEqual([]);
+    expect(paths.text).toMatch(/Text Link und/u);
+    expect(paths.html).not.toMatch(/javascript:|<script/u);
+  });
+
+  test("an unclosed fence takes the following paragraph into its block", () => {
+    const body = "```js\nconst x = 1;\n\nNächster Absatz";
+    const fenced = renderedMarkdown(body);
+
+    expect(preparedPaths(body).problems).toStrictEqual([]);
+    expect(fenced.html.match(/<pre\b/gu)?.length).toBe(1);
+    expect(fenced.html).toMatch(
+      /<pre[^>]*>[\s\S]*const x = 1;[\s\S]*Nächster Absatz[\s\S]*<\/pre>/u
+    );
+    expect(fenced.html).not.toMatch(/<\/pre>\s*<p>Nächster Absatz<\/p>/u);
+    expect(fenced.text).toMatch(/const x = 1;/u);
+    expect(fenced.text).toMatch(/Nächster Absatz/u);
+  });
 });
