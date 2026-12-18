@@ -1,11 +1,15 @@
 import { canonicalAddress } from "./contact-key.ts";
+import { anyOf } from "./lexicon/catalog.ts";
+import { firstContactBanner, firstContactLink } from "./lexicon/headers.ts";
 import { onDomain, organizationDomain } from "./mail-domain.ts";
 import { isPrivacyNotice, requestWord } from "./signature-lexicon.ts";
 import { plainLine } from "./thread.ts";
 import type { MailThread } from "./thread.ts";
 
-const identification =
-  /^(?:Sie erhalten nicht (?:häufig|oft) E-Mails von|You (?:don['’]t|do not) often get email from) (?<address>\S+@\S+)\. \[(?:Erfahren Sie, warum dies wichtig ist|Learn why this is important)\]\(https:\/\/aka\.ms\/LearnAboutSenderIdentification\)$/iu;
+const identification = new RegExp(
+  `^${anyOf(firstContactBanner)} (?<address>\\S+@\\S+)\\. \\[${anyOf(firstContactLink)}\\]\\(https:\\/\\/aka\\.ms\\/LearnAboutSenderIdentification\\)$`,
+  "iu"
+);
 
 export const senderTip = (line: string) => {
   if (line.length > 512 || !line.includes("LearnAboutSenderIdentification")) {

@@ -1,5 +1,9 @@
 import type { DefaultTreeAdapterTypes } from "parse5";
 
+import { labelledForwardSubject } from "./conventions.ts";
+import { anyOf } from "./lexicon/catalog.ts";
+import { forwardedWord } from "./lexicon/headers.ts";
+
 /**
  * Mail-client markup that identifies reply history, forwards and attributions
  * independently of the language of their visible labels. Both HTML entry
@@ -116,16 +120,12 @@ export const leadingLines = (node: Element, limit = 12) => {
 
 const banner = /^-{2,}[^-]+-{2,}$/u;
 
-const forwardWord =
-  /forward|weitergeleitet|transféré|réexpédié|doorgestuurd|reenviado|inoltrato|encaminhad|reencaminhad|przekaz|vidarebefordra|videresend|välitet|přeposlan|továbbított|iletilen/iu;
-
-const forwardSubject =
-  /^[^:]{1,40}:\s*(?:fwd?|wg|tr|wtr|rv|reenv|i|enc|doorst|pd|vb|vs|vl)\s*:/iu;
+const forwardWord = new RegExp(anyOf(forwardedWord), "iu");
 
 const forwardIntroduction = (line = "") =>
   (banner.test(line) || line.endsWith(":")) && forwardWord.test(line);
 
-const label = /^[^\s:][^:]{0,39}:\s*\S/u;
+const label = /^[^\s:：][^:：]{0,39}[:：]\s*\S/u;
 
 const forwardedHeader = (lines: string[]) => {
   if (!lines[0]?.endsWith(":")) {
@@ -289,7 +289,9 @@ export const outlookHeaderKind = (node: Node) => {
   const header = headerBlock(node);
 
   if (header) {
-    return leadingLines(header).some((line) => forwardSubject.test(line))
+    return leadingLines(header).some((line) =>
+      labelledForwardSubject.test(line)
+    )
       ? "forward"
       : "history";
   }

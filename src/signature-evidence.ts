@@ -1,5 +1,16 @@
 import { canonicalAddress } from "./contact-key.ts";
 import { lineFeatures } from "./layout-features.ts";
+import { anyOf, wordEnd, wordStart } from "./lexicon/catalog.ts";
+import {
+  forwardedMessageBanner,
+  mailHeaderCc,
+  mailHeaderFrom,
+  mailHeaderSent,
+  mailHeaderSubject,
+  mailHeaderTo,
+  quotedTextNoun,
+  quotedTextPointer,
+} from "./lexicon/headers.ts";
 import { onDomain, organizationDomain, roleMailbox } from "./mail-domain.ts";
 import { registerRow } from "./register-row.ts";
 import { perRow } from "./row-cache.ts";
@@ -638,8 +649,10 @@ const appendRow = (
   return true;
 };
 
-const forwardedHeading =
-  /^(?:[-_ ]*)(?:forwarded message|weitergeleitete nachricht|message transféré|転送メッセージ|الرسالة المعاد توجيهها)(?:[ :：_-]*)$/iu;
+const forwardedHeading = new RegExp(
+  `^(?:[-_ ]*)${anyOf(forwardedMessageBanner)}(?:[ :：_-]*)$`,
+  "iu"
+);
 
 const unmarkedAllowed = (
   previous: string,
@@ -706,8 +719,10 @@ const tailLimit = { characters: 1200, paragraphs: 3 };
 
 const linkTarget = /\]\([^()\s]*\)|<?https?:\/\/[^\s<>)]+>?/giu;
 
-const historyRow =
-  /^(?:(?:von|from|de|da|van|od|an|to|cc|gesendet|sent|date|datum|envoyé|enviado|betreff|subject|objet|asunto)\s*[:：]|[-_*=]{3,}|--.*--$)/iu;
+const historyRow = new RegExp(
+  `^(?:${anyOf(mailHeaderFrom, mailHeaderTo, mailHeaderCc, mailHeaderSent, mailHeaderSubject)}\\s*[:：]|[-_*=]{3,}|--.*--$)`,
+  "iu"
+);
 
 const actionLink = /^\[[^\][\n]+\]\(<?[^()\s<>]+>?\)$/u;
 
@@ -2038,15 +2053,17 @@ const continuesCompactSignOff = (rows: readonly string[]) => {
   return rest.length > 0 && !rest.every((row) => isFooterParagraph([row]));
 };
 
+const textQuestion = new RegExp(
+  `${wordStart}${anyOf(quotedTextPointer)}\\s+${anyOf(quotedTextNoun)}${wordEnd}`,
+  "iu"
+);
+
 const leadsIn = (previous: string) => {
   const text = visibleText(previous);
 
   return (
     introducedCard(text) ||
-    (/[?？]$/u.test(text) &&
-      /\b(?:this|following|below|diese[snrm]?|folgende[snrm]?|ce|cette|suivant[e]?)\s+(?:text|texte|wording|notice|disclaimer|signature?|footer|hinweis|formulierung|klausel)\b/iu.test(
-        text
-      )) ||
+    (/[?？]$/u.test(text) && textQuestion.test(text)) ||
     (requestWord.test(text) && !/[.!?。！？]["”»)]?$/u.test(text))
   );
 };

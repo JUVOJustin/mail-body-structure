@@ -8,6 +8,15 @@ import {
   wrappedAttribution,
 } from "./conventions.ts";
 import type { HeaderFieldRows } from "./conventions.ts";
+import { anyOf } from "./lexicon/catalog.ts";
+import {
+  articleOrName,
+  attributionOpener,
+  attributionVerb,
+  functionWord as functionWords,
+  nameConjunction,
+  nameParticle as nameParticles,
+} from "./lexicon/headers.ts";
 import { plainLine } from "./thread.ts";
 
 /** The deepest level of quoted mails that is split by default, and the most a caller can ask for. */
@@ -160,8 +169,10 @@ const attributionWordings = [
   /^Op (?<date>.+?) schreef (?<who>.+)$/iu,
 ];
 
-const datedWording =
-  /^(?:On|Le|El|Il(?: giorno)?|Em) (?<rest>.+?) ?(?:wrote|a écrit|escribió|ha scritto|escreveu)$/iu;
+const datedWording = new RegExp(
+  `^${anyOf(attributionOpener)} (?<rest>.+?) ?${anyOf(attributionVerb)}$`,
+  "iu"
+);
 
 const stampEnd =
   /(?<![\d:./-])(?<number>\d[\d:./-]*)(?<cjk>[年月日])?(?:\([月火水木金土日]\))?(?<clock>\s?(?:[AaPp]\.?[Mm]\.?|[Uu]hr|h)\b)?(?:\s*\(?(?:[A-Z]{2,5}|[+-]\d{4})\)?)?(?<mark>[,;])?\s+(?=\D)/gu;
@@ -242,31 +253,14 @@ const maxAttributionRow = 400;
 
 const maxSenderWords = 6;
 
-const nameParticle =
-  /^(?:von|van|vom|zu|zur|de|del|della|der|den|des|di|da|dos|das|du|la|le|los|las|bin|ibn|al|el|ten|ter|and|und|et|e|y|via|of|&)$/iu;
-
-const functionWord = new RegExp(
-  `^(?:${[
-    "the|this|that|these|those|me|us|my|our|we|you|your|he|she|they|his|her|its|their",
-    "someone|somebody|anyone|anybody|everyone|everybody|nobody",
-
-    "der|die|das|dem|ein|eine|einen|einem|einer|mir|mich|uns|wir|ich|ihr|ihre|ihrem",
-    "ihren|sie|er|unser|unsere|unserem|mein|meine|dein|deine|sein|seine|dieser|diese",
-    "dieses|jemand|niemand|jeder|jede|alle|man|folgendes",
-
-    "les|un|une|nous|moi|vous|notre|votre|nos|vos|ce|cet|cette|ces|son|sa|ses|leur",
-    "leurs|il|elle|ils|elles|quelqu['’]un|personne",
-
-    "yo|lo|su|sus|este|esta|estos|estas|ese|esa|usted|ustedes|alguien|nadie|nuestro",
-    "nuestra",
-
-    "il|gli|noi|lei|lui|loro|questo|questa|questi|queste|quello|quella|qualcuno",
-    "nessuno|suo|sua|nostro|nostra",
-  ].join("|")})$`,
+const nameParticle = new RegExp(
+  `^${anyOf(nameParticles, nameConjunction)}$`,
   "iu"
 );
 
-const nameOrArticle = /^(?:A|An|Le|La|El|Los|Las|Mon|Ma|Mi|Tu)$/u;
+const functionWord = new RegExp(`^${anyOf(functionWords)}$`, "iu");
+
+const nameOrArticle = new RegExp(`^${anyOf(articleOrName)}$`, "u");
 
 const caseless = (word: string) =>
   /\p{L}/u.test(word) && !/[\p{Lu}\p{Ll}\p{Lt}]/u.test(word);
