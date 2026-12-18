@@ -625,25 +625,12 @@ const noticeCases = notices.flatMap(([lang, notice, prose]) => {
   ];
 
   return [
-    lang === "en"
-      ? lexiconCase(
-          "notifyMe:en:original",
-          "a one-person office's notice asks to be told of a misdirected mail",
-          body,
-          `${openingCodes} S S ${cardCodes(kit, "S")} M`,
-          {
-            gap: {
-              note: "The disclaimer check drops 'notify me', but the paragraph check below a card still reads 'me' as the writer speaking and keeps the notice. It is shown, not hidden, so no typed text is at risk.",
-              wanted: ["M", "T", "H", "H", "H", "H", "H", "H"],
-            },
-          }
-        )
-      : lexiconCase(
-          `notifyMe:${lang}:original`,
-          "a one-person office's notice asks to be told of a misdirected mail and stays hidden",
-          body,
-          `${openingCodes} H H ${cardCodes(kit, "H")} H`
-        ),
+    lexiconCase(
+      `notifyMe:${lang}:original`,
+      "a one-person office's notice asks to be told of a misdirected mail and stays hidden",
+      body,
+      `${openingCodes} H H ${cardCodes(kit, "H")} H`
+    ),
     typedProse(`notifyMe:${lang}`, prose),
   ];
 });
