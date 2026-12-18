@@ -9140,6 +9140,33 @@ const bilingualBulletCard = {
   ] satisfies Row[],
 };
 
+const bilingualDifferingDomainCard = {
+  de: [
+    ["F.layout", "Moorbrook Secure AG • Kaiweg 18"],
+    [
+      "F.layout",
+      "D-12345 Northport, Nordland • <http://www.moorbrook-software.example/>",
+    ],
+    "",
+    [
+      "F.layout",
+      "Amtsgericht Northport HRB 12345 • USt-IdNr.: DE 123 456 789 • St.-Nr.: 12/345/67890",
+    ],
+  ] satisfies Row[],
+  en: [
+    ["F.layout", "Moorbrook Secure AG • Kaiweg 18"],
+    [
+      "F.layout",
+      "D-12345 Northport, Northland • <https://www.moorbrook-software.example/>",
+    ],
+    "",
+    [
+      "F.layout",
+      "Amtsgericht Northport HRB 12345 • VAT-No.: DE 123 456 789 • Tax No.: 12/345/67890",
+    ],
+  ] satisfies Row[],
+};
+
 const bilingualPlainCard = {
   de: [
     ["F.layout", "Moorbrook Secure AG"],
@@ -9218,6 +9245,16 @@ const bilingualLetterCases: SectionCase[] = [
       "original: a bilingual letter with two sign-offs and cards marks both signatures and keeps the second greeting as message",
   },
   {
+    id: "bilingual-letter-original-thread-english-then-german",
+    lang: "en",
+    author: "incoming\u0000no-reply",
+    from: "no-reply@moorbrook-secure.example",
+    thread: [],
+    rows: [...bilingualLetter("en"), "", ...bilingualLetter("de")],
+    scenario:
+      "original: the bilingual letter in a thread whose sender mailbox matches the cards marks both signatures",
+  },
+  {
     id: "bilingual-letter-invariant-german-then-english",
     lang: "de",
     rows: [...bilingualLetter("de"), "", ...bilingualLetter("en")],
@@ -9273,6 +9310,31 @@ const bilingualLetterCases: SectionCase[] = [
     ],
     scenario:
       "invariant: plain cards without bullets repeat the same values and mark both signatures",
+  },
+  {
+    id: "bilingual-letter-invariant-differing-domains",
+    lang: "en",
+    rows: [
+      ...bilingualLetter("en", bilingualDifferingDomainCard),
+      "",
+      ...bilingualLetter("de", bilingualDifferingDomainCard),
+    ],
+    scenario:
+      "invariant: the letter versions link different domains while their cards share register number, VAT number, postcode and names, so both signatures fold",
+  },
+  {
+    id: "bilingual-letter-invariant-differing-domains-thread",
+    lang: "en",
+    author: "incoming\u0000no-reply",
+    from: "no-reply@moorbrook-secure.example",
+    thread: [],
+    rows: [
+      ...bilingualLetter("en", bilingualDifferingDomainCard),
+      "",
+      ...bilingualLetter("de", bilingualDifferingDomainCard),
+    ],
+    scenario:
+      "invariant: in a thread whose sender mailbox matches only the second card, the shared card identity still separates the two letter versions",
   },
   {
     id: "bilingual-letter-invariant-crlf",
@@ -9343,6 +9405,41 @@ const bilingualLetterCases: SectionCase[] = [
     ],
     scenario:
       "counterexample: a new greeting that adds a request without a card stays message",
+  },
+  {
+    id: "bilingual-letter-counterexample-sender-card-after-typed-text",
+    lang: "en",
+    author: "incoming\u0000no-reply",
+    from: "no-reply@moorbrook-secure.example",
+    thread: [],
+    rows: [
+      ["M", "Dear customer,"],
+      "",
+      ["T", "Thank you for your file."],
+      "",
+      ["M", "Best regards,"],
+      ["M", "Harbour Team"],
+      "",
+      ["M", "Harbour Tools Ltd • Mill Lane 12"],
+      ["M", "40210 Eastport • <https://www.harbour-tools.example/>"],
+      "",
+      ["M", "Hello team,"],
+      "",
+      ["T", "Please review the attached summary and reply by Friday."],
+      "",
+      ["F.layout", "Best regards,"],
+      ["F.layout", "Threat Desk Team"],
+      "",
+      ["F.layout", "Moorbrook Secure AG • Kaiweg 18"],
+      [
+        "F.layout",
+        "D-12345 Northport, Northland • <https://www.moorbrook-secure.example/>",
+      ],
+      "",
+      ["F.layout", "Amtsgericht Northport HRB 12345 • VAT-No.: DE 123 456 789"],
+    ],
+    scenario:
+      "counterexample: a sender-matching card after a new greeting and typed text, without a repeated earlier card, keeps the greeting and typed text as message",
   },
   {
     id: "bilingual-letter-counterexample-forwarded-message-after-card",

@@ -337,6 +337,25 @@ const segmentContext = (
   } satisfies SegmentContext;
 };
 
+const runContext = (
+  input: LayoutInput,
+  protect: ReadonlySet<number>,
+  inHistory: (line: string) => boolean,
+  pasted: ReadonlySet<number> | undefined,
+  repetition: boolean,
+  ignoreSender: boolean
+) => {
+  const base = segmentContext(input, protect, inHistory, pasted);
+  const withSender = ignoreSender ? { ...base, sender: undefined } : base;
+
+  return {
+    context: repetition
+      ? withSender
+      : { ...withSender, repeatedBySender: undefined },
+    repeats: base.repeatedBySender,
+  };
+};
+
 const leadRows = (lines: readonly string[], start: number, at: number) => {
   let previous = -1;
   let rows = 0;
@@ -1157,14 +1176,20 @@ const splitRun = (
   authored: Authored,
   inHistory: (line: string) => boolean,
   pasted?: ReadonlySet<number>,
-  repetition = true
+  repetition = true,
+  ignoreSender = false
 ) => {
   const { lines } = input;
   const protect = new Set<number>();
-  const full = segmentContext(input, protect, inHistory, pasted);
-  const repeats = full.repeatedBySender;
 
-  const context = repetition ? full : { ...full, repeatedBySender: undefined };
+  const { context, repeats } = runContext(
+    input,
+    protect,
+    inHistory,
+    pasted,
+    repetition,
+    ignoreSender
+  );
 
   const site = context.sender?.site;
 
@@ -1247,9 +1272,18 @@ const runMarks = (
   pasted: ReadonlySet<number> | undefined,
   repetition: boolean,
   repeatedLimit = input.lines.length,
-  allowOwner = false
+  allowOwner = false,
+  ignoreSender = false
 ) => {
-  const found = splitRun(input, run, authored, inHistory, pasted, repetition);
+  const found = splitRun(
+    input,
+    run,
+    authored,
+    inHistory,
+    pasted,
+    repetition,
+    ignoreSender
+  );
 
   return found
     ? marksOf(
@@ -1644,6 +1678,12 @@ const cardIdentity = (lines: readonly string[], split: LayoutSplit) => {
       continue;
     }
 
+    const row = plainLine(line);
+
+    if (isSignOff(row)) {
+      continue;
+    }
+
     const f = lineFeatures(line, i);
 
     for (const host of f.hosts) {
@@ -1660,7 +1700,7 @@ const cardIdentity = (lines: readonly string[], split: LayoutSplit) => {
       }
     }
 
-    for (const match of plainLine(line).matchAll(cardNumber)) {
+    for (const match of row.matchAll(cardNumber)) {
       const digits = match[0].replaceAll(/\D/gu, "");
 
       if (digits.length >= 4) {
@@ -1723,7 +1763,11 @@ const letterParts = (
   }
 
   const protect = new Set<number>();
-  const context = segmentContext(input, protect, inHistory, pasted);
+
+  const context = {
+    ...segmentContext(input, protect, inHistory, pasted),
+    sender: undefined,
+  };
 
   const candidates: { cut: number; greeting: number; split: LayoutSplit }[] =
     [];
@@ -1805,6 +1849,7 @@ const signaturesOf = (input: LayoutInput, pasted?: ReadonlySet<number>) => {
           : input.lines.length;
 
       const allowOwner = parts.length > 1;
+      const ignoreSender = parts.length > 1;
 
       const found = runMarks(
         input,
@@ -1814,7 +1859,8 @@ const signaturesOf = (input: LayoutInput, pasted?: ReadonlySet<number>) => {
         pasted,
         true,
         repeatedLimit,
-        allowOwner
+        allowOwner,
+        ignoreSender
       );
 
       const own =
@@ -1830,7 +1876,8 @@ const signaturesOf = (input: LayoutInput, pasted?: ReadonlySet<number>) => {
                 pasted,
                 false,
                 repeatedLimit,
-                allowOwner
+                allowOwner,
+                ignoreSender
               ),
               repeats
             )
