@@ -1,10 +1,62 @@
+import {
+  anyOf,
+  boundedOf,
+  termsIn,
+  termsOf,
+  wordEnd as letterAfter,
+  wordStart,
+} from "./lexicon/catalog.ts";
+import {
+  numberWord,
+  officerAuthority,
+  officerLabel,
+  quantityUnit,
+} from "./lexicon/company.ts";
+import {
+  registerCode,
+  registerCourt,
+  registeredOffice,
+  registerNumberLabel,
+  registerTerm,
+  registerWord,
+  registrationLink,
+  taxIdLabel,
+  taxNumberLabel,
+} from "./lexicon/register.ts";
+import {
+  caseless,
+  eitherOf,
+  spelledOf,
+  spelledTerms,
+} from "./lexicon/spelling.ts";
 import { nameTitle } from "./signature-lexicon.ts";
 
 const span = 240;
 const nameWords = 40;
 
-const labels =
-  /(?:(?<section>HR ?[AB])|(?<trade>RCS|R\.C\.S\.)|(?<tax>USt|Umsatzsteuer|VAT|UID|MwSt|BTW|TVA|P\. ?IVA|Partita IVA|C\. ?F\.|Codice Fiscale)|(?<fiscal>Steuernummer|Steuer-?Nr\.?|St\.?-Nr\.?)|(?<company>Company (?:registration |reg\. )?(?:no|number)\.?|Company registration)|(?<chamber>KvK(?:[- ]?(?:nr|nummer)\.?)?|SIRET|SIREN)|(?<economic>R\.?E\.?A\.?)|(?<identity>CIF|NIF|NIP)|(?<court>Amtsgericht|Registergericht|Handelsregister)|(?<names>Geschäftsführ(?:er|erin|erinnen|ung)|Geschäftsführender? Gesellschafter(?:in)?|Managing Directors?|Vorstand|Vorstandsvorsitzender?|Aufsichtsratsvorsitzender?|Inhaber(?:in)?|Prokurist(?:in)?)|(?<seat>Sitz(?: der Gesellschaft)?)|(?<office>Registered office|Sede legale|Siège social|Domicilio social|Siedziba)|(?<registered>Registered in))(?!\p{L})/giu;
+const seatWords = termsIn(registeredOffice, "de");
+
+const officeWords = termsOf(registeredOffice).filter(
+  (term) => !seatWords.includes(term)
+);
+
+const labelSource = [
+  "(?<section>HR ?[AB])",
+  "(?<trade>RCS|R\\.C\\.S\\.)",
+  "(?<economic>R\\.?E\\.?A\\.?)",
+  "(?<identity>CIF|NIF|NIP)",
+  `(?<fiscal>${spelledOf(taxNumberLabel)})`,
+  `(?<tax>${spelledOf(taxIdLabel)})`,
+  `(?<company>${spelledOf(registerNumberLabel)})`,
+  `(?<chamber>${spelledOf(registerCode)})`,
+  `(?<registered>${caseless("Registered in")})`,
+  `(?<court>${spelledOf(registerCourt, registerTerm)})`,
+  `(?<names>${spelledOf(officerLabel)})`,
+  `(?<seat>${spelledTerms(seatWords)})`,
+  `(?<office>${spelledTerms(officeWords)})`,
+].join("|");
+
+const labels = new RegExp(`(?:${labelSource})(?!\\p{L})`, "gu");
 
 const wordEnd = /[\p{L}\p{N}]/u;
 
@@ -16,7 +68,7 @@ const closes = (rest: string) => {
   return text === "" || separator.test(text);
 };
 
-const anyLabel = new RegExp(labels.source, "iu");
+const anyLabel = new RegExp(labels.source, "u");
 
 const lowerWord = /(?<![\p{L}\p{N}])\p{Ll}/u;
 
@@ -62,14 +114,21 @@ const numbered = (rest: string, least: number) => {
   );
 };
 
-const taxWord =
-  /^[-.\s/]{0,4}(?:Identifikationsnummer|IdNr|Ident|Id|Nr|No|Nummer|number|Reg|registration|intracommunautaire|(?:e|and|und|et|y|&)\s{1,3}(?:C\. ?F\.|Codice Fiscale))(?!\p{L})/iu;
+const taxWord = new RegExp(
+  `^[-.\\s/]{0,4}${eitherOf(caseless(anyOf(numberWord, registerWord)), `${caseless("(?:e|and|und|et|y|&)")}\\s{1,3}${spelledOf(taxNumberLabel)}`)}(?!\\p{L})`,
+  "u"
+);
 
 const taxLead = /^[-.\s]{0,4}:?\s{0,4}/u;
 
 const taxNumber = /^(?:[A-Z]{2,3}[ -]?\d[\d .-]{4,40}|(?:\d[ /.-]?){8,40})/u;
 const date = /^\d{1,4}[-./]\d{1,2}[-./]\d{1,4}(?!\d)/u;
-const currency = /[€$£¥]|(?<!\p{L})(?:eur|euro|usd|chf|gbp)(?!\p{L})/iu;
+
+const currency = new RegExp(
+  `[€$£¥]|${boundedOf(wordStart, letterAfter, [quantityUnit])}`,
+  "iu"
+);
+
 const taxWords = 4;
 
 const taxValue = (after: string) => {
@@ -131,8 +190,7 @@ const connector = /^(?:und|and|et|y|&|&amp|von|van|de|der|den|zu)$/u;
 const nameWord = /^\p{Lu}[\p{L}'’.-]*$/u;
 const bracketed = /^\([^)]{1,12}\)$/u;
 
-const representation =
-  /vertretungsberechtigt|vertretungsbefugt|geschäftsführend|gesellschafter|vorsitzend|authori[sz]ed|jointly/iu;
+const representation = new RegExp(anyOf(officerAuthority), "iu");
 
 const named = (rest: string) => {
   const words = rest.trim().split(/\s+/u, nameWords);
@@ -172,8 +230,10 @@ const month =
 
 const country = /^ {1,3}\p{Lu}\p{Ll}{2,30}(?: (?:and|&) \p{Lu}\p{Ll}{2,30})?/u;
 
-const afterCountry =
-  /^\s{0,3}(?:$|[,;:.·|(–-]|(?:No|Number|Company|under|with)(?!\p{L}))/u;
+const afterCountry = new RegExp(
+  `^\\s{0,3}(?:$|[,;:.·|(–-]|${caseless(anyOf(numberWord, registrationLink))}(?!\\p{L}))`,
+  "u"
+);
 
 const registeredIn = (rest: string) => {
   const match = country.exec(rest);

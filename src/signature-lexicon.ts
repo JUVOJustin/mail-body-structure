@@ -7,6 +7,16 @@ import {
   wordStart,
 } from "./lexicon/catalog.ts";
 import {
+  companyHeading as companyHeadings,
+  deliveryLabel,
+  legalForm,
+  legalFormName,
+  messageNoun,
+  messageReferenceLabel,
+  officerLabel,
+  typedReferenceLabel,
+} from "./lexicon/company.ts";
+import {
   addressee,
   changeRequest as changeRequestTerms,
   companyPossessive,
@@ -40,6 +50,19 @@ import {
   noReplyRequest as noReplyTerms,
   sentMessageLead,
 } from "./lexicon/notices.ts";
+import {
+  newOrOld,
+  registerChange,
+  registerCode,
+  registerCourt,
+  registeredOffice,
+  registerJurisdiction,
+  registerNumberLabel,
+  registerTerm as registerTerms,
+  registerWord as registerWords,
+  registrationSentence,
+} from "./lexicon/register.ts";
+import { eitherOf, spelledOf } from "./lexicon/spelling.ts";
 import { perRow } from "./row-cache.ts";
 import {
   hasLocalizedClosing,
@@ -585,15 +608,14 @@ const pageWord =
 export const isPageLabel = (label: string) =>
   pageWord.test(label.trim().replace(labelEnd, ""));
 
-const officerTitles =
-  "(?:vertretungsberechtigte?r? )?geschäftsführ(?:er|erin|erinnen|ung)|geschäftsführende?r? gesellschafter(?:in)?|managing directors?|directors?|ceo|vorstand|inhaber(?:in)?|prokurist(?:in)?|persönlich haftende gesellschafter(?:in)?|personally liable partner|vertreten durch|represented by";
+const officerTitles = spelledOf(officerLabel);
 
-const officerWord = new RegExp(`^(?:${officerTitles})$`, "iu");
+const officerWord = new RegExp(`^${officerTitles}$`, "u");
 
 /** A row that opens with an officer heading, as "Geschäftsführer:" or "persönlich haftende Gesellschafterin" does. */
 export const opensWithOfficer = new RegExp(
-  `^(?:${officerTitles})(?:\\s*[:：]|\\s|$)`,
-  "iu"
+  `^${officerTitles}(?:\\s*[:：]|\\s|$)`,
+  "u"
 );
 
 /** A heading of the company's officers, as "Geschäftsführer:" above a list of names is. */
@@ -916,22 +938,38 @@ const quotedSaying = /^["“„«»‚‘'].{8,}["”“»«‘’'][.!]?$/u;
 export const isMotto = (line: string) =>
   quotedSaying.test(line.replaceAll(/[*_\\]/gu, "").trim());
 
-const registeredWord =
-  /(?:^|[^\p{L}])(?:registered|incorporated|eingetragen|immatricul\p{L}*|enregistr\p{L}*|inscrit\p{L}*|iscritt\p{L}*|registrat[ao]|registrad[ao]|ingeschreven|zarejestrowan\p{L}*)(?!\p{L})/iu;
+const registeredWord = new RegExp(
+  `(?:^|[^\\p{L}])${anyOf(registrationSentence)}(?!\\p{L})`,
+  "iu"
+);
 
-const registerWord =
-  /(?:^|[^\p{L}])(?:company (?:number|no|reg)|registration|register(?:ed office|s|gericht|nummer|number|court)?|registre|registro|rejestr\p{L}*|rcs|kvk|kamer van koophandel|handelsregister|companies house|amtsgericht|mercantil|imprese|krs|hr[ab]|england|wales|scotland|ireland)(?!\p{L})/iu;
+const registerWord = new RegExp(
+  `(?:^|[^\\p{L}])${spelledOf(
+    registerNumberLabel,
+    registerWords,
+    registeredOffice,
+    registerCode,
+    registerTerms,
+    registerCourt,
+    registerJurisdiction
+  )}(?!\\p{L})`,
+  "u"
+);
 
 const registerNumber =
   /(?<![\p{L}\d])(?:\p{Lu}{1,3}[ -]?)?\d(?:[ ./-]?\d){4,}(?!\d)/u;
 
 const registrationLength = 400;
 
-const changeWord =
-  /(?<!\p{L})(?:no longer|not valid|invalid|outdated|changed|updated|corrected|instead|nicht mehr|ungültig|veraltet|geändert|korrigiert|stattdessen|plus valable|niet meer)(?!\p{L})/iu;
+const changeWord = new RegExp(
+  boundedOf(wordStart, wordEnd, [registerChange]),
+  "iu"
+);
 
-const changedNumber =
-  /(?<!\p{L})(?:new|old|former|neue[nmrs]?|alte[nmrs]?|bisherige[nmrs]?|ancien(?:ne)?|nouve(?:au|lle)|nieuwe?|oude?)(?!\p{L})/u;
+const changedNumber = new RegExp(
+  boundedOf(wordStart, wordEnd, [newOrOld]),
+  "u"
+);
 
 const leadInLabel = (text: string) => {
   const colon = text.search(/[:：]/u);
@@ -968,8 +1006,7 @@ const fiveDigits = /\d(?:\D*\d){4}/u;
 export const isRegistrationNotice = (line: string) =>
   fiveDigits.test(line) && registrationNotice(line);
 
-const companyHeading =
-  /^(?:angaben zum unternehmen|unternehmensangaben|unternehmens-?information(?:en)?|firmeninformation(?:en)?|pflichtangaben|firmenangaben|company information|company details|legal information|informations légales|mentions obligatoires|bedrijfsgegevens)$/iu;
+const companyHeading = new RegExp(`^${anyOf(companyHeadings)}$`, "iu");
 
 const privacyHeading = new RegExp(`^${anyOf(privacyHeadingTerms)}$`, "iu");
 
@@ -992,8 +1029,18 @@ export const isPrivacyHeading = (line: string) =>
 export const isLegalHeading = (line: string) =>
   isCompanyHeading(line) || isPrivacyHeading(line);
 
-const registerTerm =
-  /(?:^|[^\p{L}])(?:amtsgericht|registergericht|handelsregister|firmenbuch|sitz|registered (?:in|office|at|under)|company (?:number|no)|registre du commerce|siège social|kamer van koophandel|registro (?:delle imprese|mercantil)|hr[ab] ?\d)(?![\p{L}])/iu;
+const registerTerm = new RegExp(
+  `(?:^|[^\\p{L}])${eitherOf(
+    spelledOf(
+      registerCourt,
+      registerTerms,
+      registeredOffice,
+      registerNumberLabel
+    ),
+    `${spelledOf(registerCode)} ?\\d`
+  )}(?![\\p{L}])`,
+  "u"
+);
 
 /** Text that names a register, a court of registration or a registered seat. */
 export const namesRegister = (text: string) => registerTerm.test(text);
@@ -1052,8 +1099,10 @@ const helpPage =
 export const isHelpLabel = (label: string) =>
   helpPage.test(label.replaceAll(/[*_]/gu, "").trim());
 
-const deliveryWord =
-  /(?:^|[\s/-])(?:liefer|versand|abhol|rechnungsadress|treffpunkt)|(?<!\p{L})(?:delivery|shipping|billing|pickup|pick-up|meeting|venue)(?!\p{L})/iu;
+const deliveryWord = new RegExp(
+  boundedOf(wordStart, "", [deliveryLabel]),
+  "iu"
+);
 
 /**
  * A label that introduces a delivery, a billing address or a meeting place, as "Lieferadresse"
@@ -1061,13 +1110,15 @@ const deliveryWord =
  */
 export const isDeliveryLabel = (label: string) => deliveryWord.test(label);
 
-const messageWord = /(?:nachricht|message|e-?mail|mail)/iu;
+const messageWord = new RegExp(anyOf(messageNoun), "iu");
 
 /** Text that speaks of a message or mail, as "Referenz zu dieser Nachricht" does. */
 export const namesMessage = (text: string) => messageWord.test(text);
 
-const referenceLabel =
-  /^(?=.{3,60}$)(?=.*(?:nachricht|message|e-?mail|mail))(?=.*(?:referenz|reference|kennung|nummer|number|(?<!\p{L})(?:ref|id)(?!\p{L})))[\p{L}\s.-]+$/iu;
+const referenceLabel = new RegExp(
+  `^(?=.{3,60}$)(?=.*${anyOf(messageNoun)})(?=.*${anyOf(messageReferenceLabel)})[\\p{L}\\s.-]+$`,
+  "iu"
+);
 
 /**
  * A label of the reference a sender gives to its message, as "Message ID" or "Referenz für
@@ -1077,14 +1128,15 @@ export const isMessageReferenceLabel = (label: string) =>
   referenceLabel.test(label.trim());
 
 /** A register number with its register, as "HRB 1234" or "Company number: 7842" is. */
-export const registerNumberRow =
-  /(?<!\p{L})(?:HR\s*[AB]|VR|PR|GnR|company (?:number|no\.?))\s*[:#]?\s*\d+/iu;
+export const registerNumberRow = new RegExp(
+  `(?<!\\p{L})${spelledOf(registerCode, registerNumberLabel)}\\s*[:#]?\\s*\\d+`,
+  "u"
+);
 
-const seatWords =
-  "sitz|registered office|siège social|domicilio social|siedziba";
+const seatWords = spelledOf(registeredOffice);
 
 /** A row that opens with the company's registered seat, as "Sitz Teststadt" does. */
-export const opensWithSeat = new RegExp(`^(?:${seatWords})(?!\\p{L})`, "iu");
+export const opensWithSeat = new RegExp(`^${seatWords}(?!\\p{L})`, "u");
 
 const seatPlace = /^[: ]+\p{Lu}[\p{L} .'-]*$/u;
 
@@ -1095,27 +1147,30 @@ export const isSeatRow = (text: string) => {
   return seat !== null && seatPlace.test(text.slice(seat[0].length));
 };
 
-const courtWords =
-  "amtsgericht|registergericht|handelsregister|company number|kommanditgesellschaft";
+const courtWords = spelledOf(
+  registerCourt,
+  registerTerms,
+  registerNumberLabel,
+  legalFormName
+);
 
 /** A row that opens with a register, its court or a spelled-out company form. */
 export const opensWithRegister = new RegExp(
-  `^(?:${courtWords}|${seatWords}|hr\\s*[ab])(?!\\p{L})`,
-  "iu"
+  `^${eitherOf(courtWords, seatWords, spelledOf(registerCode))}(?!\\p{L})`,
+  "u"
 );
-
-const legalForms =
-  "gmbh|mbh|ag|kg|ohg|ug|gbr|se|ltd|limited|llc|llp|inc|plc|corp|bv|nv|sarl|sas|sa|spa|srl";
 
 /** A company name that ends in its legal form, as "Beispiel Systeme GmbH" does. */
 export const endsWithLegalForm = new RegExp(
-  `(?<!\\p{L})(?:${legalForms})\\.?$`,
-  "iu"
+  `(?<!\\p{L})${spelledOf(legalForm)}\\.?$`,
+  "u"
 );
 
 /** A label of an order or a case the author refers to, followed by its number, as "Order #4567" is. */
-export const orderReference =
-  /^(?:bestellung|auftrag|order|invoice|rechnung|ticket|case|vorgang|commande|pedido|ordine)\s+#?\d/iu;
+export const orderReference = new RegExp(
+  `^${anyOf(typedReferenceLabel)}\\s+#?\\d`,
+  "iu"
+);
 
 /** Text that names a page of terms, privacy or the imprint, as "Datenschutzerklärung" does. */
 export const namesPolicyPage = stemPattern(policyPage);

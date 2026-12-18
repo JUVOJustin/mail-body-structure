@@ -1,4 +1,10 @@
 import { anyOf, boundedOf, wordEnd, wordStart } from "./lexicon/catalog.ts";
+import {
+  legalForm as legalForms,
+  messageReferenceLabel,
+  numberWord,
+  officerLabel,
+} from "./lexicon/company.ts";
 import { footerPageLabel, policyPage } from "./lexicon/legal.ts";
 import {
   automatedNoticePhrase,
@@ -14,6 +20,16 @@ import {
   unsubscribe,
   whyReceived,
 } from "./lexicon/notices.ts";
+import {
+  registerCode as registerCodes,
+  registerCourt,
+  registeredOffice,
+  registerNumberLabel,
+  registerTerm,
+  shareCapital,
+  taxIdLabel,
+} from "./lexicon/register.ts";
+import { spelledOf } from "./lexicon/spelling.ts";
 import { profileHost } from "./mail-domain.ts";
 import { registerRow } from "./register-row.ts";
 import { perRow } from "./row-cache.ts";
@@ -278,14 +294,20 @@ const openedNotice = (text: string) => {
   return standing ? "system" : "notice";
 };
 
-const registerWords =
-  /(?:handelsregister|registergericht|registernummer|unternehmensregister|firmenbuch|commercial register|stammkapital|grundkapital|share capital|capital social|company (?:no|number|registration)|registered (?:in|office|number))[^\d\n]{0,40}\d(?:[ ./-]?\d){2}/iu;
+const registerWords = new RegExp(
+  `${spelledOf(registerTerm, registerCourt, registeredOffice, registerNumberLabel, shareCapital)}[^\\d\\n]{0,40}\\d(?:[ ./-]?\\d){2}`,
+  "u"
+);
 
-const registerCode =
-  /(?<!\p{L})(?:R\.C\.S\.|RCS|HR ?[AB]|ABN|ACN|EIN|KvK|SIREN|SIRET|UID|CIF|NIF|VAT|USt|Ust|UST|MwSt|BTW|TVA)(?!\p{L})[^\d\n]{0,24}\d(?:[ ./-]?\d){2}/u;
+const registerCode = new RegExp(
+  `(?<!\\p{L})${spelledOf(registerCodes, taxIdLabel)}(?!\\p{L})[^\\d\\n]{0,24}\\d(?:[ ./-]?\\d){2}`,
+  "u"
+);
 
-const managing =
-  /^(?:geschäftsführ(?:er(?:in|[:*/]?innen)?|ung)|geschäftsführende[rn]? gesellschafter(?:in)?|managing directors?|directors?|ceo|vorstand|inhaber(?:in)?|gérant|directeur général|amministratore(?: delegato)?|bestuurder)\s*:?\s+(?<names>.+)$/iu;
+const managing = new RegExp(
+  `^${spelledOf(officerLabel)}\\s*:?\\s+(?<names>.+)$`,
+  "u"
+);
 
 const nameList =
   /^(?:\p{Lu}[\p{L}\p{M}.'’-]*|und|and|&|,|von|van|de|der|zu)(?:\s+(?:\p{Lu}[\p{L}\p{M}.'’-]*,?|und|and|&|von|van|de|der|zu))*$/u;
@@ -296,9 +318,6 @@ const isRegister = (text: string) =>
   registerCode.test(text) ||
   nameList.test(managing.exec(text)?.groups?.names ?? "");
 
-const legalTail =
-  /^(?:pty|pte|co|gmbh|mbh|ag|se|ug|kg|ohg|gbr|ltd|limited|inc|llc|llp|plc|corp|corporation|sas|sarl|sa|spa|srl|bv|nv|ab|oy|as|aps|e\.k\.|spzoo|sp\.? ?z ?o\.? ?o)\.?$/iu;
-
 const companyWords = 6;
 
 const companyName = (cell: string) => {
@@ -308,9 +327,9 @@ const companyName = (cell: string) => {
   return (
     words.length >= 2 &&
     words.length <= companyWords &&
-    (legalForm.test(last) || legalTail.test(last)) &&
+    legalForm.test(last) &&
     words.every(
-      (word) => /^[\p{Lu}\p{N}&+]/u.test(word) || legalTail.test(word)
+      (word) => /^[\p{Lu}\p{N}&+]/u.test(word) || legalForm.test(word)
     )
   );
 };
@@ -361,11 +380,13 @@ const isPlace = (text: string) => {
     : isAddress(cells);
 };
 
+const formAfterComma = new RegExp(
+  `,\\s+(?=${spelledOf(legalForms)}\\.?(?:[\\s,]|$))`,
+  "u"
+);
+
 const isCompany = (text: string) => {
-  const joined = text.replace(
-    /,\s+(?=(?:inc|ltd|llc|corp|co|gmbh|ag|sa|sas)\.?(?:[\s,]|$))/iu,
-    " "
-  );
+  const joined = text.replace(formAfterComma, " ");
 
   const cells = cellsOf(joined);
   const [name, ...rest] = cells;
@@ -469,8 +490,10 @@ const isSocial = (row: Row) =>
   row.hrefs.every((href) => profileHost.test(hostOf(href))) &&
   separators.test(row.outside);
 
-const reference =
-  /^(?:(?:ref(?:erence|erenz)?|message[- ]?id|id|nr|no)\.?\s*[:#]?\s*)?#?[\p{L}\d][\p{L}\d./-]{2,40}$/iu;
+const reference = new RegExp(
+  `^(?:${anyOf(messageReferenceLabel, numberWord)}\\.?\\s*[:#]?\\s*)?#?[\\p{L}\\d][\\p{L}\\d./-]{2,40}$`,
+  "iu"
+);
 
 const isWeak = (row: Row) =>
   (!row.text && (row.images > 0 || row.hrefs.length > 0)) ||

@@ -6,8 +6,20 @@ import {
   languages,
   wordEnd,
   wordStart,
+  termsIn,
+  termsOf,
 } from "./lexicon/catalog.ts";
 import type { Concept } from "./lexicon/catalog.ts";
+import {
+  bankLabel,
+  deliveryLabel,
+  numberWord,
+  officeLabel,
+  officerLabel,
+  postBox,
+  shortAbbreviation,
+  typedReferenceLabel,
+} from "./lexicon/company.ts";
 import {
   addressee,
   channelPolicy,
@@ -30,6 +42,23 @@ import {
   termsReference,
   thisMessage,
 } from "./lexicon/legal.ts";
+import {
+  registerCode,
+  registerCourt,
+  registeredOffice,
+  registerNumberLabel,
+  registerTerm,
+  registerWord,
+  registrationSentence,
+  taxIdLabel,
+  taxNumberLabel,
+} from "./lexicon/register.ts";
+import {
+  caseless,
+  eitherOf,
+  spelledOf,
+  spelledTerms,
+} from "./lexicon/spelling.ts";
 import { onDomain, organizationDomain, roleMailbox } from "./mail-domain.ts";
 import { registerRow } from "./register-row.ts";
 import { perRow } from "./row-cache.ts";
@@ -70,17 +99,29 @@ import { signatureLinkText } from "./signature-links.ts";
 import { hasLocalizedLegalHeading } from "./signature-vocabulary.ts";
 import { teamFooterStart } from "./team-footer.ts";
 
-const legalField =
-  /^(?:registergericht|amtsgericht|(?:vertretungsberechtigter? )?geschäftsführ(?:er(?:in)?|ung)|registered office|company registration|confidential(?:ity)?(?: notice| correspondence)|siège social|domicilio social|siedziba)(?<colon>\s*[:：])?(?:[ .,]|$)/iu;
+const confidentialField = "confidential(?:ity)?(?: notice| correspondence)";
+
+const seatWords = termsIn(registeredOffice, "de");
+
+const officeWords = spelledTerms(
+  termsOf(registeredOffice).filter((term) => !seatWords.includes(term))
+);
+
+const legalField = new RegExp(
+  `^${eitherOf(spelledOf(registerCourt), spelledTerms(termsIn(officerLabel, "de")), officeWords, caseless(confidentialField), `${spelledOf(registerNumberLabel, registerTerm)}(?=\\s*[:：])`)}(?<colon>\\s*[:：])?(?:[ .,]|$)`,
+  "u"
+);
 
 const legalProse =
   /(?:^|\s)(?!(?:und|and|et|von|van|der|den|des|de|in|of|no|nr)[\s.,])\p{Ll}{3,}/u;
 
 const noticeField = /^confidential/iu;
-const courtField = /^(?:registergericht|amtsgericht)(?!\s*[:：])/iu;
+const courtField = new RegExp(`^${spelledOf(registerCourt)}(?!\\s*[:：])`, "u");
 
-const addressField =
-  /^(?:registered office|company registration|siège social|domicilio social|siedziba)/iu;
+const addressField = new RegExp(
+  `^${eitherOf(officeWords, spelledOf(registerNumberLabel, registerTerm))}`,
+  "u"
+);
 
 const isLegalField = (label: string) => {
   const match = legalField.exec(label);
@@ -112,8 +153,10 @@ const noticeLink = new RegExp(
   "iu"
 );
 
-const taxLabel =
-  /^(?:steuernummer|umsatzsteuer[ -]?(?:id|identifikationsnummer)|ust[.-]?id|vat(?: id| number)?|n° de tva|cif|nif|nip)\s*:\s*/iu;
+const taxLabel = new RegExp(
+  `^${spelledOf(taxIdLabel, taxNumberLabel)}\\s*:\\s*`,
+  "u"
+);
 
 const taxValue = /^[\p{Lu}\d][\d\p{Lu} ./-]{3,30}$/u;
 
@@ -1041,15 +1084,16 @@ const isPrintNotice = (row: string) => {
 
 const termsNotice = new RegExp(`^${anyOf(termsReference)}$`, "iu");
 
+const sentenceStop = new RegExp(
+  `(?<!(?:^|\\s)${anyOf(shortAbbreviation)})\\.\\s+`,
+  "iu"
+);
+
 const termsDetail = (part: string) =>
   /(?<!\p{L})ADSp(?!\p{L})/u.test(part) && /haftung/iu.test(part);
 
 const isTermsNotice = (row: string) => {
-  const [first, ...rest] = row
-    .replace(/\.$/u, "")
-    .split(
-      /(?<!(?:^|\s)(?:abs|art|bzw|ca|inkl|lit|max|mio|mrd|nr|no|ziff|zzgl))\.\s+/iu
-    );
+  const [first, ...rest] = row.replace(/\.$/u, "").split(sentenceStop);
 
   return termsNotice.test(first) && rest.every(termsDetail);
 };
@@ -1750,8 +1794,21 @@ const contactCells = (row: string) => {
     .every((cell) => contactField(cell.trim()) !== undefined);
 };
 
-const numberLabel =
-  /^(?:postfach|pf|po|p\.o\.|box|bp|apartado|casella|postbus|skrytka|hr[ab]|ust|ust-?id|vat|uid|steuer\p{L}*|st\.?-?nr\.?|tax|reg\.?|register\p{L}*|registered|amtsgericht|handelsregister|kvk|siret|siren|rcs|nip|regon|krs|ičo|dič|cvr|abn|acn|company|firmenbuch|fn|zvr|iban|bic|swift|bank\p{L}*|konto\p{L}*|blz|account|sort)$/iu;
+const numberLabel = new RegExp(
+  `^${spelledOf(
+    postBox,
+    bankLabel,
+    registerCode,
+    taxIdLabel,
+    taxNumberLabel,
+    registerWord,
+    registerTerm,
+    registerCourt,
+    registerNumberLabel,
+    registrationSentence
+  )}$`,
+  "u"
+);
 
 const numberedRow =
   /^(?<name>\p{L}[\p{L}\p{M}'’/-]*\.?(?:\s+[\p{L}\p{M}'’#/-]+\.?){0,4})(?:\s*[:：|│]\s*|\s+[–—-]\s+|\s+)[#№]?\s?(?<number>\d[\d\s()./–-]*\d)$/u;
@@ -1775,8 +1832,22 @@ const referenceNumber = (text: string) => {
   );
 };
 
-const registerLabel =
-  /^(?:managing directors?|directors?|ceo|board|executive board|vorstand|aufsichtsrat(?:svorsitz(?:ende[rn]?)?)?|gesch[äa]ftsf[üu]hr(?:er(?:in)?|ende|ung)|inhaber(?:in)?|handelsregister|register(?:gericht| court)?|court of registration|registration(?: court| no\.?| number)?|company (?:no\.?|number|registration)|hr[ab](?: nr\.?)?|ust\.?-?id(?:\.?-?nr\.?)?|vat(?: id| no\.?| number| reg(?:istration)?(?: no\.?)?)?|tax id|steuer-?nr\.?|steuernummer|sitz(?: der gesellschaft)?|gerichtsstand)$/iu;
+const registerLabel = new RegExp(
+  `^${eitherOf(
+    spelledOf(
+      officerLabel,
+      registerTerm,
+      registerCourt,
+      registerNumberLabel,
+      registerWord,
+      taxIdLabel,
+      taxNumberLabel,
+      registeredOffice
+    ),
+    `${spelledOf(registerCode)}(?: ${caseless(anyOf(numberWord))}\\.?)?`
+  )}$`,
+  "u"
+);
 
 const dialNumber = /^\+?[\d ()./-]{6,}$/u;
 
@@ -1811,15 +1882,23 @@ const reachable = (name: string, value: string) => {
   return isMailLabel(first) && mailbox.test(` ${value}`);
 };
 
-const referenceLabel =
-  /(?:^|[\s/-])(?:(?:order|customer|client|invoice|ticket|ref|reference|case|login|user|account|id|no|nr|number|commande|facture|pedido|factura|ordine|fattura|address|delivery|deliver|shipping|ship|pickup|pick-up|collection|meeting|venue|destination|site visit)\b|adress|anschrift|liefer|versand|abhol|treffpunkt|termin|kunde|bestell|rechnung|auftrag|vorgang|aktenzeichen|livraison|entrega|consegna|ritiro|retrait)/iu;
+const addressReference = /(?:^|[\s/-])(?:address\b|adress|anschrift)/iu;
+
+const typedReference = new RegExp(
+  `(?:^|[\\s/-])${eitherOf(anyOf(typedReferenceLabel, deliveryLabel), `${anyOf(numberWord)}(?!\\p{L})`)}`,
+  "iu"
+);
+
+const referenceLabel = {
+  test: (label: string) =>
+    typedReference.test(label) || addressReference.test(label),
+};
 
 /** Whether a label names an order, a customer, a delivery or a meeting place, as "Rechnung" does. */
 export const isReferenceLabel = (label: string) =>
   referenceLabel.test(label.trim());
 
-const officeWord =
-  /^(?:office|head ?office|headquarters|hq|branch|site|location|studio|plant|warehouse|b[üu]ro|niederlassung|standort|zentrale|hauptsitz|filiale|gesch[äa]ftsstelle|werk|lager|bureau|si[èe]ge|agence|sede|oficina|filial|vestiging|kantoor|ufficio)$/iu;
+const officeWord = new RegExp(`^${anyOf(officeLabel)}$`, "iu");
 
 const isOfficeLabel = (name: string) => {
   const label = name.trim();

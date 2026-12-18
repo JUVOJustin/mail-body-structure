@@ -1,4 +1,10 @@
 import { signatureDelimiter as delimiter, headerFrom } from "./conventions.ts";
+import {
+  registerCode,
+  taxIdLabel,
+  taxNumberLabel,
+} from "./lexicon/register.ts";
+import { spelledOf } from "./lexicon/spelling.ts";
 import { isMeetingLink } from "./meeting.ts";
 import type { QuotedMail } from "./nested-history.ts";
 import type { SectionKind, ParseOptions } from "./parse-sections.ts";
@@ -24,7 +30,10 @@ import type { MailThread } from "./thread.ts";
 const labelled =
   /^(?<label>[\p{L}.-]+(?: [\p{L}.-]+)?)\s*[:.]?\s*(?<value>.*)$/u;
 
-const taxLabel = /^(?:st\.?nr\.?|ust\.?-?id\.?|hrb)$/iu;
+const taxLabel = new RegExp(
+  `^${spelledOf(taxNumberLabel, taxIdLabel, registerCode)}$`,
+  "u"
+);
 
 const placeField = /^\d{4,5}\s+[\p{L} ,-]+$/u;
 

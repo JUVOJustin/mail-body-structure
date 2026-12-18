@@ -1,5 +1,6 @@
 import { canonicalAddress } from "./contact-key.ts";
 import { anyOf, boundedOf, wordStart } from "./lexicon/catalog.ts";
+import { countryName, officerLabel } from "./lexicon/company.ts";
 import {
   policyLinkLead,
   privacyHeading as privacyHeadingTerms,
@@ -7,6 +8,13 @@ import {
   privacyWord,
   requestWord as requestTerms,
 } from "./lexicon/legal.ts";
+import {
+  registerCourt,
+  registerNumberLabel,
+  taxIdLabel,
+  taxNumberLabel,
+} from "./lexicon/register.ts";
+import { spelledOf } from "./lexicon/spelling.ts";
 import { onDomain, organizationDomain } from "./mail-domain.ts";
 import { isPrivacyNotice, requestWord } from "./signature-lexicon.ts";
 import { plainLine } from "./thread.ts";
@@ -28,13 +36,18 @@ export const senderTip = (line: string) => {
 const cardContact =
   /^(?:[^\s@]+@[^\s@]+\.[^\s@]+|(?:(?:tel(?:ephone|efon)?|phone|fax|mobil)[.: ]+)?\+?[\d (][\d ()/-]{6,}\d)$/iu;
 
+const officerField = new RegExp(
+  `^${spelledOf(officerLabel)}:\\s*\\p{Lu}[\\p{L}.-]+(?:[ -]\\p{Lu}[\\p{L}.-]+){1,4}$`,
+  "u"
+);
+
 const deliveryField =
-  /^(?:(?:[Rr]epresented by|[Gg]eschäftsführ(?:er|ung)|[Vv]ertreten durch):\s*\p{Lu}[\p{L}.-]+(?:[ -]\p{Lu}[\p{L}.-]+){1,4}|(?:[A-Z]{1,3}-)?\d{4,6} \p{Lu}[\p{L}-]+(?:,? \p{Lu}[\p{L}-]+){0,4}|HR[AB] ?\d{1,10})$/u;
+  /^(?:(?:[A-Z]{1,3}-)?\d{4,6} \p{Lu}[\p{L}-]+(?:,? \p{Lu}[\p{L}-]+){0,4}|HR[AB] ?\d{1,10})$/u;
 
 const deliveryDetail = (raw: string) =>
   raw.length <= 150 &&
   !raw.includes("](") &&
-  deliveryField.test(plainLine(raw));
+  (deliveryField.test(plainLine(raw)) || officerField.test(plainLine(raw)));
 
 const privacyHeading = new RegExp(`^${anyOf(privacyHeadingTerms)}:?$`, "iu");
 
@@ -63,8 +76,19 @@ const previousCard = (card: string[], thread: MailThread) => {
     );
 };
 
-const legalLabel =
-  /^(?:tax (?:id|number)|vat(?: id)?|company (?:number|no\.?)|st\.?[\s-]?nr\.?|steuernummer|u(?:msatz)?st(?:euer)?[.\s-]{0,3}(?:identifikations|id|nr|nummer)(?:[.\s-]{0,3}(?:nr|nummer))?\.?|gericht(?:sstand)?|amtsgericht|registergericht)[\s:]+/iu;
+const legalLabel = new RegExp(
+  `^${spelledOf(taxIdLabel, taxNumberLabel, registerNumberLabel, registerCourt)}[\\s:]+`,
+  "u"
+);
+
+const officerPrefix = new RegExp(`^(?<prefix>${anyOf(officerLabel)}): `, "u");
+
+const officerSuffix = new RegExp(` \\(${anyOf(officerLabel)}\\)$`, "u");
+
+const homeCountry = new RegExp(
+  `^(?<place>\\d{4,6} [\\p{L} -]+), ${anyOf(countryName)}$`,
+  "u"
+);
 
 const fields = /\s+[-–|·]\s+/u;
 const record = /^(?:hr[ab]\s*\d+|[a-z]{0,2}\d[\d/.-]{4,})$/iu;
@@ -72,13 +96,10 @@ const record = /^(?:hr[ab]\s*\d+|[a-z]{0,2}\d[\d/.-]{4,})$/iu;
 const fieldKey = (row: string) =>
   row
     .replace(legalLabel, "")
-    .replace(/^(?<prefix>vertreten durch|represented by): /u, "$<prefix> ")
-    .replace(/ \((?:geschäftsführer|managing director)\)$/u, "")
+    .replace(officerPrefix, "$<prefix> ")
+    .replace(officerSuffix, "")
     .replace(/str\.(?= \d)/u, "straße")
-    .replace(
-      /^(?<place>\d{4,6} [\p{L} -]+), (?:deutschland|germany)$/u,
-      "$<place>"
-    );
+    .replace(homeCountry, "$<place>");
 
 const objection = /[?？!]|(?:^|\s)(?:p\.?s[.:]|ich |i |my |meine? )/iu;
 

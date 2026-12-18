@@ -1,4 +1,7 @@
 import { lineFeatures } from "./layout-features.ts";
+import { termsOf } from "./lexicon/catalog.ts";
+import { legalForm } from "./lexicon/company.ts";
+import { lettersIn, shortLetters } from "./lexicon/spelling.ts";
 import { onDomain, organizationDomain, roleMailbox } from "./mail-domain.ts";
 import { plainLine } from "./thread.ts";
 
@@ -9,8 +12,18 @@ export const lettersOf = (value: string) =>
     .toLowerCase()
     .match(/\p{L}+/gu) ?? [];
 
-export const fillers =
-  /^(?:gmbh|mbh|ltd|inc|llc|plc|sarl|sas|spa|srl|corp|gbr|ohg|von|van|der)$/u;
+const formWords = termsOf(legalForm)
+  .filter((term) => lettersIn(term) >= shortLetters)
+  .map((term) => term.toLowerCase());
+
+/**
+ * Lower-case words that name no one: a legal form of three letters or more, as "gmbh" is, or a
+ * particle of a name, as "von" is.
+ */
+export const fillers = new RegExp(
+  `^(?:${formWords.join("|")}|von|van|der)$`,
+  "u"
+);
 
 export { roleMailbox } from "./mail-domain.ts";
 
