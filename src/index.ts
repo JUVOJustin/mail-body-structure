@@ -1,6 +1,19 @@
+import { footerOptions } from "./footer-boundaries.ts";
+import { preserveAuthoredTail } from "./mail-footer-safety.ts";
+import { extendContactTail, foldDisclaimer } from "./mail-footer-tail.ts";
 import { withNestedHistory } from "./nested-history.ts";
 import { parseProjectedBody } from "./parse-sections.ts";
 import type { ParseOptions } from "./parse-sections.ts";
+
+export { authoredSections, compactMailText } from "./authored.ts";
+
+export { isMobileClientLine } from "./signature-lexicon.ts";
+
+export {
+  isForwardHeader,
+  withoutClosing,
+  markQuotedLegalFooter,
+} from "./footer-boundaries.ts";
 
 export { inspectMailLink } from "./link-warning.ts";
 
@@ -23,7 +36,12 @@ export {
 
 export { isMeetingLink } from "./meeting.ts";
 
-export { annotateMailBody, stripMailAnnotations } from "./annotations.ts";
+export {
+  annotateMailBody,
+  readMailDirectives,
+  stripMailAnnotations,
+  writeMailDirectives,
+} from "./annotations.ts";
 
 export type { MailAnnotationOptions } from "./annotations.ts";
 
@@ -65,5 +83,20 @@ export type { QuotedMail, QuotedMailHeader } from "./nested-history.ts";
  * holds the mails that it quotes as `quoted`, and a message section the mail that it
  * forwards, unless `history: { nested: false }` is passed.
  */
-export const parseEmailBody = (source: string, options?: ParseOptions) =>
-  parseProjectedBody(source, withNestedHistory(options));
+export const parseEmailBody = (source: string, options?: ParseOptions) => {
+  const document = parseProjectedBody(
+    source,
+    withNestedHistory(footerOptions(options ?? {}))
+  );
+
+  const { children } = document;
+
+  if (options?.layout !== false) {
+    extendContactTail(source, children, options);
+  }
+
+  foldDisclaimer(source, children, options);
+  preserveAuthoredTail(children);
+
+  return document;
+};

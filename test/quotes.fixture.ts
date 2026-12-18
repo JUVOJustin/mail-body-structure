@@ -2825,6 +2825,107 @@ const historyBesideCards: SectionCase[] = [
   },
 ];
 
+const outlookReply = [
+  "Meine Antwort.",
+  "",
+  "From: Alex <alex@example.test>",
+  "Sent: Tue, 17 Dec 2026 09:30",
+  "To: Sam <sam@example.test>",
+  "Subject: Re: Freigabe",
+  "",
+  "Alte Frage?",
+  "",
+  "Alte Antwort.",
+].join("\n");
+
+const endingsReply = [
+  "Hallo,",
+  "",
+  "Meine Antwort.",
+  "",
+  "-- ",
+  "Team",
+  "",
+  "On Tuesday, Alex wrote:",
+  "> Alte Frage?",
+].join("\n");
+
+/** Bodies of truncated or malformed history whose sections the prepared-path tests also read. */
+export const malformedHistory: readonly SectionCase[] = [
+  {
+    id: "truncated-outlook-complete",
+    lang: "en",
+    rows: codedLines(outlookReply, "T Q Q Q Q Q Q"),
+    scenario: "a complete Outlook header block starts the history",
+  },
+  ...[
+    "Meine Antwort.\n\nFrom: Alex <alex@example.test>\nSent: Tue",
+    "Meine Antwort.\n\nFrom: Alex <alex@example.test>\nSent: Tue, 17 Dec 2026 09:30\nSubject:",
+    "Meine Antwort.\n\nOn Tuesday, Alex <alex@example.test\nwrote:\n> Alte Frage?",
+    "Meine Antwort.\n\nOn Tuesday, Alex wrote:\n> Alte Frage?\n> Zweite Zeile",
+  ].map(
+    (body, at) =>
+      ({
+        id: `truncated-history-${at}`,
+        lang: "en",
+        rows: codedLines(
+          body,
+          [
+            "T",
+            ...body
+              .split("\n")
+              .filter((line) => line.trim())
+              .slice(1)
+              .map(() => "Q"),
+          ].join(" ")
+        ),
+        scenario:
+          "invariant: a truncated header or a wrapped attribution still starts the history",
+      }) satisfies SectionCase
+  ),
+  ...[
+    "Meine Antwort.\n\nFrom: Alex <alex@example.test>\nSubject: Release\n\nNoch ein Satz.",
+    "Meine Antwort.\n\nOn Tuesday, Alex <alex@example.test\n> Alte Frage?",
+  ].map(
+    (body, at) =>
+      ({
+        id: `truncated-dateless-${at}`,
+        lang: "en",
+        rows: codedLines(
+          body,
+          body
+            .split("\n")
+            .filter((line) => line.trim())
+            .map(() => "T")
+            .join(" ")
+        ),
+        scenario:
+          "counterexample: a header without a date or an attribution without its verb stays typed",
+      }) satisfies SectionCase
+  ),
+  {
+    id: "endings-delimiter-history",
+    lang: "en",
+    rows: codedLines(endingsReply, "M T H H Q Q"),
+    scenario: "a delimited team signature above history ends the reply",
+  },
+  {
+    id: "endings-delimiter-history-crlf",
+    input: { text: endingsReply.replaceAll("\n", "\r\n") },
+    lang: "en",
+    rows: codedLines(endingsReply, "M T H H Q Q"),
+    scenario: "invariant: the same with CRLF line endings",
+  },
+  {
+    id: "endings-crlf-signature",
+    input: { text: "Hallo\r\n\r\nGruss\r\n-- \nMax\r\n" },
+    lang: "de",
+    rows: codedLines("Hallo\n\nGruss\n-- \nMax", "T T H H"),
+    scenario:
+      "counterexample: a CRLF row above a bare-LF delimiter stays in the message",
+  },
+];
+
 /** Top-level history: attributions, header blocks, `>` blocks with and without a thread, look-alikes. */
 export const cases: readonly SectionCase[] = [
   ...history,
@@ -2842,4 +2943,5 @@ export const cases: readonly SectionCase[] = [
   ...languageHistory,
   ...authoredPassages,
   ...historyBesideCards,
+  ...malformedHistory,
 ];

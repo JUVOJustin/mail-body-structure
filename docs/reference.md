@@ -451,3 +451,13 @@ PR CI checks the proposed merge against the PR base commit. Push CI compares aga
 Publish a GitHub Release from a tag matching the version in `package.json`, such as `v0.1.1`. Mark a prerelease as such to publish it under the npm `next` tag. Stable releases use `latest`. The workflow packs the library, installs the tarball into an empty consumer project, tests the public entry points and publishes that same tarball with provenance.
 
 The npm package owner configures the GitHub Actions trusted publisher for `JUVOJustin/mail-body-structure`, workflow `release.yml`, with direct publishing enabled. For a new package, first register it from the maintainer's authenticated npm account. [npm trusted publishing](https://docs.npmjs.com/trusted-publishers/)
+
+## Prepared sections
+
+Use `writeMailDirectives(source, parseEmailBody(source).children)` to store the boundaries separately from a decoded message. Keep the original text. The snapshot records UTF-16 offsets, signature evidence and nested header ranges. It omits message text, parsed header values and referenced message identifiers. Use `readMailDirectives(source, directives)` to reconstruct the sections, or parse again if it returns `undefined`. A valid set of offsets does not establish that the text and conversation are unchanged. Invalidate the snapshot when either changes.
+
+Use `authoredSections(source, sections)` to retain uncertain signatures in the message text. `compactMailText(source, sections)` returns the reduced text, an empty string when everything was folded, or `undefined` when the entire original should be used.
+
+A contact card can include registration or campaign blocks. The parser checks corroborating fields and keeps additions such as questions, corrections and event cancellations visible. A confidentiality notice needs independent evidence for its subject, addressee and misdelivery. Set `refineQuotedFooter: markQuotedLegalFooter` when a thread adapter needs to distinguish repeated contact rows and privacy notices from inline answers below quoted headers.
+
+Use `isForwardHeader(source, mail)` to distinguish a forwarded sender header from a banner. `isMobileClientLine(line)` checks mobile signatures for Markdown adapters. `withoutClosing(text)` shortens a plain-text preview while retaining postscripts, meeting links and order references. It does not change stored sections.

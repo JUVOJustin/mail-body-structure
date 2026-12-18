@@ -1,3 +1,5 @@
+import { anyOf } from "./lexicon/catalog.ts";
+import { legalForm } from "./lexicon/company.ts";
 import { onDomain, organizationDomain, profileHost } from "./mail-domain.ts";
 
 const icon =
@@ -99,8 +101,10 @@ const siteLinks = (line: string, site: string) => {
   return named;
 };
 
-const copyright =
-  /^(?:copyright\s+)?©\s*\d{4}\s+(?<brand>[\p{L}\d-]+)(?:,?\s+(?<form>inc|ltd|llc|gmbh|corp)\.?)?$/iu;
+const copyright = new RegExp(
+  `^(?:copyright\\s+)?©\\s*\\d{4}\\s+(?<brand>[\\p{L}\\d-]+)(?:,?\\s+(?<form>${anyOf(legalForm)})\\.?)?$`,
+  "iu"
+);
 
 const address =
   /^\d{1,6}\s+[\p{L} .'-]{2,50},\s*[\p{L} .'-]{2,40},\s*[A-Z]{2}\s+\d{5}(?:-\d{4})?$/u;

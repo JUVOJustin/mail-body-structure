@@ -1,5 +1,7 @@
 import { lineFeatures } from "./layout-features.ts";
 import type { LineFeatures } from "./layout-features.ts";
+import { anyOf } from "./lexicon/catalog.ts";
+import { reviewRequest as reviewTerms } from "./lexicon/legal.ts";
 import { onDomain } from "./mail-domain.ts";
 import { looksLikeName } from "./quoted-mails.ts";
 import { registerRow } from "./register-row.ts";
@@ -166,8 +168,7 @@ export const registerEvidence = (rows: readonly string[], owner: Owner) => {
   }
 };
 
-const reviewRequest =
-  /(?:review|check|below|following|prüf|folgend|signatur|disclaimer|text|notice|footer)/iu;
+const reviewRequest = new RegExp(anyOf(reviewTerms), "iu");
 
 export const introducedRegister = (
   above: readonly string[],

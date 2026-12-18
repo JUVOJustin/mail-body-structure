@@ -8,7 +8,7 @@ cd "$consumer"
 npm install --no-audit --no-fund --no-package-lock "$archive"
 node --input-type=module <<'JS'
 import assert from 'node:assert/strict';
-import { annotateMailBody, parseEmailBody, stripMailAnnotations } from 'mail-body-structure';
+import { annotateMailBody, compactMailText, parseEmailBody, readMailDirectives, stripMailAnnotations, writeMailDirectives } from 'mail-body-structure';
 import { parseHtmlEmailBody } from 'mail-body-structure/html';
 import { parseMailBody, quoteMailBody, renderMailBody } from 'mail-body-structure/body';
 import { mentionFromLink } from 'mail-body-structure/mentions';
@@ -25,6 +25,12 @@ const reply = 'Yes.\n\nOn Tue, 4 Mar 2025 at 09:12, Pip Ward <pip@harbor.example
 const [, history] = parseEmailBody(reply).children;
 assert.equal(history.quoted[0].header.from.mailbox, 'pip@harbor.example');
 assert.equal(parseEmailBody(reply, { history: { nested: false } }).children[1].quoted, undefined);
+const directives = writeMailDirectives(reply, parseEmailBody(reply).children);
+assert.ok(!directives.includes('pip@harbor.example'));
+const restored = readMailDirectives(reply, directives);
+assert.equal(compactMailText(reply, restored), 'Yes.');
+assert.equal(writeMailDirectives(reply, restored), directives);
+assert.equal(readMailDirectives(reply, directives.slice(0, -1)), undefined);
 const nested = annotateMailBody(reply, parseEmailBody(reply).children);
 assert.match(nested, /^::::history\n:::mail\{from="pip@harbor\.example"\}\n/m);
 assert.equal(stripMailAnnotations(nested), reply);

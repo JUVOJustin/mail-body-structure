@@ -1,11 +1,31 @@
 import { canonicalAddress } from "./contact-key.ts";
+import { anyOf, boundedOf, wordStart } from "./lexicon/catalog.ts";
+import { countryName, officerLabel } from "./lexicon/company.ts";
+import { contactPhoneLabel } from "./lexicon/contact.ts";
+import { firstContactBanner, firstContactLink } from "./lexicon/headers.ts";
+import {
+  policyLinkLead,
+  privacyHeading as privacyHeadingTerms,
+  privacyNotice,
+  privacyWord,
+  requestWord as requestTerms,
+} from "./lexicon/legal.ts";
+import {
+  registerCourt,
+  registerNumberLabel,
+  taxIdLabel,
+  taxNumberLabel,
+} from "./lexicon/register.ts";
+import { spelledOf } from "./lexicon/spelling.ts";
 import { onDomain, organizationDomain } from "./mail-domain.ts";
 import { isPrivacyNotice, requestWord } from "./signature-lexicon.ts";
 import { plainLine } from "./thread.ts";
 import type { MailThread } from "./thread.ts";
 
-const identification =
-  /^(?:Sie erhalten nicht (?:häufig|oft) E-Mails von|You (?:don['’]t|do not) often get email from) (?<address>\S+@\S+)\. \[(?:Erfahren Sie, warum dies wichtig ist|Learn why this is important)\]\(https:\/\/aka\.ms\/LearnAboutSenderIdentification\)$/iu;
+const identification = new RegExp(
+  `^${anyOf(firstContactBanner)} (?<address>\\S+@\\S+)\\. \\[${anyOf(firstContactLink)}\\]\\(https:\\/\\/aka\\.ms\\/LearnAboutSenderIdentification\\)$`,
+  "iu"
+);
 
 export const senderTip = (line: string) => {
   if (line.length > 512 || !line.includes("LearnAboutSenderIdentification")) {
@@ -17,22 +37,30 @@ export const senderTip = (line: string) => {
   return address && canonicalAddress(address);
 };
 
-const cardContact =
-  /^(?:[^\s@]+@[^\s@]+\.[^\s@]+|(?:(?:tel(?:ephone|efon)?|phone|fax|mobil)[.: ]+)?\+?[\d (][\d ()/-]{6,}\d)$/iu;
+const cardContact = new RegExp(
+  `^(?:[^\\s@]+@[^\\s@]+\\.[^\\s@]+|(?:(?:${anyOf(contactPhoneLabel)})[.: ]+)?\\+?[\\d (][\\d ()/-]{6,}\\d)$`,
+  "iu"
+);
+
+const officerField = new RegExp(
+  `^${spelledOf(officerLabel)}:\\s*\\p{Lu}[\\p{L}.-]+(?:[ -]\\p{Lu}[\\p{L}.-]+){1,4}$`,
+  "u"
+);
 
 const deliveryField =
-  /^(?:(?:[Rr]epresented by|[Gg]eschäftsführ(?:er|ung)|[Vv]ertreten durch):\s*\p{Lu}[\p{L}.-]+(?:[ -]\p{Lu}[\p{L}.-]+){1,4}|(?:[A-Z]{1,3}-)?\d{4,6} \p{Lu}[\p{L}-]+(?:,? \p{Lu}[\p{L}-]+){0,4}|HR[AB] ?\d{1,10})$/u;
+  /^(?:(?:[A-Z]{1,3}-)?\d{4,6} \p{Lu}[\p{L}-]+(?:,? \p{Lu}[\p{L}-]+){0,4}|HR[AB] ?\d{1,10})$/u;
 
 const deliveryDetail = (raw: string) =>
   raw.length <= 150 &&
   !raw.includes("](") &&
-  deliveryField.test(plainLine(raw));
+  (deliveryField.test(plainLine(raw)) || officerField.test(plainLine(raw)));
 
-const privacyHeading =
-  /^(?:privacy (?:notice|information)|datenschutz(?:informationen|hinweise?)):?$/iu;
+const privacyHeading = new RegExp(`^${anyOf(privacyHeadingTerms)}:?$`, "iu");
 
-const privacyText =
-  /^(?:we process your personal data to|wir verarbeiten ihre personenbezogenen daten (?:zur|um)) [^.!?;:]{3,160}\.$/iu;
+const privacyText = new RegExp(
+  `^${anyOf(privacyNotice)} [^.!?;:]{3,160}\\.$`,
+  "iu"
+);
 
 const previousCard = (card: string[], thread: MailThread) => {
   if (
@@ -54,8 +82,19 @@ const previousCard = (card: string[], thread: MailThread) => {
     );
 };
 
-const legalLabel =
-  /^(?:tax (?:id|number)|vat(?: id)?|company (?:number|no\.?)|st\.?[\s-]?nr\.?|steuernummer|u(?:msatz)?st(?:euer)?[.\s-]{0,3}(?:identifikations|id|nr|nummer)(?:[.\s-]{0,3}(?:nr|nummer))?\.?|gericht(?:sstand)?|amtsgericht|registergericht)[\s:]+/iu;
+const legalLabel = new RegExp(
+  `^${spelledOf(taxIdLabel, taxNumberLabel, registerNumberLabel, registerCourt)}[\\s:]+`,
+  "u"
+);
+
+const officerPrefix = new RegExp(`^(?<prefix>${anyOf(officerLabel)}): `, "u");
+
+const officerSuffix = new RegExp(` \\(${anyOf(officerLabel)}\\)$`, "u");
+
+const homeCountry = new RegExp(
+  `^(?<place>\\d{4,6} [\\p{L} -]+), ${anyOf(countryName)}$`,
+  "u"
+);
 
 const fields = /\s+[-–|·]\s+/u;
 const record = /^(?:hr[ab]\s*\d+|[a-z]{0,2}\d[\d/.-]{4,})$/iu;
@@ -63,21 +102,29 @@ const record = /^(?:hr[ab]\s*\d+|[a-z]{0,2}\d[\d/.-]{4,})$/iu;
 const fieldKey = (row: string) =>
   row
     .replace(legalLabel, "")
-    .replace(/^(?<prefix>vertreten durch|represented by): /u, "$<prefix> ")
-    .replace(/ \((?:geschäftsführer|managing director)\)$/u, "")
+    .replace(officerPrefix, "$<prefix> ")
+    .replace(officerSuffix, "")
     .replace(/str\.(?= \d)/u, "straße")
-    .replace(
-      /^(?<place>\d{4,6} [\p{L} -]+), (?:deutschland|germany)$/u,
-      "$<place>"
-    );
+    .replace(homeCountry, "$<place>");
 
 const objection = /[?？!]|(?:^|\s)(?:p\.?s[.:]|ich |i |my |meine? )/iu;
 
-const reference =
-  /(?:^|\s)(?:please (?:view|see|read|refer to|consult)|bitte (?:beachten|lesen)(?: sie)?)(?: (?:our|the|unsere|die))?[: ]{1,2}(?=\[[^\]\n]{1,80}\]\(https:\/\/)/iu;
+const referenceLead = [
+  boundedOf(wordStart, "", [requestTerms]),
+  anyOf(policyLinkLead),
+].join(" ");
 
-const policyLink =
-  /\]\(https:\/\/(?<host>[\p{L}\d.-]+)\/[^)\s]*?(?:datenschutz|privacy)[^)\s]*\)\.$/iu;
+const referenceArticle = "(?: (?:our|the|unsere|die))?";
+
+const reference = new RegExp(
+  `(?:^|\\s)${referenceLead}${referenceArticle}[: ]{1,2}(?=\\[[^\\]\\n]{1,80}\\]\\(https:\\/\\/)`,
+  "iu"
+);
+
+const policyLink = new RegExp(
+  `\\]\\(https:\\/\\/(?<host>[\\p{L}\\d.-]+)\\/[^)\\s]*?${anyOf(privacyWord)}[^)\\s]*\\)\\.$`,
+  "iu"
+);
 
 const linkedPolicy = (raw: string, site: string) => {
   if (raw.length > 2048 || raw.indexOf("](") !== raw.lastIndexOf("](")) {

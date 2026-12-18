@@ -1,3 +1,28 @@
+import {
+  anyOf,
+  dottedLanguages,
+  foldDotted,
+  termsIn,
+  termsOf,
+} from "./lexicon/catalog.ts";
+import type { Concept } from "./lexicon/catalog.ts";
+import {
+  addressedRequestStart,
+  forwardPrefix,
+  forwardedMessageBanner,
+  formFieldLabel,
+  mailHeaderCc,
+  mailHeaderFrom,
+  mailHeaderImportance,
+  mailHeaderSent,
+  mailHeaderSubject,
+  mailHeaderTo,
+  nameParticle,
+  originalMessageBanner,
+  replyAttribution,
+  replyPrefix,
+  stampedReplyAttribution,
+} from "./lexicon/headers.ts";
 import { roleMailbox } from "./mail-domain.ts";
 import { lettersOf } from "./sender-words.ts";
 import { comparable, plainLine } from "./thread.ts";
@@ -6,58 +31,114 @@ export const signatureDelimiter = /^\\?-\\?-[ \t]*$/u;
 
 export const quoted = /^ {0,3}>/u;
 
-export const attribution =
-  /^(?:On .+ wrote:|Am .(?:(?! schrieb ).)* schrieb .+:|.(?:(?! schrieb am ).)* schrieb am .+:|Le .+ a écrit ?:|(?=.*\d:\d\d)(?:Am .(?:(?! hat ).)* hat .+ geschrieben|.(?:(?! hat am ).)* hat am .+ geschrieben|Op .(?:(?! schreef ).)* schreef .+|El .+ escribió|Il .+ ha scritto|Em .+ escreveu) ?:)$/iu;
+const oneOf = (parts: readonly string[]) => `(?:${parts.join("|")})`;
 
-const headerInitial = /^[adfov]/iu;
+const stampedAttribution = `(?=.*\\d:\\d\\d)${anyOf(stampedReplyAttribution)} ?:`;
+
+export const attribution = new RegExp(
+  `^${oneOf([anyOf(replyAttribution), stampedAttribution])}$`,
+  "iu"
+);
+
+const fromLabel = anyOf(mailHeaderFrom);
+
+const fromInitials = new Set(
+  termsOf(mailHeaderFrom).map((term) => term.charAt(0))
+);
+
+const headerInitial = new RegExp(`^[${[...fromInitials].join("")}]`, "iu");
+
 const formattedInitial = /^[\s\\*_>`[!=-]/u;
+const labelColon = "\\s*[:：]";
 
-const headerFrom = /^(?:von|absender|from|de|da|van|od|fra|från)\s*:\s*\S/iu;
+/** The sender field of a header block, as "Von: Ada", "From: Ada" or "差出人：Ada" is. */
+export const headerFrom = new RegExp(`^${fromLabel}${labelColon}\\s*\\S`, "iu");
 
-const headerDate =
-  /^(?:gesendet(?: am)?|sent|date|datum|envoyé|enviado(?: el)?|enviada(?: em)?|fecha|data|inviato|verzonden|wysłano|odesláno|skickat|sendt)\s*:\s*\S/iu;
+const headerDate = new RegExp(
+  `^${anyOf(mailHeaderSent)}${labelColon}\\s*\\S`,
+  "iu"
+);
 
-const formLabel = /^(?:absender|gesendet am)\s*:/iu;
+const formLabel = new RegExp(`^${anyOf(formFieldLabel)}${labelColon}`, "iu");
 
 const datedField = (line: string, form: boolean) =>
   headerDate.test(line) &&
   (/\d/u.test(line) || !(form || formLabel.test(line)));
 
-export const headerField =
-  /^(?:von|absender|from|de|da|van|od|fra|från|an|bis|empfänger|to|à|a|para|aan|do|komu|till|til|cc|bcc|dw|kopie|gesendet(?: am)?|sent|date|datum|envoyé|enviado(?: el)?|enviada(?: em)?|fecha|data|inviato|verzonden|wysłano|odesláno|skickat|sendt|betreff|subject|objet|oggetto|asunto|assunto|onderwerp|temat|předmět|ämne|emne|wichtigkeit|importance)\s*:/iu;
-
-const subjectLabel =
-  "betreff|subject|objet|oggetto|asunto|assunto|onderwerp|temat|předmět|ämne|emne";
-
-const forwardSubject = new RegExp(
-  `^(?:${subjectLabel})\\s*:\\s*(?:wg|fw|fwd|tr|wtr|rv|reenv|i|enc|doorst|pd|vb|vs)\\s*:`,
+export const headerField = new RegExp(
+  `^${anyOf(mailHeaderFrom, mailHeaderTo, mailHeaderCc, mailHeaderSent, mailHeaderSubject, mailHeaderImportance)}${labelColon}`,
   "iu"
 );
 
-const subjectField = new RegExp(`^(?:${subjectLabel})\\s*:`, "iu");
+const subjectLabel = anyOf(mailHeaderSubject);
 
-const replyPrefix =
-  /^\s*(?:re|aw|antw(?:ort)?|sv|odp|r|rif|res|ynt|vá|отв)\s*(?:(?:\[\d+\]|\(\d+\))\s*)?:/iu;
+const sharedPrefixes = new Set(
+  termsOf(replyPrefix).filter((term) => termsOf(forwardPrefix).includes(term))
+);
 
-const forwardPrefix =
-  /^\s*(?:wg|fw|fwd|tr|wtr|rv|reenv|i|enc|doorst|pd|vb|vs|vl)\s*(?:(?:\[\d+\]|\(\d+\))\s*)?:/iu;
+const unsharedOf = (terms: readonly string[]) =>
+  oneOf(terms.filter((term) => !sharedPrefixes.has(term)));
 
-/** Whether a message's own subject marks it as a reply or a forward. */
+const languageTerms = (item: Concept, language: string) =>
+  dottedLanguages.has(language)
+    ? termsIn(item, language).map(foldDotted)
+    : termsIn(item, language);
+
+const pairedForwardSubjects = Object.keys(forwardPrefix.terms).flatMap(
+  (language) => {
+    const labels = languageTerms(mailHeaderSubject, language);
+    const prefixes = languageTerms(forwardPrefix, language);
+
+    return labels.length > 0 &&
+      prefixes.some((term) => sharedPrefixes.has(term))
+      ? [`${oneOf(labels)}${labelColon}\\s*${oneOf(prefixes)}`]
+      : [];
+  }
+);
+
+const forwardOnly = unsharedOf(termsOf(forwardPrefix));
+const prefixColon = "\\s*[:：]";
+
+const forwardSubjectOf = (label: string) =>
+  new RegExp(
+    `^${oneOf([`${label}${labelColon}\\s*${forwardOnly}`, ...pairedForwardSubjects])}${prefixColon}`,
+    "iu"
+  );
+
+const forwardSubject = forwardSubjectOf(subjectLabel);
+
+/**
+ * A row of a header block whose subject marks a forward, under any label of up to 40
+ * characters. A prefix that is a reply in another language, as "VS:" is, counts only after a
+ * subject label of a language in which it forwards, as "Emne: VS:" does.
+ */
+export const labelledForwardSubject = forwardSubjectOf("[^:：]{1,40}");
+
+const subjectField = new RegExp(`^${subjectLabel}${labelColon}`, "iu");
+
+const numberedPrefix = (terms: string) =>
+  new RegExp(`^\\s*${terms}\\s*(?:(?:\\[\\d+\\]|\\(\\d+\\))\\s*)?:`, "iu");
+
+const ownReplyPrefix = numberedPrefix(unsharedOf(termsOf(replyPrefix)));
+const ownForwardPrefix = numberedPrefix(forwardOnly);
+
+/**
+ * Whether a message's own subject marks it as a reply or a forward. A prefix that one language
+ * uses for replies and another for forwards, as "VS:" is, marks neither.
+ */
 export const subjectKind = (subject: string | undefined) => {
-  if (replyPrefix.test(subject ?? "")) {
+  if (ownReplyPrefix.test(subject ?? "")) {
     return "reply";
   }
 
-  if (forwardPrefix.test(subject ?? "")) {
+  if (ownForwardPrefix.test(subject ?? "")) {
     return "forward";
   }
 };
 
-const forwardMarker =
-  /forwarded message|weitergeleitete nachricht|anfang der weitergeleiteten|message transféré|message réexpédié|mensaje reenviado|messaggio inoltrato|mensagem encaminhada|mensagem reencaminhada|doorgestuurd bericht|wiadomość przekazana|przekazana wiadomość|przekazywanej wiadomości|vidarebefordrat meddelande|videresendt meddelelse/iu;
+const forwardMarker = new RegExp(anyOf(forwardedMessageBanner), "iu");
 
-const originalMessage =
-  "original message|ursprüngliche nachricht|originalnachricht|message d'origine|messaggio originale|mensaje original|mensagem original|oorspronkelijk bericht|původní zpráva|oryginalna wiadomość|ursprungligt meddelande|oprindelig meddelelse";
+const originalMessage = anyOf(originalMessageBanner);
 
 const originalBanner = new RegExp(
   `^-{2,}\\s*(?:${originalMessage})\\s*-{2,}$`,
@@ -101,10 +182,12 @@ const datedLeadPrefix =
 const trailingMailboxColon =
   /(?:<|&lt;)(?<local>[^\s<>@]+)@[^\s<>@.]+\.[^\s<>@]+(?:>|&gt;)\s*[:：]$/u;
 
-const attributionParticle =
-  /^(?:von|van|vom|zu|zur|de|del|della|der|den|des|di|da|dos|das|du|la|le|los|las|bin|ibn|al|el|ten|ter|&)$/iu;
+const attributionParticle = new RegExp(`^${anyOf(nameParticle)}$`, "iu");
 
-const addressedRequest = /^(?:call|contact|email|send|please|bitte)\s/iu;
+const addressedRequest = new RegExp(
+  `^${anyOf(addressedRequestStart)}\\s`,
+  "iu"
+);
 
 const isAttributionName = (name: string) =>
   !addressedRequest.test(name) &&
@@ -181,7 +264,7 @@ const outlookFrom = (lines: string[], i: number) => {
 
   if (
     !formattedInitial.test(raw) &&
-    !(headerInitial.test(raw) && raw.includes(":"))
+    !(headerInitial.test(raw) && /[:：]/u.test(raw))
   ) {
     return;
   }
@@ -220,9 +303,9 @@ export interface HeaderFieldRows {
   end: number;
 }
 
-const headerTo = /^(?:an|bis|empfänger|to|à|a|para|aan|do|komu|till|til)\s*:/iu;
+const headerTo = new RegExp(`^${anyOf(mailHeaderTo)}${labelColon}`, "iu");
 
-const headerCopy = /^(?:cc|dw|kopie)\s*:/iu;
+const headerCopy = new RegExp(`^${anyOf(mailHeaderCc)}${labelColon}`, "iu");
 
 const fieldKind = (line: string) => {
   if (headerFrom.test(line)) {
@@ -628,7 +711,7 @@ export const quotedHeader = (
   const ruled = isHeaderRule(lines[i]) || formattingRule.test(lines[i]);
   const banner = messageBanner(opening) ?? (ruled ? "rule" : undefined);
 
-  if (!(banner || opening.includes(":"))) {
+  if (!(banner || /[:：]/u.test(opening))) {
     return null;
   }
 

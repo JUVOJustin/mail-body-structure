@@ -2,15 +2,18 @@ import { readFileSync } from "node:fs";
 
 import { describe, expect, test } from "vitest";
 
-import { parseMailBody } from "../src/body.ts";
+import { parseMailBody, renderMailBody } from "../src/body.ts";
 import type { BodyElement, BodyNode, MailBodyDocument } from "../src/body.ts";
 import { htmlMailStructure, parseHtmlEmailBody } from "../src/html.ts";
 import {
   alignMailStructure,
+  compactMailText,
   createMailThreads,
   keepsAuthoredText,
   parseEmailBody,
   plainLine,
+  readMailDirectives,
+  writeMailDirectives,
 } from "../src/index.ts";
 import type {
   MailDocument,
@@ -578,6 +581,83 @@ const markdownInput = (item: SectionCase) =>
 
 const quotedResults = new Map<string, readonly string[]>();
 
+const textSections = new Map<string, readonly MailSection[]>();
+
+const offsetProblems = (
+  source: string,
+  section: MailSection,
+  within: readonly [number, number]
+) => {
+  const found: string[] = [];
+
+  if (source.slice(section.start, section.end) !== section.value) {
+    found.push(
+      `section ${section.start}-${section.end} differs from its source`
+    );
+  }
+
+  if (section.start < within[0] || section.end > within[1]) {
+    found.push(`section ${section.start}-${section.end} leaves its mail`);
+  }
+
+  for (const mail of section.quoted ?? []) {
+    if (source.slice(mail.start, mail.end) !== mail.value) {
+      found.push(
+        `quoted mail ${mail.start}-${mail.end} differs from its source`
+      );
+    }
+
+    for (const child of mail.children) {
+      found.push(...offsetProblems(source, child, [mail.start, mail.end]));
+    }
+  }
+
+  return found;
+};
+
+/**
+ * Ways in which sections fail to restore their source: they must tile it with offsets that
+ * read their values, nested mails included, and the directives written for them must read back
+ * to sections with the same directives and the same compact text.
+ */
+export const restoreProblems = (
+  source: string,
+  sections: readonly MailSection[]
+) => {
+  const found: string[] = [];
+  let next = 0;
+
+  for (const section of sections) {
+    if (section.start !== next) {
+      found.push(`gap before ${section.start}`);
+    }
+
+    found.push(...offsetProblems(source, section, [0, source.length]));
+    next = section.end;
+  }
+
+  if (next !== source.length) {
+    found.push(`sections end at ${next} of ${source.length}`);
+  }
+
+  const directives = writeMailDirectives(source, sections);
+  const restored = readMailDirectives(source, directives);
+
+  if (!restored) {
+    return [...found, "directives do not read back"];
+  }
+
+  if (writeMailDirectives(source, restored) !== directives) {
+    found.push("restored sections write other directives");
+  }
+
+  if (compactMailText(source, restored) !== compactMailText(source, sections)) {
+    found.push("restored sections compact to another text");
+  }
+
+  return found;
+};
+
 const keepQuoted = (
   item: SectionCase,
   format: Format,
@@ -645,6 +725,7 @@ const parseFormat = (item: SectionCase, format: Format) => {
   const document = parseEmailBody(bodyOf(item), optionsOf(item));
 
   keepQuoted(item, format, document.children);
+  textSections.set(item.id, document.children);
 
   return textCodes(item, document);
 };
@@ -728,6 +809,43 @@ export const gapMessage: Record<GapState, string> = {
   changed: "The parser no longer does what this known gap records.",
   fixed:
     "This known gap is fixed: copy gap.wanted into the recorded expectation and delete the gap entry.",
+};
+
+/** The HTML and text that a Markdown body renders to. */
+export const renderedMarkdown = (markdown: string) => {
+  const document = parseMailBody({ format: "markdown", value: markdown });
+
+  return {
+    html: renderMailBody(document),
+    text: renderMailBody(document, { format: "text" }),
+  };
+};
+
+/**
+ * How a body reads on every prepared path: the kinds of its sections, its compact text, its
+ * rendering as Markdown, and the problems of its sections with and without nested history,
+ * which must restore their source and agree on kinds and compact text.
+ */
+export const preparedPaths = (body: string) => {
+  const { children } = parseEmailBody(body);
+  const flat = parseEmailBody(body, { history: { nested: false } }).children;
+  const kinds = children.map(({ type }) => type);
+  const compact = compactMailText(body, children);
+
+  const problems = [
+    ...restoreProblems(body, children),
+    ...restoreProblems(body, flat).map((problem) => `flat: ${problem}`),
+  ];
+
+  if (JSON.stringify(flat.map(({ type }) => type)) !== JSON.stringify(kinds)) {
+    problems.push("the flat parse has other section kinds");
+  }
+
+  if (compactMailText(body, flat) !== compact) {
+    problems.push("the flat parse compacts to another text");
+  }
+
+  return { compact, kinds, problems, ...renderedMarkdown(body) };
 };
 
 /** Every format of a case. */
@@ -816,6 +934,18 @@ export const describeSections = (
 
   test(`${name}: no typed row is hidden or quoted`, () => {
     expect(hardRuleViolations(cases)).toStrictEqual([]);
+  });
+
+  test(`${name}: the text sections restore their source and directives`, () => {
+    const problems = cases.flatMap((item) => {
+      actualCodes(item);
+
+      return restoreProblems(bodyOf(item), textSections.get(item.id) ?? []).map(
+        (problem) => `${item.id}: ${problem}`
+      );
+    });
+
+    expect(problems).toStrictEqual([]);
   });
 };
 
