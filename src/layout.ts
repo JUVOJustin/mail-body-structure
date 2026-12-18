@@ -33,6 +33,8 @@ import {
   threadAuthorName,
 } from "./layout-thread.ts";
 import type { RepeatedRows } from "./layout-thread.ts";
+import { boundedOf } from "./lexicon/catalog.ts";
+import { credentialLabel as credentialWords } from "./lexicon/company.ts";
 import { onDomain, profileHost } from "./mail-domain.ts";
 import { meetingBlocks } from "./meeting.ts";
 import { signedRegisterEnd } from "./register-footer.ts";
@@ -416,8 +418,10 @@ export const channelRow = (line: string) => {
   return f.mailboxes.length + f.hosts.length + f.phones > 0;
 };
 
-const credentialLabel =
-  /(?:^|[\s/-])(?:log-?in\p{L}*|benutzer\p{L}*|passw\p{L}*|kennw\p{L}*|zugang\p{L}*|account\p{L}*|konto\p{L}*|schlüssel\p{L}*|(?:user(?:name)?|pin|code|access|token|key|id)(?!\p{L}))/iu;
+const credentialLabel = new RegExp(
+  boundedOf("(?:^|[\\s/-])", "", [credentialWords]),
+  "iu"
+);
 
 const accessRow = (line: string) => {
   const name = /^(?<name>[^:：]{1,48})[:：]/u.exec(plainLine(line))?.groups

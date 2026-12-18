@@ -1,4 +1,7 @@
 import { lineFeatures } from "./layout-features.ts";
+import { boundedOf, wordEnd, wordStart } from "./lexicon/catalog.ts";
+import { legalForm as legalForms, quantityUnit } from "./lexicon/company.ts";
+import { spelledOf } from "./lexicon/spelling.ts";
 import { onDomain, profileHost } from "./mail-domain.ts";
 import { registerRow } from "./register-row.ts";
 import { perRow } from "./row-cache.ts";
@@ -33,8 +36,10 @@ const marksOnly = {
   test: (row: string) => isRuleRow(row) || repeatedMark.test(row),
 };
 
-const amount =
-  /[€$£¥]|(?<!\p{L})(?:eur|euro|usd|chf|gbp|stk|stück|pcs|pieces|kg|uhr)(?!\p{L})/iu;
+const amount = new RegExp(
+  `[€$£¥]|${boundedOf(wordStart, wordEnd, [quantityUnit])}`,
+  "iu"
+);
 
 const namesSender = (host: string, owner: Owner) =>
   lettersOf(host.split(".").slice(0, -1).join(" ")).some((word) =>
@@ -140,8 +145,14 @@ const nameRow = (row: string, owner: Owner) => {
 const companyWords = 4;
 const companyRowWords = 8;
 
-export const legalForm =
-  /^(?:&|\+|co\.?|kg|kgaa|ag|se|ug|ek|e\.k\.|gmbh|mbh|ltd\.?|inc\.?|llc|llp|plc|sarl|sas|sa|spa|srl|corp\.?|gbr|ohg|bv|nv|ab|oy|as)$/iu;
+/**
+ * A word that is a legal form, as "GmbH" or "Ltd." is, or the "&" or "+" of "& Co. KG". A form
+ * of up to three letters counts only as the catalog spells it.
+ */
+export const legalForm = new RegExp(
+  `^(?:&|\\+|${spelledOf(legalForms)}\\.?)$`,
+  "u"
+);
 
 /** A row that names a company by its legal form, as "ACME GmbH" does. */
 export const namesCompany = (row: string) =>

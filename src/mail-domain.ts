@@ -1,3 +1,6 @@
+import { anyOf } from "./lexicon/catalog.ts";
+import { roleMailbox as roleMailboxes } from "./lexicon/company.ts";
+
 const publicSecondLevel = new Set([
   "ac",
   "asso",
@@ -62,8 +65,7 @@ export const organizationDomain = (value?: string) => {
 };
 
 /** Local parts that name a function or team rather than a specific person. */
-export const roleMailbox =
-  /^(?:info|office|kontakt|contact|mail|hello|hallo|service|support|team|post|welcome|sales|vertrieb|buero|büro|admin|noreply|no-reply|bestellung|bestellungen|orders?|rechnung|rechnungen|billing|invoices?|buchhaltung|accounting|einkauf|purchasing|marketing|presse|press|jobs|hr|newsletter|website|wordpress|datenschutz|privacy)$/u;
+export const roleMailbox = new RegExp(`^${anyOf(roleMailboxes)}$`, "u");
 
 /** The host of a network where people and organizations keep a profile. */
 export const profileHost =
