@@ -74,6 +74,77 @@ const noticePart = (part: string) =>
   suppressReply.test(part) ||
   (automation.test(part) && mailObject.test(part));
 
+const noticeSentences = (text: string) =>
+  text
+    .replaceAll(/\s+/gu, " ")
+    .split(sentence)
+    .map((part) => part.trim())
+    .filter(Boolean);
+
+const noticeClauses = (part: string) =>
+  part
+    .split(/[,;]\s+/u)
+    .map((clause) => clause.trim())
+    .filter(Boolean);
+
+const noticeSentence = (part: string) => {
+  if (
+    !/\p{L}/u.test(part) ||
+    exampleWord.test(part) ||
+    tellsOfError(part) ||
+    /[?？]/u.test(part) ||
+    postscript.test(part) ||
+    firstPerson.test(part) ||
+    changeRequest.test(part) ||
+    /@/u.test(part) ||
+    !noticePart(part)
+  ) {
+    return false;
+  }
+
+  const [first, ...rest] = noticeClauses(part);
+
+  return (
+    first !== undefined &&
+    (opensNotice(first) || suppressReply.test(first)) &&
+    rest.every(
+      (clause) =>
+        opensNotice(clause) ||
+        suppressReply.test(clause) ||
+        (automation.test(clause) && mailObject.test(clause))
+    )
+  );
+};
+
+/**
+ * A block that consists solely of standing sentences of an automated, no-reply or
+ * unmonitored-mailbox notice. A question, postscript, example, first-person sentence or a
+ * sentence with an address stops it, so a request the writer typed stays authored.
+ */
+export const isNoticeBlock = (text: string) => {
+  const normalized = text.replaceAll(/\s+/gu, " ").trim();
+
+  if (
+    !normalized ||
+    exampleWord.test(normalized) ||
+    /[:：]\s*$/u.test(normalized)
+  ) {
+    return false;
+  }
+
+  const parts = noticeSentences(normalized);
+
+  return parts.length > 0 && parts.every(noticeSentence);
+};
+
+/**
+ * A paragraph of a confidentiality disclaimer, as its notice sentences, wrapped lines and
+ * star framing are. It speaks of confidentiality, the addressee and a misdelivery in every
+ * sentence and holds no question, request of the writer or postscript.
+ */
+export const isDisclaimerText = (text: string) =>
+  legalTail(text.replaceAll(/\s+/gu, " ").trim());
+
 const automatedNotice = (prefix: string) => {
   const trimmed = prefix.trimEnd();
   const blocks = trimmed.split(/\r?\n[ \t]*\r?\n/u);

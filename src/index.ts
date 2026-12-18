@@ -1,6 +1,10 @@
 import { footerOptions } from "./footer-boundaries.ts";
 import { preserveAuthoredTail } from "./mail-footer-safety.ts";
-import { extendContactTail, foldDisclaimer } from "./mail-footer-tail.ts";
+import {
+  extendContactTail,
+  foldDisclaimer,
+  foldFooterNotices,
+} from "./mail-footer-tail.ts";
 import { withNestedHistory } from "./nested-history.ts";
 import { parseProjectedBody } from "./parse-sections.ts";
 import type { ParseOptions } from "./parse-sections.ts";
@@ -97,6 +101,7 @@ export const parseEmailBody = (source: string, options?: ParseOptions) => {
 
   foldDisclaimer(source, children, options);
   preserveAuthoredTail(children);
+  foldFooterNotices(source, children, options);
 
   return document;
 };

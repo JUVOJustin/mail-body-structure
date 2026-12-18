@@ -1964,9 +1964,106 @@ const generatedNoticeCases: readonly SectionCase[] = [
   })(),
 ];
 
+const unmonitoredNotices: PerLanguage<string> = {
+  de: "Diese E-Mail-Adresse kann keine Antworten empfangen. Antworten auf diese E-Mail werden nicht gelesen.",
+  en: "This mailbox is not monitored. Replies to this address are not read.",
+  es: "Esta dirección de correo electrónico no puede recibir respuestas. Las respuestas a este correo electrónico no se leen.",
+  fr: "Cette adresse e-mail ne peut pas recevoir de réponses. Les réponses à cet e-mail ne sont pas lues.",
+  it: "Questo indirizzo e-mail non può ricevere risposte. Le risposte a questa e-mail non vengono lette.",
+  nl: "Dit e-mailadres kan geen antwoorden ontvangen. Antwoorden op deze e-mail worden niet gelezen.",
+  pl: "Ten adres e-mail nie może odbierać odpowiedzi. Odpowiedzi na ten e-mail nie są czytane.",
+  pt: "Este endereço de e-mail não pode receber respostas. As respostas a este e-mail não são lidas.",
+};
+
+const unmonitoredNoticeCases: readonly SectionCase[] = [
+  ...allLanguages.flatMap((language) => {
+    const sentences = generatedSentences(unmonitoredNotices[language]);
+
+    const { from, rows } = placed(language, {
+      placement: "notification",
+      rows: sentences,
+    });
+
+    return [
+      kase(
+        `automatedNotice:${language}:original:unmonitored`,
+        language,
+        "automatedNotice: an unmonitored-mailbox notice at the end of a notification joins the footer",
+        rows,
+        { from }
+      ),
+      kase(
+        `automatedNotice:${language}:counterexample:unmonitored-typed`,
+        language,
+        "automatedNotice: unmonitored-mailbox wording in a typed sentence stays typed",
+        [
+          ...opening(language, [
+            "T",
+            frames[language].quote(unmonitoredNotices[language]),
+          ]),
+          ["*", frames[language].closing],
+          ["*", frames[language].name],
+        ],
+        { from: sender }
+      ),
+    ];
+  }),
+  ...(() => {
+    const language = "en";
+
+    const { from, rows } = placed(
+      language,
+      {
+        placement: "notification",
+        rows: generatedSentences(unmonitoredNotices[language]),
+      },
+      true
+    );
+
+    return [
+      kase(
+        `automatedNotice:${language}:invariant:unmonitored-blank`,
+        language,
+        "automatedNotice: invariant: an extra blank line above the unmonitored notice",
+        rows,
+        { from }
+      ),
+      kase(
+        `automatedNotice:${language}:invariant:unmonitored-crlf`,
+        language,
+        "automatedNotice: invariant: the unmonitored notice with CRLF line ends",
+        rows,
+        { ...crlf(rows), from }
+      ),
+    ];
+  })(),
+  kase(
+    "noReplyRequest:en:original:unmonitored",
+    "en",
+    "noReplyRequest: an unmonitored-mailbox notice joins the footer",
+    placed("en", {
+      placement: "notification",
+      rows: generatedSentences(unmonitoredNotices.en),
+    }).rows,
+    { from: service }
+  ),
+  kase(
+    "noReplyRequest:en:counterexample:unmonitored-typed",
+    "en",
+    "noReplyRequest: unmonitored-mailbox wording in a typed sentence stays typed",
+    [
+      ...opening("en", ["T", frames.en.quote(unmonitoredNotices.en)]),
+      ["*", frames.en.closing],
+      ["*", frames.en.name],
+    ],
+    { from: sender }
+  ),
+];
+
 export const cases: readonly SectionCase[] = [
   ...conceptTable.flatMap(conceptCases),
   ...protectiveCases,
   ...findingCases,
   ...generatedNoticeCases,
+  ...unmonitoredNoticeCases,
 ];
