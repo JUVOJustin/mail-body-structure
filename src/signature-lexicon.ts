@@ -67,6 +67,7 @@ import {
   correctionWord as correctionTerms,
   dataProtectionLaw,
   disclaimerAction as disclaimerActionTerms,
+  disclaimerHeading,
   disclaimerSentenceStart,
   exampleFraming,
   footerPageLabel,
@@ -572,6 +573,24 @@ const legalHeading = new RegExp(`^${group(legalTerms)}${closingEnd}`, "iu");
 export const hasLocalizedLegalHeading = (line: string) =>
   line.length <= closingLength && legalHeading.test(line.normalize("NFC"));
 
+const disclaimerHeadingPattern = new RegExp(
+  `^${anyOf(disclaimerHeading)}${closingEnd}`,
+  "iu"
+);
+
+/** A heading of a confidentiality notice alone on its row, as "Confidentiality notice:" is. */
+export const isDisclaimerHeading = (line: string) => {
+  const text = line
+    .replaceAll(/[*_\\]/gu, "")
+    .replace(/^#{1,6}\s+/u, "")
+    .trim();
+
+  return (
+    text.length <= closingLength &&
+    disclaimerHeadingPattern.test(text.normalize("NFC"))
+  );
+};
+
 /** A postscript, as "P.S.", "PS:" or "PS " starts one. */
 export const postscript = /^p\.?\s?s\.?(?:\s*[:：]|\s|$)/iu;
 
@@ -1049,7 +1068,12 @@ const registerTerm = new RegExp(
 /** Text that names a register, a court of registration or a registered seat. */
 export const namesRegister = (text: string) => registerTerm.test(text);
 
-const noticeOpener = new RegExp(`^${anyOf(automatedNotice)}`, "iu");
+const noticePattern = anyOf(automatedNotice);
+
+/** Text that names an automated, no-reply or unmonitored-mailbox notice anywhere. */
+export const namesNotice = new RegExp(noticePattern, "iu");
+
+const noticeOpener = new RegExp(`^${noticePattern}`, "iu");
 
 /**
  * A sentence that opens a notice why or how a mail was sent, as "You receive this email because

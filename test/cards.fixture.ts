@@ -1176,6 +1176,423 @@ const generatedNoticeFooter: SectionCase[] = [
   },
 ];
 
+const generalNotices = {
+  auth: [
+    ["M", "Dear customer,"],
+    "",
+    ["T", "The monthly summary is ready."],
+    "",
+  ] satisfies Row[],
+  card: [
+    ["F.layout", "Bramblewick Alerts"],
+    ["F.layout", "Alderholm Ltd."],
+  ] satisfies Row[],
+  disclaimer:
+    "This message is confidential and is meant only for the recipient. If it reached you by mistake, please tell the sender and remove it.",
+  from: "alerts@bramblewick.example",
+  germanDisclaimer:
+    "Diese Nachricht ist vertraulich und nur für den Empfänger bestimmt. Falls Sie sie irrtümlich erhalten haben, benachrichtigen Sie bitte den Absender und löschen Sie die Nachricht.",
+  germanNotice:
+    "Dies ist eine automatisch generierte Benachrichtigung. Bitte antworten Sie nicht auf diese E-Mail.",
+  lines: [
+    "This is an automatically generated notification.",
+    "Please do not reply to this email.",
+  ],
+  sign: [
+    ["F.layout", "Regards,"],
+    "",
+    ["F.layout", "Bramblewick Alerts"],
+    ["F.layout", "Alderholm Ltd."],
+    "",
+  ] satisfies Row[],
+  unmonitored:
+    "This mailbox is not monitored. Replies to this address are not read.",
+};
+
+const generalNoticeRows = (
+  code: Code = "F.layout",
+  lines: readonly string[] = generalNotices.lines
+) => coded(code, lines);
+
+const generalNoticeCase = (
+  id: string,
+  scenario: string,
+  itemRows: readonly Row[],
+  extra: Partial<SectionCase> = {}
+) =>
+  ({
+    from: generalNotices.from,
+    id,
+    lang: "en",
+    rows: itemRows,
+    scenario,
+    source: "invented reproduction of an automated notice in a trailing footer",
+    ...extra,
+  }) satisfies SectionCase;
+
+const generalNoticeBetweenRows: readonly Row[] = [
+  ...generalNotices.auth,
+  ["F.layout", "Regards,"],
+  "",
+  ...generalNoticeRows(),
+  "",
+  ["F.layout", "Bramblewick Alerts"],
+  ["F.layout", "Alderholm Ltd."],
+  ["F.layout", "Tel. +49 30 5550188"],
+  ["F.layout", "www.bramblewick.example"],
+];
+
+const generalNoticeWrappedRows: readonly Row[] = [
+  ...generalNotices.auth,
+  ...generalNotices.sign,
+  ["F.layout", "This is an automatically generated"],
+  ["F.layout", "notification of rating update."],
+  ["F.layout", "Please do not reply to this"],
+  ["F.layout", "email."],
+];
+
+const generalNoticeAfterSignRows: readonly Row[] = [
+  ...generalNotices.auth,
+  ...generalNotices.sign,
+  ...generalNoticeRows(),
+];
+
+const generalNoticeFooter: SectionCase[] = [
+  generalNoticeCase(
+    "generated-notice-general-marker-none",
+    "original: a notice directly above an unmarked confidentiality notice forms one footer with the sign-off and card",
+    [
+      ...generalNotices.auth,
+      ...generalNotices.sign,
+      ...generalNoticeRows(),
+      "",
+      ["H", generalNotices.disclaimer],
+    ]
+  ),
+  generalNoticeCase(
+    "generated-notice-general-marker-stars",
+    "invariant: the notice directly above a starred confidentiality notice",
+    [
+      ...generalNotices.auth,
+      ...generalNotices.sign,
+      ...generalNoticeRows(),
+      "",
+      ["H", `*** ${generalNotices.disclaimer}`],
+    ]
+  ),
+  ...(
+    [
+      ["dashes", "---"],
+      ["underscores", "___"],
+      ["equals", "===="],
+    ] as const
+  ).map(([name, marker]) =>
+    generalNoticeCase(
+      `generated-notice-general-marker-${name}`,
+      `invariant: the notice directly above a confidentiality notice behind ${marker}`,
+      [
+        ...generalNotices.auth,
+        ...generalNotices.sign,
+        ...generalNoticeRows(),
+        "",
+        ["H", marker],
+        ["H", generalNotices.disclaimer],
+      ]
+    )
+  ),
+  ...(
+    [
+      ["confidentiality", "Confidentiality notice:"],
+      ["disclaimer", "Disclaimer:"],
+    ] as const
+  ).map(([name, heading]) =>
+    generalNoticeCase(
+      `generated-notice-general-heading-${name}`,
+      `invariant: the notice directly above a ${heading} heading and its confidentiality notice`,
+      [
+        ...generalNotices.auth,
+        ...generalNotices.sign,
+        ...generalNoticeRows(),
+        "",
+        ["H", heading],
+        ["H", generalNotices.disclaimer],
+      ]
+    )
+  ),
+  generalNoticeCase(
+    "generated-notice-general-heading-vertraulich",
+    "invariant: a German notice directly above a Vertraulichkeitshinweis heading and its notice",
+    [
+      ["M", "Guten Tag,"],
+      "",
+      ["T", "Die Monatsübersicht ist fertig."],
+      "",
+      ["F.layout", "Viele Grüße,"],
+      "",
+      ...generalNotices.card,
+      "",
+      ["F.layout", generalNotices.germanNotice],
+      "",
+      ["H", "Vertraulichkeitshinweis:"],
+      ["H", generalNotices.germanDisclaimer],
+    ],
+    { lang: "de" }
+  ),
+  generalNoticeCase(
+    "generated-notice-general-disclaimer-first",
+    "the confidentiality notice comes first and the automated notice follows it at the end",
+    [
+      ...generalNotices.auth,
+      ...generalNotices.sign,
+      ["H", generalNotices.disclaimer],
+      "",
+      ...generalNoticeRows(),
+    ]
+  ),
+  generalNoticeCase(
+    "generated-notice-general-disclaimer-first-stars",
+    "invariant: a starred confidentiality notice first and the automated notice at the end",
+    [
+      ...generalNotices.auth,
+      ...generalNotices.sign,
+      ["H", `*** ${generalNotices.disclaimer}`],
+      "",
+      ...generalNoticeRows(),
+    ]
+  ),
+  generalNoticeCase(
+    "generated-notice-general-after-signoff",
+    "original: a sign-off and card followed only by an automated notice fold together",
+    generalNoticeAfterSignRows
+  ),
+  generalNoticeCase(
+    "generated-notice-general-after-signoff-wrapped",
+    "invariant: the automated notice wrapped after the sign-off and card",
+    generalNoticeWrappedRows
+  ),
+  generalNoticeCase(
+    "generated-notice-general-after-signoff-crlf",
+    "invariant: the same sign-off, card and automated notice with CRLF line ends",
+    generalNoticeAfterSignRows,
+    {
+      input: {
+        text: textOf(generalNoticeAfterSignRows).replaceAll("\n", "\r\n"),
+      },
+    }
+  ),
+  generalNoticeCase(
+    "generated-notice-general-alone-after-text",
+    "without a detected sign-off the final notice folds on its own after authored text",
+    [...generalNotices.auth, ...generalNoticeRows()]
+  ),
+  generalNoticeCase(
+    "generated-notice-general-only-notice-counterexample",
+    "counterexample: a mail whose only content is the notice keeps the notice message",
+    generalNoticeRows("M")
+  ),
+  generalNoticeCase(
+    "generated-notice-general-between-signoff-and-card",
+    "original: a notice between the closing and the contact card joins the footer with both",
+    generalNoticeBetweenRows
+  ),
+  generalNoticeCase(
+    "generated-notice-general-between-signoff-and-card-crlf",
+    "invariant: the same notice between closing and card with CRLF line ends",
+    generalNoticeBetweenRows,
+    {
+      input: {
+        text: textOf(generalNoticeBetweenRows).replaceAll("\n", "\r\n"),
+      },
+    }
+  ),
+  generalNoticeCase(
+    "generated-notice-general-between-signoff-and-card-tight",
+    "invariant: the notice between closing and card without a blank line before the card",
+    [
+      ...generalNotices.auth,
+      ["F.layout", "Regards,"],
+      "",
+      ...generalNoticeRows(),
+      ["F.layout", "Bramblewick Alerts"],
+      ["F.layout", "Alderholm Ltd."],
+      ["F.layout", "Tel. +49 30 5550188"],
+      ["F.layout", "www.bramblewick.example"],
+    ]
+  ),
+  generalNoticeCase(
+    "generated-notice-general-wrapped-lines",
+    "original: an automated notice wrapped over several lines folds with the sign-off",
+    generalNoticeWrappedRows
+  ),
+  generalNoticeCase(
+    "generated-notice-general-wrapped-crlf",
+    "invariant: the wrapped automated notice with CRLF line ends",
+    generalNoticeWrappedRows,
+    {
+      input: {
+        text: textOf(generalNoticeWrappedRows).replaceAll("\n", "\r\n"),
+      },
+    }
+  ),
+  generalNoticeCase(
+    "generated-notice-general-indented-markdown-breaks",
+    "invariant: the automated notice indented with trailing double-space Markdown breaks",
+    [
+      ...generalNotices.auth,
+      ...generalNotices.sign,
+      ["F.layout", "   This is an automatically generated notification.  "],
+      ["F.layout", "   Please do not reply to this email.  "],
+    ]
+  ),
+  generalNoticeCase(
+    "generated-notice-general-separate-paragraphs",
+    "invariant: the two sentences of the automated notice in separate paragraphs",
+    [
+      ...generalNotices.auth,
+      ...generalNotices.sign,
+      ["F.layout", "This is an automatically generated notification."],
+      "",
+      ["F.layout", "Please do not reply to this email."],
+    ]
+  ),
+  generalNoticeCase(
+    "generated-notice-general-separate-paragraphs-dashes",
+    "invariant: the two notice paragraphs before a confidentiality notice behind dashes",
+    [
+      ...generalNotices.auth,
+      ...generalNotices.sign,
+      ["F.layout", "This is an automatically generated notification."],
+      "",
+      ["F.layout", "Please do not reply to this email."],
+      "",
+      ["H", "---"],
+      ["H", generalNotices.disclaimer],
+    ]
+  ),
+  generalNoticeCase(
+    "generated-notice-general-unmonitored-en",
+    "original: an unmonitored-mailbox notice folds with the sign-off and card",
+    [
+      ...generalNotices.auth,
+      ...generalNotices.sign,
+      ["F.layout", generalNotices.unmonitored],
+    ]
+  ),
+  generalNoticeCase(
+    "generated-notice-general-unmonitored-single",
+    "invariant: a single unmonitored-mailbox sentence folds with the sign-off and card",
+    [
+      ...generalNotices.auth,
+      ...generalNotices.sign,
+      ["F.layout", "This mailbox is not monitored."],
+    ]
+  ),
+  {
+    from: "mira@lakewood.example",
+    id: "generated-notice-general-human-noreply-followed-counterexample",
+    lang: "en",
+    rows: [
+      ["M", "Hi Owen,"],
+      "",
+      ["T", "The revised drawings are attached."],
+      ["T", "Please do not reply to this email, call me instead."],
+      "",
+      ["T", "Could you call me tomorrow?"],
+    ],
+    scenario:
+      "counterexample: a human sentence asking not to reply, followed by more text, stays message",
+    source: "invented reproduction of an automated notice in a trailing footer",
+  },
+  {
+    from: "mira@lakewood.example",
+    id: "generated-notice-general-german-body-counterexample",
+    lang: "de",
+    rows: [
+      ["M", "Hallo,"],
+      "",
+      [
+        "T",
+        "Bitte antworten Sie nicht an diese Adresse, sondern an support@shop.example.",
+      ],
+      "",
+      ["S", "Viele Grüße"],
+      ["S", "Mira Holt"],
+    ],
+    scenario:
+      "counterexample: a German sentence asking not to reply before the sign-off stays message",
+    source: "invented reproduction of an automated notice in a trailing footer",
+  },
+  generalNoticeCase(
+    "generated-notice-general-example-quoted-counterexample",
+    "counterexample: a notice sentence quoted as an example stays message",
+    [
+      ...generalNotices.auth,
+      ["M", "Regards,"],
+      "",
+      ["M", "Bramblewick Alerts"],
+      ["M", "Alderholm Ltd."],
+      "",
+      [
+        "T",
+        "Our system writes: 'This is an automatically generated notification.'",
+      ],
+    ]
+  ),
+  generalNoticeCase(
+    "generated-notice-general-correction-between-counterexample",
+    "counterexample: a typed correction between the sign-off and the notice stays message",
+    [
+      ...generalNotices.auth,
+      ["M", "Regards,"],
+      "",
+      ["M", "Bramblewick Alerts"],
+      ["M", "Alderholm Ltd."],
+      "",
+      ["T", "Bitte korrigieren Sie den Betreff."],
+      "",
+      ...generalNoticeRows(),
+      "",
+      ["H", `*** ${generalNotices.disclaimer}`],
+    ],
+    { lang: "de" }
+  ),
+  generalNoticeCase(
+    "generated-notice-general-correction-after-counterexample",
+    "counterexample: a typed correction after the notice keeps the notice and footer message",
+    [
+      ...generalNotices.auth,
+      ["M", "Regards,"],
+      "",
+      ["M", "Bramblewick Alerts"],
+      ["M", "Alderholm Ltd."],
+      "",
+      ...generalNoticeRows("M"),
+      "",
+      ["T", "Bitte korrigieren Sie den Betreff."],
+      "",
+      ["M", `*** ${generalNotices.disclaimer}`],
+    ],
+    { lang: "de" }
+  ),
+  {
+    from: "mira@lakewood.example",
+    id: "generated-notice-general-quoted-notice-counterexample",
+    lang: "en",
+    rows: [
+      ["M", "Hi Owen,"],
+      "",
+      ["T", "The old automated reply is quoted below."],
+      "",
+      ["Q", "On Tuesday, Mira wrote:"],
+      ["Q", "> This is an automatically generated notification."],
+      ["Q", "> Please do not reply to this email."],
+    ],
+    scenario:
+      "counterexample: notices inside a quote keep their quote classification",
+    source: "invented reproduction of an automated notice in a trailing footer",
+  },
+];
+
 const hafenwerk = "l.vogel@hafenwerk.example";
 
 const hafenwerkCard = [
@@ -8696,6 +9113,7 @@ export const cases: readonly SectionCase[] = [
   ...addresseeNotices,
   ...automatedFooters,
   ...generatedNoticeFooter,
+  ...generalNoticeFooter,
   ...hafenwerkCases,
   ...longLegalFooter,
   ...labelledCard,

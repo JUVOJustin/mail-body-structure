@@ -299,7 +299,7 @@ export const confidentiality = concept("confidentiality", {
 /** The heading of a confidentiality notice, as "Confidentiality notice" or "Nota prawna" is. */
 export const disclaimerHeading = concept("disclaimerHeading", {
   de: ["vertraulichkeitshinweis"],
-  en: ["confidential(?:ity)? (?:notice|correspondence)"],
+  en: ["confidential(?:ity)? (?:notice|correspondence)", "disclaimer"],
   es: ["aviso de confidencialidad"],
   fr: ["avis de confidentialité"],
   it: ["avviso di riservatezza"],

@@ -46,6 +46,7 @@ import {
   isMessageReferenceLabel,
   isOfficerLabel,
   isPrivacyNotice,
+  exampleWord,
   isRuleRow,
   isSocialHeading,
   namesMessage,
@@ -244,7 +245,16 @@ const sentences = (text: string) =>
     .map((part) => part.trim())
     .filter(Boolean);
 
+const exampleLike = (text: string) =>
+  exampleWord.test(text) ||
+  /[:：]\s*$/u.test(text) ||
+  /(?:^|[:：]\s*)["“„«»']/u.test(text);
+
 const isNotice = (text: string) => {
+  if (exampleLike(text)) {
+    return false;
+  }
+
   const parts = sentences(text);
 
   return (
