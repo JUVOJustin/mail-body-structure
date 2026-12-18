@@ -309,6 +309,11 @@ const structural: readonly Allowed[] = [
     reason: "meeting service URLs",
   },
   { file: "quoted-mails.ts", part: "{maxDepth}|", reason: "directive syntax" },
+  {
+    file: "signature-lexicon.ts",
+    part: "<(?:https?:\\/\\/|mailto:)",
+    reason: "URL schemes",
+  },
 ];
 
 const vocabularyOutsideLexicon = () =>

@@ -1,4 +1,10 @@
 import { canonicalAddress, contactKey, isWebHostLabel } from "./contact-key.ts";
+import { anyOf } from "./lexicon/catalog.ts";
+import {
+  forwardedMessageBanner,
+  mailHeaderFrom,
+  originalMessageBanner,
+} from "./lexicon/headers.ts";
 import { standaloneImage } from "./signature-evidence.ts";
 import type { MailParseContext } from "./thread.ts";
 
@@ -57,8 +63,14 @@ export const footerKey = (
   return rows.length >= 3 ? rows.join("\n") : undefined;
 };
 
-export const copiedContext =
-  /^(?:\s*>|\s*(?:`{3}|~{3})|\s*(?:[-_]+\s*)?(?:forwarded message|original message|begin forwarded message|weitergeleitete nachricht|anfang der weitergeleiteten|message transféré|転送メッセージ|الرسالة المعاد توجيهها)|\s*(?:from|von|de|da|van|od|差出人|من)\s*[:：])/iu;
+const copiedBanner = `\\s*(?:[-_]+\\s*)?${anyOf(forwardedMessageBanner, originalMessageBanner)}`;
+
+const copiedHeader = `\\s*${anyOf(mailHeaderFrom)}\\s*[:：]`;
+
+export const copiedContext = new RegExp(
+  `^(?:${["\\s*>", "\\s*(?:\\x60{3}|~{3})", copiedBanner, copiedHeader].join("|")})`,
+  "iu"
+);
 
 export const delimitedFooterKey = (
   rows: string[],

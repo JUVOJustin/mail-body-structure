@@ -7,6 +7,22 @@ import {
   wordStart,
 } from "./lexicon/catalog.ts";
 import {
+  appNoun,
+  appPlatform,
+  appPlatformPreposition,
+  deviceBrand,
+  deviceLinkWord,
+  deviceNoun,
+  devicePossessive,
+  getAppInfinitive,
+  getAppVerb,
+  mobileApology,
+  mobileClientStem,
+  sentFromLead,
+  sentFromOwnerLead,
+  sentParticiple,
+} from "./lexicon/clients.ts";
+import {
   companyHeading as companyHeadings,
   deliveryLabel,
   legalForm,
@@ -793,26 +809,24 @@ export const isRuleRow = (text: string) => ruleMarks.test(text.trim());
 export const nameTitle =
   /^(?:(?:Dr|Prof|Dipl|Ing|Herr|Frau|Mr|Mrs|Ms|MBA|LL\.M)\.?|(?:\p{L}{1,5}\.)+(?:-\p{L}{1,12}\.?)?)$/iu;
 
-const sentFrom =
-  /^(?:sent (?:from|with|via|using)|gesendet (?:von|mit|über)|von|envoy[ée]e? (?:de|depuis|avec|à partir de)|(?:verzonden|verstuurd) (?:vanaf|vanuit|met|via)|enviad[oa] (?:desde|con|do|da|de|a partir do)|inviat[oa] (?:da|dal|dalla|con|tramite)|wysłan[eao] (?:z|ze|przy użyciu)|wysłano (?:z|ze)|skickat (?:från|med)|sendt (?:fra|med)|odesláno (?:z|ze)|отправлено (?:с|из))(?=\s)/iu;
+const sentFrom = new RegExp(`^${anyOf(sentFromLead)}(?=\\s)`, "iu");
 
-const ownerWord =
-  /^(?:my|meinem|meiner|meinen|mon|ma|mijn|mi|il|mio|o|meu|minha|mojego|mojej|min|mitt|mého|mé|моего|моей)$/iu;
+const ownerWord = new RegExp(`^${anyOf(devicePossessive)}$`, "iu");
 
-const clientBrand =
-  /^(?:i\p{Lu}\p{L}*|outlook|android|samsung|galaxy|blackberry|huawei|xiaomi|pixel|nokia|motorola|oneplus|sony|xperia|lg|oppo|realme|lenovo|htc|asus|zte|surface|mac|macbook|gmail|yahoo|proton|spark|aol|gmx|web\.de|t-online|thunderbird|windows|airmail|bluemail|edison|superhuman|hey|tuta|tutanota|zoho)$/iu;
+const clientBrand = new RegExp(`^${anyOf(deviceBrand)}$`, "iu");
 
-const deviceNoun =
-  /^(?:phone|smartphone|mobile|device|tablet|handy|mobilgerät|mobiltelefon|téléphone|portable|mobiel|telefoon|apparaat|móvil|teléfono|dispositivo|cellulare|telefono|telemóvel|celular|telefon|telefonu|urządzenia|komórki|mobil|telefonen|enhed|mobilní|zařízení|телефона|устройства)$/u;
+const deviceNounWord = new RegExp(`^${anyOf(deviceNoun)}$`, "u");
 
-const channelNoun = /^(?:app|apps|mail|e-mail|email|posta|courriel|почты)$/u;
+const channelNoun = new RegExp(`^${anyOf(appNoun)}$`, "u");
 
-const deviceLink =
-  /^(?:for|für|pour|voor|para|per|dla|för|til|pro|для|on|auf|sur|op|de|di|del)$/u;
+const deviceLink = new RegExp(
+  `^${anyOf(appPlatformPreposition, deviceLinkWord)}$`,
+  "u"
+);
 
 const deviceWord = (word: string) =>
   /^(?:\p{Lu}|i\p{Lu}|e\p{Lu}|\p{N})/u.test(word) ||
-  deviceNoun.test(word.toLowerCase()) ||
+  deviceNounWord.test(word.toLowerCase()) ||
   channelNoun.test(word.toLowerCase()) ||
   deviceLink.test(word.toLowerCase());
 
@@ -835,17 +849,24 @@ const isDevice = (phrase: string) => {
   );
 };
 
-const apology =
-  /^(?:(?:please |pls |kindly )?(?:excuse|forgive|pardon) (?:any |my |the )?(?:typos?|brevity|spelling(?: mistakes| errors)?|typing errors|errors|mistakes|autocorrect(?: errors)?)|sorry for (?:any |the )?(?:typos|brevity|spelling mistakes)|(?:bitte )?(?:entschuldigen sie|entschuldige|verzeihen sie|verzeih)(?: bitte)? (?:eventuelle |etwaige |mögliche |die )?(?:tippfehler|kürze|rechtschreibfehler)|(?:bitte )?(?:eventuelle |etwaige )?(?:tippfehler|kürze) (?:bitte )?(?:entschuldigen|verzeihen)|(?:veuillez |merci d['’])?excuse[rz]? (?:les |mes )?(?:fautes(?: de frappe)?|la brièveté)|(?:disculpa|disculpe|perdona|perdone) (?:los |mis |la )?(?:errores|brevedad)|(?:scusa|scusate|scusi) (?:gli |eventuali |la )?(?:errori|refusi|brevità)|excuseer (?:de |eventuele )?(?:typefouten|tikfouten|beknoptheid))$/iu;
+const apology = new RegExp(`^${anyOf(mobileApology)}$`, "iu");
 
-const clientApp =
-  /^(?:Get|Download|Obtenir|Obtener|Scarica|Obter(?: o)?|Pobierz(?: aplikację)?|Hämta|Hent|Stáhnout|Скачайте|Holen Sie sich|Téléchargez) (?:\p{Lu}[\p{L}.]*(?: \p{Lu}[\p{L}.]*){0,2}) (?:for|für|pour|voor|para|per|dla(?: systemu)?|för|til|pro|для) (?:iOS|Android|Windows(?: \d+)?|Mac|macOS|iPhone|iPad)$/u;
+const platform = anyOf(appPlatform);
 
-const clientAppAfter =
-  /^\p{Lu}[\p{L}.]*(?: \p{Lu}[\p{L}.]*){0,2} (?:für|voor) (?:iOS|Android|Windows|Mac) (?:beziehen|herunterladen|downloaden)$/u;
+const clientApp = new RegExp(
+  `^${anyOf(getAppVerb)} (?:\\p{Lu}[\\p{L}.]*(?: \\p{Lu}[\\p{L}.]*){0,2}) ${anyOf(appPlatformPreposition)} ${platform}$`,
+  "u"
+);
 
-const verbLast =
-  /^(?:von (?:meinem|meiner|unterwegs)|vanaf mijn) (?<device>.+?) (?:gesendet|verzonden|verstuurd)$/iu;
+const clientAppAfter = new RegExp(
+  `^\\p{Lu}[\\p{L}.]*(?: \\p{Lu}[\\p{L}.]*){0,2} ${anyOf(appPlatformPreposition)} ${platform} ${anyOf(getAppInfinitive)}$`,
+  "u"
+);
+
+const verbLast = new RegExp(
+  `^${anyOf(sentFromOwnerLead)} (?<device>.+?) ${anyOf(sentParticiple)}$`,
+  "iu"
+);
 
 const turkishSent = /^(?<device>.+?)['’]\p{Ll}*dan gönderildi$/u;
 
@@ -864,7 +885,7 @@ const namesDevice = (device: string) =>
   deviceWordsOf(device).some(
     (word) =>
       clientBrand.test(word) ||
-      deviceNoun.test(word.toLowerCase()) ||
+      deviceNounWord.test(word.toLowerCase()) ||
       /\p{L}(?:phone|fon)$/iu.test(word)
   );
 
@@ -877,7 +898,7 @@ const sentFromDevice = (text: string) => {
 
   const lead = sentFrom.exec(text);
 
-  if (!lead || /^von$/iu.test(lead[0])) {
+  if (!lead) {
     return false;
   }
 
@@ -915,8 +936,7 @@ const mobileClientLine = perRow((line: string) => {
   );
 });
 
-const clientWord =
-  /get|download|obten|obter|scarica|pobierz|mta|hent|hnout|скача|holen|chargez|beziehen|herunterladen|gesendet|verzonden|verstuurd|nderildi|sent|envoy|enviad|inviat|wys|skickat|sendt|odesl|отправлено/iu;
+const clientWord = new RegExp(anyOf(mobileClientStem), "iu");
 
 /**
  * A line a mail client adds below a mail written on the go, as "Sent from my iPhone",
