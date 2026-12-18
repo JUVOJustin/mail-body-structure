@@ -446,14 +446,42 @@ export const teamOwner = concept("teamOwner", {
 
 /** A greeting that opens a letter, as "Hello" or "Liebe" does. */
 export const salutation = concept("salutation", {
-  de: ["hallo", "liebe[sr]?", "moin", "servus"],
-  en: ["hi", "hello", "hey", "dear"],
-  es: ["hola", "estimad[oa]s?"],
-  fr: ["bonjour", "cher", "chère"],
-  it: ["ciao", "buongiorno", "gentile"],
-  nl: ["hallo", "hoi", "beste"],
-  pl: ["cześć", "witam", "szanown\\p{L}*"],
-  pt: ["olá", "prezad[oa]s?"],
+  de: [
+    "hallo",
+    "liebe[sr]?",
+    "moin",
+    "servus",
+    "sehr geehrte[srn]?",
+    "guten (?:tag|morgen|abend)",
+  ],
+  en: [
+    "hi",
+    "hello",
+    "hey",
+    "dear",
+    "good (?:morning|afternoon|evening)",
+    "to whom it may concern",
+  ],
+  es: [
+    "hola",
+    "estimad[oa]s?",
+    "buenos días",
+    "buen día",
+    "buenas (?:tardes|noches)",
+  ],
+  fr: [
+    "bonjour",
+    "bonsoir",
+    "cher",
+    "chère",
+    "madame",
+    "monsieur",
+    "messieurs",
+  ],
+  it: ["ciao", "buongiorno", "buonasera", "gentile"],
+  nl: ["hallo", "hoi", "beste", "geachte", "goedemorgen", "goedemiddag"],
+  pl: ["cześć", "witam", "szanown\\p{L}*", "dzień dobry", "dobry wieczór"],
+  pt: ["olá", "prezad[oa]s?", "bom dia", "boa (?:tarde|noite)"],
 });
 
 /**

@@ -18,6 +18,7 @@ import { formWriter } from "./form-writer.ts";
 import { lineFeatures } from "./layout-features.ts";
 import type { LineFeatures } from "./layout-features.ts";
 import {
+  genericTokens,
   layoutHorizon,
   senderIdentity,
   splitSignature,
@@ -38,8 +39,9 @@ import { credentialLabel as credentialWords } from "./lexicon/company.ts";
 import { onDomain, profileHost } from "./mail-domain.ts";
 import { meetingBlocks } from "./meeting.ts";
 import { signedRegisterEnd } from "./register-footer.ts";
+import { registerRow } from "./register-row.ts";
 import { lettersOf, ownerOf } from "./sender-words.ts";
-import { legalForm } from "./signature-core.ts";
+import { legalForm, namesCompany } from "./signature-core.ts";
 import {
   cardObjection,
   isFooterParagraph,
@@ -61,6 +63,7 @@ import {
   postscript,
   requestWord,
   speaksFirstPerson,
+  startsWithSalutation,
   startsWithThanks,
 } from "./signature-lexicon.ts";
 import { comparable, plainLine } from "./thread.ts";
@@ -334,6 +337,25 @@ const segmentContext = (
   } satisfies SegmentContext;
 };
 
+const runContext = (
+  input: LayoutInput,
+  protect: ReadonlySet<number>,
+  inHistory: (line: string) => boolean,
+  pasted: ReadonlySet<number> | undefined,
+  repetition: boolean,
+  ignoreSender: boolean
+) => {
+  const base = segmentContext(input, protect, inHistory, pasted);
+  const withSender = ignoreSender ? { ...base, sender: undefined } : base;
+
+  return {
+    context: repetition
+      ? withSender
+      : { ...withSender, repeatedBySender: undefined },
+    repeats: base.repeatedBySender,
+  };
+};
+
 const leadRows = (lines: readonly string[], start: number, at: number) => {
   let previous = -1;
   let rows = 0;
@@ -358,7 +380,11 @@ const leadRows = (lines: readonly string[], start: number, at: number) => {
 
 const contactRow = /@|\+?\d[\d\s()./-]{6,}\d/u;
 
-const repeatedBelow = (input: LayoutInput, split: LayoutSplit) => {
+const repeatedBelow = (
+  input: LayoutInput,
+  split: LayoutSplit,
+  limit = input.lines.length
+) => {
   const { lines } = input;
   const rows = new Set<string>();
 
@@ -374,7 +400,7 @@ const repeatedBelow = (input: LayoutInput, split: LayoutSplit) => {
     return false;
   }
 
-  for (let i = split.end; i < lines.length; i += 1) {
+  for (let i = split.end; i < limit; i += 1) {
     if (strongSeparator.test(lines[i])) {
       return false;
     }
@@ -901,7 +927,9 @@ const askedAbove = (lines: readonly string[], runStart: number, at: number) => {
 const isObjected = (
   input: LayoutInput,
   runStart: number,
-  split: LayoutSplit
+  split: LayoutSplit,
+  repeatedLimit = input.lines.length,
+  allowOwner = false
 ) => {
   const { lines } = input;
   const lead = leadRows(lines, runStart, split.start);
@@ -915,13 +943,15 @@ const isObjected = (
   const above =
     lead.length || previous < 0 ? lead : lines.slice(previous, split.start);
 
+  const objection = cardObjection(
+    lines.slice(split.start, split.cardEnd),
+    above,
+    split.owned.size > 0
+  );
+
   return (
-    cardObjection(
-      lines.slice(split.start, split.cardEnd),
-      above,
-      split.owned.size > 0
-    ) !== undefined ||
-    repeatedBelow(input, split) ||
+    (objection !== undefined && !(allowOwner && objection === "owner")) ||
+    repeatedBelow(input, split, repeatedLimit) ||
     closesBelow(lines, split) ||
     askedAbove(lines, runStart, split.start)
   );
@@ -946,6 +976,39 @@ const closedAbove = (
 const senderPerson = (input: LayoutInput) =>
   ownerOf(input.from ?? input.thread?.from, threadAuthorName(input.thread))
     .person;
+
+const closingLead = (lines: readonly string[], start: number, card: number) => {
+  let at = card - 1;
+  const boundary = Math.max(start, card - 12);
+  let rows = 0;
+
+  while (at >= boundary && rows < 5) {
+    if (!lines[at].trim()) {
+      at -= 1;
+      continue;
+    }
+
+    const row = plainLine(lines[at]);
+
+    if (isSignOff(row)) {
+      return at;
+    }
+
+    const f = lineFeatures(lines[at], at);
+
+    if (
+      !(f.nameLike || f.titleLike || f.rule) ||
+      rowObjection(lines[at]) !== undefined
+    ) {
+      return card;
+    }
+
+    rows += 1;
+    at -= 1;
+  }
+
+  return card;
+};
 
 const leadOf = (input: LayoutInput, start: number, card: number) => {
   const { lines } = input;
@@ -992,7 +1055,9 @@ const marksOf = (
   input: LayoutInput,
   [start, runEnd]: readonly [number, number],
   found: LayoutSplit,
-  sender?: SenderIdentity
+  sender?: SenderIdentity,
+  repeatedLimit = input.lines.length,
+  allowOwner = false
 ) => {
   const { lines } = input;
   const card = beforeObjection(lines, found);
@@ -1015,9 +1080,14 @@ const marksOf = (
       ? throughNotices(lines, bounded, runEnd, sender?.site)
       : { extra: [], split: bounded };
 
-  const objected = isObjected(input, start, split);
+  const objected = isObjected(input, start, split, repeatedLimit, allowOwner);
+
   const typed = writesOn(lines, Math.max(found.end, split.end), runEnd);
-  const { detached, lead } = leadOf(input, start, split.start);
+  const { detached, lead: foundLead } = leadOf(input, start, split.start);
+
+  const lead = allowOwner
+    ? Math.min(foundLead, closingLead(lines, start, split.start))
+    : foundLead;
 
   if (!(objected || typed)) {
     return withParts(input, partsOf(input, lead, split.end), extra, detached);
@@ -1028,7 +1098,7 @@ const marksOf = (
       ? ownRows(lines, found, runEnd, sender)
       : undefined;
 
-  if (own && !isObjected(input, start, own)) {
+  if (own && !isObjected(input, start, own, repeatedLimit, allowOwner)) {
     return [
       {
         end: own.end,
@@ -1106,14 +1176,20 @@ const splitRun = (
   authored: Authored,
   inHistory: (line: string) => boolean,
   pasted?: ReadonlySet<number>,
-  repetition = true
+  repetition = true,
+  ignoreSender = false
 ) => {
   const { lines } = input;
   const protect = new Set<number>();
-  const full = segmentContext(input, protect, inHistory, pasted);
-  const repeats = full.repeatedBySender;
 
-  const context = repetition ? full : { ...full, repeatedBySender: undefined };
+  const { context, repeats } = runContext(
+    input,
+    protect,
+    inHistory,
+    pasted,
+    repetition,
+    ignoreSender
+  );
 
   const site = context.sender?.site;
 
@@ -1194,12 +1270,30 @@ const runMarks = (
   authored: Authored,
   inHistory: (line: string) => boolean,
   pasted: ReadonlySet<number> | undefined,
-  repetition: boolean
+  repetition: boolean,
+  repeatedLimit = input.lines.length,
+  allowOwner = false,
+  ignoreSender = false
 ) => {
-  const found = splitRun(input, run, authored, inHistory, pasted, repetition);
+  const found = splitRun(
+    input,
+    run,
+    authored,
+    inHistory,
+    pasted,
+    repetition,
+    ignoreSender
+  );
 
   return found
-    ? marksOf(input, [run[0], found.end], found.split, found.sender)
+    ? marksOf(
+        input,
+        [run[0], found.end],
+        found.split,
+        found.sender,
+        repeatedLimit,
+        allowOwner
+      )
     : [];
 };
 
@@ -1433,6 +1527,306 @@ const withSignOff = (
   );
 };
 
+const greetingLine = (line: string) => {
+  const trimmed = line.trim();
+
+  if (
+    !trimmed ||
+    trimmed.length > 80 ||
+    !/[,:]$/u.test(trimmed) ||
+    trimmed.split(/\s+/u).length > 8 ||
+    !startsWithSalutation(trimmed)
+  ) {
+    return false;
+  }
+
+  const f = lineFeatures(line, 0);
+  const row = plainLine(line);
+  const targets = f.mailboxes.length + f.hosts.length + f.phones;
+
+  return (
+    (f.endsComma || f.endsColon) &&
+    !f.digits &&
+    !f.question &&
+    !f.exclamation &&
+    !targets &&
+    !f.rule &&
+    f.words > 0 &&
+    f.words <= 8 &&
+    !isSignOff(row) &&
+    !postscript.test(row) &&
+    !startsWithThanks.test(row) &&
+    !requestWord.test(row)
+  );
+};
+
+const cardValueRow = (line: string) => {
+  const f = lineFeatures(line, 0);
+
+  return (
+    f.phones > 0 ||
+    f.mailboxes.length > 0 ||
+    f.hosts.length > 0 ||
+    f.postal ||
+    f.street ||
+    registerRow.test(f.text) ||
+    namesCompany(plainLine(line))
+  );
+};
+
+const signedCardRows = (lines: readonly string[], split: LayoutSplit) => {
+  const rows = lines.slice(split.start, split.end);
+
+  return (
+    rows.some((line) => isSignOff(plainLine(line))) &&
+    rows.some((line) => line.trim() && cardValueRow(line))
+  );
+};
+
+const precedingCard = (
+  lines: readonly string[],
+  start: number,
+  at: number,
+  limit: number,
+  context: SegmentContext
+) => {
+  let last = at - 1;
+
+  while (
+    last >= start &&
+    (!lines[last].trim() || isRuleRow(lines[last].trim()))
+  ) {
+    last -= 1;
+  }
+
+  if (last < start) {
+    return;
+  }
+
+  const end = last + 1;
+  const run = describeRun(lines, start, end, limit);
+
+  if (run.length < 2) {
+    return;
+  }
+
+  const split = splitSignature(run, { ...context, aboveForward: false });
+
+  if (!split || split.end !== end) {
+    return;
+  }
+
+  const lead = Math.min(
+    closedLeadStart(lines, start, titledLeadStart(lines, start, split.start)),
+    closingLead(lines, start, split.start)
+  );
+
+  if (!signedCardRows(lines, { ...split, start: lead })) {
+    return;
+  }
+
+  let cut = at;
+
+  for (let i = end; i < at; i += 1) {
+    if (lines[i].trim()) {
+      cut = i;
+      break;
+    }
+  }
+
+  return { cut, split };
+};
+
+const trailingSignature = (
+  lines: readonly string[],
+  from: number,
+  to: number,
+  limit: number,
+  context: SegmentContext
+) => {
+  const end = trimEnd(lines, from, to);
+
+  if (end <= from) {
+    return;
+  }
+
+  const run = describeRun(lines, from, end, limit);
+
+  if (run.length < 2) {
+    return;
+  }
+
+  const split = splitSignature(run, { ...context, aboveForward: false });
+
+  return split?.end === end ? split : undefined;
+};
+
+const cardNumber = /\d(?:[\d\s()./-]*\d){2,}/gu;
+
+const cardName = /\p{Lu}[\p{L}\p{M}'’-]{2,}/gu;
+
+const foldedName = (word: string) =>
+  word.normalize("NFKD").replaceAll(/\p{M}/gu, "").toLowerCase();
+
+const cardIdentity = (lines: readonly string[], split: LayoutSplit) => {
+  const keys = new Set<string>();
+
+  for (let i = split.start; i < split.end; i += 1) {
+    const line = lines[i];
+
+    if (!line.trim()) {
+      continue;
+    }
+
+    const row = plainLine(line);
+
+    if (isSignOff(row)) {
+      continue;
+    }
+
+    const f = lineFeatures(line, i);
+
+    for (const host of f.hosts) {
+      keys.add(`host:${host}`);
+    }
+
+    for (const mailbox of f.mailboxes) {
+      keys.add(`mail:${mailbox}`);
+
+      const [, host] = mailbox.split("@");
+
+      if (host) {
+        keys.add(`host:${host}`);
+      }
+    }
+
+    for (const match of row.matchAll(cardNumber)) {
+      const digits = match[0].replaceAll(/\D/gu, "");
+
+      if (digits.length >= 4) {
+        keys.add(`number:${digits}`);
+      }
+    }
+
+    for (const match of f.text.matchAll(cardName)) {
+      const [word] = match;
+
+      if (
+        word.length < 3 ||
+        (word === word.toUpperCase() && word.length <= 5)
+      ) {
+        continue;
+      }
+
+      const name = foldedName(word);
+
+      if (!genericTokens.has(name) && !legalForm.test(word)) {
+        keys.add(`name:${name}`);
+      }
+    }
+  }
+
+  return keys;
+};
+
+const sharedCardIdentity = (
+  lines: readonly string[],
+  earlier: LayoutSplit,
+  later: LayoutSplit
+) => {
+  const before = cardIdentity(lines, earlier);
+
+  return [...cardIdentity(lines, later)].some((key) => before.has(key));
+};
+
+const letterParts = (
+  input: LayoutInput,
+  run: readonly [number, number, number],
+  authored: Authored,
+  inHistory: (line: string) => boolean,
+  pasted?: ReadonlySet<number>
+) => {
+  const { lines } = input;
+  const [start, end, reach] = run;
+  const greetings: number[] = [];
+
+  for (let i = start + 1; i < authored.end; i += 1) {
+    if (!input.open(i) || input.history(i) || !greetingLine(lines[i])) {
+      continue;
+    }
+
+    greetings.push(i);
+  }
+
+  if (greetings.length === 0) {
+    return [run];
+  }
+
+  const protect = new Set<number>();
+
+  const context = {
+    ...segmentContext(input, protect, inHistory, pasted),
+    sender: undefined,
+  };
+
+  const candidates: { cut: number; greeting: number; split: LayoutSplit }[] =
+    [];
+
+  for (const greeting of greetings) {
+    const before = precedingCard(lines, start, greeting, reach, context);
+
+    if (before) {
+      candidates.push({
+        cut: before.cut,
+        greeting,
+        split: before.split,
+      });
+    }
+  }
+
+  if (candidates.length === 0) {
+    return [run];
+  }
+
+  const cuts: number[] = [];
+
+  for (const [at, candidate] of candidates.entries()) {
+    const next = candidates[at + 1]?.cut ?? authored.end;
+
+    const after = trailingSignature(
+      lines,
+      candidate.greeting,
+      next,
+      reach,
+      context
+    );
+
+    if (after && sharedCardIdentity(lines, candidate.split, after)) {
+      cuts.push(candidate.cut);
+    }
+  }
+
+  if (cuts.length === 0) {
+    return [run];
+  }
+
+  const parts: [number, number, number][] = [];
+  let from = start;
+
+  for (const cut of cuts) {
+    if (cut <= from || cut >= end) {
+      continue;
+    }
+
+    parts.push([from, cut, reach]);
+    from = cut;
+  }
+
+  parts.push([from, end, reach]);
+
+  return parts;
+};
+
 const signaturesOf = (input: LayoutInput, pasted?: ReadonlySet<number>) => {
   const marks: LayoutMark[] = [];
   const inHistory = historyKeys(input);
@@ -1440,25 +1834,63 @@ const signaturesOf = (input: LayoutInput, pasted?: ReadonlySet<number>) => {
 
   for (const run of authoredRuns(input)) {
     const authored = authoredEnd(input.lines, run[0], run[1]);
-    const found = runMarks(input, run, authored, inHistory, pasted, true);
 
-    const own =
-      repeats && sentOutside(input.lines, run, found, repeats)
-        ? unionOf(
-            input.lines,
-            found,
-            runMarks(input, run, authored, inHistory, pasted, false),
-            repeats
-          )
-        : found;
+    const parts = letterParts(input, run, authored, inHistory, pasted);
 
-    marks.push(
-      ...withFooter(
+    for (const [at, part] of parts.entries()) {
+      const partAuthored =
+        part[0] === run[0] && part[1] === run[1]
+          ? authored
+          : authoredEnd(input.lines, part[0], part[1]);
+
+      const repeatedLimit =
+        parts.length > 1 && at < parts.length - 1
+          ? part[1]
+          : input.lines.length;
+
+      const allowOwner = parts.length > 1;
+      const ignoreSender = parts.length > 1;
+
+      const found = runMarks(
         input,
-        [run[0], run[1]],
-        withSignOff(input, run[0], authored, own)
-      )
-    );
+        part,
+        partAuthored,
+        inHistory,
+        pasted,
+        true,
+        repeatedLimit,
+        allowOwner,
+        ignoreSender
+      );
+
+      const own =
+        repeats && sentOutside(input.lines, part, found, repeats)
+          ? unionOf(
+              input.lines,
+              found,
+              runMarks(
+                input,
+                part,
+                partAuthored,
+                inHistory,
+                pasted,
+                false,
+                repeatedLimit,
+                allowOwner,
+                ignoreSender
+              ),
+              repeats
+            )
+          : found;
+
+      marks.push(
+        ...withFooter(
+          input,
+          [part[0], part[1]],
+          withSignOff(input, part[0], partAuthored, own)
+        )
+      );
+    }
   }
 
   return marks;

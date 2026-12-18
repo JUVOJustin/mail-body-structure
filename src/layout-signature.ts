@@ -85,7 +85,7 @@ const weights = {
 
 export const layoutHorizon = weights.horizon;
 
-const genericTokens = new Set([
+export const genericTokens = new Set([
   "admin",
   "and",
   "contact",
