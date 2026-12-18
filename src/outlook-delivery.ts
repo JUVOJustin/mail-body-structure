@@ -1,4 +1,12 @@
 import { canonicalAddress } from "./contact-key.ts";
+import { anyOf, boundedOf, wordStart } from "./lexicon/catalog.ts";
+import {
+  policyLinkLead,
+  privacyHeading as privacyHeadingTerms,
+  privacyNotice,
+  privacyWord,
+  requestWord as requestTerms,
+} from "./lexicon/legal.ts";
 import { onDomain, organizationDomain } from "./mail-domain.ts";
 import { isPrivacyNotice, requestWord } from "./signature-lexicon.ts";
 import { plainLine } from "./thread.ts";
@@ -28,11 +36,12 @@ const deliveryDetail = (raw: string) =>
   !raw.includes("](") &&
   deliveryField.test(plainLine(raw));
 
-const privacyHeading =
-  /^(?:privacy (?:notice|information)|datenschutz(?:informationen|hinweise?)):?$/iu;
+const privacyHeading = new RegExp(`^${anyOf(privacyHeadingTerms)}:?$`, "iu");
 
-const privacyText =
-  /^(?:we process your personal data to|wir verarbeiten ihre personenbezogenen daten (?:zur|um)) [^.!?;:]{3,160}\.$/iu;
+const privacyText = new RegExp(
+  `^${anyOf(privacyNotice)} [^.!?;:]{3,160}\\.$`,
+  "iu"
+);
 
 const previousCard = (card: string[], thread: MailThread) => {
   if (
@@ -73,11 +82,22 @@ const fieldKey = (row: string) =>
 
 const objection = /[?？!]|(?:^|\s)(?:p\.?s[.:]|ich |i |my |meine? )/iu;
 
-const reference =
-  /(?:^|\s)(?:please (?:view|see|read|refer to|consult)|bitte (?:beachten|lesen)(?: sie)?)(?: (?:our|the|unsere|die))?[: ]{1,2}(?=\[[^\]\n]{1,80}\]\(https:\/\/)/iu;
+const referenceLead = [
+  boundedOf(wordStart, "", [requestTerms]),
+  anyOf(policyLinkLead),
+].join(" ");
 
-const policyLink =
-  /\]\(https:\/\/(?<host>[\p{L}\d.-]+)\/[^)\s]*?(?:datenschutz|privacy)[^)\s]*\)\.$/iu;
+const referenceArticle = "(?: (?:our|the|unsere|die))?";
+
+const reference = new RegExp(
+  `(?:^|\\s)${referenceLead}${referenceArticle}[: ]{1,2}(?=\\[[^\\]\\n]{1,80}\\]\\(https:\\/\\/)`,
+  "iu"
+);
+
+const policyLink = new RegExp(
+  `\\]\\(https:\\/\\/(?<host>[\\p{L}\\d.-]+)\\/[^)\\s]*?${anyOf(privacyWord)}[^)\\s]*\\)\\.$`,
+  "iu"
+);
 
 const linkedPolicy = (raw: string, site: string) => {
   if (raw.length > 2048 || raw.indexOf("](") !== raw.lastIndexOf("](")) {
