@@ -101,6 +101,28 @@ const disclaimers: PerLanguage<string> = {
   pt: "Esta mensagem é confidencial e destina-se exclusivamente ao destinatário. Se a recebeu por engano, por favor informe o remetente e apague-a. É proibida a sua divulgação a terceiros não autorizados.",
 };
 
+const transmissionRiskNotices: PerLanguage<string> = {
+  de: `${disclaimers.de} Bitte prüfen Sie diese E-Mail und ihre Anhänge auf Viren. Wir übernehmen keine Haftung für Schäden, die durch die Übertragung von Viren entstehen.`,
+  en: `${disclaimers.en} Please check this email and any attachments for viruses. We accept no liability for any damage caused by viruses transmitted by this email.`,
+  es: `${disclaimers.es} Por favor, revise este correo y sus archivos adjuntos en busca de virus. No asumimos ninguna responsabilidad por los daños causados por virus transmitidos por este correo.`,
+  fr: `${disclaimers.fr} Veuillez vérifier ce message et ses pièces jointes afin de détecter d'éventuels virus. Nous déclinons toute responsabilité pour les dommages causés par la transmission de virus.`,
+  it: `${disclaimers.it} Per favore, controllate questo messaggio e gli allegati alla ricerca di virus. Decliniamo ogni responsabilità per eventuali danni causati dalla trasmissione di virus.`,
+  nl: `${disclaimers.nl} Gelieve dit bericht en de bijlagen te controleren op virussen. Wij aanvaarden geen enkele aansprakelijkheid voor schade veroorzaakt door virussen die met dit bericht worden verzonden.`,
+  pl: `${disclaimers.pl} Proszę sprawdzić tę wiadomość i jej załączniki pod kątem wirusów. Nie ponosimy odpowiedzialności za szkody spowodowane przesyłaniem wirusów.`,
+  pt: `${disclaimers.pt} Por favor, verifique esta mensagem e os seus anexos à procura de vírus. Não assumimos qualquer responsabilidade por danos causados pela transmissão de vírus.`,
+};
+
+const transmissionRiskSamples: PerLanguage<string> = {
+  de: "Virenbefall und kein sicheres Kommunikationsmedium",
+  en: "viruses and an insecure communication medium",
+  es: "virus y un medio de comunicación no seguro",
+  fr: "virus et un moyen de communication non sécurisé",
+  it: "virus e un mezzo di comunicazione non sicuro",
+  nl: "virussen en een onveilig communicatiemedium",
+  pl: "wirusy i niezabezpieczone medium komunikacji",
+  pt: "vírus e um meio de comunicação não seguro",
+};
+
 const noticeFramingNotices: PerLanguage<string> = {
   de: "Diese Nachricht ist vertraulich und nur für den Empfänger bestimmt. Bitte beachten Sie, dass die Weitergabe an Dritte untersagt ist.",
   en: "This email is confidential and intended only for the addressee. Please note that disclosure to unauthorised third parties is prohibited.",
@@ -972,6 +994,11 @@ const conceptTable: readonly ConceptCases[] = [
     name: "noticeFraming",
     notice: { default: single(noticeFramingNotices) },
     samples: noticeFramingSamples,
+  },
+  {
+    name: "transmissionRisk",
+    notice: { default: single(transmissionRiskNotices) },
+    samples: transmissionRiskSamples,
   },
   {
     name: "companyPossessive",
@@ -1848,6 +1875,14 @@ const findingCases = [
           ] as const)
         : row
     )
+  ),
+  kase(
+    "noticeFraming:en:counterexample:please-notice-below-card",
+    "en",
+    "noticeFraming: the new please-notice framing in a typed sentence below a card stays message",
+    inCard("en", [
+      ["T", "Please notice that the meeting on Friday is cancelled."],
+    ])
   ),
 ];
 

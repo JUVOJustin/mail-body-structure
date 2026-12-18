@@ -8130,6 +8130,71 @@ const catalogWideningCases: SectionCase[] = [
   scenario: `counterexample: a typed row with a catalog label stays message: ${line}`,
 }));
 
+const bilingualRiskGerman =
+  "Diese E-Mail ist allein für den bezeichneten Adressaten bestimmt. Sie kann rechtlich vertrauliche Informationen enthalten. Wenn Sie diese E-Mail irrtümlich erhalten haben, informieren Sie bitte unverzüglich den Absender per E-Mail und löschen Sie diese E-Mail von Ihrem Computer, ohne Kopien anzufertigen. Vielen Dank. Bitte beachten Sie, dass das Internet kein sicheres Kommunikationsmedium ist. Obwohl wir im Rahmen unseres Qualitätsmanagements und der gebotenen Sorgfalt Schritte eingeleitet haben, um einen Computervirenbefall weitestgehend zu verhindern, können wir das Risiko eines Virenbefalls durch diese E-Mail nicht ausschließen.";
+
+const bilingualRiskEnglish =
+  "This email is for the exclusive use of the addressee. It may contain legally privileged information. If you have received this message in error, please notify the sender by email immediately and delete the message from your computer without making any copies. Thank you. Please notice that the internet is not a secure communication medium. Although we set up required steps within our quality management to avoid infections of computers by viruses as far as possible, it is not possible to exclude the risks of infection by this email.";
+
+const bilingualRiskNotice = `${bilingualRiskGerman} ${bilingualRiskEnglish}`;
+
+const bilingualRiskWrapped = [
+  "Diese E-Mail ist allein für den bezeichneten Adressaten bestimmt. Sie kann",
+  "rechtlich vertrauliche Informationen enthalten. Wenn Sie diese E-Mail",
+  "irrtümlich erhalten haben, informieren Sie bitte unverzüglich den Absender",
+  "per E-Mail und löschen Sie diese E-Mail von Ihrem Computer, ohne Kopien",
+  "anzufertigen. Vielen Dank. Bitte beachten Sie, dass das Internet kein",
+  "sicheres Kommunikationsmedium ist. Obwohl wir im Rahmen unseres",
+  "Qualitätsmanagements und der gebotenen Sorgfalt Schritte eingeleitet haben,",
+  "um einen Computervirenbefall weitestgehend zu verhindern, können wir das",
+  "Risiko eines Virenbefalls durch diese E-Mail nicht ausschließen. This email",
+  "is for the exclusive use of the addressee. It may contain legally privileged",
+  "information. If you have received this message in error, please notify the",
+  "sender by email immediately and delete the message from your computer",
+  "without making any copies. Thank you. Please notice that the internet is not",
+  "a secure communication medium. Although we set up required steps within our",
+  "quality management to avoid infections of computers by viruses as far as",
+  "possible, it is not possible to exclude the risks of infection by this",
+  "email.",
+];
+
+const riskNoticeCardRows: readonly Row[] = [
+  ["M", "Hallo Jonas,"],
+  "",
+  ["T", "bitte die Unterlagen prüfen."],
+  "",
+  ["S", "Viele Grüße"],
+  ["S", "Lena Brandt"],
+  ["S", "Tel. +49 30 5550101"],
+  ["S", "lena.brandt@nordlicht.example"],
+  "",
+  [
+    "S",
+    "Geschäftsführer: Dr. Lena Brandt | Sitz der Gesellschaft: Nordheim | Registergericht Nordheim: HRB 12345 | USt-ID: DE123456789",
+  ],
+  "",
+];
+
+const riskNoticeQuoteRows: readonly Row[] = [
+  "",
+  ["Q", "---"],
+  "",
+  ["Q", "**Von:** Support <support@team.example>"],
+  ["Q", "**Gesendet:** Mittwoch, 18. November 2026 10:44"],
+  ["Q", "**An:** Jonas <jonas@kunde.example>"],
+  ["Q", "**Betreff:** Unterlagen"],
+  "",
+  ["Q", "> Hallo Lena,"],
+  ["Q", ">"],
+  ["Q", "> bitte den Entwurf prüfen."],
+];
+
+const riskNoticeRows: readonly Row[] = [
+  ...riskNoticeCardRows,
+  ["S", bilingualRiskNotice],
+  ...riskNoticeQuoteRows,
+];
+
 const germanNoticeCases: SectionCase[] = [
   {
     from: "lena.brandt@nordlicht.example",
@@ -8328,6 +8393,79 @@ const germanNoticeCases: SectionCase[] = [
     ],
     scenario:
       "counterexample: a typed prohibition request without notice evidence stays message",
+  },
+  {
+    from: "lena.brandt@nordlicht.example",
+    id: "bilingual-transmission-risk-notice-below-register-card",
+    lang: "de",
+    rows: riskNoticeRows,
+    scenario:
+      "original: a bilingual confidentiality and transmission-risk notice below a register card is a signature, and the quoted header block after it stays quote",
+  },
+  {
+    from: "lena.brandt@nordlicht.example",
+    id: "german-transmission-risk-notice-alone-invariant",
+    lang: "de",
+    rows: [...riskNoticeCardRows, ["S", bilingualRiskGerman]],
+    scenario:
+      "invariant: the German half of the notice alone below the register card is a signature",
+  },
+  {
+    from: "lena.brandt@nordlicht.example",
+    id: "english-transmission-risk-notice-alone-invariant",
+    lang: "en",
+    rows: [...riskNoticeCardRows, ["S", bilingualRiskEnglish]],
+    scenario:
+      "invariant: the English half of the notice alone below the register card is a signature",
+  },
+  {
+    from: "lena.brandt@nordlicht.example",
+    id: "bilingual-transmission-risk-notice-crlf-invariant",
+    lang: "de",
+    rows: riskNoticeRows,
+    input: { text: textOf(riskNoticeRows).replaceAll("\n", "\r\n") },
+    scenario:
+      "invariant: the bilingual transmission-risk notice with CRLF line ends is a signature",
+  },
+  {
+    from: "lena.brandt@nordlicht.example",
+    id: "bilingual-transmission-risk-notice-wrapped-invariant",
+    lang: "de",
+    rows: [
+      ...riskNoticeCardRows,
+      ...bilingualRiskWrapped.map((line) => ["S", line] as const),
+      ...riskNoticeQuoteRows,
+    ],
+    scenario:
+      "invariant: the bilingual transmission-risk notice wrapped at 76 characters below the register card is a signature",
+  },
+  {
+    from: "lena.brandt@nordlicht.example",
+    id: "transmission-risk-first-person-request-stays-typed",
+    lang: "de",
+    rows: [
+      ...riskNoticeCardRows,
+      [
+        "T",
+        "Diese Nachricht ist vertraulich und nur für den Empfänger bestimmt. Ich habe den Virenscanner gestern aktualisiert, bitte prüft die Anhänge.",
+      ],
+    ],
+    scenario:
+      "counterexample: first-person singular with a request next to notice evidence and virus vocabulary stays typed",
+  },
+  {
+    from: "lena.brandt@nordlicht.example",
+    id: "transmission-risk-first-person-date-stays-typed",
+    lang: "en",
+    rows: [
+      ...riskNoticeCardRows,
+      [
+        "T",
+        "This message is confidential and intended only for the addressee. I will update the virus scanner on Monday.",
+      ],
+    ],
+    scenario:
+      "counterexample: first-person singular with a date next to notice evidence and virus vocabulary stays typed",
   },
 ];
 

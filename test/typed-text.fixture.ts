@@ -4575,9 +4575,53 @@ const guardedRows: SectionCase[] = [
   ),
 ];
 
+const transmissionRiskTypedSentence = (
+  id: string,
+  lang: string,
+  sentence: string
+) =>
+  ({
+    from: "lena.brandt@nordlicht.example",
+    id,
+    lang,
+    rows: [
+      ["M", "Hallo Jonas,"],
+      "",
+      ["T", "bitte die Unterlagen prüfen."],
+      "",
+      ["S", "Viele Grüße"],
+      ["S", "Lena Brandt"],
+      ["S", "Tel. +49 30 5550101"],
+      ["S", "lena.brandt@nordlicht.example"],
+      "",
+      [
+        "S",
+        "Geschäftsführer: Dr. Lena Brandt | Sitz der Gesellschaft: Nordheim | Registergericht Nordheim: HRB 12345 | USt-ID: DE123456789",
+      ],
+      "",
+      ["T", sentence],
+    ],
+    scenario:
+      "counterexample: a typed sentence with virus or risk wording and no notice evidence below a register card stays message",
+  }) satisfies SectionCase;
+
+const transmissionRiskTypedSentences: readonly SectionCase[] = [
+  transmissionRiskTypedSentence(
+    "typed-virus-scanner-sentence-below-register-card",
+    "de",
+    "Wir haben den Virenscanner gestern aktualisiert, bitte prüft, ob die Anhänge jetzt durchgehen."
+  ),
+  transmissionRiskTypedSentence(
+    "typed-risk-exclusion-sentence-below-register-card",
+    "en",
+    "We could not exclude the risk that the import overwrote your entries, please check them today."
+  ),
+];
+
 /** The hard rule: text the author typed above, inside and below a card stays message, in many scripts, including absence notices and card leads. */
 export const cases: readonly SectionCase[] = [
   ...typedBelow,
+  ...transmissionRiskTypedSentences,
   ...typedRows,
   ...cardLeads,
   ...mailboxCardLeads,

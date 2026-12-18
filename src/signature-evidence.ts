@@ -58,6 +58,7 @@ import {
   requestWord as requestTerms,
   termsReference,
   thisMessage,
+  transmissionRisk,
 } from "./lexicon/legal.ts";
 import {
   registerCode,
@@ -85,6 +86,7 @@ import { onDomain, organizationDomain, roleMailbox } from "./mail-domain.ts";
 import { registerRow } from "./register-row.ts";
 import { perRow } from "./row-cache.ts";
 import {
+  addresseeWord,
   asksReader,
   closingOf,
   confidentialityWord,
@@ -983,11 +985,21 @@ const remedyClause = (statement: string) =>
     notifyMeClause.test(statement) ||
     misdirection.test(statement));
 
-const statementBelongs = (statement: string, misdirected: boolean) => {
+const transmissionRiskWord = new RegExp(anyOf(transmissionRisk), "iu");
+
+const statementBelongs = (
+  statement: string,
+  misdirected: boolean,
+  riskNotice: boolean
+) => {
   const text = withoutNoticeFraming(statement);
   const match = requestAt.exec(text);
 
   if (!match) {
+    return true;
+  }
+
+  if (riskNotice && transmissionRiskWord.test(text)) {
     return true;
   }
 
@@ -1006,9 +1018,12 @@ const statementBelongs = (statement: string, misdirected: boolean) => {
 const requestsBelong = (text: string) => {
   const misdirected = misdirection.test(text);
 
+  const riskNotice =
+    confidentialityWord.test(text) && (addresseeWord.test(text) || misdirected);
+
   return text
     .split(sentenceEnd)
-    .every((statement) => statementBelongs(statement, misdirected));
+    .every((statement) => statementBelongs(statement, misdirected, riskNotice));
 };
 
 const englishDisclaimer = (text: string) =>
