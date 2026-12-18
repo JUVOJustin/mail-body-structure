@@ -23,6 +23,7 @@ import {
   taxIdLabel,
   taxNumberLabel,
 } from "./lexicon/register.ts";
+import { monthName } from "./lexicon/speech.ts";
 import {
   caseless,
   eitherOf,
@@ -225,8 +226,10 @@ const named = (rest: string) => {
   return names > 0 && names + titles > 1;
 };
 
-const month =
-  /^(?:January|February|March|April|May|June|July|August|September|October|November|December)(?!\p{L})/u;
+const month = new RegExp(
+  `^(?:${termsIn(monthName, "en").join("|")})(?!\\p{L})`,
+  "u"
+);
 
 const country = /^ {1,3}\p{Lu}\p{Ll}{2,30}(?: (?:and|&) \p{Lu}\p{Ll}{2,30})?/u;
 

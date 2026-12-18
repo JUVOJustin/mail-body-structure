@@ -1,4 +1,6 @@
 import { signatureDelimiter as delimiter, headerFrom } from "./conventions.ts";
+import { anyOf } from "./lexicon/catalog.ts";
+import { academicTitle, streetSuffix } from "./lexicon/contact.ts";
 import {
   registerCode,
   taxIdLabel,
@@ -37,8 +39,12 @@ const taxLabel = new RegExp(
 
 const placeField = /^\d{4,5}\s+[\p{L} ,-]+$/u;
 
-const streetField =
-  /^[\p{L} .-]+(?:straße|strasse|street|road|weg)\s+\d+\p{L}?$/iu;
+const streetField = new RegExp(
+  `^[\\p{L} .-]+${anyOf(streetSuffix)}\\s+\\d+\\p{L}?$`,
+  "iu"
+);
+
+const titledField = new RegExp(`^${anyOf(academicTitle)}\\.`, "u");
 
 const contactField = (field: string) => {
   const { label = "", value = "" } = labelled.exec(field)?.groups ?? {};
@@ -157,7 +163,7 @@ const registerFooterEnd = (
   const allFields = fields.every(
     (field, i) =>
       registerField(field) ||
-      (fields[i - 1]?.endsWith("·") && /^(?:Dr\.|Prof\.|Dipl\.-)/u.test(field))
+      (fields[i - 1]?.endsWith("·") && titledField.test(field))
   );
 
   if (!allFields) {

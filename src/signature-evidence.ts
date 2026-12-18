@@ -8,6 +8,7 @@ import {
   wordStart,
   termsIn,
   termsOf,
+  wordPattern,
 } from "./lexicon/catalog.ts";
 import type { Concept } from "./lexicon/catalog.ts";
 import {
@@ -20,6 +21,7 @@ import {
   shortAbbreviation,
   typedReferenceLabel,
 } from "./lexicon/company.ts";
+import { contactPhoneLabel, socialNetwork } from "./lexicon/contact.ts";
 import {
   forwardedMessageBanner,
   mailHeaderCc,
@@ -63,6 +65,7 @@ import {
   taxIdLabel,
   taxNumberLabel,
 } from "./lexicon/register.ts";
+import { referral as referralWords, referralLead } from "./lexicon/speech.ts";
 import {
   caseless,
   eitherOf,
@@ -79,6 +82,7 @@ import {
   disclaimerStart,
   disclaimerTerm,
   firstPerson,
+  hasLocalizedLegalHeading,
   isCardAddressLabel,
   isDeliveryLabel,
   isClosing,
@@ -106,7 +110,6 @@ import {
   withoutWriterNotice,
 } from "./signature-lexicon.ts";
 import { signatureLinkText } from "./signature-links.ts";
-import { hasLocalizedLegalHeading } from "./signature-vocabulary.ts";
 import { teamFooterStart } from "./team-footer.ts";
 
 const confidentialField = "confidential(?:ity)?(?: notice| correspondence)";
@@ -235,16 +238,20 @@ const mailbox =
 
 const website = /(?:^|[\s([<|])(?:https?:\/\/|www\.)/iu;
 
-const domesticPhoneLabel =
-  /^(?:t[eé]l(?:efon|éphone|ephone)?|fon|phone|mobile?|fax)\s*(?:\.\s*:|[.: ])\s*/iu;
+const domesticPhoneLabel = new RegExp(
+  `^${anyOf(contactPhoneLabel)}\\s*(?:\\.\\s*:|[.: ])\\s*`,
+  "iu"
+);
 
 const sentence = /[?!。！？]|[.!]\s*$|[:：]$/u;
 
 const profileLink =
   /^(?<label>[a-z\d-]{1,32})\s+https?:\/\/(?:www\.)?\k<label>\.[a-z]{2,}(?:\/[^\s]*)?$/iu;
 
-const namedProfileLink =
-  /^(?:bluesky|facebook|instagram|linkedin|mastodon|tiktok|xing|youtube)\s+https?:\/\/[^\s]+$/iu;
+const namedProfileLink = new RegExp(
+  `^${anyOf(socialNetwork)}\\s+https?:\\/\\/[^\\s]+$`,
+  "iu"
+);
 
 const isProfileLink = (line: string) =>
   profileLink.test(line) || namedProfileLink.test(line);
@@ -293,10 +300,8 @@ const confirmed = (card: Candidate, known = false) => {
 };
 
 const referral = [
-  /^(?:bitte\s+(?:rufen|ruf|kontaktier|wende)|(?:ihr|dein|euer)\s+ansprechpartner\b|(?:please\s+)?(?:call|contact)\s+(?:the|our)\b|(?:veuillez\s+)?contactez\s+|(?:por favor[, ]+)?contacte\s+)/iu,
-  /\b(?:contact (?:this|the following|our supplier)|(?:their|her|his) contact details|(?:the following|the selected) contact)\b/iu,
-  /\b(?:kontaktdaten (?:von|unser)|(?:seine|ihre|deren) kontaktdaten|(?:ses|leurs) coordonnées|coordonnées (?:du|de notre)|datos de contacto de)\b/iu,
-  /(?:对方|對方)的(?:联系方式|聯絡方式)|(?:担当者|先方)の連絡先/u,
+  new RegExp(`^${anyOf(referralLead)}`, "iu"),
+  wordPattern(referralWords),
   /(?:こちら|以下|下記)(?:の(?:通り|とおり))?(?:です|になります)[。．.]?$|(?:如下|以下)[。：:]?$/u,
 ];
 
@@ -1955,11 +1960,8 @@ const officeValue = (name: string, value: string) =>
   ) &&
   /(?:\+|(?<!\d)0)\d[\d\s()./-]{6,}\d/u.test(value);
 
-const seatLabel =
-  /^(?:postanschrift|hausanschrift|firmenanschrift|besucher(?:adresse|anschrift)|(?:postal|mailing|visiting|visitors?) address|adresse postale|bezoekadres|postadres)$/iu;
-
 const seatValue = (name: string, value: string) =>
-  (seatLabel.test(name.trim()) || isCardAddressLabel(name)) &&
+  isCardAddressLabel(name) &&
   value.length <= 100 &&
   /\d/u.test(value) &&
   !legalProse.test(value);

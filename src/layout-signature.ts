@@ -1,4 +1,6 @@
 import type { LineFeatures } from "./layout-features.ts";
+import { anyOf } from "./lexicon/catalog.ts";
+import { contentHeading as contentHeadings } from "./lexicon/contact.ts";
 import { onDomain, organizationDomain } from "./mail-domain.ts";
 import { registerRow } from "./register-row.ts";
 import {
@@ -197,8 +199,10 @@ interface Placement {
 const contactRow = (f: LineFeatures) =>
   f.contactOnly || f.linkOnly || f.postal || f.street || targetCount(f) > 0;
 
-const contentHeading =
-  /^(?:billing address|shipping address|delivery address|invoice to|ship to|send to|contact|rechnungsadresse|lieferadresse|rechnung an|kontakt|meine daten|adresse de facturation|adresse de livraison|direcci[oó]n de facturaci[oó]n|direcci[oó]n de env[ií]o|contacto|indirizzo di fatturazione|contatto|spedizione|factuuradres|afleveradres|adres do faktury|adres dostawy|送付先|請求先|連絡先|收件地址|开票信息|联系方式)\s*[:：]?$/iu;
+const contentHeading = new RegExp(
+  `^${anyOf(contentHeadings)}\\s*[:：]?$`,
+  "iu"
+);
 
 const placeRow = (f: LineFeatures, near: boolean) => {
   const row = contactRow(f) && f.prose < 0.75;
