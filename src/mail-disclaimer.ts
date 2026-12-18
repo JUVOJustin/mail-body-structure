@@ -7,8 +7,11 @@ import {
   disclaimerAction as legalAction,
   endsWithThanks,
   exampleWord,
+  firstPerson,
   mailNoun as mailObject,
   noReplyRequest as suppressReply,
+  opensNotice,
+  postscript,
   tellsOfError,
 } from "./signature-lexicon.ts";
 
@@ -64,16 +67,47 @@ const legalTail = (tail: string) => {
   return tellsOfError(tail) && paragraphs.every(legalParagraph);
 };
 
+const sentence = /(?<=[.!])\s+(?=\p{Lu})/u;
+
+const noticePart = (part: string) =>
+  opensNotice(part) ||
+  suppressReply.test(part) ||
+  (automation.test(part) && mailObject.test(part));
+
 const automatedNotice = (prefix: string) => {
-  const blocks = prefix.trimEnd().split(/\r?\n[ \t]*\r?\n/u);
+  const trimmed = prefix.trimEnd();
+  const blocks = trimmed.split(/\r?\n[ \t]*\r?\n/u);
   const notice = blocks.at(-1) ?? "";
 
-  return (
-    automation.test(notice) &&
-    suppressReply.test(notice) &&
-    !example(notice) &&
-    !example(blocks.at(-2) ?? "")
-  );
+  const above = blocks
+    .toReversed()
+    .slice(1)
+    .find((block) => block.trim());
+
+  if (
+    !automation.test(notice) ||
+    !suppressReply.test(notice) ||
+    example(notice) ||
+    (above !== undefined && example(above)) ||
+    /[?？]/u.test(notice) ||
+    postscript.test(notice) ||
+    firstPerson.test(notice) ||
+    changeRequest.test(notice)
+  ) {
+    return;
+  }
+
+  const parts = notice
+    .replaceAll(/\s+/gu, " ")
+    .split(sentence)
+    .map((part) => part.trim())
+    .filter(Boolean);
+
+  if (!parts.length || !parts.every(noticePart)) {
+    return;
+  }
+
+  return trimmed.length - notice.length;
 };
 
 const introducesExample = (prefix: string) => {
@@ -81,6 +115,11 @@ const introducesExample = (prefix: string) => {
 
   return !preceding.startsWith(">") && example(preceding);
 };
+
+export interface DisclaimerFold {
+  marker: number;
+  start: number;
+}
 
 export const disclaimerStart = (body: string, afterQuote: boolean) => {
   const floor = Math.max(0, body.length - 2500);
@@ -100,7 +139,8 @@ export const disclaimerStart = (body: string, afterQuote: boolean) => {
     }
 
     const marker = match[0].trim();
-    const prefix = body.slice(Math.max(0, start - 900), start);
+    const prefixStart = Math.max(0, start - 900);
+    const prefix = body.slice(prefixStart, start);
 
     if (
       afterQuote &&
@@ -108,15 +148,18 @@ export const disclaimerStart = (body: string, afterQuote: boolean) => {
       !introducesExample(prefix) &&
       legalTail(tail.slice(match.index + match[0].length))
     ) {
-      return start;
+      return { marker: start, start } satisfies DisclaimerFold;
     }
 
-    if (
-      stars.test(match[0].trimStart()) &&
-      automatedNotice(prefix) &&
-      legalTail(tail.slice(match.index))
-    ) {
-      return start;
+    const noticeOffset = stars.test(match[0].trimStart())
+      ? automatedNotice(prefix)
+      : undefined;
+
+    if (noticeOffset !== undefined && legalTail(tail.slice(match.index))) {
+      return {
+        marker: start,
+        start: prefixStart + noticeOffset,
+      } satisfies DisclaimerFold;
     }
   }
 };

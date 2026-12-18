@@ -1886,8 +1886,87 @@ const findingCases = [
   ),
 ];
 
+const generatedNotices: PerLanguage<string> = {
+  de: "Dies ist eine automatisch generierte Benachrichtigung. Bitte antworten Sie nicht auf diese E-Mail.",
+  en: "This is an automatically generated notification of rating update. Please do not reply to this email.",
+  es: "Esta es una notificación generada automáticamente. Por favor, no responda a este correo.",
+  fr: "Ceci est une notification générée automatiquement. Merci de ne pas répondre à ce courriel.",
+  it: "Questa è una notifica generata automaticamente. Si prega di non rispondere a questa e-mail.",
+  nl: "Dit is een automatisch gegenereerde melding. Gelieve niet op deze e-mail te antwoorden.",
+  pl: "To jest automatycznie wygenerowane powiadomienie. Prosimy nie odpowiadać na tę wiadomość.",
+  pt: "Esta é uma notificação gerada automaticamente. Por favor, não responda a este e-mail.",
+};
+
+const generatedSentences = (text: string) =>
+  text.split(/(?<=\.)\s+(?=\p{Lu})/u);
+
+const generatedNoticeCases: readonly SectionCase[] = [
+  ...allLanguages.flatMap((language) => {
+    const sentences = generatedSentences(generatedNotices[language]);
+
+    const { from, rows } = placed(language, {
+      placement: "notification",
+      rows: sentences,
+    });
+
+    return [
+      kase(
+        `automatedNotice:${language}:original:generated`,
+        language,
+        "automatedNotice: an automatically generated notification with a no-reply request joins the footer",
+        rows,
+        { from }
+      ),
+      kase(
+        `automatedNotice:${language}:counterexample:generated-typed`,
+        language,
+        "automatedNotice: the automatically generated notice wording in a typed sentence stays typed",
+        [
+          ...opening(language, [
+            "T",
+            frames[language].quote(generatedNotices[language]),
+          ]),
+          ["*", frames[language].closing],
+          ["*", frames[language].name],
+        ],
+        { from: sender }
+      ),
+    ];
+  }),
+  ...(() => {
+    const language = "en";
+
+    const { from, rows } = placed(
+      language,
+      {
+        placement: "notification",
+        rows: generatedSentences(generatedNotices[language]),
+      },
+      true
+    );
+
+    return [
+      kase(
+        `automatedNotice:${language}:invariant:generated-blank`,
+        language,
+        "automatedNotice: invariant: an extra blank line above the generated notice",
+        rows,
+        { from }
+      ),
+      kase(
+        `automatedNotice:${language}:invariant:generated-crlf`,
+        language,
+        "automatedNotice: invariant: the generated notice with CRLF line ends",
+        rows,
+        { ...crlf(rows), from }
+      ),
+    ];
+  })(),
+];
+
 export const cases: readonly SectionCase[] = [
   ...conceptTable.flatMap(conceptCases),
   ...protectiveCases,
   ...findingCases,
+  ...generatedNoticeCases,
 ];

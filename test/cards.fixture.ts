@@ -965,6 +965,217 @@ const automatedFooters: SectionCase[] = [
   },
 ];
 
+const generatedNoticeCrlfRows: readonly Row[] = [
+  ["M", "Dear Harborwatch customer,"],
+  "",
+  ["T", "The website you submitted below has been reviewed and updated:"],
+  ["T", "Submission Date: Thu, 17 Dec 2026 07:55:22 -0800"],
+  ["T", "Updated Category: Information Technology"],
+  "",
+  ["T", "Thank you for using Harborwatch Web Filtering Service."],
+  "",
+  ["F.layout", "Regards,"],
+  "",
+  ["F.layout", "Harborwatch Web Filtering Service"],
+  ["F.layout", "Northgate Inc."],
+  "",
+  [
+    "F.layout",
+    "  This is an automatically generated notification of rating update.",
+  ],
+  ["F.layout", "  Please do not reply to this email."],
+  "",
+  [
+    "H",
+    "\\*\\*\\* Please note that this message may contain confidential information and is intended only for the intended recipient. If you have received this message in error, please notify the sender and delete it. \\*\\*\\*",
+  ],
+];
+
+const generatedNoticeFooter: SectionCase[] = [
+  {
+    author: "Harborwatch Web Filtering Service",
+    from: "alerts@harborwatch.example",
+    id: "generated-notice-footer-thread",
+    lang: "en",
+    rows: [
+      ["M", "Dear Harborwatch customer,"],
+      "",
+      ["T", "The website you submitted below has been reviewed and updated:"],
+      ["T", "Submission Date: Thu, 17 Dec 2026 07:55:22 -0800"],
+      ["T", "Updated Category: Information Technology"],
+      "",
+      ["T", "Thank you for using Harborwatch Web Filtering Service."],
+      "",
+      ["F.layout", "Regards,"],
+      "",
+      ["F.layout", "Harborwatch Web Filtering Service"],
+      ["F.layout", "Northgate Inc."],
+      "",
+      [
+        "F.layout",
+        "This is an automatically generated notification of rating update.",
+      ],
+      ["F.layout", "Please do not reply to this email."],
+      "",
+      [
+        "H",
+        "\\*\\*\\* Please note that this message may contain confidential information and is intended only for the intended recipient. If you have received this message in error, please notify the sender and delete it. \\*\\*\\*",
+      ],
+    ],
+    scenario:
+      "an automated no-reply notice between the sign-off and the confidentiality notice joins the footer with a thread",
+    source: "invented reproduction of an automated notification footer",
+    thread: [],
+  },
+  {
+    author: "Harborwatch Web Filtering Service",
+    from: "alerts@harborwatch.example",
+    id: "generated-notice-footer-wrapped-crlf",
+    input: {
+      text: textOf(generatedNoticeCrlfRows).replaceAll("\n", "\r\n"),
+    },
+    lang: "en",
+    rows: generatedNoticeCrlfRows,
+    scenario:
+      "invariant: the same automated notice indented with CRLF line ends joins the footer",
+    source: "invented reproduction of an automated notification footer",
+    thread: [],
+  },
+  {
+    from: "reports@harborwatch.example",
+    id: "generated-notice-footer-without-thread",
+    lang: "en",
+    rows: [
+      ["M", "Hello,"],
+      "",
+      ["T", "The report for December is ready."],
+      "",
+      [
+        "F.layout",
+        "This is an automatically generated notification of rating update.",
+      ],
+      ["F.layout", "Please do not reply to this email."],
+      "",
+      [
+        "H",
+        "\\*\\*\\* Please note that this message may contain confidential information and is intended only for the intended recipient. If you have received this message in error, please notify the sender and delete it. \\*\\*\\*",
+      ],
+    ],
+    scenario:
+      "without a thread the automated notice still joins the confidentiality footer",
+    source: "invented reproduction of an automated notification footer",
+  },
+  {
+    from: "mira@lakewood.example",
+    id: "generated-notice-human-noreply-counterexample",
+    lang: "en",
+    rows: [
+      ["M", "Hi Owen,"],
+      "",
+      ["T", "The revised drawings are attached."],
+      ["T", "Please do not reply to this email, call me instead."],
+      "",
+      [
+        "M",
+        "\\*\\*\\* Please note that this message may contain confidential information and is intended only for the intended recipient. If you have received this message in error, please notify the sender and delete it. \\*\\*\\*",
+      ],
+    ],
+    scenario:
+      "counterexample: a human sentence asking not to reply inside body text stays message",
+    source: "invented reproduction of an automated notification footer",
+  },
+  {
+    author: "Harborwatch Web Filtering Service",
+    from: "alerts@harborwatch.example",
+    id: "generated-notice-typed-question-counterexample",
+    lang: "en",
+    rows: [
+      ["M", "Dear Harborwatch customer,"],
+      "",
+      ["T", "The website you submitted below has been reviewed and updated:"],
+      "",
+      ["T", "Thank you for using Harborwatch Web Filtering Service."],
+      "",
+      ["M", "Regards,"],
+      "",
+      ["M", "Harborwatch Web Filtering Service"],
+      ["M", "Northgate Inc."],
+      "",
+      [
+        "M",
+        "This is an automatically generated notification of rating update.",
+      ],
+      ["M", "Please do not reply to this email."],
+      "",
+      ["T", "Could you review the category by Friday?"],
+      "",
+      [
+        "M",
+        "\\*\\*\\* Please note that this message may contain confidential information and is intended only for the intended recipient. If you have received this message in error, please notify the sender and delete it. \\*\\*\\*",
+      ],
+    ],
+    scenario:
+      "counterexample: a typed question between a sign-off and a confidentiality notice stays message",
+    source: "invented reproduction of an automated notification footer",
+    thread: [],
+  },
+  {
+    author: "Harborwatch Web Filtering Service",
+    from: "alerts@harborwatch.example",
+    id: "generated-notice-typed-postscript-counterexample",
+    lang: "en",
+    rows: [
+      ["M", "Dear Harborwatch customer,"],
+      "",
+      ["T", "The website you submitted below has been reviewed and updated:"],
+      "",
+      ["T", "Thank you for using Harborwatch Web Filtering Service."],
+      "",
+      ["M", "Regards,"],
+      "",
+      ["M", "Harborwatch Web Filtering Service"],
+      ["M", "Northgate Inc."],
+      "",
+      ["T", "P.S. Call me tomorrow about the renewal."],
+      "",
+      [
+        "F.layout",
+        "This is an automatically generated notification of rating update.",
+      ],
+      ["F.layout", "Please do not reply to this email."],
+      "",
+      [
+        "H",
+        "\\*\\*\\* Please note that this message may contain confidential information and is intended only for the intended recipient. If you have received this message in error, please notify the sender and delete it. \\*\\*\\*",
+      ],
+    ],
+    scenario:
+      "counterexample: a typed postscript between a sign-off and a confidentiality notice stays message",
+    source: "invented reproduction of an automated notification footer",
+    thread: [],
+  },
+  {
+    from: "reports@harborwatch.example",
+    id: "generated-notice-followed-by-typed-paragraphs-counterexample",
+    lang: "en",
+    rows: [
+      ["M", "Hello,"],
+      "",
+      [
+        "M",
+        "This is an automatically generated notification of rating update.",
+      ],
+      ["M", "Please do not reply to this email."],
+      "",
+      ["T", "Could you send the updated report by Friday?"],
+      ["T", "We need it for the quarterly review."],
+    ],
+    scenario:
+      "counterexample: a notice followed by more typed paragraphs stays message",
+    source: "invented reproduction of an automated notification footer",
+  },
+];
+
 const hafenwerk = "l.vogel@hafenwerk.example";
 
 const hafenwerkCard = [
@@ -7862,12 +8073,14 @@ const automatedMail = (
     blank = false,
     below = [],
     notice = automationNotice.join(" "),
+    noticeCode = "F.layout",
     typed,
   }: {
     above?: readonly Row[];
     blank?: boolean;
     below?: readonly Row[];
     notice?: string;
+    noticeCode?: Code;
     typed?: Row;
   } = {}
 ) =>
@@ -7877,7 +8090,7 @@ const automatedMail = (
     ["T", "anbei die Unterlagen."],
     "",
     ...above,
-    ...notice.split("\n").map((line) => ["M", line] as const),
+    ...notice.split("\n").map((line) => [noticeCode, line] as const),
     "",
     ...(typed ? [typed, blankRow] : []),
     ["H", marker],
@@ -7904,12 +8117,13 @@ const legalPrefix = [
   "",
 ] satisfies Row[];
 
-const framedRows = [
-  ["M", "Status updated."],
-  "",
-  ["M", "Automatically generated notification. Do not reply."],
-  "",
-] satisfies Row[];
+const framedRows = (noticeCode: Code) =>
+  [
+    ["M", "Status updated."],
+    "",
+    [noticeCode, "Automatically generated notification. Do not reply."],
+    "",
+  ] satisfies Row[];
 
 const framed =
   "*** This message is confidential and intended only for the recipient. If received in error, notify the sender.";
@@ -7988,6 +8202,7 @@ const noticeMatrix: SectionCase[] = [
     "counterexample: a typed request between the automation notice and the stars keeps all visible",
     automatedMail("*** ", {
       below: [],
+      noticeCode: "M",
       typed: ["T", "Bitte ändern Sie den Termin auf Freitag."],
     }).map(visibleNotice)
   ),
@@ -7996,20 +8211,23 @@ const noticeMatrix: SectionCase[] = [
     "counterexample: a typed request below the framed notice keeps all visible",
     automatedMail("*** ", {
       below: ["", ["T", "Bitte ändern Sie den Termin auf Freitag."]],
+      noticeCode: "M",
     }).map(visibleNotice)
   ),
   noticeCase(
     "automated-example-heading",
     "counterexample: an automation notice below an example heading keeps the notice visible",
-    automatedMail("*** ", { above: [["T", "Beispieltext:"], ""] }).map(
-      visibleNotice
-    )
+    automatedMail("*** ", {
+      above: [["T", "Beispieltext:"], ""],
+      noticeCode: "M",
+    }).map(visibleNotice)
   ),
   noticeCase(
     "automated-example-inline",
     "counterexample: an automation notice introduced as an example keeps the notice visible",
     automatedMail("*** ", {
       notice: `Beispieltext: ${automationNotice.join(" ")}`,
+      noticeCode: "M",
     }).map(visibleNotice)
   ),
   ...(
@@ -8079,13 +8297,13 @@ const noticeMatrix: SectionCase[] = [
     noticeCase(
       id,
       "a notice framed by stars below an automation notice is hidden",
-      [...framedRows, ...lines.map((line) => ["H", line] as const)]
+      [...framedRows("F.layout"), ...lines.map((line) => ["H", line] as const)]
     )
   ),
   noticeCase(
     "framed-text-beyond",
     "counterexample: text after the closing stars keeps the framed notice visible",
-    [...framedRows, ["T", `${framed} *** Please delete my account.`]]
+    [...framedRows("M"), ["T", `${framed} *** Please delete my account.`]]
   ),
 ];
 
@@ -8477,6 +8695,7 @@ export const cases: readonly SectionCase[] = [
   ...addressFooters,
   ...addresseeNotices,
   ...automatedFooters,
+  ...generatedNoticeFooter,
   ...hafenwerkCases,
   ...longLegalFooter,
   ...labelledCard,

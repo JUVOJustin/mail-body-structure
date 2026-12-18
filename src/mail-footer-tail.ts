@@ -278,6 +278,35 @@ export const extendContactTail = (
   }
 };
 
+const lineStartAt = (body: string, at: number) => {
+  let start = body.lastIndexOf("\n", at - 1) + 1;
+
+  while (start > 0) {
+    const end = start - 1;
+    const previous = body.lastIndexOf("\n", end - 1) + 1;
+
+    if (body.slice(previous, end).trim()) {
+      break;
+    }
+
+    start = previous;
+  }
+
+  return start;
+};
+
+const disclaimerPart = (start: number, end: number, value: string) =>
+  ({ type: "signature", start, end, value }) satisfies MailSection;
+
+const noticePart = (start: number, end: number, value: string) =>
+  ({
+    type: "signature",
+    signatureEvidence: "layout",
+    start,
+    end,
+    value,
+  }) satisfies MailSection;
+
 export const foldDisclaimer = (
   body: string,
   parts: MailSection[],
@@ -289,10 +318,25 @@ export const foldDisclaimer = (
     return;
   }
 
-  const start = disclaimerStart(body, parts.at(-2)?.type === "quote");
+  const found = disclaimerStart(body, parts.at(-2)?.type === "quote");
+
+  if (found === undefined) {
+    return;
+  }
+
+  const { marker } = found;
+
+  const noticeStart =
+    found.start < marker ? lineStartAt(body, found.start) : marker;
+
+  const start =
+    found.start < marker &&
+    noticeStart >= last.start &&
+    allowsFooter(body, parts, noticeStart, options)
+      ? noticeStart
+      : marker;
 
   if (
-    start === undefined ||
     start < last.start ||
     !allowsFooter(body, parts, start, options) ||
     !/\S/u.test(body.slice(0, start)) ||
@@ -301,7 +345,7 @@ export const foldDisclaimer = (
     return;
   }
 
-  if (start === last.start) {
+  if (start === last.start && start === marker) {
     last.type = "signature";
     delete last.signatureEvidence;
 
@@ -309,7 +353,17 @@ export const foldDisclaimer = (
   }
 
   const { end } = last;
-  last.end = start;
-  last.value = body.slice(last.start, start);
-  parts.push({ type: "signature", start, end, value: body.slice(start, end) });
+
+  if (start > last.start) {
+    last.end = start;
+    last.value = body.slice(last.start, start);
+  } else {
+    parts.pop();
+  }
+
+  if (start < marker) {
+    parts.push(noticePart(start, marker, body.slice(start, marker)));
+  }
+
+  parts.push(disclaimerPart(marker, end, body.slice(marker, end)));
 };
