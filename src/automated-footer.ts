@@ -1,3 +1,19 @@
+import { anyOf, boundedOf, wordEnd, wordStart } from "./lexicon/catalog.ts";
+import { footerPageLabel, policyPage } from "./lexicon/legal.ts";
+import {
+  automatedNoticePhrase,
+  copyright as copyrightTerms,
+  noReplyRequest,
+  noticeDetail as noticeDetailTerms,
+  poweredBy,
+  reasonClause as reasonTerms,
+  salutation,
+  subscriptionReason,
+  teamOwner,
+  teamSignOff as teamNoun,
+  unsubscribe,
+  whyReceived,
+} from "./lexicon/notices.ts";
 import { profileHost } from "./mail-domain.ts";
 import { registerRow } from "./register-row.ts";
 import { perRow } from "./row-cache.ts";
@@ -122,30 +138,27 @@ const typed = (text: string) =>
   firstPerson.test(text) ||
   ownWords.test(text);
 
-const brand =
-  "(?!(?:hi|hello|hey|hallo|dear|liebe[sr]?|moin|servus|my|mein)\\b)[\\p{L}\\p{N}][\\p{L}\\p{N}&.'’+-]*(?:\\s+[\\p{L}\\p{N}&][\\p{L}\\p{N}&.'’+-]*){0,4}";
+const brandStop = [anyOf(salutation), "my", "mein"].join("|");
+
+const brand = `(?!(?:${brandStop})${wordEnd})[\\p{L}\\p{N}][\\p{L}\\p{N}&.'’+-]*(?:\\s+[\\p{L}\\p{N}&][\\p{L}\\p{N}&.'’+-]*){0,4}`;
+
+const owner = anyOf(teamOwner);
+const team = anyOf(teamNoun);
+const ownerGap = "(?:\\s+|(?<=['’]))";
+const teamOf = "(?:(?:von|der|des|di|de)\\s+)?";
+const romanceOf = "(?:de\\s+|d['’]|du\\s+|da\\s+|do\\s+)?";
 
 const teamPatterns = [
-  new RegExp(
-    `^(?:(?:the|your|ihr|dein|euer|das|unser|het|uw|jouw|je)\\s+)?${brand}[\\s-]team$`,
-    "iu"
-  ),
-  new RegExp(
-    `^(?:(?:ihr|dein|euer|das)\\s+)?team\\s+(?:(?:von|der|des|di|de)\\s+)?${brand}$`,
-    "iu"
-  ),
-  new RegExp(
-    `^(?:l['’]|votre\\s+|el\\s+|o\\s+|a\\s+)?(?:équipe|equipo|equipa|equipe|time)\\s+(?:de\\s+|d['’]|du\\s+|da\\s+|do\\s+)?${brand}$`,
-    "iu"
-  ),
+  new RegExp(`^(?:${owner}\\s+)?${brand}[\\s-]team$`, "iu"),
+  new RegExp(`^(?:${owner}\\s+)?team\\s+${teamOf}${brand}$`, "iu"),
+  new RegExp(`^(?:${owner}${ownerGap})?${team}\\s+${romanceOf}${brand}$`, "iu"),
 ];
 
 const maxTeam = 60;
 
-const teamDeterminer =
-  /^(?:the|your|ihr|dein|euer|eure|das|unser|het|uw|jouw|je|l['’]|votre|el|o|a)(?:\s|(?<=['’]))/iu;
+const teamDeterminer = new RegExp(`^${owner}${ownerGap}`, "iu");
 
-const teamWord = /^(?:teams?|équipe|equipo|equipa|equipe|time)$/iu;
+const teamWord = new RegExp(`^${team}$`, "iu");
 
 const namedTeam = (text: string) =>
   teamDeterminer.test(text) ||
@@ -178,26 +191,33 @@ const signedByTeam = (text: string) => {
   );
 };
 
-const copyright =
-  /^(?:copyright\b|©|\(c\)\s*\d{4})|(?:all rights reserved|alle rechte vorbehalten|tous droits réservés|todos los derechos reservados|tutti i diritti riservati|alle rechten voorbehouden)\.?$/iu;
+const copyrightMark = "(?:copyright(?!\\p{L})|©|\\(c\\)\\s*\\d{4})";
 
-const powered =
-  /^(?:powered by|sent (?:with|via|by)|versendet (?:mit|über)|bereitgestellt von|propulsé par)\b/iu;
+const copyright = new RegExp(
+  [`^${copyrightMark}`, `${anyOf(copyrightTerms)}\\.?$`].join("|"),
+  "iu"
+);
 
-const noticePhrases = [
-  /\b(?:you(?:'re|’re| are)? (?:receiv(?:e|ed|ing)|get(?:ting)?) this|this is an? (?:transactional|service|system) (?:e-?mail|email|mail|message|notification)|(?:this|the) (?:e-?mail|email|mail|message|notification|alert|newsletter) (?:was|has been|is|is being) (?:sent|generated|delivered|automatically)|(?:was|were|been) sent to \S+@|this is an? (?:automated|automatic|auto-generated|system[- ]generated) (?:message|e-?mail|mail|notification)|(?:please )?do not reply\b|(?:sent from|this is) an? (?:unmonitored|no-?reply)|unsubscribe|opt[- ]out|manage (?:your )?(?:e-?mail |notification )?(?:preferences|settings|notifications|subscriptions)|you can (?:change|update|adjust) (?:your|these|which)|because you (?:signed up|subscribed|have an account|are (?:a|an|registered|subscribed)))/iu,
-  /(?:diese (?:e-?mail|nachricht|mail|benachrichtigung) (?:ging|geht|wurde|wird|ist)\b|\bdiese (?:e-?mails?|nachricht|mail|benachrichtigung) (?:\p{L}+ ){0,3}(?:erhalten|bekommen)\b|(?:sie|du) erh(?:alten|ältst) diese|keine werbung|automatisch (?:erstellt|generiert|versendet|verschickt|erzeugt)|nicht (?:direkt )?auf diese (?:e-?mail|nachricht|mail)|antworten sie nicht|abmelden|abbestellen|benachrichtigungseinstellungen)/iu,
-  /(?:ne pas répondre|ce (?:message|courriel|e-?mail) (?:a été|est) (?:envoyé|généré)|se désinscrire|désabonner|no (?:responda|conteste)|este (?:mensaje|correo) (?:fue|ha sido|es) (?:enviado|generado)|darse de baja|non rispondere|questo messaggio (?:è stato|è) (?:inviato|generato)|disiscriviti|niet (?:op deze|beantwoorden)|afmelden|uitschrijven)/iu,
-];
+const powered = new RegExp(`^${anyOf(poweredBy)}${wordEnd}`, "iu");
 
-const whyNotice =
-  /^(?:why (?:am I|do I|did I|have I) (?:receiv(?:e|ed|ing)|get(?:ting)?|got(?:ten)?) (?:this|these)|why did (?:this|the) (?:e-?mail|email|message|mail|notification) reach me|warum (?:erhalte|bekomme|habe) ich diese)\b[^?]{0,40}\?$/iu;
+const noticePhrase = new RegExp(
+  boundedOf(wordStart, "", [
+    automatedNoticePhrase,
+    noReplyRequest,
+    unsubscribe,
+    subscriptionReason,
+  ]),
+  "iu"
+);
 
-const noticeDetail =
-  /(?:terms|conditions|privacy|bedingungen|datenschutz|agb|impressum|imprint|weitere|mehr|more|learn|erfahren|details|preferences|einstellungen|settings|unsubscribe|abmelde)/iu;
+const whyNotice = new RegExp(
+  `^${anyOf(whyReceived)}${wordEnd}[^?]{0,40}\\?$`,
+  "iu"
+);
 
-const isNoticePhrase = (part: string) =>
-  noticePhrases.some((pattern) => pattern.test(part));
+const noticeDetail = new RegExp(anyOf(noticeDetailTerms), "iu");
+
+const isNoticePhrase = (part: string) => noticePhrase.test(part);
 
 const sentences = (text: string) =>
   text
@@ -216,8 +236,7 @@ const isNotice = (text: string) => {
 
 const maxSystemLine = 240;
 
-const reasonClause =
-  /^(?:because|as|since|weil|da|denn|parce que|car|porque|ya que|perché|poiché|omdat|aangezien)\s/iu;
+const reasonClause = new RegExp(`^${anyOf(reasonTerms)}\\s`, "iu");
 
 const clauses = (sentence: string) =>
   sentence
@@ -370,8 +389,10 @@ const isCompany = (text: string) => {
   return false;
 };
 
-const footerLabel =
-  /^(?:privacy(?: policy| notice| statement)?|datenschutz(?:erklärung|hinweise|richtlinie)?|impressum|imprint|legal(?: notice)?|terms(?: of (?:service|use))?|terms (?:and|&) conditions|agb|unsubscribe|abmelden|abbestellen|help(?: center)?|hilfe|support|faq|contact(?: us)?|kontakt|preferences|einstellungen|settings|cookies?(?: policy)?|website|homepage|web|internet|blog|forum|community|mentions légales|politique de confidentialité|aviso legal|política de privacidad)$/iu;
+const footerLabel = new RegExp(
+  `^${anyOf(policyPage, footerPageLabel, unsubscribe)}$`,
+  "iu"
+);
 
 const isLinkRow = (row: Row) => {
   const links = row.labels.length + (row.hrefs.length - row.labels.length);
