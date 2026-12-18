@@ -1,15 +1,24 @@
+import { anyOf } from "./lexicon/catalog.ts";
+import {
+  formMailLabel,
+  formNameLabel,
+  relayMailbox,
+} from "./lexicon/contact.ts";
 import { roleMailbox } from "./mail-domain.ts";
 
 const fieldRows = 12;
 
-const nameField =
-  /^(?:name|ihr name|vor- und nachname|full name|your name|nom|nombre|nome)\s*:\s*(?<name>\p{Lu}[\p{L}\p{M}'’.-]*(?:\s+\p{Lu}[\p{L}\p{M}'’.-]*){1,3})$/iu;
+const nameField = new RegExp(
+  `^${anyOf(formNameLabel)}\\s*:\\s*(?<name>\\p{Lu}[\\p{L}\\p{M}'’.-]*(?:\\s+\\p{Lu}[\\p{L}\\p{M}'’.-]*){1,3})$`,
+  "iu"
+);
 
-const mailField =
-  /^(?:e-?mail(?:-?adresse| address)?|mail|your email|ihre e-?mail(?:-adresse)?|courriel|correo)\s*:\s*(?:\[[^\]\n]*\]\()?<?(?:mailto:)?(?<mailbox>[\p{L}\p{N}._%+'-]+@[\p{L}\p{N}.-]+\.\p{L}{2,})>?\)?$/iu;
+const mailField = new RegExp(
+  `^${anyOf(formMailLabel)}\\s*:\\s*(?:\\[[^\\]\\n]*\\]\\()?<?(?:mailto:)?(?<mailbox>[\\p{L}\\p{N}._%+'-]+@[\\p{L}\\p{N}.-]+\\.\\p{L}{2,})>?\\)?$`,
+  "iu"
+);
 
-const relay =
-  /^(?:website|wordpress|web|form|forms|formular|kontaktformular|contactform|no-?reply|donotreply|do-not-reply|info|kontakt|contact|mail|office)$/u;
+const relay = new RegExp(`^${anyOf(relayMailbox)}$`, "u");
 
 const plain = (line: string) => line.replaceAll(/[*_\\]/gu, "").trim();
 

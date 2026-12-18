@@ -1,10 +1,14 @@
+import { wordEnd, wordStart } from "./lexicon/catalog.ts";
+import { firstPerson as firstPersonWords } from "./lexicon/speech.ts";
 import { profileHost } from "./mail-domain.ts";
 import { registerRow } from "./register-row.ts";
 import { perRow } from "./row-cache.ts";
 import { legalForm } from "./signature-core.ts";
 import { identityLine, isFooterParagraph } from "./signature-evidence.ts";
 import {
+  anyIn,
   asksReader,
+  closingOf,
   helpLeadOf,
   isCompanyHeading,
   isHelpLabel,
@@ -12,7 +16,6 @@ import {
   isOfficerLabel,
   isPrivacyNotice,
   isRuleRow,
-  isSignOff,
   isSocialHeading,
   namesMessage,
   namesRegister,
@@ -110,9 +113,13 @@ const separators = /^[\s|·•/,;:–-]*$/u;
 
 const rule = /^[-_=*─━═\s]{3,}$/u;
 
-const firstPerson = /(?:^|[^\p{L}'’])I(?:'m|'ve|'ll|'d)?(?=[^\p{L}'’]|$)/u;
+const firstPerson =
+  /(?:^|[^\p{L}'’])(?:I(?:'m|'ve|'ll|'d)?|[Mm][Yy])(?=[^\p{L}'’]|$)/u;
 
-const ownWords = /(?<!\p{L})(?:my|ich|mein(?:e[mnrs]?)?|mir|mich)(?!\p{L})/iu;
+const ownWords = new RegExp(
+  `${wordStart}${anyIn(firstPersonWords, "de")}${wordEnd}`,
+  "iu"
+);
 
 const postscript = /^p\.?\s?s\b/iu;
 
@@ -160,12 +167,9 @@ export const isTeamSignOff = (text: string) =>
   teamPatterns.some((pattern) => pattern.test(text)) &&
   namedTeam(text);
 
-const thanks =
-  /^(?:many thanks|thanks(?: again| a lot)?|thank you|danke(?: schön)?|vielen dank|besten dank|merci(?: beaucoup)?|gracias|grazie|bedankt|stay safe|take care|cheers|regards|kind regards|warm(?:est)? regards|all the best|best wishes|sincerely|happy \p{L}+ing)[,!.]?$/iu;
-
 /** A closing above a team or company name, which signs a notification as much as a person. */
 export const isFooterSignOff = (text: string) =>
-  text.length <= 60 && (isSignOff(text) || thanks.test(text));
+  text.length <= 60 && closingOf(text) !== undefined;
 
 const signedByTeam = (text: string) => {
   const comma = text.indexOf(",");

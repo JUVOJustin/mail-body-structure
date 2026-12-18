@@ -1,3 +1,12 @@
+import { anyOf, partPattern } from "./lexicon/catalog.ts";
+import {
+  agendaLabel,
+  dialIn,
+  meetingDetail,
+  meetingJoin,
+  meetingService,
+  meetingWord,
+} from "./lexicon/speech.ts";
 import { isClosing } from "./signature-lexicon.ts";
 import { plainLine } from "./thread.ts";
 
@@ -14,28 +23,42 @@ export const isMeetingLink = (line: string) =>
 
 const contactRow = /@|https?:\/\/|www\.|\+?\d[\d\s()./-]{6,}\d/u;
 
-const heading =
-  /meeting|besprechung|konferenz|webinar|\bcall\b|anruf|join|beitreten|teilnehmen|nehmen sie|zoom|teams|webex|google meet|jitsi|computer|\bapp\b|r[ée]union|rejoindre|reuni[óo]n|unirse|riunione|partecipa|vergadering|deelnemen|click|klicken/iu;
+const heading = partPattern(meetingWord, meetingJoin, meetingService);
 
 const quoteLine = /^\s*>/u;
 const delimiter = /^\s*--\s*$/u;
 
-const invitationField =
-  /^(?:topic|subject|agenda|thema|betreff|tagesordnung|sujet|objet|ordre du jour|asunto|tema|orden del d[ií]a|oggetto|ordine del giorno|onderwerp)\s*[:：]|\b\d{1,2}:\d{2}\b|\b\d{1,2}\.\d{2} ?(?:uhr|h)\b/iu;
+const invitationField = new RegExp(
+  [
+    `^(?:${anyOf(agendaLabel)}|subject|betreff|objet|asunto|oggetto|onderwerp)\\s*[:：]`,
+    "\\b\\d{1,2}:\\d{2}\\b",
+    "\\b\\d{1,2}\\.\\d{2} ?(?:uhr|h)\\b",
+  ].join("|"),
+  "iu"
+);
 
-const dialIn = /\d\s*(?:,,|#)/u;
+const dialInMark = /\d\s*(?:,,|#)/u;
 
-const detail =
-  /meeting|besprechung|konferenz|passcode|kenncode|password|passwort|kennwort|\bcode\b|\bpin\b|\bid\b|dial|einwahl|w[äa]hlen|\btap\b|phone|telefon|audio|\bcall\b|anruf|join|beitreten|teilnehmen|download|learn more|weitere|option|local number|ortsnummer|zoom|teams|webex|jitsi|https?:|www\.|^[\d\s()+,.#*/-]+$/iu;
+const detailWord = partPattern(
+  meetingWord,
+  meetingJoin,
+  meetingService,
+  dialIn,
+  meetingDetail
+);
+
+const detailTarget = /https?:|www\.|^[\d\s()+,.#*/-]+$/iu;
+
+const sectionWord = partPattern(meetingWord, dialIn);
 
 const meetingSection = (line: string) =>
-  dialIn.test(line) ||
-  /dial|einwahl|konferenz|conference|meeting|besprechung|passcode|kenncode|\bpin\b|\bid\b/iu.test(
-    line
-  );
+  dialInMark.test(line) || sectionWord.test(line);
 
 const isDetail = (line: string) =>
-  detail.test(line) || dialIn.test(line) || invitationField.test(line);
+  detailWord.test(line) ||
+  detailTarget.test(line) ||
+  dialInMark.test(line) ||
+  invitationField.test(line);
 
 const blockReach = 40;
 

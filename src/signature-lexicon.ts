@@ -1,8 +1,63 @@
-import { perRow } from "./row-cache.ts";
 import {
-  hasLocalizedClosing,
-  localizedClosingWords,
-} from "./signature-vocabulary.ts";
+  anyOf,
+  boundedOf,
+  partPattern,
+  termsIn,
+  termsOf,
+  wordEnd,
+  wordPattern,
+  wordStart,
+} from "./lexicon/catalog.ts";
+import type { Concept } from "./lexicon/catalog.ts";
+import {
+  closing,
+  closingAbbreviation,
+  closingPlacePreposition,
+  farewell as farewellWords,
+  looseClosing,
+  thanks,
+} from "./lexicon/closings.ts";
+import {
+  academicTitle,
+  addressLabel,
+  addressWord as addressWords,
+  contactMailLabel,
+  contactPhoneLabel,
+  contactWebLabel,
+  courtesyTitle,
+  footerPageLabel,
+  legalNoticeHeading,
+  logoWord as logoWords,
+  roleLabel,
+  socialHeading,
+  socialNetwork,
+} from "./lexicon/contact.ts";
+import {
+  absence,
+  attentionHeading,
+  belowWord as belowWords,
+  dayPart,
+  determiner,
+  event,
+  eventChange,
+  firstPerson as firstPersonWords,
+  helpLead as helpLeadWords,
+  helpPage as helpPageWords,
+  leadIn,
+  monthAbbreviation,
+  monthName,
+  notifyMe,
+  relativeDay,
+  relocationWord as relocationWords,
+  seasonWish,
+  statusWord,
+  supportNoun,
+  teamNoun,
+  timePreposition,
+  weekday,
+  yourDeterminer,
+} from "./lexicon/speech.ts";
+import { perRow } from "./row-cache.ts";
 
 export {
   Concept,
@@ -15,42 +70,36 @@ export {
 
 export type { Terms } from "./lexicon/catalog.ts";
 
+const group = (terms: readonly string[]) => `(?:${terms.join("|")})`;
+
+/** One alternation of the words that a concept lists in the given languages only. */
+export const anyIn = (item: Concept, ...names: readonly string[]) =>
+  group(names.flatMap((name) => termsIn(item, name)));
+
 const closingLength = 80;
 
-const germanClosing =
-  /^(?:(?:danke und |viele |liebe |beste |freundliche |herzliche |ganz liebe |schöne |sonnige |liebste |herzlichste |freundlichste )?gr(?:uß|üße|uss|üsse)|(?:und )?mit (?:den |den aller)?(?:besten|freundlichen|herzlichen) gr[üu](?:ß|ss)en|hochachtungsvoll)$/iu;
+const closingEnd = "\\s*[,!.:،۔。！：，।]?$";
 
-const looseGermanClosing =
-  /^(?:(?:danke und )?(?:viele|liebe|beste|freundliche|herzliche|schöne|sonnige|sommerliche|herbstliche|winterliche|frühlingshafte|kollegiale|liebste|herzlichste)[nr]? gr(?:uß|üßen?|uss|üssen?)|mit (?:vielen|lieben?|besten?|freundliche[nm]?|herzliche[nm]?|kollegiale[nm]?) gr[üu](?:ß|ss)(?:en?)?)$/iu;
+const exactClosing = new RegExp(`^${anyOf(closing)}${closingEnd}`, "iu");
 
-const englishClosing =
-  /^(?:(?:with )?(?:kind(?:est)?|best|warm(?:est)?|many) regards|regards|all the best|(?:best|warm(?:est)?|kind) wishes|take care|yours (?:truly|sincerely|faithfully)|sincerely(?: yours)?|respectfully(?: yours)?|warmly)$/iu;
+const germanClosing = new RegExp(`^${anyIn(closing, "de")}$`, "iu");
 
-const dutchClosing =
-  /^(?:(?:met )?(?:vriendelijke|hartelijke|beste|lieve) groet(?:en)?|met groet(?:en)?|groeten|groetjes|hoogachtend)$/iu;
+const looseGermanClosing = new RegExp(`^${anyIn(looseClosing, "de")}$`, "iu");
 
-const frenchClosing =
-  /^(?:bien (?:à|a) (?:vous|toi)|(?:bien |très )?cordialement|(?:meilleures |sincères |cordiales )?salutations(?: distinguées| cordiales)?|(?:bien )?amicalement|bises)$/iu;
+const abbreviation = new RegExp(`^${anyOf(closingAbbreviation)}$`, "iu");
 
-const romanceClosing =
-  /^(?:(?:muchos |cordiales )?saludos(?: cordiales)?|un (?:cordial )?saludo|atentamente|cordiali saluti|distinti saluti|(?:un )?saluti|cordialmente)$/iu;
-
-const abbreviation = /^(?:lg|glg|vg|bg|mfg|vlg|hg|br|kr|cdlt|mvg)$/iu;
-
-const looseWords = /^(?:un saludo|un saluto|groet|pzdr|grüßle|grüessli)$/iu;
+const looseForm = new RegExp(`^${anyOf(looseClosing)}$`, "iu");
 
 const koreanClosing = /^[\p{Script=Hangul}]{2,6}\s+(?:올림|드림)$/u;
 
-const thanksWords =
-  "(?:(?:many|vielen|besten|herzlichen|tausend|merci|muchas|mille) )?(?:thanks|thank you|thx|danke(?: schön| sehr)?|dank|merci(?: beaucoup)?|gracias|grazie|bedankt|obrigad[oa])(?: (?:again|nochmals|vielmals|in advance|im voraus|dir|euch|ihnen))?";
+const thanksWords = anyOf(thanks);
 
 const thanksForm = new RegExp(`^${thanksWords}$`, "iu");
 
 /** Thanks at the end of a text, as " Thank you." or " Vielen Dank!" closes a framed notice. */
 export const endsWithThanks = new RegExp(`\\s+${thanksWords}[.!]?$`, "iu");
 
-const farewell =
-  /^(?:bis (?:dann|bald|später|morgen|nächste woche)|schönen? (?:tag|abend|feierabend|sonntag)|schönes wochenende|have a (?:nice|good|great) (?:day|weekend|evening)|see you(?: soon)?|ciao|tschüss|servus|cheers|bonne (?:journée|soirée|fin de journée)|belle journée|bon week-end|(?:à|a) bientôt|fijne dag|fijn weekend|tot (?:snel|morgen|ziens))$/iu;
+const farewell = new RegExp(`^${anyOf(farewellWords)}$`, "iu");
 
 const trailingMark = /[\s,;:!.。！，、]/u;
 
@@ -73,22 +122,11 @@ const tierOf = (part: string) => {
     return;
   }
 
-  if (
-    germanClosing.test(text) ||
-    englishClosing.test(text) ||
-    dutchClosing.test(text) ||
-    frenchClosing.test(text) ||
-    romanceClosing.test(text) ||
-    hasLocalizedClosing(text)
-  ) {
+  if (exactClosing.test(text)) {
     return "exact" satisfies Tier;
   }
 
-  if (
-    looseGermanClosing.test(text) ||
-    looseWords.test(text) ||
-    abbreviation.test(text)
-  ) {
+  if (looseForm.test(text) || abbreviation.test(text)) {
     return "loose" satisfies Tier;
   }
 
@@ -104,8 +142,10 @@ const joiner =
 
 const joinerMark = /[&+/–—,-]|\s(?:und|and|et)\s/iu;
 
-const placed =
-  /^(?<head>.+?)\s+(?:aus|from|vom|von|de|depuis|desde|da)\s+(?<place>[\p{L}\p{M}.'’-]+(?:\s+[\p{L}\p{M}.'’-]+){0,3})$/iu;
+const placed = new RegExp(
+  `^(?<head>.+?)\\s+${anyOf(closingPlacePreposition)}\\s+(?<place>[\\p{L}\\p{M}.'’-]+(?:\\s+[\\p{L}\\p{M}.'’-]+){0,3})$`,
+  "iu"
+);
 
 const nameWord = /^\p{Lu}[\p{L}\p{M}'’-]*\.?$/u;
 
@@ -154,8 +194,7 @@ const compoundTier = (text: string) => {
   return worst === "exact" ? "exact" : "loose";
 };
 
-const placeArticle =
-  /^(?:dem|der|den|des|die|das|einem|einer|the|a|an|my|le|la|les|l['’]\p{L}*|el|los|las|il|lo|het|mijn|meinem|meiner|unserem|unserer)\s/iu;
+const placeArticle = new RegExp(`^${anyOf(determiner)}\\s`, "iu");
 
 const placedTier = (text: string) => {
   const match = placed.exec(text);
@@ -174,21 +213,15 @@ const placedTier = (text: string) => {
   return placeArticle.test(place) ? "loose" : tier;
 };
 
-const noteWords = [
-  "heute|morgen|übermorgen|gestern|today|tomorrow|tonight|yesterday|aujourd['’]hui|demain|vandaag|hoy|mañana|oggi|domani",
-  "montags?|dienstags?|mittwochs?|donnerstags?|freitags?|samstags?|sonntags?|wochenende|mondays?|tuesdays?|wednesdays?|thursdays?|fridays?|saturdays?|sundays?|weekend|lundi|mardi|mercredi|jeudi|vendredi",
-  "januar|februar|märz|juni|juli|oktober|dezember|january|february|march|july|october|december|janvier|février|juin|juillet|décembre",
-  "woche|week|vormittags?|nachmittags?|abends|morning|afternoon|evening|feiertage|festtage",
-  "bis|ab|seit|until|till|since|jusqu['’]\\p{L}*|tot|hasta|fino",
-  "urlaub|ferien|betriebsferien|krank|elternzeit|mutterschutz|homeoffice|abwesend|abwesenheit|vertretung|erreichbar|unterwegs|zurück|frei|vacation|holidays|leave|sick|away|absent|unavailable|ooo|back(?!\\s*(?:office|end))|out of (?:the )?office|congé|vacances|retour|vakantie|afwezig|ziek|terug|vacaciones|ausente|ferie|assente",
-  "folgt|folgen|kommt|steht|genügt|reicht|passt|erteilt|erledigt|geprüft|geklärt|gebucht|bezahlt|überwiesen|bestätigt|freigegeben|gesendet|verschickt|anbei|wieder|gerne|fertig|klar|einverstanden|abgelehnt|offen|ja|nein|bin|ist|sind|war|habe|hat|wird|werde",
-  "approved|done|confirmed|agreed|accepted|rejected|declined|received|noted|sent|attached|follows|pending|finished|completed|ok|okay|yes|no|is|are|was|were",
-  "frohe|frohes|fröhliche|happy|merry|weihnachten|christmas|ostern|easter|neujahr|new year|season['’]?s",
-];
-
-const noteWord = new RegExp(
-  `(?<!\\p{L})(?:${noteWords.join("|")})(?!\\p{L})`,
-  "iu"
+const noteWord = wordPattern(
+  relativeDay,
+  weekday,
+  monthName,
+  dayPart,
+  timePreposition,
+  absence,
+  statusWord,
+  seasonWish
 );
 
 /**
@@ -253,70 +286,6 @@ export interface Closing {
   named: boolean;
 }
 
-// WARNING: every closing form above holds one of these words; a form without one is never read.
-const closingWords = new RegExp(
-  [
-    "gr",
-    "hochachtungsvoll",
-    "regards",
-    "best",
-    "wishes",
-    "care",
-    "yours",
-    "sincerely",
-    "respectfully",
-    "warmly",
-    "groet",
-    "hoogachtend",
-    "bien",
-    "cordialement",
-    "salutations",
-    "amicalement",
-    "bises",
-    "saludo",
-    "saluto",
-    "saluti",
-    "atentamente",
-    "cordialmente",
-    "lg",
-    "vg",
-    "bg",
-    "mfg",
-    "hg",
-    "br",
-    "kr",
-    "cdlt",
-    "mvg",
-    "pzdr",
-    "올림",
-    "드림",
-    "thank",
-    "thx",
-    "dank",
-    "merci",
-    "gracias",
-    "grazie",
-    "obrigad",
-    "bis",
-    "tag",
-    "abend",
-    "wochenende",
-    "have",
-    "see",
-    "ciao",
-    "tsch",
-    "servus",
-    "cheers",
-    "bon",
-    "belle",
-    "bient",
-    "fijn",
-    "tot",
-    ...localizedClosingWords,
-  ].join("|"),
-  "iu"
-);
-
 const readClosing = (line: string) => {
   if (line.length > closingLength * 2 || /[\p{N}@?？]/u.test(line)) {
     return;
@@ -324,7 +293,7 @@ const readClosing = (line: string) => {
 
   const text = bare(line.normalize("NFC").replaceAll(/\s+/gu, " "));
 
-  if (!text || text.length > closingLength || !closingWords.test(text)) {
+  if (!text || text.length > closingLength) {
     return;
   }
 
@@ -366,11 +335,15 @@ export const isNamedClosing = (line: string) => closingOf(line)?.named === true;
 /** A row that only thanks, as "Vielen Dank!" or "Thanks," does. */
 export const isThanks = (line: string) => closingOf(line)?.tier === "thanks";
 
-const teamSignature =
-  /^(?:your|ihr|dein|euer|eure|votre|vos|uw|jullie|il vostro|su|tu)\s+(?:[\p{L}\p{N}&.+'’-]+\s+){0,5}(?:support[- ]?|service[- ]?)?(?:team|équipe|equipo|squadra)$/iu;
+const teamSignature = new RegExp(
+  `^${anyOf(yourDeterminer)}\\s+(?:[\\p{L}\\p{N}&.+'’-]+\\s+){0,5}(?:${anyOf(supportNoun)}[- ]?)?${anyOf(teamNoun)}$`,
+  "iu"
+);
 
-const teamWord =
-  /(?:^|[\s-])(?:team|teams|équipe|equipo|squadra|support|service|crew)$/iu;
+const teamWord = new RegExp(
+  `(?:^|[\\s-])${anyOf(teamNoun, supportNoun)}$`,
+  "iu"
+);
 
 /** A name that ends in a team word, as "The Orchid Team" does: a team, not a person. */
 export const namesTeam = (line: string) =>
@@ -380,8 +353,12 @@ export const namesTeam = (line: string) =>
 export const isTeamSignature = (line: string) =>
   line.length <= closingLength && teamSignature.test(bare(line));
 
-const thanksClosing =
-  /^(?:many thanks|thanks(?: again| a lot| so much)?|thank you(?: again| so much)?|thanks (?:and|&) (?:best |kind |warm )?regards)\s*,$/iu;
+const conjunction = "(?:and|&)";
+
+const thanksClosing = new RegExp(
+  `^${anyIn(thanks, "en")}(?: ${conjunction} ${anyIn(closing, "en")})?\\s*,$`,
+  "iu"
+);
 
 /**
  * An English closing that thanks and ends with a comma, as "Thanks," or "Many thanks," does.
@@ -393,8 +370,10 @@ export const isThanksClosing = (line: string) =>
   );
 
 /** A row that starts by thanking, as "Danke für Ihr Vertrauen" does. */
-export const startsWithThanks =
-  /^(?:(?:many|vielen|besten|herzlichen|tausend|merci|muchas|mille) )?(?:thanks|thank you|thx|danke|dank|merci|gracias|grazie|bedankt|obrigad[oa])(?=[^\p{L}]|$)/iu;
+export const startsWithThanks = new RegExp(
+  `^${thanksWords}(?=[^\\p{L}]|$)`,
+  "iu"
+);
 
 /** Words that ask the reader to do something. */
 export const requestWord =
@@ -413,8 +392,10 @@ export const asksReader = (text: string) =>
   politeImperative.test(text);
 
 /** The writer speaks of themselves. */
-export const firstPerson =
-  /(?:^|[^\p{L}])(?:ich|mir|mich|mein(?:e[mnrs]?)?|i|me|my|je|j['’]|moi|ik|mij|mijn|yo|mi|mis|io|mio|mia|eu|meu|minha|ja|mnie|mój|moja|já|mně|můj|jag|jeg|mig)(?=[^\p{L}]|$)/iu;
+export const firstPerson = new RegExp(
+  `(?:^|[^\\p{L}])${anyOf(firstPersonWords)}(?=[^\\p{L}]|$)`,
+  "iu"
+);
 
 const titleConnector =
   /^(?:&|\+|und|and|of|for|für|de|du|des|la|le|et|y|e|the|in|im|am|an|zur|zum|der|die|das|van|von)$/iu;
@@ -475,8 +456,10 @@ export const isTitleList = (text: string) => {
 export const speaksFirstPerson = (text: string) =>
   firstPerson.test(text) && firstPerson.test(withoutSeparatorI(text));
 
-const writerNotified =
-  /(?<!\p{L})(?:(?:geben|sagen) sie (?:mir|uns)(?: bitte)?(?: (?:kurz|umgehend|sofort))? bescheid|(?:benachrichtigen|informieren|kontaktieren) sie (?:mich|uns)|teilen sie (?:mir|uns)(?: dies| das)? mit|(?:notify|inform|tell|contact) me|let me know|prévenez-moi|avisez-moi)(?!\p{L})/giu;
+const writerNotified = new RegExp(
+  `${wordStart}${anyOf(notifyMe)}${wordEnd}`,
+  "giu"
+);
 
 /**
  * Text without the clause by which a one-person office's disclaimer asks to be told of a
@@ -486,15 +469,13 @@ const writerNotified =
 export const withoutWriterNotice = (text: string) =>
   text.replaceAll(writerNotified, " ");
 
-const belowWord =
-  /(?<!\p{L})(?:unten|darunter|untenstehend\p{L}*|nachfolgend\p{L}*|folgend\p{L}*|below|following|underneath|ci-dessous|suivant\p{L}*|hieronder|onderstaand\p{L}*|abajo|siguiente\p{L}*|sotto|seguent\p{L}*)(?!\p{L})/iu;
+const belowWord = wordPattern(belowWords);
 
 /** A question or request about the rows below it, as "Kannst du die Zeilen unten prüfen?" is. */
 export const asksAboutBelow = (text: string) =>
   belowWord.test(text) && (/[?？]/u.test(text) || requestWord.test(text));
 
-const hereWord =
-  /(?<!\p{L})(?:here|hier|hierhin|hierher|anbei|ici|aquí|qui)[.!]?$/iu;
+const hereWord = new RegExp(`${wordStart}${anyOf(leadIn)}[.!]?$`, "iu");
 
 /**
  * A lead-in that hands over what follows it, as "Send it here.", "Bitte hierhin" or "My
@@ -506,11 +487,20 @@ export const announcesBelow = (text: string) => {
   return /[:：]$/u.test(row) || hereWord.test(row);
 };
 
+const legalTerms = termsOf(legalNoticeHeading).map((term) =>
+  term.replaceAll(" ", "\\s+")
+);
+
+const legalHeading = new RegExp(`^${group(legalTerms)}${closingEnd}`, "iu");
+
+/** A heading of a legal notice alone on its row, as "Impressum" or "Política de privacidad" is. */
+export const hasLocalizedLegalHeading = (line: string) =>
+  line.length <= closingLength && legalHeading.test(line.normalize("NFC"));
+
 /** A postscript, as "P.S.", "PS:" or "PS " starts one. */
 export const postscript = /^p\.?\s?s\.?(?:\s*[:：]|\s|$)/iu;
 
-const dialWord =
-  /^(?:tel|tele|telef|telefon|telefono|tel[eé]fono|telephone|t[eé]l[eé]phone|t[eé]l|telefonnummer|rufnummer|ruf|fon|phone|ph|call|mob|mobil|mobile|mobiel|mobilnummer|mobiltelefon|handy|handynummer|cell|cellphone|cellulare|fax|faxnummer|telefax|direct|direkt|durchwahl|zentrale|switchboard|hotline|b[üu]ro|office|whatsapp|gsm|portable|m[óo]vil|sms|signal|[tfmpdoe]|هاتف|الهاتف|الجوال|تلفن|電話(?:番号)?|携帯(?:電話)?|电话|手机|移动电话)$/iu;
+const dialWord = new RegExp(`^${anyOf(contactPhoneLabel)}$`, "iu");
 
 /**
  * Whether a word labels a phone number, such as "Tel.", "Mobile" or "T". Digits under any
@@ -519,11 +509,9 @@ const dialWord =
 export const isDialWord = (word: string) =>
   dialWord.test(word.replace(/[.:：]+$/u, ""));
 
-const mailWord =
-  /^(?:e[ -]?mail(?: address)?|mail|work email|courriel|adresse (?:mail|électronique)|البريد(?: الإلكتروني)?|إيميل|ایمیل|البريد الالكتروني|ईमेल|संपर्क|メール(?:アドレス)?|電郵|邮箱|郵箱|e)$/iu;
+const mailWord = new RegExp(`^${anyOf(contactMailLabel)}$`, "iu");
 
-const webWord =
-  /^(?:website|site(?: web)?|web(?:site)?|webseite|homepage|internet|url|www|w|bluesky|facebook|github|instagram|linkedin|mastodon|threads|tiktok|twitter|xing|youtube|الموقع(?: الإلكتروني)?|ウェブサイト|ホームページ|公式サイト)$/iu;
+const webWord = new RegExp(`^${anyOf(contactWebLabel, socialNetwork)}$`, "iu");
 
 const labelEnd = /\s*[:：.]?$/u;
 
@@ -535,8 +523,7 @@ export const isMailLabel = (label: string) =>
 export const isWebLabel = (label: string) =>
   webWord.test(label.trim().replace(labelEnd, ""));
 
-const pageWord =
-  /^(?:kontaktformular|contact form|formulaire de contact|datenschutz(?:erklärung|hinweise?|informationen?)?|(?:informationen|hinweise) zum datenschutz|information (?:on|about) (?:data protection|privacy)|privacy(?: policy| notice| information)?|impressum|imprint|legal notice|mentions légales|agb|terms(?: (?:and|&) conditions| of (?:use|service))?|newsletter|karriere|careers?|jobs|online-?shop)$/iu;
+const pageWord = new RegExp(`^${anyOf(footerPageLabel)}$`, "iu");
 
 /** A label of a page that a footer links to, as "Datenschutzerklärung:" or "Imprint" is. */
 export const isPageLabel = (label: string) =>
@@ -577,8 +564,10 @@ export const isOfficerRow = (text: string) => {
   return start !== -1 && officerNames.test(text.slice(start).trim());
 };
 
-const socialWords =
-  /(?:^|\s)(?:follow us|social media|social networks|find us(?: on)?|soziale[nr]? (?:medien|netzwerke[nr]?)|folgen sie uns|besuchen sie uns(?: auch auf| auf)?|suivez-nous|réseaux sociaux|síguenos|redes sociales|seguici)(?=[\s:：]|$)/iu;
+const socialWords = new RegExp(
+  `(?:^|\\s)${anyOf(socialHeading)}(?=[\\s:：]|$)`,
+  "iu"
+);
 
 const headingWords = 8;
 
@@ -693,8 +682,10 @@ export const disclaimerStart =
 export const unauthorisedThirdParty =
   /(?<!\p{L})(?:(?:unberechtigte|unbefugte|nicht berechtigte|nicht autorisierte)n? dritten?|unauthori[sz]ed (?:third[ -]part(?:y|ies)|persons?))(?!\p{L})/iu;
 
-const logoWord =
-  /(?:^|[^\p{L}])(?:logo|logotipo|logotyp|logotype|firmenlogo|signet|ロゴ|标志|標誌|徽标|شعار)(?=[^\p{L}]|$)/iu;
+const logoWord = new RegExp(
+  boundedOf("(?:^|[^\\p{L}])", "(?=[^\\p{L}]|$)", [logoWords]),
+  "iu"
+);
 
 const fileName = /\.[a-z]{3,4}$/iu;
 
@@ -707,8 +698,7 @@ export const isLogoText = (alt: string) =>
   !fileName.test(alt.trim()) &&
   logoWord.test(alt);
 
-const cardAddressWord =
-  /^(?:地址|住所|所在地|公司地址|通讯地址|通訊地址|주소|العنوان|عنوان|כתובת|địa chỉ|ที่อยู่)$/iu;
+const cardAddressWord = new RegExp(`^${anyOf(addressLabel)}$`, "iu");
 
 /**
  * The label of the address row in cards of scripts without a separate postal form, as "地址" or
@@ -717,8 +707,7 @@ const cardAddressWord =
 export const isCardAddressLabel = (label: string) =>
   cardAddressWord.test(label.trim().replace(labelEnd, ""));
 
-const roleWord =
-  /^(?:abteilung|bereich|funktion|position|rolle|titel|department|dept|division|function|role|title|job title|fonction|poste|función|cargo|departamento|funzione|ruolo|reparto|functie|afdeling)$/iu;
+const roleWord = new RegExp(`^${anyOf(roleLabel)}$`, "iu");
 
 /** A label of the sender's role in a card, as "Abteilung:" or "Position:" is. */
 export const isRoleLabel = (label: string) =>
@@ -735,8 +724,10 @@ const ruleMarks =
 export const isRuleRow = (text: string) => ruleMarks.test(text.trim());
 
 /** An academic or courtesy title, an abbreviated name part or initials, as "Dr." is. */
-export const nameTitle =
-  /^(?:(?:Dr|Prof|Dipl|Ing|Herr|Frau|Mr|Mrs|Ms|MBA|LL\.M)\.?|(?:\p{L}{1,5}\.)+(?:-\p{L}{1,12}\.?)?)$/iu;
+export const nameTitle = new RegExp(
+  `^(?:${anyOf(academicTitle, courtesyTitle)}\\.?|(?:\\p{L}{1,5}\\.)+(?:-\\p{L}{1,12}\\.?)?)$`,
+  "iu"
+);
 
 const sentFrom =
   /^(?:sent (?:from|with|via|using)|gesendet (?:von|mit|über)|von|envoy[ée]e? (?:de|depuis|avec|à partir de)|(?:verzonden|verstuurd) (?:vanaf|vanuit|met|via)|enviad[oa] (?:desde|con|do|da|de|a partir do)|inviat[oa] (?:da|dal|dalla|con|tramite)|wysłan[eao] (?:z|ze|przy użyciu)|wysłano (?:z|ze)|skickat (?:från|med)|sendt (?:fra|med)|odesláno (?:z|ze)|отправлено (?:с|из))(?=\s)/iu;
@@ -988,14 +979,16 @@ const errorWord =
 /** Text that tells of a mistake, as "This email was sent to the wrong recipient by mistake." does. */
 export const tellsOfError = (text: string) => errorWord.test(text);
 
-const absenceWord =
-  /(?:urlaub|ferien|pause|betriebsruhe|geschlossen|abwesen\p{L}*|elternzeit|out of (?:the )?office|on leave|annual leave|vacation|holidays?|closed|absent|congé|fermé|fermeture|vacances|vakantie|gesloten|afwezig|vacaciones|cerrado|ferie|chiuso)(?!\p{L})/iu;
+const absenceWord = new RegExp(`${anyOf(absence)}${wordEnd}`, "iu");
 
-const month =
-  "(?:jan|feb|mär|mar|apr|mai|may|jun|jul|aug|sep|okt|oct|nov|dez|dec|janv|févr|avr|juil|déc)\\p{L}*\\.?";
+const monthStem = `${anyOf(monthAbbreviation)}\\p{L}*\\.?`;
 
 const dateWord = new RegExp(
-  `\\d{1,2}\\s?[./]\\s?\\d{1,2}|\\d{1,2}\\.?\\s*${month}(?!\\p{L})|(?<!\\p{L})${month}\\s*\\d{1,2}(?!\\d)`,
+  [
+    "\\d{1,2}\\s?[./]\\s?\\d{1,2}",
+    `\\d{1,2}\\.?\\s*${monthStem}${wordEnd}`,
+    `${wordStart}${monthStem}\\s*\\d{1,2}(?!\\d)`,
+  ].join("|"),
   "iu"
 );
 
@@ -1014,14 +1007,15 @@ export const isDatedAbsence = perRow(
     dateWord.test(row)
 );
 
-const helpLead =
-  /^(?:(?:any |got |have |still have )?questions|need (?:any )?help|(?:noch |haben sie |hast du )?fragen|brauchen sie hilfe|des questions|besoin d['’]aide|¿?preguntas|domande|vragen)\s*[?？]\s*/iu;
+const helpLead = new RegExp(`^${anyOf(helpLeadWords)}\\s*[?？]\\s*`, "iu");
 
 /** The question that opens a help row, as "Questions?" or "Fragen?" do. */
 export const helpLeadOf = (text: string) => helpLead.exec(text)?.[0];
 
-const helpPage =
-  /^(?:(?:our|the|unser(?:em|en)?|notre|nuestro)\s+)?(?:help ?(?:center|centre|desk)|hilfe(?:-?(?:center|bereich|seiten?))?|support(?:-?(?:center|team|seite))?|kundenservice|customer (?:service|support)|faq|contact us|kontakt(?:formular)?|centre d['’]aide|centro (?:de )?ayuda)$/iu;
+const helpPage = new RegExp(
+  `^(?:${anyOf(determiner)}\\s+)?${anyOf(helpPageWords)}$`,
+  "iu"
+);
 
 /** A link label that names a help or support page, as "help center" or "Support" does. */
 export const isHelpLabel = (label: string) =>
@@ -1120,20 +1114,19 @@ export const linkPrompt =
   /(?<!\p{L})(?:hier|here|finden|find|lesen|read|subscribe)(?!\p{L})/iu;
 
 /** A word that names an event, as "Kongress", "webinar" or "save the date" does. */
-export const eventWord =
-  /(?<!\p{L})(?:kongress|tagung|messe|webinar|konferenz|veranstaltung|findet|conference|event|save the date)(?!\p{L})/iu;
+export const eventWord = wordPattern(event);
 
 /** A word that negates, cancels or replaces something, as "entfällt", "postponed" or "stattdessen" does. */
-export const cancelWord =
-  /(?<!\p{L})(?:nicht|kein\p{L}*|entfällt|abgesagt|verschoben|stattdessen|not|cancel+ed|postponed|rescheduled|instead|no longer)(?!\p{L})/iu;
+export const cancelWord = wordPattern(eventChange);
 
 /** A word that opens a notice to the reader, as "Achtung" or "Important" does. */
-export const opensAttention =
-  /^(?:achtung|hinweis|wichtig|notice|important)(?!\p{L})/iu;
+export const opensAttention = new RegExp(
+  `^${anyOf(attentionHeading)}${wordEnd}`,
+  "iu"
+);
 
 /** A word for an address, as "Anschrift" or "address" is. */
-export const addressWord = /(?:anschrift|adresse|address)/iu;
+export const addressWord = partPattern(addressWords);
 
 /** A word that tells where or since when the sender is, as "Umzug", "seit" or "moved" does. */
-export const relocationWord =
-  /(?<!\p{L})(?:seit|ab|standort|umzug|erreichbar|ist|located|moved)(?!\p{L})/iu;
+export const relocationWord = wordPattern(relocationWords);
