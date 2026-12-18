@@ -9104,6 +9104,363 @@ const germanNoticeCases: SectionCase[] = [
   },
 ];
 
+const bilingualBulletCard = {
+  de: [
+    ["F.layout", "Moorbrook Secure AG • Kaiweg 18"],
+    [
+      "F.layout",
+      "D-12345 Northport, Northland • <http://www.moorbrook-secure.example/>",
+    ],
+    "",
+    [
+      "F.layout",
+      "Amtsgericht Northport HRB 12345 • USt-IdNr.: DE 123 456 789 • St.-Nr.: 12/345/67890",
+    ],
+  ] satisfies Row[],
+  en: [
+    ["F.layout", "Moorbrook Secure AG • Kaiweg 18"],
+    [
+      "F.layout",
+      "D-12345 Northport, Northland • <https://www.moorbrook-secure.example/>",
+    ],
+    "",
+    [
+      "F.layout",
+      "Amtsgericht Northport HRB 12345 • VAT-No.: DE 123 456 789 • Tax No.: 12/345/67890",
+    ],
+  ] satisfies Row[],
+  fr: [
+    ["F.layout", "Moorbrook Secure AG • Kaiweg 18"],
+    [
+      "F.layout",
+      "D-12345 Northport, Nordland • <https://www.moorbrook-secure.example/>",
+    ],
+    "",
+    ["F.layout", "Amtsgericht Northport HRB 12345 • TVA: DE 123 456 789"],
+  ] satisfies Row[],
+};
+
+const bilingualPlainCard = {
+  de: [
+    ["F.layout", "Moorbrook Secure AG"],
+    ["F.layout", "Kaiweg 18"],
+    ["F.layout", "D-12345 Northport, Northland"],
+    ["F.layout", "https://www.moorbrook-secure.example"],
+    "",
+    ["F.layout", "Amtsgericht Northport HRB 12345"],
+    ["F.layout", "USt-IdNr.: DE 123 456 789"],
+  ] satisfies Row[],
+  en: [
+    ["F.layout", "Moorbrook Secure AG"],
+    ["F.layout", "Kaiweg 18"],
+    ["F.layout", "D-12345 Northport, Northland"],
+    ["F.layout", "https://www.moorbrook-secure.example"],
+    "",
+    ["F.layout", "Amtsgericht Northport HRB 12345"],
+    ["F.layout", "VAT-No.: DE 123 456 789"],
+  ] satisfies Row[],
+};
+
+const bilingualLetter = (
+  language: "de" | "en" | "fr",
+  cards: Readonly<{ de: Row[]; en: Row[]; fr?: Row[] }> = bilingualBulletCard
+) => {
+  if (language === "fr") {
+    const letterRows: Row[] = [
+      ["M", "Bonjour,"],
+      "",
+      ["T", "Merci pour votre fichier."],
+      "",
+      ["F.layout", "Cordialement,"],
+      ["F.layout", "Votre équipe Threat Desk"],
+      "",
+      ...(cards.fr ?? bilingualBulletCard.fr),
+    ];
+
+    return letterRows;
+  }
+
+  if (language === "de") {
+    const letterRows: Row[] = [
+      ["M", "Sehr geehrter Kunde,"],
+      "",
+      ["T", "vielen Dank für Ihre Datei."],
+      "",
+      ["F.layout", "Mit freundlichen Grüßen,"],
+      ["F.layout", "Ihr Threat Desk Team"],
+      "",
+      ...cards.de,
+    ];
+
+    return letterRows;
+  }
+
+  const letterRows: Row[] = [
+    ["M", "Dear customer,"],
+    "",
+    ["T", "Thank you for your file."],
+    "",
+    ["F.layout", "Best regards,"],
+    ["F.layout", "Threat Desk Team"],
+    "",
+    ...cards.en,
+  ];
+
+  return letterRows;
+};
+
+const bilingualLetterCases: SectionCase[] = [
+  {
+    id: "bilingual-letter-original-english-then-german",
+    lang: "en",
+    rows: [...bilingualLetter("en"), "", ...bilingualLetter("de")],
+    scenario:
+      "original: a bilingual letter with two sign-offs and cards marks both signatures and keeps the second greeting as message",
+  },
+  {
+    id: "bilingual-letter-invariant-german-then-english",
+    lang: "de",
+    rows: [...bilingualLetter("de"), "", ...bilingualLetter("en")],
+    scenario:
+      "invariant: the same bilingual letter with German before English marks both signatures",
+  },
+  {
+    id: "bilingual-letter-invariant-three-languages",
+    lang: "en",
+    rows: [
+      ...bilingualLetter("en"),
+      "",
+      ...bilingualLetter("de"),
+      "",
+      ...bilingualLetter("fr"),
+    ],
+    scenario:
+      "invariant: a trilingual letter with three signed cards keeps each greeting and message apart from its signature",
+  },
+  {
+    id: "bilingual-letter-invariant-dash-separator",
+    lang: "en",
+    rows: [
+      ...bilingualLetter("en"),
+      "",
+      ["M", "---"],
+      "",
+      ...bilingualLetter("de"),
+    ],
+    scenario:
+      "invariant: a dash separator between the two letter versions stays message",
+  },
+  {
+    id: "bilingual-letter-invariant-underscore-separator",
+    lang: "en",
+    rows: [
+      ...bilingualLetter("en"),
+      "",
+      ["M", "___"],
+      "",
+      ...bilingualLetter("de"),
+    ],
+    scenario:
+      "invariant: an underscore separator between the two letter versions stays message",
+  },
+  {
+    id: "bilingual-letter-invariant-plain-cards",
+    lang: "en",
+    rows: [
+      ...bilingualLetter("en", bilingualPlainCard),
+      "",
+      ...bilingualLetter("de", bilingualPlainCard),
+    ],
+    scenario:
+      "invariant: plain cards without bullets repeat the same values and mark both signatures",
+  },
+  {
+    id: "bilingual-letter-invariant-crlf",
+    lang: "en",
+    rows: [...bilingualLetter("en"), "", ...bilingualLetter("de")],
+    input: {
+      text: textOf([
+        ...bilingualLetter("en"),
+        "",
+        ...bilingualLetter("de"),
+      ]).replaceAll("\n", "\r\n"),
+    },
+    scenario:
+      "invariant: the bilingual letter with CRLF line endings marks both signatures",
+  },
+  {
+    id: "bilingual-letter-counterexample-postscript-after-signoff",
+    lang: "en",
+    rows: [
+      ["M", "Hi Sam,"],
+      "",
+      ["T", "Please review the file."],
+      "",
+      ["M", "Best regards,"],
+      ["M", "Ada Lind"],
+      "",
+      ["T", "P.S. I will call tomorrow about the order."],
+      ["T", "The second page still needs your signature."],
+    ],
+    scenario:
+      "counterexample: a sign-off with only a name followed by typed paragraphs stays message",
+  },
+  {
+    id: "bilingual-letter-counterexample-example-greeting-after-signature",
+    lang: "en",
+    rows: [
+      ["M", "Hi Sam,"],
+      "",
+      ["T", "Please review the file."],
+      "",
+      ["M", "Best regards,"],
+      ["M", "Ada Lind"],
+      ["M", "Harbour Tools Ltd • Mill Lane 12"],
+      ["M", "40210 Northport • <https://www.harbour-tools.example/>"],
+      "",
+      [
+        "T",
+        "Please start your letter with 'Sehr geehrte Damen und Herren,' and add the date.",
+      ],
+    ],
+    scenario:
+      "counterexample: an example greeting quoted in a typed sentence after the signature stays message",
+  },
+  {
+    id: "bilingual-letter-counterexample-team-greeting-request",
+    lang: "de",
+    rows: [
+      ["M", "Hallo Jonas,"],
+      "",
+      ["T", "bitte prüft die Liste."],
+      "",
+      ["M", "Viele Grüße"],
+      ["M", "Anna Beispiel"],
+      "",
+      ["M", "Hallo Team,"],
+      "",
+      ["T", "könnt ihr die Freigabe bitte bis Freitag erledigen? Danke."],
+    ],
+    scenario:
+      "counterexample: a new greeting that adds a request without a card stays message",
+  },
+  {
+    id: "bilingual-letter-counterexample-forwarded-message-after-card",
+    lang: "en",
+    rows: [
+      ["M", "Hi Sam,"],
+      "",
+      ["T", "Please review the file."],
+      "",
+      ["M", "Best regards,"],
+      ["M", "Ada Lind"],
+      ["M", "Harbour Tools Ltd • Mill Lane 12"],
+      ["M", "40210 Northport • <https://www.harbour-tools.example/>"],
+      "",
+      ["M", "---------- Forwarded message ---------"],
+      ["M", "From: Events Team <events@riversidehall.example>"],
+      ["M", "Date: Tue, 4 Mar 2025 at 16:05"],
+      ["M", "Subject: Booking confirmation"],
+      "",
+      ["M", "Dear customer,"],
+      "",
+      ["M", "Please handle this file."],
+      "",
+      ["M", "Best regards,"],
+      ["M", "Events Team"],
+      ["M", "Riverside Hall Ltd • Mill Lane 14"],
+      ["M", "40211 Northport • <https://www.riversidehall.example/>"],
+      "",
+      ["M", "Sehr geehrter Kunde,"],
+      "",
+      ["M", "Bitte bearbeiten Sie diese Datei."],
+      "",
+      ["M", "Mit freundlichen Grüßen,"],
+      ["M", "Ihr Events Team"],
+      ["M", "Riverside Hall Ltd • Mill Lane 14"],
+      ["M", "40211 Northport • <https://www.riversidehall.example/>"],
+    ],
+    scenario:
+      "counterexample: a forwarded bilingual mail after the card keeps its visible forward classification",
+  },
+  {
+    id: "bilingual-letter-counterexample-pasted-header-after-card",
+    lang: "en",
+    rows: [
+      ["M", "Hi Sam,"],
+      "",
+      ["T", "Please review the file."],
+      "",
+      ["F.layout", "Best regards,"],
+      ["F.layout", "Ada Lind"],
+      ["F.layout", "Harbour Tools Ltd • Mill Lane 12"],
+      ["F.layout", "40210 Northport • <https://www.harbour-tools.example/>"],
+      "",
+      ["Q", "From: Events Team <events@riversidehall.example>"],
+      ["Q", "Date: Tue, 4 Mar 2025 16:05"],
+      ["Q", "Subject: Booking confirmation"],
+      ["Q", "To: <ada@harbour-tools.example>"],
+      ["Q", "Dear customer,"],
+      ["Q", "Please handle this file."],
+      ["Q", "Best regards,"],
+      ["Q", "Events Team"],
+      ["Q", "Riverside Hall Ltd • Mill Lane 14"],
+      ["Q", "40211 Northport • <https://www.riversidehall.example/>"],
+      ["Q", "Sehr geehrter Kunde,"],
+      ["Q", "Bitte bearbeiten Sie diese Datei."],
+      ["Q", "Mit freundlichen Grüßen,"],
+      ["Q", "Ihr Events Team"],
+      ["Q", "Riverside Hall Ltd • Mill Lane 14"],
+      ["Q", "40211 Northport • <https://www.riversidehall.example/>"],
+    ],
+    scenario:
+      "counterexample: a pasted reply header after the card keeps the pasted bilingual mail as history",
+  },
+  {
+    id: "bilingual-letter-counterexample-quoted-bilingual-mail",
+    lang: "en",
+    rows: [
+      ["M", "Done."],
+      "",
+      [
+        "Q",
+        "On Mon, 3 Mar 2025 at 10:12, Ada Lind <ada@harbour-tools.example> wrote:",
+      ],
+      ["Q", "> Dear customer,"],
+      ["Q", ">"],
+      ["Q", "> Thank you for your file."],
+      ["Q", ">"],
+      ["Q", "> Best regards,"],
+      ["Q", "> Threat Desk Team"],
+      ["Q", ">"],
+      ["Q", "> Moorbrook Secure AG • Kaiweg 18"],
+      [
+        "Q",
+        "> D-12345 Northport, Northland • <https://www.moorbrook-secure.example/>",
+      ],
+      ["Q", ">"],
+      ["Q", "> Amtsgericht Northport HRB 12345 • VAT-No.: DE 123 456 789"],
+      ["Q", ">"],
+      ["Q", "> Sehr geehrter Kunde,"],
+      ["Q", ">"],
+      ["Q", "> vielen Dank für Ihre Datei."],
+      ["Q", ">"],
+      ["Q", "> Mit freundlichen Grüßen,"],
+      ["Q", "> Ihr Threat Desk Team"],
+      ["Q", ">"],
+      ["Q", "> Moorbrook Secure AG • Kaiweg 18"],
+      [
+        "Q",
+        "> D-12345 Northport, Northland • <http://www.moorbrook-secure.example/>",
+      ],
+      ["Q", ">"],
+      ["Q", "> Amtsgericht Northport HRB 12345 • USt-IdNr.: DE 123 456 789"],
+    ],
+    scenario:
+      "counterexample: a quoted bilingual mail inside history keeps its quote classification",
+  },
+];
+
 /** Business cards and company footers: register and legal rows, disclaimers and notices, automated and address footers. */
 export const cases: readonly SectionCase[] = [
   ...disclaimers,
@@ -9204,4 +9561,5 @@ export const cases: readonly SectionCase[] = [
   ...noticeMatrix,
   ...germanNoticeCases,
   ...catalogWideningCases,
+  ...bilingualLetterCases,
 ];

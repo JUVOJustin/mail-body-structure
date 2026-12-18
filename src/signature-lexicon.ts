@@ -92,6 +92,7 @@ import {
   machineGenerated,
   newsletter,
   noReplyRequest as noReplyTerms,
+  salutation,
   sentMessageLead,
 } from "./lexicon/notices.ts";
 import {
@@ -396,6 +397,12 @@ export const isClosingAbbreviation = (word: string) =>
 
 /** A sign-off in its exact form, below which the card rules may hide a card. */
 export const isClosing = (line: string) => closingOf(line)?.tier === "exact";
+
+const salutationStart = new RegExp(`^${anyOf(salutation)}(?!\\p{L})`, "iu");
+
+/** A row that opens with a greeting word, as "Dear customer," or "Sehr geehrter Kunde," does. */
+export const startsWithSalutation = (line: string) =>
+  salutationStart.test(line.normalize("NFC").trim());
 
 /** A sign-off in its exact or loose form, as the layout pass reads one. */
 export const isSignOff = (line: string) => {
