@@ -1,11 +1,42 @@
 import { canonicalAddress } from "./contact-key.ts";
 import { lineFeatures } from "./layout-features.ts";
+import {
+  anyOf,
+  boundedOf,
+  languages,
+  wordEnd,
+  wordStart,
+} from "./lexicon/catalog.ts";
+import type { Concept } from "./lexicon/catalog.ts";
+import {
+  addressee,
+  channelPolicy,
+  companyPossessive,
+  confidentiality,
+  misdeliveryAction,
+  disclaimerHeading,
+  footerPageLabel,
+  inLanguage,
+  intendedRecipient,
+  mailNoun as mailNounTerms,
+  misdelivery,
+  misdeliveryRemedy,
+  policyLinkLead,
+  policyPage,
+  printNotice as printNoticeTerms,
+  privacyHeading,
+  prohibition,
+  requestWord as requestTerms,
+  termsReference,
+  thisMessage,
+} from "./lexicon/legal.ts";
 import { onDomain, organizationDomain, roleMailbox } from "./mail-domain.ts";
 import { registerRow } from "./register-row.ts";
 import { perRow } from "./row-cache.ts";
 import {
   asksReader,
   closingOf,
+  confidentialityWord,
   disclaimerStart,
   disclaimerTerm,
   firstPerson,
@@ -26,6 +57,7 @@ import {
   isSocialHeading,
   isTeamSignature,
   isWebLabel,
+  mailNoun,
   nameTitle,
   namesTeam,
   postscript,
@@ -46,7 +78,6 @@ const legalProse =
 
 const noticeField = /^confidential/iu;
 const courtField = /^(?:registergericht|amtsgericht)(?!\s*[:：])/iu;
-const englishRequest = /\b(?:please|kindly)\b/iu;
 
 const addressField =
   /^(?:registered office|company registration|siège social|domicilio social|siedziba)/iu;
@@ -54,10 +85,7 @@ const addressField =
 const isLegalField = (label: string) => {
   const match = legalField.exec(label);
 
-  if (
-    match === null ||
-    (noticeField.test(label) && englishRequest.test(label))
-  ) {
+  if (match === null || (noticeField.test(label) && requestWord.test(label))) {
     return false;
   }
 
@@ -79,8 +107,10 @@ const isLegalField = (label: string) => {
   );
 };
 
-const noticeLink =
-  /\[(?:[*_]*(?:datenschutz(?:hinweis|erklärung)|privacy polic|politique de confidentialité|política de privacidad|allgemeine[nr]? (?:geschäfts|einkaufs)bedingungen|terms and conditions))[^\]\n]{0,48}\]/iu;
+const noticeLink = new RegExp(
+  `\\[[*_]*${anyOf(policyPage)}[^\\]\\n]{0,48}\\]`,
+  "iu"
+);
 
 const taxLabel =
   /^(?:steuernummer|umsatzsteuer[ -]?(?:id|identifikationsnummer)|ust[.-]?id|vat(?: id| number)?|n° de tva|cif|nif|nip)\s*:\s*/iu;
@@ -95,8 +125,15 @@ const taxId = {
   },
 };
 
-const noticeIntro =
-  /^(?:bitte beachten sie unsere|die informationen zur datenverarbeitung|please refer to our|please (?:read|see) our)\b/iu;
+const referLead = [
+  boundedOf(wordStart, "", [requestTerms]),
+  anyOf(policyLinkLead),
+  anyOf(companyPossessive),
+].join(" ");
+
+const introLeads = [referLead, anyOf(privacyHeading)].join("|");
+
+const noticeIntro = new RegExp(`^(?:${introLeads})${wordEnd}`, "iu");
 
 export const standaloneImage =
   /^(?:!\[[^\][\n]*\]\([^)\n]+\)|\[cid:[^\]\n]+\])$/iu;
@@ -772,147 +809,149 @@ const isTemplateParagraph = (rows: readonly string[]) => {
   );
 };
 
-const germanAddressee =
-  "\\b(?:nur|ausschließlich) für (?:den|die) (?:\\p{L}+ )?(?:adressat|adressiert|empfänger)";
+const disclaimerLanguages = ["de", "nl", "es", "pt", "it", "fr"] as const;
 
-const disclaimer = [
-  [
-    /\bvertraulich/iu,
-    new RegExp(
-      `(?:irrtümlich|fälschlich|versehentlich|\\b(?:wenn|falls) sie nicht\\b|\\bnicht (?:der|die) (?:richtige|beabsichtigte|vorgesehene)|${germanAddressee})`,
-      "iu"
-    ),
-  ],
-  [
-    /\bvertrouwelijk/iu,
-    /(?:per vergissing|abusievelijk|niet de (?:beoogde )?(?:geadresseerde|ontvanger)|uitsluitend bestemd voor de (?:geadresseerde|ontvanger))/iu,
-  ],
-  [
-    /\bconfidencial/iu,
-    /(?:por error|por engano|por erro|no es (?:usted )?el destinatario|não (?:for|é) o destinatário|destinatari[oa] (?:previst|indicad|pretendid)|exclusivamente (?:para|al|ao) (?:uso|destinatário|destinatario))/iu,
-  ],
-  [
-    /\b(?:riservat|confidenzial)/iu,
-    /(?:per errore|non (?:è|siete|sei) il destinatario|destinatari(?:o|i) indicat|esclusivamente (?:al|ai|per il) destinatari)/iu,
-  ],
-  [
-    /\bconfidentiel/iu,
-    /(?:par erreur|si vous n['’]êtes pas|si vous avez reçu|destinataire (?:prévu|visé|désigné)|(?:exclusivement|uniquement) (?:à l['’]usage|destiné))/iu,
-  ],
-] as const;
+const disclaimer = disclaimerLanguages.map(
+  (language) =>
+    [
+      new RegExp(`${wordStart}${inLanguage(language, confidentiality)}`, "iu"),
+      new RegExp(inLanguage(language, misdelivery, intendedRecipient), "iu"),
+    ] as const
+);
 
-const germanMailFrame =
-  /(?<!\p{L})(?:diese[rsm]?|der) (?:e-?mail|nachricht)(?!\p{L})/iu;
-
-const germanRecipient = new RegExp(
-  `(?:${germanAddressee}|\\bnicht (?:der|die) (?:\\p{L}+ )?(?:adressat|empfänger))`,
+const messageFrame = new RegExp(
+  boundedOf(wordStart, wordEnd, [thisMessage]),
   "iu"
 );
 
-const germanAddresseeNotice = (text: string) =>
+const recipientScope = new RegExp(anyOf(intendedRecipient, misdelivery), "iu");
+
+const addresseeNotice = (text: string) =>
   unauthorisedThirdParty.test(text) &&
-  germanMailFrame.test(text) &&
-  germanRecipient.test(text);
+  messageFrame.test(text) &&
+  recipientScope.test(text);
 
 const englishDisclaimerLength = 60;
 
-const englishDisclaimerFrame =
-  /\b(?:(?:this|the)\s+(?:e-?mail|mail|message|communication|transmission|information|contents?)|confidentiality notice)\b/iu;
+const disclaimerFrame = new RegExp(
+  boundedOf(wordStart, wordEnd, [thisMessage, disclaimerHeading]),
+  "iu"
+);
 
-const englishDisclaimerTopic =
-  /\b(?:confidential|legally privileged|privileged)\b/iu;
+const englishRestriction = new RegExp(
+  `${wordStart}${inLanguage("en", intendedRecipient)}${wordEnd}`,
+  "iu"
+);
 
-const englishRestriction =
-  /\bintended (?:solely|only|exclusively) for (?:the (?:use of the )?(?:named |intended )?)?(?:recipient|addressee|individual|person|entity)\b/iu;
-
-const englishMisdelivery =
-  /\b(?:not the intended (?:recipient|addressee)|if you are not (?:the |an? |its )?(?:named |intended |correct )?(?:recipient|addressee|individual|person|entity)|if you have received (?:it|(?:this|the) (?:e-?mail|message|communication|transmission))|received (?:this|it)(?: [\w-]+){0,2} (?:in error|by mistake))\b/iu;
+const englishMisdelivery = new RegExp(
+  `${wordStart}${inLanguage("en", misdelivery)}${wordEnd}`,
+  "iu"
+);
 
 const polishDisclaimerLength = 80;
 
-const polishDisclaimerFrame =
-  /(?:\b(?:niniejsza|ta)\s+(?:wiadomość|korespondencja|informacja)(?!\p{L})|\bnota prawna\b)/iu;
+const polishDisclaimerTopic = new RegExp(
+  `${wordStart}${inLanguage("pl", confidentiality)}`,
+  "iu"
+);
 
-const polishDisclaimerTopic = /\bpoufn[aey]\w*\b/iu;
+const polishDisclaimerScope = new RegExp(
+  inLanguage("pl", intendedRecipient, misdelivery),
+  "iu"
+);
 
-const polishDisclaimerScope =
-  /(?:przeznaczon[ae]\s+wyłącznie dla (?:wskazanego |określonego )?adresat|nie jest(?:eś| pan| pani)? (?:właściwym |wskazanym )?adresat|przez pomyłkę|(?:otrzym\p{L}*|odebr\p{L}*).{0,30}(?:pomyłk|omyłk))/iu;
+const misdirection = new RegExp(boundedOf(wordStart, "", [misdelivery]), "iu");
 
-const misdeliveryAction =
-  /^(?:(?:immediately|promptly) )?(?:(?:notify|inform|contact|advise) (?:us|(?:the )?sender)|let us know|(?:delete|destroy|remove|erase) (?:it|(?:this|the) (?:e-?mail|message|communication)|(?:all|any) copies))\b/iu;
+const requestTermsByLanguage = languages
+  .map((language) => inLanguage(language, requestTerms))
+  .join("|");
 
-const channelPolicy = (request: string) => {
+const requestAt = new RegExp(
+  `${wordStart}(?:${requestTermsByLanguage})${wordEnd}`,
+  "iu"
+);
+
+const remedyStart = new RegExp(`^${anyOf(misdeliveryRemedy)}${wordEnd}`, "iu");
+const prohibitionStart = new RegExp(`^${anyOf(prohibition)}${wordEnd}`, "iu");
+const channelInstruction = new RegExp(anyOf(channelPolicy), "iu");
+
+const channelPolicyOf = (request: string) => {
   const [instruction] = request.split(/[.!?;]/u, 1);
 
-  return (
-    /^(?:send|submit|transmit|use)\b/iu.test(instruction) &&
-    /\b(?:fax|facsimile|post|postal mail|regular mail|courier)\b/iu.test(
-      instruction
-    ) &&
-    /\b(?:correspondence|communications?|messages?|notices?)\b/iu.test(
-      instruction
-    ) &&
-    /\b(?:deadlines?|time[- ]sensitive|urgent|time limits?|legally binding)\b/iu.test(
-      instruction
-    )
-  );
+  return channelInstruction.test(instruction);
 };
 
-const policyReference =
-  /^refer to (?:our |the )?\[?privacy (?:policy|notice)\]?(?:(?:,| and| or) (?:our |the )?\[?(?:legal notice|contact page|terms of use)\]?){0,3}\.?$/iu;
+const policyArticle = "(?:our |the )?";
+const policyJoin = "(?:,| and| or)";
+const policyName = `\\[?${anyOf(policyPage, footerPageLabel)}\\]?`;
 
-const noticeRequests = (text: string, misdirected: boolean) =>
-  text
-    .split(englishRequest)
-    .slice(1)
-    .every((part) => {
-      const request = part.trimStart();
+const policyReference = new RegExp(
+  `^${anyOf(policyLinkLead)} ${policyArticle}${policyName}(?:${policyJoin} ${policyArticle}${policyName}){0,3}\\.?$`,
+  "iu"
+);
 
-      return (
-        policyReference.test(request) ||
-        /^do not (?:copy|disclose|distribute|forward|read|use)\b/iu.test(
-          request
-        ) ||
-        (misdirected &&
-          (misdeliveryAction.test(request) || channelPolicy(request)))
-      );
-    });
+const remedyAction = new RegExp(
+  boundedOf(wordStart, wordEnd, [misdeliveryAction]),
+  "iu"
+);
 
-const unrelatedPolishRequest =
-  /(?<!\p{L})(?:proszę|prosimy)(?!\p{L})(?!\s+(?:o )?(?:niezwłocznie |niezwłoczne )?(?:(?:powiadom|poinform)\p{L}* (?:nadawc|nas)|usu\p{L}* (?:j[ąe]|(?:tę |tej )?wiadomoś)))/iu;
+const remedyObject = new RegExp(
+  boundedOf(wordStart, "", [mailNounTerms, addressee]),
+  "iu"
+);
 
-const englishDisclaimer = (text: string) => {
-  if (
-    text.length < englishDisclaimerLength ||
-    !englishDisclaimerFrame.test(text) ||
-    !(englishDisclaimerTopic.test(text) || unauthorisedThirdParty.test(text))
-  ) {
-    return false;
+const sentenceEnd = /[.!?;](?=\s|$)|[。！？]/u;
+
+const remedyClause = (statement: string) =>
+  remedyAction.test(statement) &&
+  (remedyObject.test(statement) || misdirection.test(statement));
+
+const statementBelongs = (statement: string, misdirected: boolean) => {
+  const match = requestAt.exec(statement);
+
+  if (!match) {
+    return true;
   }
 
-  const misdirected = englishMisdelivery.test(text);
+  const request = statement.slice(match.index + match[0].length).trimStart();
 
   return (
-    (misdirected || englishRestriction.test(text)) &&
-    noticeRequests(text, misdirected)
+    policyReference.test(request) ||
+    prohibitionStart.test(request) ||
+    (misdirected &&
+      (remedyStart.test(request) ||
+        channelPolicyOf(request) ||
+        remedyClause(statement)))
   );
 };
+
+const requestsBelong = (text: string) => {
+  const misdirected = misdirection.test(text);
+
+  return text
+    .split(sentenceEnd)
+    .every((statement) => statementBelongs(statement, misdirected));
+};
+
+const englishDisclaimer = (text: string) =>
+  text.length >= englishDisclaimerLength &&
+  disclaimerFrame.test(text) &&
+  (confidentialityWord.test(text) || unauthorisedThirdParty.test(text)) &&
+  (englishMisdelivery.test(text) || englishRestriction.test(text));
 
 const cjkDisclaimerLength = 26;
 
-const cjkDisclaimerFrame =
-  /(?:本邮件|本郵件|本メール|此邮件|此郵件|このメール)/u;
+const cjkPattern = (...concepts: readonly Concept[]) =>
+  new RegExp(
+    ["zh", "ja"].map((language) => inLanguage(language, ...concepts)).join("|"),
+    "u"
+  );
 
-const cjkDisclaimerTopic =
-  /(?:保密声明|保密聲明|機密保持|机密信息|機密情報|机密内容|機密內容)/u;
-
-const cjkDisclaimerHeading = /(?:保密声明|保密聲明|機密保持)/u;
-
-const cjkDisclaimerAddressee =
-  /(?:仅限(?:指定)?收件人(?:阅读|查收|使用|阅览)|僅限(?:指定)?收件人(?:閱讀|查收|使用|閱覽)|名宛人のみ(?:を対象|宛て)|宛先(?:の方)?のみ(?:を対象|宛て))/u;
-
-const cjkDisclaimerMisdelivery =
-  /(?:如误收|如誤收|误收(?:本|此)|誤収(?:本|此)|誤って(?:受信|お受け取り))/u;
+const cjkDisclaimerFrame = cjkPattern(thisMessage);
+const cjkDisclaimerTopic = cjkPattern(confidentiality, disclaimerHeading);
+const cjkDisclaimerHeading = cjkPattern(disclaimerHeading);
+const cjkDisclaimerAddressee = cjkPattern(intendedRecipient);
+const cjkDisclaimerMisdelivery = cjkPattern(misdelivery);
 
 const cjkDisclaimer = (text: string) => {
   if (
@@ -932,29 +971,32 @@ const cjkDisclaimer = (text: string) => {
   );
 };
 
+const polishConjunction = /(?<!\p{L})i(?!\p{L})/gu;
+
 const matchesDisclaimer = (text: string) => {
   const trimmed = text.trim();
 
   const polish =
     trimmed.length >= polishDisclaimerLength &&
-    polishDisclaimerFrame.test(trimmed) &&
+    disclaimerFrame.test(trimmed) &&
     polishDisclaimerTopic.test(trimmed);
 
   const disclaims =
     englishDisclaimer(trimmed) ||
-    (polish &&
-      polishDisclaimerScope.test(trimmed) &&
-      !unrelatedPolishRequest.test(trimmed)) ||
+    (polish && polishDisclaimerScope.test(trimmed)) ||
     cjkDisclaimer(trimmed) ||
-    germanAddresseeNotice(trimmed) ||
+    addresseeNotice(trimmed) ||
     disclaimer.some(
       ([topic, scope]) => topic.test(trimmed) && scope.test(trimmed)
     );
 
   return (
     disclaims &&
+    requestsBelong(trimmed) &&
     !firstPerson.test(
-      withoutWriterNotice(polish ? trimmed.replaceAll(/\bi\b/gu, "") : trimmed)
+      withoutWriterNotice(
+        polish ? trimmed.replaceAll(polishConjunction, "") : trimmed
+      )
     )
   );
 };
@@ -977,21 +1019,9 @@ const decorative = (row: string) => {
   return !/[^\s|·•/\\]/u.test(rest);
 };
 
-const thisMail =
-  "(?:(?:this|diese|dieses|cet?|cette|ce|este|esta|questo|questa|deze|dit|esse|essa|detta|denne|dette|tę|tego|tento|tuto) )?(?:e-?mails?|mails?|message|nachricht|courriel|correo(?: electrónico)?|mensaje|messaggio|bericht|mensagem|mejl|wiadomość|zprávu)";
+const printNotice = new RegExp(`^${anyOf(printNoticeTerms)}$`, "iu");
 
-const printNotice = new RegExp(
-  `^(?:please |bitte |merci de |por favor,? |per favore,? )?(?:consider|think (?:of|about)|respect|denken sie an|denk(?:e|t)? an|schonen sie|pensez à|piense en|pensa al(?:l['’])?|denk aan|pense no|tänk på|tænk på|pomyśl o) ?(?:the |our |die |unsere |l['’]|el |het |nosso |meio )?(?:environment|umwelt|environnement|medio ?ambiente|ambiente|milieu|miljön|miljøet|środowisku),? (?:before|prior to|bevor|vor dem|avant|antes|prima|voordat|zanim|innan|før|inden) (?:you |sie |du |ihr |u |de |di |d['’])?(?:(?:print(?:ing)?|druck(?:en)?|ausdrucken|imprimer|imprimir|stampare|skriver ut|printer|udskriver|wydrukujesz)(?: ${thisMail})?|${thisMail} (?:aus)?(?:drucken|druckst|afdrukt|print))$`,
-  "iu"
-);
-
-const printPhrase = new RegExp(
-  `^(?:please )?think before (?:you print|printing)$|^bitte (?:prüfen|überlegen) sie,? ob ${thisMail} (?:wirklich |tatsächlich )?(?:aus)?gedruckt werden (?:muss|soll(?:te)?)$`,
-  "iu"
-);
-
-const isNotice = (part: string) =>
-  printNotice.test(part) || printPhrase.test(part);
+const isNotice = (part: string) => printNotice.test(part);
 
 const isPrintNotice = (row: string) => {
   if (row.length > 400) {
@@ -1009,8 +1039,7 @@ const isPrintNotice = (row: string) => {
   );
 };
 
-const termsNotice =
-  /^(?:wir arbeiten|we (?:operate|trade|work))(?: (?:ausschließlich|nur|stets|exclusively|only))? (?:auf (?:der )?(?:grundlage|basis)|gemäß|nach|on the basis of|under|according to)(?: (?:der|den|unserer|unseren|our|the))?(?: (?:allgemeinen|deutschen|general|standard)){0,2} (?:ADSp(?: \d{4})?|spediteurbedingungen|geschäftsbedingungen|AGB|terms and conditions)(?:,? (?:(?:in|der|jeweils|neuesten?|aktuellen?|gültigen?|geltenden?) ){1,4}fassung)?$/iu;
+const termsNotice = new RegExp(`^${anyOf(termsReference)}$`, "iu");
 
 const termsDetail = (part: string) =>
   /(?<!\p{L})ADSp(?!\p{L})/u.test(part) && /haftung/iu.test(part);
@@ -1035,13 +1064,12 @@ export const isTemplateNotice = (raw: string) => {
   return row.length <= maxLine && (isPrintNotice(row) || isTermsNotice(row));
 };
 
-const mailWord = /(?<!\p{L})(?:e-?mail|mail|message|nachricht)(?!\p{L})/iu;
 const wrappedWidth = 45;
 const endsSentence = (row: string) => /[.!]$/u.test(row);
 
 const continuesRow = (previous: string, row: string) =>
   previous.length >= wrappedWidth &&
-  (/^\p{Ll}/u.test(row) || disclaimerTerm.test(row) || mailWord.test(row));
+  (/^\p{Ll}/u.test(row) || disclaimerTerm.test(row) || mailNoun.test(row));
 
 /**
  * A disclaimer that its client wrapped over several rows. Every sentence has to start like one

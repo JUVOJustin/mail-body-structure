@@ -1,3 +1,45 @@
+import {
+  anyOf,
+  boundedOf,
+  stemPattern,
+  wordEnd,
+  wordPattern,
+  wordStart,
+} from "./lexicon/catalog.ts";
+import {
+  addressee,
+  changeRequest as changeRequestTerms,
+  companyPossessive,
+  confidentiality,
+  correctionWord as correctionTerms,
+  dataProtectionLaw,
+  disclaimerAction as disclaimerActionTerms,
+  disclaimerSentenceStart,
+  exampleFraming,
+  footerPageLabel,
+  mailNoun as mailNounTerms,
+  meantFor,
+  mistake,
+  obligationWord as obligationTerms,
+  personalOpinion,
+  policyLinkLead,
+  policyPage,
+  privacyHeading as privacyHeadingTerms,
+  processingPersonalData,
+  prohibition,
+  requestWord as requestTerms,
+  statuteArticle,
+  unauthorised,
+  unauthorisedThirdParty as thirdPartyTerms,
+} from "./lexicon/legal.ts";
+import {
+  automatedNotice,
+  linkPrompt as linkPromptTerms,
+  machineGenerated,
+  newsletter,
+  noReplyRequest as noReplyTerms,
+  sentMessageLead,
+} from "./lexicon/notices.ts";
 import { perRow } from "./row-cache.ts";
 import {
   hasLocalizedClosing,
@@ -397,11 +439,12 @@ export const startsWithThanks =
   /^(?:(?:many|vielen|besten|herzlichen|tausend|merci|muchas|mille) )?(?:thanks|thank you|thx|danke|dank|merci|gracias|grazie|bedankt|obrigad[oa])(?=[^\p{L}]|$)/iu;
 
 /** Words that ask the reader to do something. */
-export const requestWord =
-  /(?:^|[^\p{L}])(?:bitte[nt]?|please|kindly|veuillez|merci de|s['’]il vous pla[iî]t|por favor|per favore|per cortesia|vi prego|alstublieft|a\.u\.b|graag|gelieve|proszę|prosím|snälla|venligst|rückruf|call ?back|urgent|dringend|asap|يرجى|نرجو|الرجاء|رجاء)(?=[^\p{L}]|$)|ください|下さい|(?<!よろしく|宜しく)お願い(?:します|いたします|致します)|(?<![申邀])[请請]|麻[烦煩]|주세요/iu;
+export const requestWord = new RegExp(
+  boundedOf(wordStart, wordEnd, [requestTerms]),
+  "iu"
+);
 
-const obligationWord =
-  /(?:^|[^\p{L}])(?:il faut|moet(?:en)?|muss|müssen|must|spätestens|uiterlijk|necesit\p{L}*|precis[ae]\p{L}*|deve(?:m|n|no)?|debe(?:n|mos)?)(?=[^\p{L}]|$)/iu;
+const obligationWord = wordPattern(obligationTerms);
 
 const politeImperative = /(?:^|[.!:]\s+)(?:#\S+\s+)?\p{L}+n\s+sie\b/iu;
 
@@ -594,11 +637,17 @@ export const isSocialHeading = (line: string) => {
 };
 
 /** Text that speaks of processing personal data, as "wir verarbeiten personenbezogene Daten" does. */
-export const processesPersonalData =
-  /(?:verarbeit\p{L}* .{0,80}personenbezogen|personenbezogen.{0,80}verarbeit|process(?:ing)? .{0,80}personal data)/iu;
+export const processesPersonalData = new RegExp(
+  anyOf(processingPersonalData),
+  "iu"
+);
 
-const dataStatute = /\b(?:gdpr|dsgvo)\b/iu;
-const statuteArticle = /\bart(?:icle|ikel)?\.?\s*\d/iu;
+const dataStatute = wordPattern(dataProtectionLaw);
+
+const statuteArticleNumber = new RegExp(
+  `${wordStart}${anyOf(statuteArticle)}\\.?\\s*\\d`,
+  "iu"
+);
 
 /**
  * A notice how the company processes personal data, citing the articles of the GDPR, as
@@ -607,91 +656,75 @@ const statuteArticle = /\bart(?:icle|ikel)?\.?\s*\d/iu;
 export const isPrivacyNotice = (text: string) =>
   processesPersonalData.test(text) &&
   dataStatute.test(text) &&
-  statuteArticle.test(text);
-
-const confidentialStems =
-  "confiden(?:ti|ci|zi)|privileged|vertraulich|vertrouwelijk|riservat";
-
-const addresseeStems =
-  "recipient|addressee|adressat|empfänger|destinat|geadresseerde|ontvanger";
-
-const unauthorisedStems =
-  "unauthori[sz]ed|unbefugt|unberechtigt|non autoris|no autorizad|non autorizzat";
-
-const prohibitionStems =
-  "unzulässig|unerlaubt|untersagt|prohibited|forbidden|nicht (?:erlaubt|gestattet|zulässig)|not (?:permitted|allowed)";
+  statuteArticleNumber.test(text);
 
 /**
  * A word by which a sentence of a confidentiality notice speaks of confidentiality, the addressee
  * or what is forbidden, as "Adressat", "unberechtigt" or "prohibited" do.
  */
 export const disclaimerTerm = new RegExp(
-  `${confidentialStems}|${addresseeStems}|${unauthorisedStems}|${prohibitionStems}|opinions or advice`,
+  [
+    anyOf(confidentiality, addressee, unauthorised, prohibition),
+    `${wordStart}opinions or advice`,
+  ].join("|"),
   "iu"
 );
 
 /** A word that calls a text confidential or privileged, as "vertraulichen" or "Confidentiality" does. */
-export const confidentialityWord = new RegExp(
-  `(?<!\\p{L})(?:${confidentialStems})`,
-  "iu"
-);
+export const confidentialityWord = stemPattern(confidentiality);
 
 /**
  * A word for the one a mail is meant for, as "Empfänger", "addressee" or "intended" does, or
  * "nur für" before that one.
  */
-export const addresseeWord = new RegExp(
-  `(?<!\\p{L})(?:${addresseeStems}|intended|nur für)`,
-  "iu"
-);
+export const addresseeWord = stemPattern(addressee, meantFor);
 
 /** A word of a confidentiality notice for what the reader must do or must not do with a mail. */
 export const disclaimerAction = new RegExp(
-  `(?<!\\p{L})(?:delete|destroy|notify|disclos\\p{L}*|distribut\\p{L}*|löschen|vernichten|benachrichtigen|weitergabe|verbreitung|views|opinions?|ansichten|meinung\\p{L}*|privileged|${prohibitionStems})(?!\\p{L})`,
+  boundedOf(wordStart, wordEnd, [
+    disclaimerActionTerms,
+    personalOpinion,
+    prohibition,
+  ]),
   "iu"
 );
 
 /** A noun for a mail or a part of it, as "Nachricht", "attachments", "Absender" or "copies" is. */
-export const mailNoun =
-  /(?<!\p{L})(?:e-?mail|mail|message|nachricht|attachments|anhänge|sender|absender|copies|kopien)(?!\p{L})/iu;
+export const mailNoun = wordPattern(mailNounTerms);
 
 /** A word that calls a mail automated or generated by a system, as "automatisch" does. */
-export const automationWord =
-  /(?<!\p{L})(?:automat\p{L}*|(?:system|machine|auto)[ -]generated|maschinell|systemseitig)(?!\p{L})/iu;
+export const automationWord = wordPattern(machineGenerated);
 
 /** A request not to reply, as "Bitte nicht direkt antworten" or "Do not reply" is. */
-export const noReplyRequest =
-  /(?<!\p{L})(?:(?:do not|don['’]t|not to) (?:directly )?(?:reply|respond)|(?:nicht|keine) (?:direkt )?antwort\p{L}*|antworten sie nicht|ne pas répondre|no (?:responda|conteste)|non rispondere|niet (?:op deze \p{L}+ )?(?:beantwoorden|antwoorden))(?!\p{L})/iu;
+export const noReplyRequest = wordPattern(noReplyTerms);
 
 /** A word that calls a text an example or a draft, as "Beispieltext" or "template" does. */
-export const exampleWord =
-  /(?<!\p{L})(?:example (?:text|footer|notice)|sample|template|vorlage|beispieltext|entwurf|mustertext)(?!\p{L})/iu;
+export const exampleWord = wordPattern(exampleFraming);
 
 /** A request to change, confirm or answer something, as "please confirm" or "bitte ändern" is. */
-export const changeRequest =
-  /(?<!\p{L})(?:please|bitte) (?:change|confirm|correct|reply|ändern|bestätigen|korrigieren)(?!\p{L})/iu;
+export const changeRequest = wordPattern(changeRequestTerms);
 
 /**
  * A word by which a row asks for a correction or a check, as "korrigieren", "stimmt nicht" or
  * "update" does.
  */
-export const correctionWord =
-  /(?:^|[^\p{L}])(?:korrigier|änder|berichtig|aktualisier|prüfen|bestätigen|falsch|fehlerhaft|stimmt nicht|nicht korrekt|incorrect|wrong|correct|change|update|confirm|check)\p{L}*/iu;
+export const correctionWord = stemPattern(correctionTerms);
 
 /**
  * How a sentence of a confidentiality notice starts, as "Der Inhalt dieser E-Mail",
  * "Jede Form", "Wir bitten Sie" or "If you" do.
  */
-export const disclaimerStart =
-  /^(?:(?:this|the (?:information|contents?)(?: \p{L}+){0,3}) |(?:it|access|any|if you|unauthori[sz]ed) |confidential|(?:diese[rs]?|der inhalt(?: dieser)?|die informationen?(?: in dieser)?) (?:e-?mail|mail|nachricht|ist|sind)|die informationen? |(?:sie ist|jeglicher|jede|wenn sie|falls sie|sollten sie|wir bitten sie,?|das unerlaubte|die unbefugte|unbefugte|die (?:weitergabe|veröffentlichung|vervielfältigung|verbreitung)) |(?:ce|cet|cette|les informations|si vous|toute) |(?:este|esta|la información|si (?:usted|no)|cualquier) |(?:questo|questa|le informazioni|se (?:non|avete)|qualsiasi) |(?:dit|deze|de informatie|indien|als u) |(?:a informação|se você|qualquer) |(?:das )?(?:kopieren|weitergeben|weiterleiten|vervielfältigen|verbreiten) |(?:copying|forwarding|distributing|disclosing|passing) )/iu;
+export const disclaimerStart = new RegExp(
+  `^${anyOf(disclaimerSentenceStart)}`,
+  "iu"
+);
 
 /**
  * Words by which a notice forbids anybody but its addressee to read or pass on a mail, as
  * "durch unberechtigte Dritte" or "by unauthorised third parties" do. Such a notice need not
  * say "vertraulich" or "confidential".
  */
-export const unauthorisedThirdParty =
-  /(?<!\p{L})(?:(?:unberechtigte|unbefugte|nicht berechtigte|nicht autorisierte)n? dritten?|unauthori[sz]ed (?:third[ -]part(?:y|ies)|persons?))(?!\p{L})/iu;
+export const unauthorisedThirdParty = wordPattern(thirdPartyTerms);
 
 const logoWord =
   /(?:^|[^\p{L}])(?:logo|logotipo|logotyp|logotype|firmenlogo|signet|ロゴ|标志|標誌|徽标|شعار)(?=[^\p{L}]|$)/iu;
@@ -838,8 +871,7 @@ const sentFromDevice = (text: string) => {
   return isDevice(device) && namesDevice(device);
 };
 
-const sentMessage =
-  /^(?:diese (?:nachricht|e-?mail|mail) wurde|this (?:message|e-?mail|mail) was|ce (?:message|courriel|mail) a été|dit bericht is) /iu;
+const sentMessage = new RegExp(`^${anyOf(sentMessageLead)} `, "iu");
 
 const mobileClientLine = perRow((line: string) => {
   const text = clientText(line.normalize("NFC")).replace(sentMessage, "");
@@ -939,8 +971,7 @@ export const isRegistrationNotice = (line: string) =>
 const companyHeading =
   /^(?:angaben zum unternehmen|unternehmensangaben|unternehmens-?information(?:en)?|firmeninformation(?:en)?|pflichtangaben|firmenangaben|company information|company details|legal information|informations légales|mentions obligatoires|bedrijfsgegevens)$/iu;
 
-const privacyHeading =
-  /^(?:(?:nutzung|verarbeitung) (?:ihrer|von|personenbezogener) (?:personenbezogenen )?daten|datenschutz(?:hinweise?|information(?:en)?)?|hinweise zum datenschutz|(?:use|processing) of (?:your )?personal data|privacy(?: notice| information)?|data protection(?: notice| information)?|protection des données(?: personnelles)?)$/iu;
+const privacyHeading = new RegExp(`^${anyOf(privacyHeadingTerms)}$`, "iu");
 
 /** A heading of the company's legal details, as "Angaben zum Unternehmen" is. */
 export const isCompanyHeading = (line: string) =>
@@ -967,11 +998,7 @@ const registerTerm =
 /** Text that names a register, a court of registration or a registered seat. */
 export const namesRegister = (text: string) => registerTerm.test(text);
 
-const noticeOpeners = [
-  /^(?:you(?:'re|’re| are)? (?:receiv(?:e|ed|ing)|get(?:ting)?) (?:this|these)\b|(?:this|the) (?:e-?mail|email|mail|message|notification|alert|report|newsletter) (?:was|has been|is|is being|were) (?:\p{L}+ )?(?:sent|generated|created|delivered|automatically)\b|this is an? (?:automated|automatic|auto-generated|system[- ]generated|transactional|service|system|no-?reply) (?:e-?mail|email|mail|message|notification)\b|this (?:transactional|service|system|automated|automatic|auto-generated|system[- ]generated) (?:e-?mail|email|mail|message|notification)\b|(?:please )?do not reply\b)/iu,
-  /^(?:(?:sie|du) erh(?:alten|ältst) diese\b|diese (?:e-?mail|nachricht|mail|benachrichtigung) (?:wurde|wird|ist) (?:\p{L}+ ){0,2}(?:automatisch|maschinell|systemseitig)\b|(?:diese|dies ist eine?) (?:transaktions|service|system|status)(?:nachricht|-?e-?mail|mail|benachrichtigung)\b|dies ist eine? (?:automatisch(?:e[rn]?| (?:erstellte|generierte|versendete))|automatisierte|maschinell (?:erstellte|generierte)) (?:e-?mail|nachricht|mail|benachrichtigung)\b|(?:bitte )?antworten sie nicht\b)/iu,
-  /^(?:vous recevez (?:ce|cet)\b|ce (?:message|courriel|e-?mail) (?:a été|est) (?:envoyé|généré)|(?:usted )?recibe(?:s)? este\b|este (?:mensaje|correo) (?:fue|ha sido|es) (?:enviado|generado)|ricev(?:i|e) questa\b|questo messaggio (?:è stato|è) (?:inviato|generato)|(?:u|je) ontvangt deze\b|deze (?:e-?mail|mail|bericht) (?:is|werd) (?:automatisch|verzonden|gegenereerd))/iu,
-];
+const noticeOpener = new RegExp(`^${anyOf(automatedNotice)}`, "iu");
 
 /**
  * A sentence that opens a notice why or how a mail was sent, as "You receive this email because
@@ -979,11 +1006,9 @@ const noticeOpeners = [
  * has to start the sentence: a typed sentence that only mentions such a mail, as "Ab Januar wird
  * diese E-Mail automatisch generiert" does, is not one.
  */
-export const opensNotice = (sentence: string) =>
-  noticeOpeners.some((pattern) => pattern.test(sentence));
+export const opensNotice = (sentence: string) => noticeOpener.test(sentence);
 
-const errorWord =
-  /(?<!\p{L})(?:by (?:mistake|error)|in error|(?:in case|because) of (?:an )?error|due to an? (?:error|mistake)|by accident|accidentally|mistakenly|erroneously|wrong(?:ly)?|versehentlich|irrtümlich|fälschlich(?:erweise)?|aus versehen|unbeabsichtigt|falsche[nmrs]?|par erreur|par accident|por error|por equivocación|per errore|per sbaglio|per vergissing|abusivement)(?!\p{L})/iu;
+const errorWord = wordPattern(mistake);
 
 /** Text that tells of a mistake, as "This email was sent to the wrong recipient by mistake." does. */
 export const tellsOfError = (text: string) => errorWord.test(text);
@@ -1092,32 +1117,37 @@ export const endsWithLegalForm = new RegExp(
 export const orderReference =
   /^(?:bestellung|auftrag|order|invoice|rechnung|ticket|case|vorgang|commande|pedido|ordine)\s+#?\d/iu;
 
-const pageWords =
-  "(?:geschäfts|nutzungs|liefer|einkaufs)?bedingungen|datenschutz\\p{L}*|impressum|agb|privacy polic(?:y|ies)|terms (?:and|&) conditions|terms of (?:use|service)|imprint|legal notice|mentions légales|politique de confidentialité|política de privacidad";
-
 /** Text that names a page of terms, privacy or the imprint, as "Datenschutzerklärung" does. */
-export const namesPolicyPage = new RegExp(`(?<!\\p{L})(?:${pageWords})`, "iu");
+export const namesPolicyPage = stemPattern(policyPage);
 
-const referLead =
-  "bitte beachten sie unsere|please refer to our|please (?:read|see) our";
+const referStart = [
+  boundedOf(wordStart, "", [requestTerms]),
+  anyOf(policyLinkLead),
+].join(" ");
+
+const referLead = `${referStart} ${anyOf(companyPossessive)}`;
 
 /** A row that refers the reader to the company's terms or privacy policy. */
 export const policyNotice = new RegExp(
-  `^(?:${referLead})(?!\\p{L}).*(?:${pageWords})[.\\s]*$`,
+  `^${referLead}${wordEnd}.*${anyOf(policyPage)}[.\\s]*$`,
   "iu"
 );
 
+const policyLinkStart = [referStart, anyOf(policyPage, footerPageLabel)].join(
+  "|"
+);
+
 /** A row that opens a link to the company's terms or policies, as "Bitte beachten" or "AGB" does. */
-export const opensPolicyLink =
-  /^(?:bitte beachten|please refer|datenschutz|privacy|terms|agb)(?!\p{L})/iu;
+export const opensPolicyLink = new RegExp(
+  `^(?:${policyLinkStart})${wordEnd}`,
+  "iu"
+);
 
 /** A word of a newsletter or its subscription, as "Newsletter" or "abonnieren" is. */
-export const newsletterWord =
-  /(?<!\p{L})(?:newsletter|mailing list|subscribe|abonnieren)(?!\p{L})/iu;
+export const newsletterWord = wordPattern(newsletter);
 
 /** A word that points to a link, as "hier", "lesen" or "subscribe" does. */
-export const linkPrompt =
-  /(?<!\p{L})(?:hier|here|finden|find|lesen|read|subscribe)(?!\p{L})/iu;
+export const linkPrompt = wordPattern(linkPromptTerms);
 
 /** A word that names an event, as "Kongress", "webinar" or "save the date" does. */
 export const eventWord =
