@@ -31,6 +31,49 @@ export const requestWord = concept("requestWord", {
   zh: ["(?<![申邀])[请請]", "麻[烦煩]"],
 });
 
+/**
+ * Words that frame a notice statement instead of asking the reader for something, as "please
+ * note" or "bitte beachten Sie" do.
+ */
+export const noticeFraming = concept("noticeFraming", {
+  de: ["bitte beachten sie", "beachten sie bitte"],
+  en: ["please note", "please be aware", "please bear in mind", "kindly note"],
+  es: [
+    "por favor,? tenga en cuenta",
+    "tenga en cuenta",
+    "por favor,? note",
+    "por favor,? observe",
+    "tome nota",
+  ],
+  fr: [
+    "veuillez noter",
+    "merci de noter",
+    "veuillez prendre note",
+    "veuillez remarquer",
+    "s['’]il vous pla[iî]t,? noter",
+  ],
+  it: [
+    "si prega di notare",
+    "per favore,? nota",
+    "per cortesia,? nota",
+    "vi prego di notare",
+  ],
+  nl: ["let op", "gelieve te noteren", "graag noteren", "houd er rekening mee"],
+  pl: [
+    "proszę zauważyć",
+    "prosimy zauważyć",
+    "proszę zwrócić uwagę",
+    "prosimy zwrócić uwagę",
+  ],
+  pt: [
+    "por favor,? note",
+    "por favor,? observe",
+    "por favor,? tenha em (?:conta|atenção)",
+    "note que",
+    "observe que",
+  ],
+});
+
 /** Words of a duty or a deadline put to the reader, as "muss", "must" or "uiterlijk" are. */
 export const obligationWord = concept("obligationWord", {
   de: ["muss", "müssen", "spätestens"],
@@ -60,7 +103,7 @@ export const confidentiality = concept("confidentiality", {
 /** The heading of a confidentiality notice, as "Confidentiality notice" or "Nota prawna" is. */
 export const disclaimerHeading = concept("disclaimerHeading", {
   de: ["vertraulichkeitshinweis"],
-  en: ["confidentiality notice"],
+  en: ["confidential(?:ity)? (?:notice|correspondence)"],
   es: ["aviso de confidencialidad"],
   fr: ["avis de confidentialité"],
   it: ["avviso di riservatezza"],
@@ -231,29 +274,49 @@ export const unauthorisedThirdParty = concept("unauthorisedThirdParty", {
 });
 
 /**
- * What a notice forbids, or the legal protection it claims, as "untersagt", "do not copy" or
- * "privileged" does.
+ * What a notice forbids, as "untersagt", "widerrechtlich", "do not copy" or "prohibited" does.
  */
 export const prohibition = concept("prohibition", {
   de: [
     "unzulässig",
     "unerlaubt",
     "untersagt",
-    "nicht (?:erlaubt|gestattet|zulässig)",
+    "verboten",
+    "widerrechtlich",
+    "rechtswidrig",
+    "nicht (?:erlaubt|gestattet|zulässig|rechtmäßig)",
+    "nicht weiter\\p{L}*",
+    "nicht (?:öffnen|speichern|kopieren|verwenden|verbreiten|veröffentlichen|vervielfältigen|vernichten|lesen)(?!\\p{L})",
+    "(?:öffnen|speichern|kopieren|verwenden|verbreiten|veröffentlichen|vervielfältigen|vernichten|lesen)(?:\\s+[\\p{L}-]+){0,8}\\s+nicht(?!\\p{L})",
+    "keine[n]? kopie(?:n)?",
   ],
   en: [
     "prohibited",
     "forbidden",
-    "not (?:permitted|allowed)",
-    "do not (?:copy|disclose|distribute|forward|read|use)",
-    "privileged",
+    "unlawful",
+    "illegal",
+    "not (?:permitted|allowed|lawful)",
+    "do not (?:copy|disclose|distribute|forward|read|use|share|publish|reproduce|retain|save|store|open|print|send)",
   ],
-  es: ["prohibid\\p{L}*"],
-  fr: ["interdit\\p{L}*"],
-  it: ["vietat\\p{L}*"],
-  nl: ["verboden", "niet toegestaan"],
-  pl: ["zabronion\\p{L}*"],
-  pt: ["proibid\\p{L}*"],
+  es: [
+    "prohibid\\p{L}*",
+    "il[íi]legal\\p{L}*",
+    "no (?:est[áa] )?(?:permitid|autorizad|legal)\\p{L}*",
+  ],
+  fr: ["interdit\\p{L}*", "ill[ée]gal\\p{L}*", "non (?:permis|autoris)\\p{L}*"],
+  it: [
+    "vietat\\p{L}*",
+    "illegal\\p{L}*",
+    "non (?:permess|consentit|autorizzat)\\p{L}*",
+  ],
+  nl: ["verboden", "niet (?:toegestaan|geoorloofd)", "onwettig\\p{L}*"],
+  pl: [
+    "zabronion\\p{L}*",
+    "bezprawn\\p{L}*",
+    "nielegaln\\p{L}*",
+    "niedozwolon\\p{L}*",
+  ],
+  pt: ["proibid\\p{L}*", "ilegal\\p{L}*", "não (?:permitid|autorizad)\\p{L}*"],
 });
 
 /**

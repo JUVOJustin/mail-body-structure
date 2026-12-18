@@ -52,7 +52,7 @@ export const belowWord = concept("belowWord", {
 export const notifyMe = concept("notifyMe", {
   de: [
     "(?:geben|sagen) sie (?:mir|uns)(?: bitte)?(?: (?:kurz|umgehend|sofort))? bescheid",
-    "(?:benachrichtigen|informieren|kontaktieren) sie (?:mich|uns)",
+    "(?:benachrichtigen|informieren|kontaktieren|verständigen) sie (?:mich|uns)",
     "teilen sie (?:mir|uns)(?: dies| das)? mit",
   ],
   en: ["(?:notify|inform|tell|contact) me", "let me know"],

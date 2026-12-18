@@ -8089,6 +8089,248 @@ const noticeMatrix: SectionCase[] = [
   ),
 ];
 
+const pleaseNoteNotice =
+  "Diese E-Mail ist allein für den bezeichneten Adressaten bestimmt. Sie kann rechtlich vertrauliche Informationen enthalten. Wenn Sie diese E-Mail irrtümlich erhalten haben, informieren Sie bitte unverzüglich den Absender per E-Mail und löschen Sie diese E-Mail von Ihrem Computer, ohne Kopien anzufertigen. Vielen Dank. Bitte beachten Sie, dass das Internet kein sicheres Kommunikationsmedium ist.";
+
+const unlawfulNotice =
+  "Diese Mitteilung und alle Anlagen sind vertraulich und nur für den Adressaten bestimmt. Wenn Sie nicht der richtige Adressat sind, beachten Sie bitte, dass Weitergabe, Veröffentlichung, Kopieren oder jede sonstige Verwendung dieser Nachricht widerrechtlich ist. Sollten Sie diese Nachricht irrtümlich erhalten haben, informieren Sie bitte umgehend den Absender und löschen diese Nachricht von allen Speichermedien. Vielen Dank.";
+
+const wrappedUnlawfulNoticeLines = [
+  "*Diese E-Mail und alle beigefügten Dateien sind vertraulich und nur für den",
+  "Adressaten bestimmt. Wenn Sie nicht der richtige Adressat sind, leiten Sie",
+  "diese E-Mail bitte nicht weiter, öffnen Sie etwaige Anhänge nicht, machen",
+  "Sie keine Kopien und speichern Sie diese E-Mail nicht. Informieren Sie uns",
+  "bitte, indem Sie uns eine Antwort-Mail senden oder uns telefonisch",
+  "verständigen. Löschen Sie bitte anschließend die erhaltene E-Mail aus Ihrem",
+  "System. Vielen Dank!*",
+];
+
+const rfcDelimiter = "-- ";
+
+const catalogWideningCases: SectionCase[] = [
+  "Vertraulichkeitshinweis: Rückruf bis Freitag",
+  "M: 4711 2233 99",
+  "Temat: Walec",
+].map((line, at) => ({
+  from: "lena.brandt@nordlicht.example",
+  id: `catalog-widening-typed-row-${at + 1}`,
+  lang: at === 2 ? "pl" : "de",
+  rows: [
+    ["M", "Hallo Jonas,"],
+    "",
+    ["T", "bitte die Unterlagen prüfen."],
+    "",
+    ["S", "Viele Grüße"],
+    ["S", "Lena Brandt"],
+    ["S", "Tel. +49 30 5550101"],
+    ["S", "lena.brandt@nordlicht.example"],
+    "",
+    ["T", line],
+  ],
+  scenario: `counterexample: a typed row with a catalog label stays message: ${line}`,
+}));
+
+const germanNoticeCases: SectionCase[] = [
+  {
+    from: "lena.brandt@nordlicht.example",
+    id: "german-please-note-notice-below-register-card",
+    lang: "de",
+    rows: [
+      ["M", "Hallo Jonas,"],
+      "",
+      ["T", "bitte die Unterlagen prüfen."],
+      "",
+      ["S", "Viele Grüße"],
+      ["S", "Lena Brandt"],
+      ["S", "Tel. +49 30 5550101"],
+      ["S", "lena.brandt@nordlicht.example"],
+      "",
+      [
+        "S",
+        "Geschäftsführer: Dr. Lena Brandt | Sitz der Gesellschaft: Nordheim | Registergericht Nordheim: HRB 12345 | USt-ID: DE123456789",
+      ],
+      "",
+      ["S", pleaseNoteNotice],
+    ],
+    scenario:
+      "a German notice ending in a please-note sentence below a register card is a signature",
+  },
+  {
+    from: "lena.brandt@nordlicht.example",
+    id: "german-please-note-notice-below-register-card-invariant",
+    lang: "de",
+    rows: [
+      ["M", "Hallo Jonas,"],
+      "",
+      ["T", "bitte die Unterlagen prüfen."],
+      "",
+      ["S", "Viele Grüße"],
+      ["S", "Lena Brandt"],
+      ["S", "Tel. +49 30 5550101"],
+      ["S", "lena.brandt@nordlicht.example"],
+      "",
+      [
+        "S",
+        "Geschäftsführer: Dr. Lena Brandt | Sitz der Gesellschaft: Nordheim | Registergericht Nordheim: HRB 12345 | USt-ID: DE123456789",
+      ],
+      "",
+      ["S", pleaseNoteNotice],
+    ],
+    input: {
+      text: [
+        "Hallo Jonas,",
+        "",
+        "bitte die Unterlagen prüfen.",
+        "",
+        "Viele Grüße",
+        "Lena Brandt",
+        "Tel. +49 30 5550101",
+        "lena.brandt@nordlicht.example",
+        "",
+        "Geschäftsführer: Dr. Lena Brandt | Sitz der Gesellschaft: Nordheim | Registergericht Nordheim: HRB 12345 | USt-ID: DE123456789",
+        "",
+        pleaseNoteNotice,
+      ].join("\r\n"),
+    },
+    scenario:
+      "invariant: the same please-note notice below a register card with CRLF line ends",
+  },
+  {
+    from: "lena.brandt@nordlicht.example",
+    id: "german-unlawful-notice-heading-below-card",
+    lang: "de",
+    rows: [
+      ["M", "Hallo Jonas,"],
+      "",
+      ["T", "bitte die Unterlagen prüfen."],
+      "",
+      ["S", "Viele Grüße"],
+      ["S", "Lena Brandt"],
+      ["S", "Tel. +49 30 5550101"],
+      ["S", "lena.brandt@nordlicht.example"],
+      "",
+      ["S", "VERTRAULICHKEITSHINWEIS:"],
+      ["S", unlawfulNotice],
+    ],
+    scenario:
+      "a German unlawful notice behind a confidentiality heading below a card is a signature",
+  },
+  {
+    from: "lena.brandt@nordlicht.example",
+    id: "german-wrapped-unlawful-notice-below-card",
+    lang: "de",
+    rows: [
+      ["M", "Hallo Jonas,"],
+      "",
+      ["T", "bitte die Unterlagen prüfen."],
+      "",
+      ["S", "Viele Grüße"],
+      ["S", "Lena Brandt"],
+      ["S", "Tel. +49 30 5550101"],
+      ["S", "lena.brandt@nordlicht.example"],
+      "",
+      ...wrappedUnlawfulNoticeLines.map((line) => ["S", line] as const),
+    ],
+    scenario:
+      "a German unlawful notice wrapped at about 76 characters below a card is a signature",
+  },
+  {
+    from: "lena.brandt@nordlicht.example",
+    id: "german-unlawful-notice-wrapped-invariant-unwrapped",
+    lang: "de",
+    rows: [
+      ["M", "Hallo Jonas,"],
+      "",
+      ["T", "bitte die Unterlagen prüfen."],
+      "",
+      ["S", "Viele Grüße"],
+      ["S", "Lena Brandt"],
+      ["S", "Tel. +49 30 5550101"],
+      ["S", "lena.brandt@nordlicht.example"],
+      "",
+      ["S", wrappedUnlawfulNoticeLines.join(" ")],
+    ],
+    scenario:
+      "invariant: the same unlawful notice on one row below a card is a signature",
+  },
+  {
+    from: "pia.lorenz@nordlicht.example",
+    id: "german-unlawful-notice-below-full-card",
+    lang: "de",
+    rows: rows`
+      T Bitte das Zugriffsproblem lösen und kurz Bescheid geben.
+
+      S Alles Gute
+
+      S Pia
+
+      S  [Logo.png](/api/attachments/logo-1)
+
+      S  On behalf of
+
+      S Nordlicht Consulting GmbH
+
+      S  Dr. Pia Lorenz
+      S  Lindenweg 4, D-12345 Nordheim
+      S  Fon: +49-30-5550100
+      S  Mobil: +49-170-5550101
+      S  [http://www.nordlicht.example](<http://www.nordlicht.example>)
+
+      S  Nordlicht Consulting GmbH
+      S  Sitz Nordheim, Handelsregister Nordheim HRB 12345
+      S  Geschäftsführender Gesellschafter: Jonas Weber
+
+      S  VERTRAULICHKEITSHINWEIS:
+      S  ${unlawfulNotice}
+
+      S ${rfcDelimiter}
+    `,
+    scenario:
+      "a full German card with a confidentiality heading and unlawful notice is a signature below the typed line",
+  },
+  {
+    from: "lena.brandt@nordlicht.example",
+    id: "german-please-note-typed-sentence-below-card",
+    lang: "de",
+    rows: [
+      ["M", "Hallo Jonas,"],
+      "",
+      ["T", "bitte die Unterlagen prüfen."],
+      "",
+      ["S", "Viele Grüße"],
+      ["S", "Lena Brandt"],
+      ["S", "Tel. +49 30 5550101"],
+      ["S", "lena.brandt@nordlicht.example"],
+      "",
+      ["T", "Bitte beachten Sie, dass der Termin am Freitag ausfällt."],
+    ],
+    scenario:
+      "counterexample: a typed please-note sentence below a card stays message",
+  },
+  {
+    from: "lena.brandt@nordlicht.example",
+    id: "german-prohibition-typed-sentence-below-card",
+    lang: "de",
+    rows: [
+      ["M", "Hallo Jonas,"],
+      "",
+      ["T", "bitte die Unterlagen prüfen."],
+      "",
+      ["S", "Viele Grüße"],
+      ["S", "Lena Brandt"],
+      ["S", "Tel. +49 30 5550101"],
+      ["S", "lena.brandt@nordlicht.example"],
+      "",
+      [
+        "T",
+        "Bitte leiten Sie die Unterlagen nicht weiter, bevor wir telefoniert haben.",
+      ],
+    ],
+    scenario:
+      "counterexample: a typed prohibition request without notice evidence stays message",
+  },
+];
+
 /** Business cards and company footers: register and legal rows, disclaimers and notices, automated and address footers. */
 export const cases: readonly SectionCase[] = [
   ...disclaimers,
@@ -8185,4 +8427,6 @@ export const cases: readonly SectionCase[] = [
   ...signedCardFooters,
   ...contactFooters,
   ...noticeMatrix,
+  ...germanNoticeCases,
+  ...catalogWideningCases,
 ];

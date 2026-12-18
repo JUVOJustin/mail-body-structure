@@ -21,7 +21,11 @@ import {
   shortAbbreviation,
   typedReferenceLabel,
 } from "./lexicon/company.ts";
-import { contactPhoneLabel, socialNetwork } from "./lexicon/contact.ts";
+import {
+  addressWord as addressWords,
+  contactPhoneLabel,
+  socialNetwork,
+} from "./lexicon/contact.ts";
 import {
   forwardedMessageBanner,
   mailHeaderCc,
@@ -45,6 +49,7 @@ import {
   mailNoun as mailNounTerms,
   misdelivery,
   misdeliveryRemedy,
+  noticeFraming,
   policyLinkLead,
   policyPage,
   printNotice as printNoticeTerms,
@@ -65,7 +70,11 @@ import {
   taxIdLabel,
   taxNumberLabel,
 } from "./lexicon/register.ts";
-import { referral as referralWords, referralLead } from "./lexicon/speech.ts";
+import {
+  notifyMe,
+  referral as referralWords,
+  referralLead,
+} from "./lexicon/speech.ts";
 import {
   caseless,
   eitherOf,
@@ -112,8 +121,6 @@ import {
 import { signatureLinkText } from "./signature-links.ts";
 import { teamFooterStart } from "./team-footer.ts";
 
-const confidentialField = "confidential(?:ity)?(?: notice| correspondence)";
-
 const seatWords = termsIn(registeredOffice, "de");
 
 const officeWords = spelledTerms(
@@ -121,7 +128,7 @@ const officeWords = spelledTerms(
 );
 
 const legalField = new RegExp(
-  `^${eitherOf(spelledOf(registerCourt), spelledTerms(termsIn(officerLabel, "de")), officeWords, caseless(confidentialField), `${spelledOf(registerNumberLabel, registerTerm)}(?=\\s*[:：])`)}(?<colon>\\s*[:：])?(?:[ .,]|$)`,
+  `^${eitherOf(spelledOf(registerCourt), spelledTerms(termsIn(officerLabel, "de")), officeWords, spelledOf(disclaimerHeading), `${spelledOf(registerNumberLabel, registerTerm)}(?=\\s*[:：])`)}(?<colon>\\s*[:：])?(?:[ .,]|$)`,
   "u"
 );
 
@@ -933,8 +940,14 @@ const requestAt = new RegExp(
   "iu"
 );
 
+const noticeFramingPattern = new RegExp(anyOf(noticeFraming), "giu");
+
+const withoutNoticeFraming = (text: string) =>
+  text.replaceAll(noticeFramingPattern, " ");
+
 const remedyStart = new RegExp(`^${anyOf(misdeliveryRemedy)}${wordEnd}`, "iu");
-const prohibitionStart = new RegExp(`^${anyOf(prohibition)}${wordEnd}`, "iu");
+const prohibitionClause = wordPattern(prohibition);
+const notifyMeClause = wordPattern(notifyMe);
 const channelInstruction = new RegExp(anyOf(channelPolicy), "iu");
 
 const channelPolicyOf = (request: string) => {
@@ -966,24 +979,27 @@ const sentenceEnd = /[.!?;](?=\s|$)|[。！？]/u;
 
 const remedyClause = (statement: string) =>
   remedyAction.test(statement) &&
-  (remedyObject.test(statement) || misdirection.test(statement));
+  (remedyObject.test(statement) ||
+    notifyMeClause.test(statement) ||
+    misdirection.test(statement));
 
 const statementBelongs = (statement: string, misdirected: boolean) => {
-  const match = requestAt.exec(statement);
+  const text = withoutNoticeFraming(statement);
+  const match = requestAt.exec(text);
 
   if (!match) {
     return true;
   }
 
-  const request = statement.slice(match.index + match[0].length).trimStart();
+  const request = text.slice(match.index + match[0].length).trimStart();
 
   return (
     policyReference.test(request) ||
-    prohibitionStart.test(request) ||
+    prohibitionClause.test(text) ||
     (misdirected &&
       (remedyStart.test(request) ||
         channelPolicyOf(request) ||
-        remedyClause(statement)))
+        remedyClause(text)))
   );
 };
 
@@ -1901,7 +1917,10 @@ const reachable = (name: string, value: string) => {
   return isMailLabel(first) && mailbox.test(` ${value}`);
 };
 
-const addressReference = /(?:^|[\s/-])(?:address\b|adress|anschrift)/iu;
+const addressReference = new RegExp(
+  `(?:^|[\\s/-])${anyOf(addressWords)}`,
+  "iu"
+);
 
 const typedReference = new RegExp(
   `(?:^|[\\s/-])${eitherOf(anyOf(typedReferenceLabel, deliveryLabel), `${anyOf(numberWord)}(?!\\p{L})`)}`,

@@ -101,6 +101,28 @@ const disclaimers: PerLanguage<string> = {
   pt: "Esta mensagem é confidencial e destina-se exclusivamente ao destinatário. Se a recebeu por engano, por favor informe o remetente e apague-a. É proibida a sua divulgação a terceiros não autorizados.",
 };
 
+const noticeFramingNotices: PerLanguage<string> = {
+  de: "Diese Nachricht ist vertraulich und nur für den Empfänger bestimmt. Bitte beachten Sie, dass die Weitergabe an Dritte untersagt ist.",
+  en: "This email is confidential and intended only for the addressee. Please note that disclosure to unauthorised third parties is prohibited.",
+  es: "Este mensaje es confidencial y está dirigido exclusivamente al destinatario. Por favor, tenga en cuenta que la divulgación a terceros no autorizados está prohibida.",
+  fr: "Ce message est confidentiel et uniquement destiné au destinataire désigné. Veuillez noter que la divulgation à des tiers non autorisés est interdite.",
+  it: "Questo messaggio è riservato ed è destinato esclusivamente al destinatario indicato. Si prega di notare che la divulgazione a terzi non autorizzati è vietata.",
+  nl: "Dit bericht is vertrouwelijk en uitsluitend bestemd voor de geadresseerde. Let op dat openbaarmaking aan onbevoegde derden niet is toegestaan.",
+  pl: "Niniejsza wiadomość jest poufna i przeznaczona wyłącznie dla adresata. Proszę zauważyć, że udostępnianie osobom nieuprawnionym jest zabronione.",
+  pt: "Esta mensagem é confidencial e destina-se exclusivamente ao destinatário. Por favor, note que a divulgação a terceiros não autorizados é proibida.",
+};
+
+const noticeFramingSamples: PerLanguage<string> = {
+  de: "Bitte beachten Sie",
+  en: "Please note",
+  es: "Por favor, tenga en cuenta",
+  fr: "Veuillez noter",
+  it: "Si prega di notare",
+  nl: "Let op",
+  pl: "Proszę zauważyć",
+  pt: "Por favor, note",
+};
+
 const headings: PerLanguage<string> = {
   de: "Vertraulichkeitshinweis",
   en: "Confidentiality notice",
@@ -947,6 +969,11 @@ const conceptTable: readonly ConceptCases[] = [
     },
   },
   {
+    name: "noticeFraming",
+    notice: { default: single(noticeFramingNotices) },
+    samples: noticeFramingSamples,
+  },
+  {
     name: "companyPossessive",
     notice: { default: policy },
     samples: {
@@ -1237,6 +1264,17 @@ const dutyNotices: PerLanguage<string> = {
   pt: "Esta mensagem é confidencial e destina-se exclusivamente ao destinatário. Se a recebeu por engano, deve informar o remetente e apagá-la.",
 };
 
+const pleaseNoteSentences: PerLanguage<string> = {
+  de: "Bitte beachten Sie, dass der Termin am Freitag ausfällt.",
+  en: "Please note that the meeting on Friday is cancelled.",
+  es: "Por favor, tenga en cuenta que la reunión del viernes se cancela.",
+  fr: "Veuillez noter que la réunion de vendredi est annulée.",
+  it: "Si prega di notare che la riunione di venerdì è annullata.",
+  nl: "Let op dat de vergadering van vrijdag niet doorgaat.",
+  pl: "Proszę zauważyć, że spotkanie w piątek jest odwołane.",
+  pt: "Por favor, note que a reunião de sexta-feira foi cancelada.",
+};
+
 const corrections: PerLanguage<string> = {
   de: "Die Adresse oben ist falsch, wir sind letzte Woche umgezogen.",
   en: "The address above is wrong, we moved last week.",
@@ -1519,6 +1557,30 @@ const protectiveCases = [
       ])
     )
   ),
+  ...allLanguages.map((language) =>
+    kase(
+      `noticeFraming:${language}:counterexample:below-card`,
+      language,
+      "noticeFraming: a typed please-note sentence below a card stays message",
+      inCard(language, [["T", pleaseNoteSentences[language]]])
+    )
+  ),
+  (() => {
+    const notice = inCard("de", [
+      [
+        "S",
+        "Diese Nachricht ist vertraulich und nur für den Empfänger bestimmt. Beachten Sie bitte, dass die Weitergabe an Dritte untersagt ist.",
+      ],
+    ]);
+
+    return kase(
+      "noticeFraming:de:invariant:reworded",
+      "de",
+      "noticeFraming: invariant: please after the note word and CRLF line ends",
+      notice,
+      { from: sender, ...crlf(notice) }
+    );
+  })(),
   ...protective("obligationWord", (language) => ({
     counterexample: inCard(language, [["H", dutyNotices[language]]]),
     original: inCard(language, ["", ["T", duties[language]]]),
@@ -1689,6 +1751,90 @@ const findingCases = [
     "nl",
     "misdelivery: a Dutch notice received „ten onrechte” after a quote is hidden",
     afterQuote("nl")
+  ),
+  kase(
+    "prohibition:de:original:unlawful",
+    "de",
+    "prohibition: a notice that calls forwarding widerrechtlich joins the card",
+    inCard("de", [
+      [
+        "H",
+        "Diese Mitteilung und alle Anlagen sind vertraulich und nur für den Adressaten bestimmt. Wenn Sie nicht der richtige Adressat sind, beachten Sie bitte, dass Weitergabe, Veröffentlichung oder Kopieren dieser Nachricht widerrechtlich ist. Vielen Dank.",
+      ],
+    ])
+  ),
+  kase(
+    "prohibition:de:invariant:unlawful-crlf",
+    "de",
+    "prohibition: invariant: the same unlawful notice with CRLF line ends",
+    inCard("de", [
+      [
+        "H",
+        "Diese Mitteilung und alle Anlagen sind vertraulich und nur für den Adressaten bestimmt. Wenn Sie nicht der richtige Adressat sind, beachten Sie bitte, dass Weitergabe, Veröffentlichung oder Kopieren dieser Nachricht widerrechtlich ist. Vielen Dank.",
+      ],
+    ]),
+    {
+      ...crlf(
+        inCard("de", [
+          [
+            "H",
+            "Diese Mitteilung und alle Anlagen sind vertraulich und nur für den Adressaten bestimmt. Wenn Sie nicht der richtige Adressat sind, beachten Sie bitte, dass Weitergabe, Veröffentlichung oder Kopieren dieser Nachricht widerrechtlich ist. Vielen Dank.",
+          ],
+        ])
+      ),
+    }
+  ),
+  kase(
+    "prohibition:en:counterexample:privileged-request",
+    "en",
+    "prohibition: a request about a privileged document keeps the notice row typed",
+    inCard("en", [
+      [
+        "T",
+        "This email is confidential and intended only for the addressee. If you have received it in error, please notify the sender. Please send the privileged document to Alice.",
+      ],
+    ])
+  ),
+  kase(
+    "prohibition:de:counterexample:typed-notice",
+    "de",
+    "prohibition: a typed prohibition sentence without notice evidence stays message",
+    inCard("de", [
+      [
+        "T",
+        "Bitte leiten Sie die Unterlagen nicht weiter, bevor wir telefoniert haben.",
+      ],
+    ])
+  ),
+  kase(
+    "misdeliveryAction:de:original:notify-us",
+    "de",
+    "misdeliveryAction: a German notice that asks us to inform the writer joins the card",
+    inCard("de", [
+      [
+        "H",
+        "Diese Nachricht ist vertraulich und nur für den Empfänger bestimmt. Falls Sie sie irrtümlich erhalten haben, informieren Sie uns bitte.",
+      ],
+    ])
+  ),
+  kase(
+    "misdeliveryAction:de:invariant:verstaendigen",
+    "de",
+    "misdeliveryAction: invariant: another verb asking us to be told joins the card",
+    inCard("de", [
+      [
+        "H",
+        "Diese Nachricht ist vertraulich und nur für den Empfänger bestimmt. Falls Sie sie irrtümlich erhalten haben, verständigen Sie uns bitte.",
+      ],
+    ])
+  ),
+  kase(
+    "misdeliveryAction:de:counterexample:notify-us-typed",
+    "de",
+    "misdeliveryAction: a typed request to inform us without notice evidence stays message",
+    inCard("de", [
+      ["T", "Bitte verständigen Sie uns, sobald der Termin steht."],
+    ])
   ),
   kase(
     "misdelivery:nl:counterexample:typed",

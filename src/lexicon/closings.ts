@@ -25,6 +25,7 @@ export const closing = concept("closing", {
     "(?:und )?mit (?:den |den aller)?(?:besten|freundlichen|herzlichen) gr[üu](?:ß|ss)en",
     "hochachtungsvoll",
     "bis bald",
+    "alles (?:gute|liebe|beste)",
   ],
   el: ["με εκτίμηση", "με φιλικούς χαιρετισμούς"],
   en: [

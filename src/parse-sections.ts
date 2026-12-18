@@ -1217,12 +1217,16 @@ const delimitsSignature = (
   owner?: Owner,
   sentBefore?: SentBefore
 ) => {
-  if (!delimiter.test(lines[at]) || at + 1 >= lines.length) {
+  if (!delimiter.test(lines[at])) {
     return false;
   }
 
   if (canonicalDelimiter.test(lines[at])) {
     return true;
+  }
+
+  if (at + 1 >= lines.length) {
+    return false;
   }
 
   let rows = 0;

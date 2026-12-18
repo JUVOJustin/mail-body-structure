@@ -1,6 +1,7 @@
 import { canonicalAddress } from "./contact-key.ts";
 import { anyOf, boundedOf, wordStart } from "./lexicon/catalog.ts";
 import { countryName, officerLabel } from "./lexicon/company.ts";
+import { contactPhoneLabel } from "./lexicon/contact.ts";
 import { firstContactBanner, firstContactLink } from "./lexicon/headers.ts";
 import {
   policyLinkLead,
@@ -36,8 +37,10 @@ export const senderTip = (line: string) => {
   return address && canonicalAddress(address);
 };
 
-const cardContact =
-  /^(?:[^\s@]+@[^\s@]+\.[^\s@]+|(?:(?:tel(?:ephone|efon)?|phone|fax|mobil)[.: ]+)?\+?[\d (][\d ()/-]{6,}\d)$/iu;
+const cardContact = new RegExp(
+  `^(?:[^\\s@]+@[^\\s@]+\\.[^\\s@]+|(?:(?:${anyOf(contactPhoneLabel)})[.: ]+)?\\+?[\\d (][\\d ()/-]{6,}\\d)$`,
+  "iu"
+);
 
 const officerField = new RegExp(
   `^${spelledOf(officerLabel)}:\\s*\\p{Lu}[\\p{L}.-]+(?:[ -]\\p{Lu}[\\p{L}.-]+){1,4}$`,

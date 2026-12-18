@@ -1,4 +1,5 @@
 import { anyOf, partPattern } from "./lexicon/catalog.ts";
+import { mailHeaderSubject } from "./lexicon/headers.ts";
 import {
   agendaLabel,
   dialIn,
@@ -30,7 +31,7 @@ const delimiter = /^\s*--\s*$/u;
 
 const invitationField = new RegExp(
   [
-    `^(?:${anyOf(agendaLabel)}|subject|betreff|objet|asunto|oggetto|onderwerp)\\s*[:：]`,
+    `^${anyOf(agendaLabel, mailHeaderSubject)}\\s*[:：]`,
     "\\b\\d{1,2}:\\d{2}\\b",
     "\\b\\d{1,2}\\.\\d{2} ?(?:uhr|h)\\b",
   ].join("|"),

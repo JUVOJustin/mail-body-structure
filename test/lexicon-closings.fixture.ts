@@ -33,6 +33,14 @@ const signOffs: readonly SignOff[] = [
   {
     card: "H",
     concept: "closing",
+    lang: "de",
+    prose: "Alles Gute für die Messe, wir sehen uns am Montag.",
+    row: "Alles Gute",
+    suffix: "allthebest",
+  },
+  {
+    card: "H",
+    concept: "closing",
     lang: "en",
     prose: "Kind regards to your team, and thanks again for Friday.",
     row: "Kind regards",
