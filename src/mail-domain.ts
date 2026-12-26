@@ -1,5 +1,6 @@
 import { anyOf } from "./lexicon/catalog.ts";
 import { roleMailbox as roleMailboxes } from "./lexicon/company.ts";
+import { Pattern } from "./pattern.ts";
 
 const publicSecondLevel = new Set([
   "ac",
@@ -65,7 +66,7 @@ export const organizationDomain = (value?: string) => {
 };
 
 /** Local parts that name a function or team rather than a specific person. */
-export const roleMailbox = new RegExp(`^${anyOf(roleMailboxes)}$`, "u");
+export const roleMailbox = new Pattern(() => `^${anyOf(roleMailboxes)}$`, "u");
 
 /** The host of a network where people and organizations keep a profile. */
 export const profileHost =

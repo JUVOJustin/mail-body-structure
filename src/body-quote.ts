@@ -1,6 +1,6 @@
 import { assertBodyDepth, assertRenderableDocument } from "./body-document.ts";
 import type { BodyNode, MailBodyDocument } from "./body-document.ts";
-import { keepsAuthoredText } from "./signature-evidence.ts";
+import { keepsAuthoredText } from "./evidence.ts";
 
 interface QuoteOptions {
   includeSignatures?: boolean;

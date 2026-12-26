@@ -5,20 +5,23 @@ import {
   relayMailbox,
 } from "./lexicon/contact.ts";
 import { roleMailbox } from "./mail-domain.ts";
+import { Pattern } from "./pattern.ts";
 
 const fieldRows = 12;
 
-const nameField = new RegExp(
-  `^${anyOf(formNameLabel)}\\s*:\\s*(?<name>\\p{Lu}[\\p{L}\\p{M}'’.-]*(?:\\s+\\p{Lu}[\\p{L}\\p{M}'’.-]*){1,3})$`,
+const nameField = new Pattern(
+  () =>
+    `^${anyOf(formNameLabel)}\\s*:\\s*(?<name>\\p{Lu}[\\p{L}\\p{M}'’.-]*(?:\\s+\\p{Lu}[\\p{L}\\p{M}'’.-]*){1,3})$`,
   "iu"
 );
 
-const mailField = new RegExp(
-  `^${anyOf(formMailLabel)}\\s*:\\s*(?:\\[[^\\]\\n]*\\]\\()?<?(?:mailto:)?(?<mailbox>[\\p{L}\\p{N}._%+'-]+@[\\p{L}\\p{N}.-]+\\.\\p{L}{2,})>?\\)?$`,
+const mailField = new Pattern(
+  () =>
+    `^${anyOf(formMailLabel)}\\s*:\\s*(?:\\[[^\\]\\n]*\\]\\()?<?(?:mailto:)?(?<mailbox>[\\p{L}\\p{N}._%+'-]+@[\\p{L}\\p{N}.-]+\\.\\p{L}{2,})>?\\)?$`,
   "iu"
 );
 
-const relay = new RegExp(`^${anyOf(relayMailbox)}$`, "u");
+const relay = new Pattern(() => `^${anyOf(relayMailbox)}$`, "u");
 
 const plain = (line: string) => line.replaceAll(/[*_\\]/gu, "").trim();
 

@@ -10,6 +10,7 @@ import { spelledOf } from "./lexicon/spelling.ts";
 import { isMeetingLink } from "./meeting.ts";
 import type { QuotedMail } from "./nested-history.ts";
 import type { SectionKind, ParseOptions } from "./parse-sections.ts";
+import { Pattern } from "./pattern.ts";
 import { cardObjection } from "./signature-evidence.ts";
 import {
   closingOf,
@@ -32,19 +33,19 @@ import type { MailThread } from "./thread.ts";
 const labelled =
   /^(?<label>[\p{L}.-]+(?: [\p{L}.-]+)?)\s*[:.]?\s*(?<value>.*)$/u;
 
-const taxLabel = new RegExp(
-  `^${spelledOf(taxNumberLabel, taxIdLabel, registerCode)}$`,
+const taxLabel = new Pattern(
+  () => `^${spelledOf(taxNumberLabel, taxIdLabel, registerCode)}$`,
   "u"
 );
 
 const placeField = /^\d{4,5}\s+[\p{L} ,-]+$/u;
 
-const streetField = new RegExp(
-  `^[\\p{L} .-]+${anyOf(streetSuffix)}\\s+\\d+\\p{L}?$`,
+const streetField = new Pattern(
+  () => `^[\\p{L} .-]+${anyOf(streetSuffix)}\\s+\\d+\\p{L}?$`,
   "iu"
 );
 
-const titledField = new RegExp(`^${anyOf(academicTitle)}\\.`, "u");
+const titledField = new Pattern(() => `^${anyOf(academicTitle)}\\.`, "u");
 
 const contactField = (field: string) => {
   const { label = "", value = "" } = labelled.exec(field)?.groups ?? {};

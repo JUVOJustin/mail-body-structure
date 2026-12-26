@@ -18,12 +18,14 @@ import {
 } from "./lexicon/register.ts";
 import { spelledOf } from "./lexicon/spelling.ts";
 import { onDomain, organizationDomain } from "./mail-domain.ts";
+import { Pattern } from "./pattern.ts";
 import { isPrivacyNotice, requestWord } from "./signature-lexicon.ts";
 import { plainLine } from "./thread.ts";
 import type { MailThread } from "./thread.ts";
 
-const identification = new RegExp(
-  `^${anyOf(firstContactBanner)} (?<address>\\S+@\\S+)\\. \\[${anyOf(firstContactLink)}\\]\\(https:\\/\\/aka\\.ms\\/LearnAboutSenderIdentification\\)$`,
+const identification = new Pattern(
+  () =>
+    `^${anyOf(firstContactBanner)} (?<address>\\S+@\\S+)\\. \\[${anyOf(firstContactLink)}\\]\\(https:\\/\\/aka\\.ms\\/LearnAboutSenderIdentification\\)$`,
   "iu"
 );
 
@@ -37,13 +39,15 @@ export const senderTip = (line: string) => {
   return address && canonicalAddress(address);
 };
 
-const cardContact = new RegExp(
-  `^(?:[^\\s@]+@[^\\s@]+\\.[^\\s@]+|(?:(?:${anyOf(contactPhoneLabel)})[.: ]+)?\\+?[\\d (][\\d ()/-]{6,}\\d)$`,
+const cardContact = new Pattern(
+  () =>
+    `^(?:[^\\s@]+@[^\\s@]+\\.[^\\s@]+|(?:(?:${anyOf(contactPhoneLabel)})[.: ]+)?\\+?[\\d (][\\d ()/-]{6,}\\d)$`,
   "iu"
 );
 
-const officerField = new RegExp(
-  `^${spelledOf(officerLabel)}:\\s*\\p{Lu}[\\p{L}.-]+(?:[ -]\\p{Lu}[\\p{L}.-]+){1,4}$`,
+const officerField = new Pattern(
+  () =>
+    `^${spelledOf(officerLabel)}:\\s*\\p{Lu}[\\p{L}.-]+(?:[ -]\\p{Lu}[\\p{L}.-]+){1,4}$`,
   "u"
 );
 
@@ -55,10 +59,13 @@ const deliveryDetail = (raw: string) =>
   !raw.includes("](") &&
   (deliveryField.test(plainLine(raw)) || officerField.test(plainLine(raw)));
 
-const privacyHeading = new RegExp(`^${anyOf(privacyHeadingTerms)}:?$`, "iu");
+const privacyHeading = new Pattern(
+  () => `^${anyOf(privacyHeadingTerms)}:?$`,
+  "iu"
+);
 
-const privacyText = new RegExp(
-  `^${anyOf(privacyNotice)} [^.!?;:]{3,160}\\.$`,
+const privacyText = new Pattern(
+  () => `^${anyOf(privacyNotice)} [^.!?;:]{3,160}\\.$`,
   "iu"
 );
 
@@ -82,17 +89,21 @@ const previousCard = (card: string[], thread: MailThread) => {
     );
 };
 
-const legalLabel = new RegExp(
-  `^${spelledOf(taxIdLabel, taxNumberLabel, registerNumberLabel, registerCourt)}[\\s:]+`,
+const legalLabel = new Pattern(
+  () =>
+    `^${spelledOf(taxIdLabel, taxNumberLabel, registerNumberLabel, registerCourt)}[\\s:]+`,
   "u"
 );
 
-const officerPrefix = new RegExp(`^(?<prefix>${anyOf(officerLabel)}): `, "u");
+const officerPrefix = new Pattern(
+  () => `^(?<prefix>${anyOf(officerLabel)}): `,
+  "u"
+);
 
-const officerSuffix = new RegExp(` \\(${anyOf(officerLabel)}\\)$`, "u");
+const officerSuffix = new Pattern(() => ` \\(${anyOf(officerLabel)}\\)$`, "u");
 
-const homeCountry = new RegExp(
-  `^(?<place>\\d{4,6} [\\p{L} -]+), ${anyOf(countryName)}$`,
+const homeCountry = new Pattern(
+  () => `^(?<place>\\d{4,6} [\\p{L} -]+), ${anyOf(countryName)}$`,
   "u"
 );
 
@@ -100,29 +111,32 @@ const fields = /\s+[-–|·]\s+/u;
 const record = /^(?:hr[ab]\s*\d+|[a-z]{0,2}\d[\d/.-]{4,})$/iu;
 
 const fieldKey = (row: string) =>
-  row
-    .replace(legalLabel, "")
-    .replace(officerPrefix, "$<prefix> ")
-    .replace(officerSuffix, "")
-    .replace(/str\.(?= \d)/u, "straße")
-    .replace(homeCountry, "$<place>");
+  homeCountry.replace(
+    officerSuffix
+      .replace(
+        officerPrefix.replace(legalLabel.replace(row, ""), "$<prefix> "),
+        ""
+      )
+      .replace(/str\.(?= \d)/u, "straße"),
+    "$<place>"
+  );
 
 const objection = /[?？!]|(?:^|\s)(?:p\.?s[.:]|ich |i |my |meine? )/iu;
 
-const referenceLead = [
-  boundedOf(wordStart, "", [requestTerms]),
-  anyOf(policyLinkLead),
-].join(" ");
+const referenceLead = () =>
+  [boundedOf(wordStart, "", [requestTerms]), anyOf(policyLinkLead)].join(" ");
 
 const referenceArticle = "(?: (?:our|the|unsere|die))?";
 
-const reference = new RegExp(
-  `(?:^|\\s)${referenceLead}${referenceArticle}[: ]{1,2}(?=\\[[^\\]\\n]{1,80}\\]\\(https:\\/\\/)`,
+const reference = new Pattern(
+  () =>
+    `(?:^|\\s)${referenceLead()}${referenceArticle}[: ]{1,2}(?=\\[[^\\]\\n]{1,80}\\]\\(https:\\/\\/)`,
   "iu"
 );
 
-const policyLink = new RegExp(
-  `\\]\\(https:\\/\\/(?<host>[\\p{L}\\d.-]+)\\/[^)\\s]*?${anyOf(privacyWord)}[^)\\s]*\\)\\.$`,
+const policyLink = new Pattern(
+  () =>
+    `\\]\\(https:\\/\\/(?<host>[\\p{L}\\d.-]+)\\/[^)\\s]*?${anyOf(privacyWord)}[^)\\s]*\\)\\.$`,
   "iu"
 );
 
@@ -132,7 +146,7 @@ const linkedPolicy = (raw: string, site: string) => {
   }
 
   const host = policyLink.exec(raw)?.groups?.host;
-  const text = plainLine(raw.replace(reference, " "));
+  const text = plainLine(reference.replace(raw, " "));
 
   return Boolean(
     host &&

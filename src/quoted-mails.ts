@@ -17,6 +17,7 @@ import {
   nameConjunction,
   nameParticle as nameParticles,
 } from "./lexicon/headers.ts";
+import { Pattern } from "./pattern.ts";
 import { plainLine } from "./thread.ts";
 
 /** The deepest level of quoted mails that is split by default, and the most a caller can ask for. */
@@ -169,8 +170,8 @@ const attributionWordings = [
   /^Op (?<date>.+?) schreef (?<who>.+)$/iu,
 ];
 
-const datedWording = new RegExp(
-  `^${anyOf(attributionOpener)} (?<rest>.+?) ?${anyOf(attributionVerb)}$`,
+const datedWording = new Pattern(
+  () => `^${anyOf(attributionOpener)} (?<rest>.+?) ?${anyOf(attributionVerb)}$`,
   "iu"
 );
 
@@ -253,14 +254,14 @@ const maxAttributionRow = 400;
 
 const maxSenderWords = 6;
 
-const nameParticle = new RegExp(
-  `^${anyOf(nameParticles, nameConjunction)}$`,
+const nameParticle = new Pattern(
+  () => `^${anyOf(nameParticles, nameConjunction)}$`,
   "iu"
 );
 
-const functionWord = new RegExp(`^${anyOf(functionWords)}$`, "iu");
+const functionWord = new Pattern(() => `^${anyOf(functionWords)}$`, "iu");
 
-const nameOrArticle = new RegExp(`^${anyOf(articleOrName)}$`, "u");
+const nameOrArticle = new Pattern(() => `^${anyOf(articleOrName)}$`, "u");
 
 const caseless = (word: string) =>
   /\p{L}/u.test(word) && !/[\p{Lu}\p{Ll}\p{Lt}]/u.test(word);

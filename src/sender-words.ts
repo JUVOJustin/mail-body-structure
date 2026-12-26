@@ -3,6 +3,7 @@ import { termsOf } from "./lexicon/catalog.ts";
 import { legalForm } from "./lexicon/company.ts";
 import { lettersIn, shortLetters } from "./lexicon/spelling.ts";
 import { onDomain, organizationDomain, roleMailbox } from "./mail-domain.ts";
+import { Pattern } from "./pattern.ts";
 import { plainLine } from "./thread.ts";
 
 export const lettersOf = (value: string) =>
@@ -12,16 +13,17 @@ export const lettersOf = (value: string) =>
     .toLowerCase()
     .match(/\p{L}+/gu) ?? [];
 
-const formWords = termsOf(legalForm)
-  .filter((term) => lettersIn(term) >= shortLetters)
-  .map((term) => term.toLowerCase());
+const formWords = () =>
+  termsOf(legalForm)
+    .filter((term) => lettersIn(term) >= shortLetters)
+    .map((term) => term.toLowerCase());
 
 /**
  * Lower-case words that name no one: a legal form of three letters or more, as "gmbh" is, or a
  * particle of a name, as "von" is.
  */
-export const fillers = new RegExp(
-  `^(?:${formWords.join("|")}|von|van|der)$`,
+export const fillers = new Pattern(
+  () => `^(?:${formWords().join("|")}|von|van|der)$`,
   "u"
 );
 

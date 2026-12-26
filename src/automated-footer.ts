@@ -32,6 +32,7 @@ import {
 import { firstPerson as firstPersonWords } from "./lexicon/speech.ts";
 import { spelledOf } from "./lexicon/spelling.ts";
 import { profileHost } from "./mail-domain.ts";
+import { Pattern } from "./pattern.ts";
 import { registerRow } from "./register-row.ts";
 import { perRow } from "./row-cache.ts";
 import { legalForm } from "./signature-core.ts";
@@ -148,8 +149,8 @@ const rule = /^[-_=*─━═\s]{3,}$/u;
 const firstPerson =
   /(?:^|[^\p{L}'’])(?:I(?:'m|'ve|'ll|'d)?|[Mm][Yy])(?=[^\p{L}'’]|$)/u;
 
-const ownWords = new RegExp(
-  `${wordStart}${anyIn(firstPersonWords, "de")}${wordEnd}`,
+const ownWords = new Pattern(
+  () => `${wordStart}${anyIn(firstPersonWords, "de")}${wordEnd}`,
   "iu"
 );
 
@@ -161,27 +162,31 @@ const typed = (text: string) =>
   firstPerson.test(text) ||
   ownWords.test(text);
 
-const brandStop = [anyOf(salutation), "my", "mein"].join("|");
+const brandStop = () => [anyOf(salutation), "my", "mein"].join("|");
 
-const brand = `(?!(?:${brandStop})${wordEnd})[\\p{L}\\p{N}][\\p{L}\\p{N}&.'’+-]*(?:\\s+[\\p{L}\\p{N}&][\\p{L}\\p{N}&.'’+-]*){0,4}`;
+const brand = () =>
+  `(?!(?:${brandStop()})${wordEnd})[\\p{L}\\p{N}][\\p{L}\\p{N}&.'’+-]*(?:\\s+[\\p{L}\\p{N}&][\\p{L}\\p{N}&.'’+-]*){0,4}`;
 
-const owner = anyOf(teamOwner);
-const team = anyOf(teamNoun);
+const owner = () => anyOf(teamOwner);
+const team = () => anyOf(teamNoun);
 const ownerGap = "(?:\\s+|(?<=['’]))";
 const teamOf = "(?:(?:von|der|des|di|de)\\s+)?";
 const romanceOf = "(?:de\\s+|d['’]|du\\s+|da\\s+|do\\s+)?";
 
 const teamPatterns = [
-  new RegExp(`^(?:${owner}\\s+)?${brand}[\\s-]team$`, "iu"),
-  new RegExp(`^(?:${owner}\\s+)?team\\s+${teamOf}${brand}$`, "iu"),
-  new RegExp(`^(?:${owner}${ownerGap})?${team}\\s+${romanceOf}${brand}$`, "iu"),
+  new Pattern(() => `^(?:${owner()}\\s+)?${brand()}[\\s-]team$`, "iu"),
+  new Pattern(() => `^(?:${owner()}\\s+)?team\\s+${teamOf}${brand()}$`, "iu"),
+  new Pattern(
+    () => `^(?:${owner()}${ownerGap})?${team()}\\s+${romanceOf}${brand()}$`,
+    "iu"
+  ),
 ];
 
 const maxTeam = 60;
 
-const teamDeterminer = new RegExp(`^${owner}${ownerGap}`, "iu");
+const teamDeterminer = new Pattern(() => `^${owner()}${ownerGap}`, "iu");
 
-const teamWord = new RegExp(`^${team}$`, "iu");
+const teamWord = new Pattern(() => `^${team()}$`, "iu");
 
 const namedTeam = (text: string) =>
   teamDeterminer.test(text) ||
@@ -213,29 +218,30 @@ const signedByTeam = (text: string) => {
 
 const copyrightMark = "(?:copyright(?!\\p{L})|©|\\(c\\)\\s*\\d{4})";
 
-const copyright = new RegExp(
-  [`^${copyrightMark}`, `${anyOf(copyrightTerms)}\\.?$`].join("|"),
+const copyright = new Pattern(
+  () => [`^${copyrightMark}`, `${anyOf(copyrightTerms)}\\.?$`].join("|"),
   "iu"
 );
 
-const powered = new RegExp(`^${anyOf(poweredBy)}${wordEnd}`, "iu");
+const powered = new Pattern(() => `^${anyOf(poweredBy)}${wordEnd}`, "iu");
 
-const noticePhrase = new RegExp(
-  boundedOf(wordStart, "", [
-    automatedNoticePhrase,
-    noReplyRequest,
-    unsubscribe,
-    subscriptionReason,
-  ]),
+const noticePhrase = new Pattern(
+  () =>
+    boundedOf(wordStart, "", [
+      automatedNoticePhrase,
+      noReplyRequest,
+      unsubscribe,
+      subscriptionReason,
+    ]),
   "iu"
 );
 
-const whyNotice = new RegExp(
-  `^${anyOf(whyReceived)}${wordEnd}[^?]{0,40}\\?$`,
+const whyNotice = new Pattern(
+  () => `^${anyOf(whyReceived)}${wordEnd}[^?]{0,40}\\?$`,
   "iu"
 );
 
-const noticeDetail = new RegExp(anyOf(noticeDetailTerms), "iu");
+const noticeDetail = new Pattern(() => anyOf(noticeDetailTerms), "iu");
 
 const isNoticePhrase = (part: string) => noticePhrase.test(part);
 
@@ -265,7 +271,7 @@ const isNotice = (text: string) => {
 
 const maxSystemLine = 240;
 
-const reasonClause = new RegExp(`^${anyOf(reasonTerms)}\\s`, "iu");
+const reasonClause = new Pattern(() => `^${anyOf(reasonTerms)}\\s`, "iu");
 
 const clauses = (sentence: string) =>
   sentence
@@ -307,18 +313,20 @@ const openedNotice = (text: string) => {
   return standing ? "system" : "notice";
 };
 
-const registerWords = new RegExp(
-  `${spelledOf(registerTerm, registerCourt, registeredOffice, registerNumberLabel, shareCapital)}[^\\d\\n]{0,40}\\d(?:[ ./-]?\\d){2}`,
+const registerWords = new Pattern(
+  () =>
+    `${spelledOf(registerTerm, registerCourt, registeredOffice, registerNumberLabel, shareCapital)}[^\\d\\n]{0,40}\\d(?:[ ./-]?\\d){2}`,
   "u"
 );
 
-const registerCode = new RegExp(
-  `(?<!\\p{L})${spelledOf(registerCodes, taxIdLabel)}(?!\\p{L})[^\\d\\n]{0,24}\\d(?:[ ./-]?\\d){2}`,
+const registerCode = new Pattern(
+  () =>
+    `(?<!\\p{L})${spelledOf(registerCodes, taxIdLabel)}(?!\\p{L})[^\\d\\n]{0,24}\\d(?:[ ./-]?\\d){2}`,
   "u"
 );
 
-const managing = new RegExp(
-  `^${spelledOf(officerLabel)}\\s*:?\\s+(?<names>.+)$`,
+const managing = new Pattern(
+  () => `^${spelledOf(officerLabel)}\\s*:?\\s+(?<names>.+)$`,
   "u"
 );
 
@@ -375,8 +383,9 @@ const isAddress = (cells: readonly string[]) =>
 const placeWord =
   "(?:\\p{Lu}[\\p{L}\\p{M}.'’/-]*|am|an|der|im|in|ob|bei|a\\.|i\\.)";
 
-const postalLocality = new RegExp(
-  `^(?:[A-Z]{1,2}[- ])?(?:\\d{4,5}|\\d{2}-\\d{3})\\s+\\p{Lu}[\\p{L}\\p{M}.'’/-]*(?:\\s+${placeWord}){0,3}$`,
+const postalLocality = new Pattern(
+  () =>
+    `^(?:[A-Z]{1,2}[- ])?(?:\\d{4,5}|\\d{2}-\\d{3})\\s+\\p{Lu}[\\p{L}\\p{M}.'’/-]*(?:\\s+${placeWord}){0,3}$`,
   "u"
 );
 
@@ -393,13 +402,13 @@ const isPlace = (text: string) => {
     : isAddress(cells);
 };
 
-const formAfterComma = new RegExp(
-  `,\\s+(?=${spelledOf(legalForms)}\\.?(?:[\\s,]|$))`,
+const formAfterComma = new Pattern(
+  () => `,\\s+(?=${spelledOf(legalForms)}\\.?(?:[\\s,]|$))`,
   "u"
 );
 
 const isCompany = (text: string) => {
-  const joined = text.replace(formAfterComma, " ");
+  const joined = formAfterComma.replace(text, " ");
 
   const cells = cellsOf(joined);
   const [name, ...rest] = cells;
@@ -423,8 +432,8 @@ const isCompany = (text: string) => {
   return false;
 };
 
-const footerLabel = new RegExp(
-  `^${anyOf(policyPage, footerPageLabel, unsubscribe)}$`,
+const footerLabel = new Pattern(
+  () => `^${anyOf(policyPage, footerPageLabel, unsubscribe)}$`,
   "iu"
 );
 
@@ -503,8 +512,9 @@ const isSocial = (row: Row) =>
   row.hrefs.every((href) => profileHost.test(hostOf(href))) &&
   separators.test(row.outside);
 
-const reference = new RegExp(
-  `^(?:${anyOf(messageReferenceLabel, numberWord)}\\.?\\s*[:#]?\\s*)?#?[\\p{L}\\d][\\p{L}\\d./-]{2,40}$`,
+const reference = new Pattern(
+  () =>
+    `^(?:${anyOf(messageReferenceLabel, numberWord)}\\.?\\s*[:#]?\\s*)?#?[\\p{L}\\d][\\p{L}\\d./-]{2,40}$`,
   "iu"
 );
 

@@ -24,6 +24,8 @@ import {
   stampedReplyAttribution,
 } from "./lexicon/headers.ts";
 import { roleMailbox } from "./mail-domain.ts";
+import { Pattern } from "./pattern.ts";
+import { perRow } from "./row-cache.ts";
 import { lettersOf } from "./sender-words.ts";
 import { comparable, plainLine } from "./thread.ts";
 
@@ -33,75 +35,89 @@ export const quoted = /^ {0,3}>/u;
 
 const oneOf = (parts: readonly string[]) => `(?:${parts.join("|")})`;
 
-const stampedAttribution = `(?=.*\\d:\\d\\d)${anyOf(stampedReplyAttribution)} ?:`;
+const stampedAttribution = () =>
+  `(?=.*\\d:\\d\\d)${anyOf(stampedReplyAttribution)} ?:`;
 
-export const attribution = new RegExp(
-  `^${oneOf([anyOf(replyAttribution), stampedAttribution])}$`,
+export const attribution = new Pattern(
+  () => `^${oneOf([anyOf(replyAttribution), stampedAttribution()])}$`,
   "iu"
 );
 
-const fromLabel = anyOf(mailHeaderFrom);
+const fromLabel = () => anyOf(mailHeaderFrom);
 
-const fromInitials = new Set(
-  termsOf(mailHeaderFrom).map((term) => term.charAt(0))
+const fromInitials = () =>
+  new Set(termsOf(mailHeaderFrom).map((term) => term.charAt(0)));
+
+const headerInitial = new Pattern(
+  () => `^[${[...fromInitials()].join("")}]`,
+  "iu"
 );
-
-const headerInitial = new RegExp(`^[${[...fromInitials].join("")}]`, "iu");
 
 const formattedInitial = /^[\s\\*_>`[!=-]/u;
 const labelColon = "\\s*[:：]";
 
 /** The sender field of a header block, as "Von: Ada", "From: Ada" or "差出人：Ada" is. */
-export const headerFrom = new RegExp(`^${fromLabel}${labelColon}\\s*\\S`, "iu");
-
-const headerDate = new RegExp(
-  `^${anyOf(mailHeaderSent)}${labelColon}\\s*\\S`,
+export const headerFrom = new Pattern(
+  () => `^${fromLabel()}${labelColon}\\s*\\S`,
   "iu"
 );
 
-const formLabel = new RegExp(`^${anyOf(formFieldLabel)}${labelColon}`, "iu");
+const headerDate = new Pattern(
+  () => `^${anyOf(mailHeaderSent)}${labelColon}\\s*\\S`,
+  "iu"
+);
+
+const formLabel = new Pattern(
+  () => `^${anyOf(formFieldLabel)}${labelColon}`,
+  "iu"
+);
 
 const datedField = (line: string, form: boolean) =>
   headerDate.test(line) &&
   (/\d/u.test(line) || !(form || formLabel.test(line)));
 
-export const headerField = new RegExp(
-  `^${anyOf(mailHeaderFrom, mailHeaderTo, mailHeaderCc, mailHeaderSent, mailHeaderSubject, mailHeaderImportance)}${labelColon}`,
+export const headerField = new Pattern(
+  () =>
+    `^${anyOf(mailHeaderFrom, mailHeaderTo, mailHeaderCc, mailHeaderSent, mailHeaderSubject, mailHeaderImportance)}${labelColon}`,
   "iu"
 );
 
-const subjectLabel = anyOf(mailHeaderSubject);
+const subjectLabel = () => anyOf(mailHeaderSubject);
 
-const sharedPrefixes = new Set(
-  termsOf(replyPrefix).filter((term) => termsOf(forwardPrefix).includes(term))
-);
+const sharedPrefixes = () =>
+  new Set(
+    termsOf(replyPrefix).filter((term) => termsOf(forwardPrefix).includes(term))
+  );
 
-const unsharedOf = (terms: readonly string[]) =>
-  oneOf(terms.filter((term) => !sharedPrefixes.has(term)));
+const unsharedOf = (terms: readonly string[]) => {
+  const shared = sharedPrefixes();
+
+  return oneOf(terms.filter((term) => !shared.has(term)));
+};
 
 const languageTerms = (item: Concept, language: string) =>
   dottedLanguages.has(language)
     ? termsIn(item, language).map(foldDotted)
     : termsIn(item, language);
 
-const pairedForwardSubjects = Object.keys(forwardPrefix.terms).flatMap(
-  (language) => {
+const pairedForwardSubjects = () =>
+  Object.keys(forwardPrefix.terms).flatMap((language) => {
     const labels = languageTerms(mailHeaderSubject, language);
     const prefixes = languageTerms(forwardPrefix, language);
 
     return labels.length > 0 &&
-      prefixes.some((term) => sharedPrefixes.has(term))
+      prefixes.some((term) => sharedPrefixes().has(term))
       ? [`${oneOf(labels)}${labelColon}\\s*${oneOf(prefixes)}`]
       : [];
-  }
-);
+  });
 
-const forwardOnly = unsharedOf(termsOf(forwardPrefix));
+const forwardOnly = () => unsharedOf(termsOf(forwardPrefix));
 const prefixColon = "\\s*[:：]";
 
-const forwardSubjectOf = (label: string) =>
-  new RegExp(
-    `^${oneOf([`${label}${labelColon}\\s*${forwardOnly}`, ...pairedForwardSubjects])}${prefixColon}`,
+const forwardSubjectOf = (label: () => string) =>
+  new Pattern(
+    () =>
+      `^${oneOf([`${label()}${labelColon}\\s*${forwardOnly()}`, ...pairedForwardSubjects()])}${prefixColon}`,
     "iu"
   );
 
@@ -112,14 +128,17 @@ const forwardSubject = forwardSubjectOf(subjectLabel);
  * characters. A prefix that is a reply in another language, as "VS:" is, counts only after a
  * subject label of a language in which it forwards, as "Emne: VS:" does.
  */
-export const labelledForwardSubject = forwardSubjectOf("[^:：]{1,40}");
+export const labelledForwardSubject = forwardSubjectOf(() => "[^:：]{1,40}");
 
-const subjectField = new RegExp(`^${subjectLabel}${labelColon}`, "iu");
+const subjectField = new Pattern(() => `^${subjectLabel()}${labelColon}`, "iu");
 
-const numberedPrefix = (terms: string) =>
-  new RegExp(`^\\s*${terms}\\s*(?:(?:\\[\\d+\\]|\\(\\d+\\))\\s*)?:`, "iu");
+const numberedPrefix = (terms: () => string) =>
+  new Pattern(
+    () => `^\\s*${terms()}\\s*(?:(?:\\[\\d+\\]|\\(\\d+\\))\\s*)?:`,
+    "iu"
+  );
 
-const ownReplyPrefix = numberedPrefix(unsharedOf(termsOf(replyPrefix)));
+const ownReplyPrefix = numberedPrefix(() => unsharedOf(termsOf(replyPrefix)));
 const ownForwardPrefix = numberedPrefix(forwardOnly);
 
 /**
@@ -136,23 +155,27 @@ export const subjectKind = (subject: string | undefined) => {
   }
 };
 
-const forwardMarker = new RegExp(anyOf(forwardedMessageBanner), "iu");
+const forwardMarker = new Pattern(() => anyOf(forwardedMessageBanner), "iu");
 
-const originalMessage = anyOf(originalMessageBanner);
+const namesForward = perRow((line: string) => forwardMarker.test(line));
 
-const originalBanner = new RegExp(
-  `^-{2,}\\s*(?:${originalMessage})\\s*-{2,}$`,
+const originalMessage = () => anyOf(originalMessageBanner);
+
+const originalBanner = new Pattern(
+  () => `^-{2,}\\s*(?:${originalMessage()})\\s*-{2,}$`,
   "iu"
 );
 
-const separator = new RegExp(
-  `^(?:[-_*=]{3,}|-{2,}\\s*(?:${originalMessage})\\s*-{2,})$`,
+const separator = new Pattern(
+  () => `^(?:[-_*=]{3,}|-{2,}\\s*(?:${originalMessage()})\\s*-{2,})$`,
   "iu"
 );
+
+const isSeparator = perRow((line: string) => separator.test(line));
 
 const forwardBanner = (line: string) =>
   line.length <= 100 &&
-  forwardMarker.test(line) &&
+  namesForward(line) &&
   (/^-{2,}.*-{2,}$/u.test(line) || /^[^.!?]{0,60}[:：]$/u.test(line));
 
 /** The worded banner that a normalized line is: of an original or of a forwarded message. */
@@ -182,10 +205,10 @@ const datedLeadPrefix =
 const trailingMailboxColon =
   /(?:<|&lt;)(?<local>[^\s<>@]+)@[^\s<>@.]+\.[^\s<>@]+(?:>|&gt;)\s*[:：]$/u;
 
-const attributionParticle = new RegExp(`^${anyOf(nameParticle)}$`, "iu");
+const attributionParticle = new Pattern(() => `^${anyOf(nameParticle)}$`, "iu");
 
-const addressedRequest = new RegExp(
-  `^${anyOf(addressedRequestStart)}\\s`,
+const addressedRequest = new Pattern(
+  () => `^${anyOf(addressedRequestStart)}\\s`,
   "iu"
 );
 
@@ -257,7 +280,7 @@ export const datedMailboxAttribution = (
 
 /** A rule, an original-message banner or a signature delimiter, which can open a header block. */
 export const isHeaderRule = (line: string) =>
-  separator.test(plainLine(line)) || signatureDelimiter.test(line);
+  isSeparator(plainLine(line)) || signatureDelimiter.test(line);
 
 const outlookFrom = (lines: string[], i: number) => {
   const raw = lines[i];
@@ -272,7 +295,7 @@ const outlookFrom = (lines: string[], i: number) => {
   const normalized = plainLine(raw);
   let from = i;
 
-  if (separator.test(normalized) || signatureDelimiter.test(raw)) {
+  if (isSeparator(normalized) || signatureDelimiter.test(raw)) {
     from += 1;
 
     while (from < lines.length && !lines[from].trim()) {
@@ -303,9 +326,15 @@ export interface HeaderFieldRows {
   end: number;
 }
 
-const headerTo = new RegExp(`^${anyOf(mailHeaderTo)}${labelColon}`, "iu");
+const headerTo = new Pattern(
+  () => `^${anyOf(mailHeaderTo)}${labelColon}`,
+  "iu"
+);
 
-const headerCopy = new RegExp(`^${anyOf(mailHeaderCc)}${labelColon}`, "iu");
+const headerCopy = new Pattern(
+  () => `^${anyOf(mailHeaderCc)}${labelColon}`,
+  "iu"
+);
 
 const fieldKind = (line: string) => {
   if (headerFrom.test(line)) {
@@ -369,7 +398,7 @@ export const outlookHeader = (lines: string[], i: number) => {
     .map(plainLine)
     .join(" ");
 
-  return dated && mail && !forwardMarker.test(before)
+  return dated && mail && !namesForward(before)
     ? { end, sender, start: i }
     : null;
 };
@@ -454,7 +483,7 @@ export const startsWithHistory = (text: string) => {
   return (
     historyLine(lines, 0) ||
     isAttribution(lines, 1) ||
-    separator.test(plainLine(lines[0]))
+    isSeparator(plainLine(lines[0]))
   );
 };
 
@@ -501,7 +530,7 @@ export const quotedContentLines = (quote: string) => {
         !isAttribution(lines, i) &&
         !isAttribution(lines, i + 1) &&
         !headerField.test(plainLine(line)) &&
-        !separator.test(plainLine(line))
+        !isSeparator(plainLine(line))
     )
     .map(plainLine)
     .filter(Boolean);
@@ -587,11 +616,11 @@ export const pastedMessage = (lines: readonly string[], i: number) => {
     return;
   }
 
-  if (forwardMarker.test(line)) {
+  if (namesForward(line)) {
     return "forward";
   }
 
-  const ruled = separator.test(line) || signatureDelimiter.test(lines[i]);
+  const ruled = isSeparator(line) || signatureDelimiter.test(lines[i]);
 
   if (!(ruled || /[:：]/u.test(line))) {
     return;
@@ -628,7 +657,7 @@ export const startsMail = (lines: readonly string[], i: number) => {
     return true;
   }
 
-  return !forwardMarker.test(line) && pastedMessage(lines, i) !== undefined;
+  return !namesForward(line) && pastedMessage(lines, i) !== undefined;
 };
 
 const listEnd = /[;,]$/u;

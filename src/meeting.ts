@@ -8,6 +8,7 @@ import {
   meetingService,
   meetingWord,
 } from "./lexicon/speech.ts";
+import { Pattern } from "./pattern.ts";
 import { isClosing } from "./signature-lexicon.ts";
 import { plainLine } from "./thread.ts";
 
@@ -29,12 +30,13 @@ const heading = partPattern(meetingWord, meetingJoin, meetingService);
 const quoteLine = /^\s*>/u;
 const delimiter = /^\s*--\s*$/u;
 
-const invitationField = new RegExp(
-  [
-    `^${anyOf(agendaLabel, mailHeaderSubject)}\\s*[:：]`,
-    "\\b\\d{1,2}:\\d{2}\\b",
-    "\\b\\d{1,2}\\.\\d{2} ?(?:uhr|h)\\b",
-  ].join("|"),
+const invitationField = new Pattern(
+  () =>
+    [
+      `^${anyOf(agendaLabel, mailHeaderSubject)}\\s*[:：]`,
+      "\\b\\d{1,2}:\\d{2}\\b",
+      "\\b\\d{1,2}\\.\\d{2} ?(?:uhr|h)\\b",
+    ].join("|"),
   "iu"
 );
 

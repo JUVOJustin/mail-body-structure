@@ -58,7 +58,7 @@ const legalTail = (tail: string) => {
   }
 
   const framed = closing
-    ? block.slice(0, closing.index).replace(endsWithThanks, "")
+    ? endsWithThanks.replace(block.slice(0, closing.index), "")
     : block;
 
   const content = framed.replace(/^(?:\\?\*){3,}\s+/u, "");

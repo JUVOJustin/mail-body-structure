@@ -1,5 +1,5 @@
+import { keepsAuthoredText } from "./evidence.ts";
 import type { MailSection } from "./parse-sections.ts";
-import { keepsAuthoredText } from "./signature-evidence.ts";
 
 /** Reclassify uncertain signatures as message text without mutating the parsed document. */
 export const authoredSections = (

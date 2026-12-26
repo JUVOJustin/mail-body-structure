@@ -442,6 +442,16 @@ pnpm run build
 
 `node scripts/benchmark-history.mjs ./dist` prints what nested history finds and costs on invented bodies after a build. With a second argument, a JSON file of `{ "body", "from" }` messages, it also prints counts and timings for those messages and never their text, so the file can hold real mail that stays on the machine.
 
+`node scripts/benchmark-startup.mjs <dist> [<other dist>] [rounds]` measures loading, the first and second analysis, 120 more mails, HTML mail and reading stored directives. Every sample runs in a fresh process and the builds take turns, so compare a build of the base commit with your own.
+
+### Patterns
+
+Patterns that hold words of the language catalogs are a `Pattern` from `src/pattern.ts`, written as `new Pattern(() => source, flags)`. The source is spelled and compiled on first use. V8 needs far longer to compile hundreds of words than to search a row for them, so `test` reads the alternation as parts and compiles and runs a part only when the row holds its letters. Every part together matches exactly what the whole matches; `test/pattern.test.ts` compares both. A pattern of up to 700 characters runs as a whole after 400 tests, once compiling it pays off.
+
+A short pattern without catalog words stays a literal, which V8 compiles on first use by itself. A module must not have side effects: `package.json` says so, and bundlers then drop the parser from code that imports only `readMailDirectives`, `compactMailText`, `inspectMailLink` or `renderMailBody`.
+
+### Checks
+
 `pnpm run check` runs Ultracite with the Core, Anti-Slop and Landmines presets, then type-checks the library and its TypeScript tests separately. Pre-push, CI and release verification use this command. Keep public API documentation in TSDoc and implementation rationale in the documentation. `docs/testing.md` in the repository explains where a test case goes, how to record a known gap or limit and which data a test may hold. `pnpm run test:coverage` runs the suite with coverage thresholds.
 
 PR CI checks the proposed merge against the PR base commit. Push CI compares against the previous tip of `main`. Vitest runs changed test files and suites that import changed code. Documentation-only changes can select zero tests. Shared test configuration, dependency changes, deleted source files and unavailable comparison history trigger the full suite in CI. A manual CI run and release verification also run the full suite. The pre-push hook compares against the previous remote commit when available.

@@ -13,8 +13,8 @@ import type {
   BodyTag,
   MailBodyDocument,
 } from "./body-document.ts";
+import { keepsAuthoredText } from "./evidence.ts";
 import { mentionFromLink } from "./mentions.ts";
-import { keepsAuthoredText } from "./signature-evidence.ts";
 
 export interface RenderMailOptions {
   format?: "html" | "text";
