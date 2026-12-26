@@ -1,5 +1,22 @@
-import { sourceLines } from "./conventions.ts";
 import type { MailDocument, MailSection } from "./parse-sections.ts";
+
+export const sourceLines = (source: string) => {
+  const lines: string[] = [];
+  const offsets = [0];
+  let position = 0;
+
+  const endings = /\r\n|[\r\n]/gu;
+
+  for (let match = endings.exec(source); match; match = endings.exec(source)) {
+    lines.push(source.slice(position, match.index));
+    position = match.index + match[0].length;
+    offsets.push(position);
+  }
+
+  lines.push(source.slice(position));
+
+  return { lines, offsets };
+};
 
 /** What a range of client markup establishes. */
 export type MailStructureKind = "history" | "forward" | "signature";

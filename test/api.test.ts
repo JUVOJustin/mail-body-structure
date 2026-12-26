@@ -26,7 +26,6 @@ import type {
   ParseOptions,
   ThreadMessage,
 } from "../src/index.ts";
-import { htmlMailMarkdown } from "../src/markdown.ts";
 import { historyDepth } from "../src/quoted-evidence.ts";
 import { textChecksum } from "../src/structure.ts";
 import {
@@ -35,6 +34,7 @@ import {
   isSignature,
   layoutHidesNothing,
   shown,
+  storedHtmlMarkdown,
 } from "./sections.test-utils.ts";
 import {
   evidenceProblems,
@@ -761,7 +761,7 @@ describe("callbacks", () => {
     const gateway = [...contact, ...details, numbers.join(" - "), ...de, ...en];
 
     const compare = (prior: string[], copy: string[], older = "") => {
-      const body = htmlMailMarkdown(
+      const body = storedHtmlMarkdown(
         [intro, ...header, ...copy].map((line) => `<p>${line}</p>`).join("")
       );
 

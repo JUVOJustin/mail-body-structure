@@ -3,7 +3,6 @@ import { readdirSync, readFileSync } from "node:fs";
 import { cases as cards } from "./cards.fixture.ts";
 import { cases as clients } from "./clients.fixture.ts";
 import { cases as closings } from "./closings.fixture.ts";
-import { cases as markdown } from "./markdown.fixture.ts";
 import { cases as nested } from "./nested.fixture.ts";
 import { cases as quotes } from "./quotes.fixture.ts";
 import { bodyOf } from "./sections.test-utils.ts";
@@ -84,9 +83,6 @@ const textInputs = present([
     ...(thread?.mails ?? []).map((mail) => mail.body),
   ]),
   ...present(clients.map(({ plain }) => plain?.text)),
-  ...markdown.flatMap(({ input, source }) =>
-    source === "text" ? [input] : []
-  ),
 ]);
 
 /**

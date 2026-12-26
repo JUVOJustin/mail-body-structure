@@ -1,7 +1,7 @@
 {
   "name": "mail-body-structure",
-  "version": "0.14.4",
-  "description": "Parse, quote and render email bodies as HTML and plain text, convert received mail to Markdown, with source-addressable mail sections.",
+  "version": "0.15.0",
+  "description": "Parse, quote and render email bodies as HTML, plain text and extensible Markdown, with source-addressable mail sections.",
   "license": "MIT",
   "repository": {
     "type": "git",
@@ -9,7 +9,6 @@
   },
   "files": [
     "dist",
-    "docs/markdown.md",
     "docs/reference.md",
     "README.md"
   ],
@@ -32,9 +31,17 @@
       "types": "./dist/body.d.ts",
       "import": "./dist/body.js"
     },
-    "./markdown": {
-      "types": "./dist/markdown.d.ts",
-      "import": "./dist/markdown.js"
+    "./body/text": {
+      "types": "./dist/body/text.d.ts",
+      "import": "./dist/body/text.js"
+    },
+    "./body/html": {
+      "types": "./dist/body/html.d.ts",
+      "import": "./dist/body/html.js"
+    },
+    "./body/markdown": {
+      "types": "./dist/body/markdown.d.ts",
+      "import": "./dist/body/markdown.js"
     }
   },
   "publishConfig": {
@@ -42,9 +49,9 @@
     "registry": "https://registry.npmjs.org"
   },
   "scripts": {
-    "build": "tsc -p tsconfig.json",
+    "build": "tsc -p tsconfig.json --emitDeclarationOnly && tsc -p tsconfig.json --declaration false --removeComments && node scripts/pack-dist.mjs",
     "prepare": "lefthook install && pnpm run build",
-    "prepack": "tsc -p tsconfig.json",
+    "prepack": "pnpm run build",
     "check": "ultracite check && tsc --noEmit && tsc -p tsconfig.test.json",
     "test": "vitest run",
     "fix": "ultracite fix",
@@ -52,7 +59,6 @@
     "test:coverage": "vitest run --coverage --exclude \"**/*linear-time.test.ts\" --exclude \"**/node_modules/**\""
   },
   "dependencies": {
-    "@mdream/js": "2.2.1",
     "marked": "18.4.1",
     "parse5": "8.1.1"
   },

@@ -7,11 +7,14 @@ import {
   stripMailAnnotations,
 } from "../src/index.ts";
 import type { MailSection, MailStructure, ParseOptions } from "../src/index.ts";
-import { htmlMailMarkdown } from "../src/markdown.ts";
 import { textChecksum } from "../src/structure.ts";
 import { cases } from "./nested.fixture.ts";
 import type { NestedCase } from "./nested.fixture.ts";
-import { gapMessage, gapState } from "./sections.test-utils.ts";
+import {
+  gapMessage,
+  gapState,
+  storedHtmlMarkdown,
+} from "./sections.test-utils.ts";
 import {
   documentOutline,
   evidenceProblems,
@@ -21,7 +24,9 @@ import {
 } from "./tree.test-utils.ts";
 
 const bodyOf = (item: NestedCase) =>
-  item.stored === undefined ? (item.body ?? "") : htmlMailMarkdown(item.stored);
+  item.stored === undefined
+    ? (item.body ?? "")
+    : storedHtmlMarkdown(item.stored);
 
 const structureOf = (
   text: string,

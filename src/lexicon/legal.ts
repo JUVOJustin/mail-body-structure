@@ -1,12 +1,6 @@
-import { anyOf, concept, termsIn } from "./catalog.ts";
-import type { Concept } from "./catalog.ts";
+import { anyOf, concept } from "./catalog.ts";
 
-/**
- * One alternation of the words that the concepts have in one language, for a rule that pairs
- * the words of that language only.
- */
-export const inLanguage = (language: string, ...concepts: readonly Concept[]) =>
-  `(?:${concepts.flatMap((item) => termsIn(item, language)).join("|") || "(?!)"})`;
+export { inLanguage } from "./catalog.ts";
 
 /** Words that ask the reader to do something, as "bitte", "please" or "veuillez" do. */
 export const requestWord = concept("requestWord", {

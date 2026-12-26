@@ -1,12 +1,16 @@
 import type { ParseOptions } from "../src/index.ts";
-import { htmlMailMarkdown } from "../src/markdown.ts";
 import {
   deliveredLayouts,
   gateway,
   handOver,
   kilnForward,
 } from "./nested.fixture.ts";
-import { br, codedLines, textOf } from "./sections.test-utils.ts";
+import {
+  br,
+  codedLines,
+  storedHtmlMarkdown,
+  textOf,
+} from "./sections.test-utils.ts";
 import type { Code, SectionCase } from "./sections.test-utils.ts";
 import { forwarded } from "./tree.test-utils.ts";
 
@@ -1430,7 +1434,7 @@ const entryRows = (
     return {
       formats: ["stored"],
       input: { stored },
-      rows: codedLines(htmlMailMarkdown(stored), codes.join(" ")),
+      rows: codedLines(storedHtmlMarkdown(stored), codes.join(" ")),
     } satisfies Partial<SectionCase>;
   }
 

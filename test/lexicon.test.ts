@@ -2,6 +2,7 @@ import { readdirSync, readFileSync } from "node:fs";
 
 import { describe, expect, test } from "vitest";
 
+import { packedConcept, unpackLexicon } from "../src/lexicon/catalog.ts";
 import {
   Concept,
   concept,
@@ -170,6 +171,41 @@ describe("compiled concepts", () => {
   ] as const)("fold the dotted i of %s", (term, folded) => {
     expect(foldDotted(term)).toBe(folded);
   });
+
+  test("packed concepts unpack lazily with and without a dictionary", () => {
+    const plain = unpackLexicon("", "de>grüße;hallo#en>regards~");
+    const first = packedConcept("first", plain, 0);
+    const empty = packedConcept("empty", plain, 1);
+
+    expect(first).toBeInstanceOf(Concept);
+    expect(first.terms).toStrictEqual({
+      de: ["grüße", "hallo"],
+      en: ["regards"],
+    });
+    expect(first.terms).toBe(first.terms);
+    expect(empty.terms).toStrictEqual({});
+
+    const entries = [
+      "grüß",
+      "$!e",
+      ...Array.from({ length: 87 }, () => "x"),
+      "$!en",
+    ];
+
+    const compressed = unpackLexicon(
+      entries.join("\n"),
+      'de>$";%!#en>regards;$\\;$ä;%&;$'
+    );
+
+    const expanded = packedConcept("expanded", compressed, 0);
+
+    expect(expanded.terms).toStrictEqual({
+      de: ["grüße", "grüßen"],
+      en: ["regards", "$\\", "$ä", "%&", "$"],
+    });
+    expect(wordPattern(expanded).test("Viele Grüße")).toBe(true);
+    expect(wordPattern(expanded).test("Viele Grüßen")).toBe(true);
+  });
 });
 
 describe("concept fixtures", () => {
@@ -267,42 +303,6 @@ const structural: readonly Allowed[] = [
     part: "facebook|github",
     reason: "social network domains",
   },
-  { file: "markdown-tables.ts", part: "display\\s*:\\s*none", reason: "CSS" },
-  {
-    file: "markdown-tables.ts",
-    part: "none|presentation",
-    reason: "ARIA roles",
-  },
-  {
-    file: "markdown-tables.ts",
-    part: "euro|pound|yen|dollar",
-    reason: "HTML entities",
-  },
-  {
-    file: "markdown-tables.ts",
-    part: "monospace|consolas",
-    reason: "CSS font names",
-  },
-  {
-    file: "markdown-tables.ts",
-    part: "Traceback |Error:",
-    reason: "program output",
-  },
-  {
-    file: "markdown-tables.ts",
-    part: "signature|gmail_quote",
-    reason: "client class names",
-  },
-  { file: "markdown-tables.ts", part: "white-space", reason: "CSS" },
-  {
-    file: "markdown.ts",
-    part: "javascript|vbscript|data",
-    reason: "URL schemes",
-  },
-  { file: "markdown.ts", part: "visibility", reason: "CSS" },
-  { file: "markdown.ts", part: "(?:https?|ftp)", reason: "URL schemes" },
-  { file: "markdown.ts", part: "zwnj|zwj|shy", reason: "HTML entities" },
-  { file: "markdown.ts", part: "nbsp|ensp|emsp", reason: "HTML entities" },
   {
     file: "meeting.ts",
     part: "teams\\.microsoft\\.com",

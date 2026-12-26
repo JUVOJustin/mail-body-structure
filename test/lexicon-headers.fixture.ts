@@ -1,5 +1,4 @@
-import { htmlMailMarkdown } from "../src/markdown.ts";
-import { codedLines } from "./sections.test-utils.ts";
+import { codedLines, storedHtmlMarkdown } from "./sections.test-utils.ts";
 import type { SectionCase } from "./sections.test-utils.ts";
 
 const kase = (
@@ -1158,7 +1157,7 @@ const delivered = (
     id,
     lang,
     scenario,
-    htmlMailMarkdown(stored),
+    storedHtmlMarkdown(stored),
     entries.map(([code]) => code).join(" "),
     {
       author: "Kim",

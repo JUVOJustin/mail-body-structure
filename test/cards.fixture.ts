@@ -2146,7 +2146,7 @@ const orchidIntro =
   '<p>Review the <a href="https://help.orchid.example/report">report</a> before Friday.</p>';
 
 const orchidIcon = (network: string, label: string, target: string) =>
-  `[![${label}](https://assets.orchid.example/${network}.png)](https://${target} "${label}")`;
+  `[![${label}](https://assets.orchid.example/${network}.png)](https://${target})`;
 
 const orchidText = [
   "Review the [report](https://help.orchid.example/report) before Friday.",
@@ -2318,7 +2318,7 @@ const copiedFooters = (
       "a request below it",
       ["</table>", "</table><p>Use the second link to confirm.</p>"],
       "T T F F F F F F F T",
-      ['"linkedin")', '"linkedin")\n\nUse the second link to confirm.'],
+      ["orchid-ltd-)", "orchid-ltd-)\n\nUse the second link to confirm."],
     ],
   ] as const
 ).map(([id, scenario, [original, copy], codes, text = [original, copy]]) =>

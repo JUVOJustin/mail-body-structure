@@ -34,20 +34,133 @@ export type Terms = readonly string[] | NotApplicable;
 export type Catalog = Readonly<Record<Language, Terms>> &
   Readonly<Partial<Record<string, Terms>>>;
 
+const lazyRead = Symbol("read");
+
+interface LazyCatalog {
+  readonly [lazyRead]: () => Catalog;
+}
+
 /** One concept of the vocabulary and its words by language. */
 export class Concept {
   readonly name: string;
-  readonly terms: Catalog;
+  readonly #read: () => Catalog;
 
-  constructor(name: string, terms: Catalog) {
+  constructor(name: string, terms: Catalog | LazyCatalog) {
     this.name = name;
-    this.terms = terms;
+    this.#read = lazyRead in terms ? terms[lazyRead] : () => terms;
+  }
+
+  get terms() {
+    return this.#read();
   }
 }
 
 /** A concept with its words by language. */
 export const concept = (name: string, terms: Catalog) =>
   new Concept(name, terms);
+
+const tokenAlphabet =
+  "!\"#&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[]^_abcdefghijklmnopqrstuvwxyz|}~";
+
+const tokenCount = tokenAlphabet.length;
+let cachedTokenSlot: Int16Array | undefined;
+
+const getTokenSlot = () => {
+  if (cachedTokenSlot === undefined) {
+    cachedTokenSlot = new Int16Array(128).fill(-1);
+
+    for (let at = 0; at < tokenCount; at += 1) {
+      const code = tokenAlphabet.codePointAt(at);
+
+      if (code !== undefined) {
+        cachedTokenSlot[code] = at;
+      }
+    }
+  }
+
+  return cachedTokenSlot;
+};
+
+const expandTokens = (
+  text: string,
+  table: readonly string[],
+  slots: Int16Array
+) => {
+  let out = "";
+  let from = 0;
+
+  for (let at = 0; at < text.length - 1; at += 1) {
+    const code = text.codePointAt(at);
+
+    if (code === 36 || code === 37) {
+      const next = text.codePointAt(at + 1) ?? 128;
+      const slot = next < 128 ? slots[next] : -1;
+
+      const value =
+        slot >= 0 ? table[(code === 36 ? 0 : tokenCount) + slot] : undefined;
+
+      if (value !== undefined) {
+        out += `${text.slice(from, at)}${value}`;
+        at += 1;
+        from = at + 1;
+      }
+    }
+  }
+
+  return from === 0 ? text : out + text.slice(from);
+};
+
+const decodeLexicon = (dict: string, body: string) => {
+  let decoded = body;
+
+  if (dict) {
+    const slots = getTokenSlot();
+    const entries = dict.split("\n");
+    const table: string[] = [];
+
+    for (const entry of entries) {
+      table.push(expandTokens(entry, table, slots));
+    }
+
+    decoded = expandTokens(body, table, slots);
+  }
+
+  return decoded.split("~").map((entry) => {
+    const catalog: Record<string, readonly string[]> = {};
+
+    for (const part of entry.split("#")) {
+      const split = part.indexOf(">");
+
+      if (split > 0) {
+        catalog[part.slice(0, split)] = part.slice(split + 1).split(";");
+      }
+    }
+
+    // SAFETY: absent language keys are treated identically to `notApplicable` by `listed()`.
+    return catalog as Catalog;
+  });
+};
+
+/**
+ * Lazily decodes a packed lexicon table built for `dist/`. The table unpacks at most once, on
+ * first access to any of its concepts.
+ */
+export const unpackLexicon = (dict: string, body: string) => {
+  let tables: Catalog[] | undefined;
+
+  return (index: number) => {
+    tables ??= decodeLexicon(dict, body);
+
+    return tables[index];
+  };
+};
+
+/** A concept whose catalog unpacks lazily from a packed lexicon table. */
+export const packedConcept = (
+  name: string,
+  load: (index: number) => Catalog,
+  index: number
+) => new Concept(name, { [lazyRead]: () => load(index) });
 
 const listed = (terms: Terms | undefined) =>
   terms === undefined || "notApplicable" in terms ? [] : terms;
@@ -118,6 +231,13 @@ export const termsOf = (...concepts: readonly Concept[]) =>
 /** The words of one language of a concept, or none. */
 export const termsIn = (item: Concept, language: string) =>
   listed(item.terms[language]);
+
+/**
+ * One alternation of the words that the concepts have in one language, for a rule that pairs
+ * the words of that language only.
+ */
+export const inLanguage = (language: string, ...concepts: readonly Concept[]) =>
+  `(?:${concepts.flatMap((item) => termsIn(item, language)).join("|") || "(?!)"})`;
 
 /** One non-capturing alternation of every word of the concepts. */
 export const anyOf = (...concepts: readonly Concept[]) =>

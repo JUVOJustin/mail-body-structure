@@ -122,8 +122,10 @@ import {
   unauthorisedThirdParty,
   withoutWriterNotice,
 } from "./signature-lexicon.ts";
-import { signatureLinkText } from "./signature-links.ts";
+import { signatureLinkText, standaloneImage } from "./signature-links.ts";
 import { teamFooterStart } from "./team-footer.ts";
+
+export { standaloneImage } from "./signature-links.ts";
 
 const seatWords = () => termsIn(registeredOffice, "de");
 
@@ -209,9 +211,6 @@ const referLead = () =>
 const introLeads = () => [referLead(), anyOf(privacyHeading)].join("|");
 
 const noticeIntro = new Pattern(() => `^(?:${introLeads()})${wordEnd}`, "iu");
-
-export const standaloneImage =
-  /^(?:!\[[^\][\n]*\]\([^)\n]+\)|\[cid:[^\]\n]+\])$/iu;
 
 const identity =
   /^(?:\p{Lu}[\p{L}\p{M}’'-]*(?: +(?:\p{Lu}[\p{L}\p{M}’'-]*|de|van|von|da|der|den|del|della|di|dos|du|ten|ter|zu|zur)){0,4}|\p{Lo}[\p{Lo}\p{M}’'·-]*(?: +\p{Lo}[\p{Lo}\p{M}’'·-]*){0,3})$/u;
@@ -1035,10 +1034,10 @@ const requestsBelong = (text: string) => {
     .every((statement) => statementBelongs(statement, misdirected, riskNotice));
 };
 
-const englishDisclaimer = (text: string) =>
+const englishDisclaimer = (text: string, hasConfidentiality: boolean) =>
   text.length >= englishDisclaimerLength &&
   disclaimerFrame.test(text) &&
-  (confidentialityWord.test(text) || unauthorisedThirdParty.test(text)) &&
+  (hasConfidentiality || unauthorisedThirdParty.test(text)) &&
   (englishMisdelivery.test(text) || englishRestriction.test(text));
 
 const cjkDisclaimerLength = 26;
@@ -1080,20 +1079,23 @@ const polishConjunction = /(?<!\p{L})i(?!\p{L})/gu;
 
 const matchesDisclaimer = (text: string) => {
   const trimmed = text.trim();
+  const hasConfidentiality = confidentialityWord.test(trimmed);
 
   const polish =
+    hasConfidentiality &&
     trimmed.length >= polishDisclaimerLength &&
     disclaimerFrame.test(trimmed) &&
     polishDisclaimerTopic.test(trimmed);
 
   const disclaims =
-    englishDisclaimer(trimmed) ||
+    englishDisclaimer(trimmed, hasConfidentiality) ||
     (polish && polishDisclaimerScope.test(trimmed)) ||
     cjkDisclaimer(trimmed) ||
     addresseeNotice(trimmed) ||
-    disclaimer.some(
-      ([topic, scope]) => topic.test(trimmed) && scope.test(trimmed)
-    );
+    (hasConfidentiality &&
+      disclaimer.some(
+        ([topic, scope]) => topic.test(trimmed) && scope.test(trimmed)
+      ));
 
   return (
     disclaims &&
