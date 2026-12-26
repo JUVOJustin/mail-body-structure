@@ -33,12 +33,13 @@ const splitLength = 120;
 /** All of several needs, the letters first, because they are the quickest to look up. */
 export const joined = (needs: readonly Need[]) =>
   needs.length > 1
-    ? {
+    ? ({
         every: [
-          ...needs.filter((need) => need && "text" in need),
-          ...needs.filter((need) => need && !("text" in need)),
+          ...needs.filter((need) => need?.kind === 0),
+          ...needs.filter((need) => need !== undefined && need.kind !== 0),
         ],
-      }
+        kind: 1,
+      } satisfies Need)
     : needs[0];
 
 const needOfBranches = (branches: readonly Sequence[]) => {
@@ -58,7 +59,7 @@ const needOfBranches = (branches: readonly Sequence[]) => {
     some.push(need);
   }
 
-  return { some };
+  return { kind: 2, some } satisfies Need;
 };
 
 const startsLowSurrogate = (text: string, at: number) =>

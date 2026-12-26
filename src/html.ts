@@ -17,6 +17,7 @@ import {
   isYahooForward,
   isYahooQuote,
 } from "./html-evidence.ts";
+import { walkHtmlText } from "./html-text.ts";
 import { markTextSignature, startsWithHistory } from "./index.ts";
 import { inspectMailLink } from "./link-warning.ts";
 import type { MailLinkWarning } from "./link-warning.ts";
@@ -80,22 +81,6 @@ interface Boundary {
   gmailWrapper: boolean;
   nestedQuotes: number;
 }
-
-const ignored = new Set(["script", "style", "head", "title", "template"]);
-
-const blocks = new Set([
-  "p",
-  "div",
-  "li",
-  "tr",
-  "h1",
-  "h2",
-  "h3",
-  "h4",
-  "h5",
-  "h6",
-  "blockquote",
-]);
 
 interface TextRange {
   start: number;
@@ -592,60 +577,13 @@ const project = (
     wrapReplyHistory(fragment, subject);
   }
 
-  const chunks: string[] = [];
   const boundaries: Boundary[] = [];
   const anchors: AnchorRange[] = [];
-  let length = 0;
   let quotes = 0;
   let protectedDepth = 0;
   const evidence: HtmlEvidence[] = [];
 
-  const append = (text: string) => {
-    chunks.push(text);
-    length += text.length;
-  };
-
-  const atLineEnd = () => {
-    for (let i = chunks.length - 1; i >= 0; i -= 1) {
-      if (chunks[i]) {
-        return chunks[i].endsWith("\n");
-      }
-    }
-
-    return true;
-  };
-
-  let preBreak = -1;
-  let preDepth = 0;
-
-  const afterPreBreak = (value: string) => {
-    if (length !== preBreak || preDepth) {
-      return value;
-    }
-
-    const rest = value.replace(/^[ \t]+/u, "");
-    const lineBreak = /^(?:\r\n|\r|\n)/u.exec(rest);
-
-    if (!lineBreak) {
-      return rest;
-    }
-
-    preBreak = -1;
-
-    return rest.slice(lineBreak[0].length);
-  };
-
-  const takesPreBreak = () => {
-    const taken = length === preBreak;
-    preBreak = -1;
-
-    return taken;
-  };
-
-  interface CloseElement {
-    block: boolean;
-
-    endsLine?: boolean;
+  interface ElementState {
     boundary?: Boundary;
     anchor?: AnchorRange;
     literal: boolean;
@@ -655,156 +593,84 @@ const project = (
   let literalDepth = 0;
   let previousOpaqueEnd = -1;
   let activeAnchor: AnchorRange | undefined;
-  const pending: (HtmlNode | CloseElement)[] = fragment.childNodes.toReversed();
 
-  const closeElement = (node: CloseElement) => {
-    if (node.anchor) {
-      node.anchor.end = length;
-      activeAnchor = undefined;
-    }
-
-    if (node.protectedContent) {
-      protectedDepth -= 1;
-    }
-
-    if (node.literal) {
-      literalDepth -= 1;
-      previousOpaqueEnd = length;
-    }
-
-    if (node.endsLine) {
-      preDepth -= 1;
-    }
-
-    if (node.endsLine && !atLineEnd()) {
-      append("\n");
-      preBreak = length;
-    } else if (node.block && !takesPreBreak()) {
-      append("\n");
-    }
-
-    const { boundary } = node;
-
-    if (boundary) {
-      boundary.nextBoundary = boundaries.length;
-      boundary.end =
-        boundary.gmailWrapper && quotes > boundary.nestedQuotes
-          ? boundary.start
-          : length;
-    }
-  };
-
-  const openLine = (tag: string) => {
-    if (tag === "pre") {
-      preDepth += 1;
-    }
-
-    if (tag !== "br") {
-      return false;
-    }
-
-    if (!takesPreBreak()) {
-      append("\n");
-    }
-
-    return true;
-  };
-
-  const openElement = (node: DefaultTreeAdapterTypes.Element) => {
-    const tag = node.tagName;
-
-    if (openLine(tag)) {
-      return;
-    }
-
-    if (tag === "blockquote") {
-      quotes += 1;
-    }
-
-    const marker = structured ? openBoundary(node, length, quotes) : undefined;
-
-    if (marker) {
-      boundaries.push(marker);
-    }
-
-    const block = blocks.has(tag);
-    const endsLine = tag === "pre";
-
-    const literal = readMentions && opaqueElement(node);
-    const protectedContent = protect && (literal || dataTable(node));
-
-    if (protectedContent) {
-      protectedDepth += 1;
-    }
-
-    if (literal) {
-      literalDepth += 1;
-
-      if (activeAnchor) {
-        activeAnchor.opaqueContent = true;
+  const text = walkHtmlText<ElementState>(fragment, {
+    onClose: (state, length) => {
+      if (state.anchor) {
+        state.anchor.end = length;
+        activeAnchor = undefined;
       }
-    }
 
-    const anchor =
-      readMentions && !literalDepth
-        ? htmlAnchor(node, length, previousOpaqueEnd !== length)
+      if (state.protectedContent) {
+        protectedDepth -= 1;
+      }
+
+      if (state.literal) {
+        literalDepth -= 1;
+        previousOpaqueEnd = length;
+      }
+
+      const { boundary } = state;
+
+      if (boundary) {
+        boundary.nextBoundary = boundaries.length;
+        boundary.end =
+          boundary.gmailWrapper && quotes > boundary.nestedQuotes
+            ? boundary.start
+            : length;
+      }
+    },
+    onOpen: (node, length) => {
+      if (node.tagName === "blockquote") {
+        quotes += 1;
+      }
+
+      const marker = structured
+        ? openBoundary(node, length, quotes)
         : undefined;
 
-    if (anchor) {
-      anchors.push(anchor);
-      activeAnchor = anchor;
-    }
+      if (marker) {
+        boundaries.push(marker);
+      }
 
-    if (block || endsLine || marker || anchor || literal || protectedContent) {
-      pending.push({
-        anchor,
-        block,
-        boundary: marker,
-        endsLine,
-        literal,
-        protectedContent,
-      });
-    }
-  };
+      const literal = readMentions && opaqueElement(node);
+      const protectedContent = protect && (literal || dataTable(node));
 
-  while (pending.length) {
-    const node = pending.pop();
+      if (protectedContent) {
+        protectedDepth += 1;
+      }
 
-    if (!node) {
-      continue;
-    }
+      if (literal) {
+        literalDepth += 1;
 
-    if ("block" in node) {
-      closeElement(node);
-      continue;
-    }
+        if (activeAnchor) {
+          activeAnchor.opaqueContent = true;
+        }
+      }
 
-    if ("value" in node && node.nodeName === "#text") {
-      const value = afterPreBreak(node.value.replaceAll("\u00A0", " "));
+      const anchor =
+        readMentions && !literalDepth
+          ? htmlAnchor(node, length, previousOpaqueEnd !== length)
+          : undefined;
 
+      if (anchor) {
+        anchors.push(anchor);
+        activeAnchor = anchor;
+      }
+
+      return marker || anchor || literal || protectedContent
+        ? { anchor, boundary: marker, literal, protectedContent }
+        : undefined;
+    },
+    onText: (value, length) => {
       if (protectedDepth) {
         for (const match of value.matchAll(/\S[^\r\n]*/gu)) {
           const start = length + match.index;
           evidence.push({ end: start + 1, start });
         }
       }
-
-      append(value);
-      continue;
-    }
-
-    if (!("tagName" in node) || ignored.has(node.tagName)) {
-      continue;
-    }
-
-    openElement(node);
-
-    for (let i = node.childNodes.length - 1; i >= 0; i -= 1) {
-      pending.push(node.childNodes[i]);
-    }
-  }
-
-  const text = chunks.join("");
+    },
+  });
 
   if (linkWarnings) {
     for (const anchor of anchors) {
@@ -828,8 +694,7 @@ const project = (
   return { boundaries, evidence, mentions, text };
 };
 
-export const htmlToText = (html: string) =>
-  normalize({ ...project(html, false, false), kind: "text" }).text;
+export { htmlToText } from "./html-text.ts";
 
 const structureHint =
   /<blockquote\b|gmail_quote|divRplyFwdMsg|border-top|border-style:\s*solid\s+none|yahoo_quoted|moz-signature|gmail_signature|data-smartmail|protonmail_signature_block|AppleMailSignature|id=["']?Signature\b/iu;

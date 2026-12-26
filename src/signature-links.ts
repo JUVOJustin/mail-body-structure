@@ -8,6 +8,9 @@ const displayedPhone = /^[\p{Nd}\s+()./-]+$/u;
 export const isProjectedImage = (text: string) =>
   /^!\[image\]\(cid:image(?:#size=\d+x\d+)?\)$/u.test(text);
 
+export const standaloneImage =
+  /^(?:!\[[^\][\n]*\]\([^)\n]+\)|\[cid:[^\]\n]+\])$/iu;
+
 export const signatureLinkText = (label: string, href: string) => {
   if (label.length > 2048) {
     return label;

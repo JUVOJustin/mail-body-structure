@@ -1,9 +1,9 @@
 import { expect, test } from "vitest";
 
 import { parseMailBody, renderMailBody } from "../src/body.ts";
+import { parseHtmlMailBody } from "../src/body/html.ts";
 import { parseHtmlEmailBody } from "../src/html.ts";
 import { inspectMailLink } from "../src/index.ts";
-import { htmlMailMarkdown } from "../src/markdown.ts";
 
 const target = "https://portal.example.other.test/open?token=private";
 const html = `<a href="${target}"><strong>portal</strong>.example</a>`;
@@ -15,9 +15,25 @@ const warning = {
 };
 
 test("a link retains the warning and formatting with or without the target", () => {
-  const marked = htmlMailMarkdown(html, { suspiciousLinks: "mark" });
+  const parsed = parseHtmlMailBody(html);
+
+  const marked = renderMailBody(parsed, {
+    format: "markdown",
+    renderElement: (element, { renderChildren }) => {
+      if (
+        element.tag === "a" &&
+        element.attributes?.href &&
+        element.attributes.linkWarning
+      ) {
+        return `[${renderChildren()}](${element.attributes.href} "mail:${element.attributes.linkWarning.reason}")`;
+      }
+    },
+  });
+
   expect(marked).toContain('"mail:host-mismatch"');
-  expect(htmlMailMarkdown(html)).not.toContain("mail:host-mismatch");
+  expect(renderMailBody(parsed, { format: "markdown" })).not.toContain(
+    "mail:host-mismatch"
+  );
   expect(parseHtmlEmailBody(html).linkWarnings).toEqual([warning]);
 
   for (const input of [
@@ -52,14 +68,13 @@ test("a link retains the warning and formatting with or without the target", () 
     expect(renderMailBody(removed, { format: "text" })).not.toContain(
       "private"
     );
+    expect(renderMailBody(removed, { format: "markdown" })).toContain(
+      "**portal**"
+    );
+    expect(renderMailBody(removed, { format: "markdown" })).not.toContain(
+      "other.test"
+    );
   }
-
-  expect(htmlMailMarkdown(html, { suspiciousLinks: "remove" })).toContain(
-    "**portal**"
-  );
-  expect(htmlMailMarkdown(html, { suspiciousLinks: "remove" })).not.toContain(
-    "other.test"
-  );
 });
 
 test("a title cannot grant trust or create a warning, and removal leaves ordinary links alone", () => {
@@ -73,7 +88,7 @@ test("a title cannot grant trust or create a warning, and removal leaves ordinar
 
   expect(JSON.stringify(doc)).not.toContain("linkWarning");
   expect(renderMailBody(doc)).toContain("https://portal.example/");
-  expect(htmlMailMarkdown(input, { suspiciousLinks: "remove" })).toContain(
+  expect(renderMailBody(doc, { format: "markdown" })).toContain(
     "https://portal.example/"
   );
 });
@@ -113,7 +128,12 @@ test("compares whole hosts, ignores invisible separators and distinguishes redir
 test("removal keeps a URL label inert even when Markdown normally autolinks it", () => {
   for (const label of ["https://portal.example/", "www.portal.example"]) {
     const source = `<a href="${target}">${label}</a>`;
-    const value = htmlMailMarkdown(source, { suspiciousLinks: "remove" });
+
+    const value = renderMailBody(
+      parseHtmlMailBody(source, { suspiciousLinks: "remove" }),
+      { format: "markdown" }
+    );
+
     const output = renderMailBody(parseMailBody({ format: "markdown", value }));
     expect(output).toContain(label);
     expect(output).not.toContain("href=");

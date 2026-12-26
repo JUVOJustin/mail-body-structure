@@ -27,7 +27,10 @@ import { roleMailbox } from "./mail-domain.ts";
 import { Pattern } from "./pattern.ts";
 import { perRow } from "./row-cache.ts";
 import { lettersOf } from "./sender-words.ts";
+import { sourceLines } from "./structure.ts";
 import { comparable, plainLine } from "./thread.ts";
+
+export { sourceLines } from "./structure.ts";
 
 export const signatureDelimiter = /^\\?-\\?-[ \t]*$/u;
 
@@ -434,24 +437,6 @@ const historyLine = (lines: string[], i: number) =>
   (quoted.test(lines[i]) ||
     isAttribution(lines, i) ||
     outlookHeader(lines, i) !== null);
-
-export const sourceLines = (source: string) => {
-  const lines: string[] = [];
-  const offsets = [0];
-  let position = 0;
-
-  const endings = /\r\n|[\r\n]/gu;
-
-  for (let match = endings.exec(source); match; match = endings.exec(source)) {
-    lines.push(source.slice(position, match.index));
-    position = match.index + match[0].length;
-    offsets.push(position);
-  }
-
-  lines.push(source.slice(position));
-
-  return { lines, offsets };
-};
 
 /** Accepts an empty suffix or one that begins with a quotation history marker. */
 export const startsWithHistory = (text: string) => {

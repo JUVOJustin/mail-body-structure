@@ -7,12 +7,12 @@ import {
   parseEmailBody,
 } from "../src/index.ts";
 import type { SectionKind } from "../src/index.ts";
-import { textMailMarkdown } from "../src/markdown.ts";
 import { cases, malformedHistory } from "./quotes.fixture.ts";
 import {
   bodyOf,
   describeSections,
   preparedPaths,
+  storedTextMarkdown,
 } from "./sections.test-utils.ts";
 
 describeSections("quotes", cases);
@@ -39,7 +39,7 @@ test("a complete Outlook header reads alike on every prepared path", () => {
 
 const withStored = (bodies: readonly string[]) =>
   bodies
-    .flatMap((body) => [body, textMailMarkdown(body)])
+    .flatMap((body) => [body, storedTextMarkdown(body)])
     .map((body, at) => [at, body] as const);
 
 test.each(withStored(truncated))(
@@ -106,7 +106,10 @@ test.each([
 });
 
 test("mixed line endings in stored Markdown keep every row", () => {
-  const stored = textMailMarkdown("Hallo **fett\r\nZeile 2\n> zitiert\r> alt");
+  const stored = storedTextMarkdown(
+    "Hallo **fett\r\nZeile 2\n> zitiert\r> alt"
+  );
+
   const paths = preparedPaths(stored);
 
   expect(paths.problems).toStrictEqual([]);

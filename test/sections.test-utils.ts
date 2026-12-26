@@ -4,6 +4,8 @@ import { describe, expect, test } from "vitest";
 
 import { parseMailBody, renderMailBody } from "../src/body.ts";
 import type { BodyElement, BodyNode, MailBodyDocument } from "../src/body.ts";
+import { parseHtmlMailBody } from "../src/body/html.ts";
+import { parseTextMailBody } from "../src/body/text.ts";
 import { htmlMailStructure, parseHtmlEmailBody } from "../src/html.ts";
 import {
   alignMailStructure,
@@ -27,7 +29,6 @@ import type {
   SignatureEvidence,
   ThreadMessage,
 } from "../src/index.ts";
-import { htmlMailMarkdown } from "../src/markdown.ts";
 import { textChecksum } from "../src/structure.ts";
 
 /**
@@ -294,6 +295,50 @@ interface StoredMail {
 
 const storedMails = new Map<string, StoredMail>();
 
+const decodeCid = (raw: string) => {
+  try {
+    return decodeURIComponent(raw);
+  } catch {
+    return raw;
+  }
+};
+
+export const storedHtmlMarkdown = (
+  html: string,
+  contentImage?: (cid: string) => string | undefined
+) =>
+  renderMailBody(parseHtmlMailBody(html), {
+    format: "markdown",
+    renderElement: (element, { renderChildren }) => {
+      if (element.tag === "signature") {
+        return renderChildren();
+      }
+
+      if (element.tag === "img") {
+        const src = element.attributes?.src ?? "";
+        const alt = element.attributes?.alt ?? "";
+
+        if (/^cid:/iu.test(src)) {
+          const id = decodeCid(src.slice(4))
+            .trim()
+            .replace(/^<(?<inner>.*)>$/u, "$<inner>")
+            .trim();
+
+          const resolved = contentImage?.(id);
+
+          return resolved ? `![${alt}](${resolved})` : alt;
+        }
+      }
+    },
+  });
+
+export const storedTextMarkdown = (text: string) =>
+  renderMailBody(parseTextMailBody(text), {
+    format: "markdown",
+    renderElement: (element, { renderChildren }) =>
+      element.tag === "signature" ? renderChildren() : undefined,
+  });
+
 const storedMail = (item: SectionCase, html: string, id: string) => {
   const key = `${item.id}\u0000${id}\u0000${html}`;
   const cached = storedMails.get(key);
@@ -305,8 +350,8 @@ const storedMail = (item: SectionCase, html: string, id: string) => {
   const { contentImage } = item;
 
   const body = contentImage
-    ? htmlMailMarkdown(html, { contentImage: (cid) => contentImage(cid, id) })
-    : htmlMailMarkdown(html);
+    ? storedHtmlMarkdown(html, (cid) => contentImage(cid, id))
+    : storedHtmlMarkdown(html);
 
   const stored: StoredMail = { body };
 

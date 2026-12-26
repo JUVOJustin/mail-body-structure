@@ -13,11 +13,20 @@ import type {
   BodyTag,
   MailBodyDocument,
 } from "./body-document.ts";
+import { renderMarkdownBody } from "./body-markdown-render.ts";
+import type { ElementRenderer } from "./body-markdown-render.ts";
 import { keepsAuthoredText } from "./evidence.ts";
 import { mentionFromLink } from "./mentions.ts";
 
+export type { RenderElementContext } from "./body-markdown-render.ts";
+
 export interface RenderMailOptions {
-  format?: "html" | "text";
+  format?: "html" | "text" | "markdown";
+  /**
+   * Customize how a `BodyElement` renders in `html`, `text`, or `markdown`. Return a string to
+   * replace the element's output, or `undefined` to fall back to the built-in renderer.
+   */
+  renderElement?: ElementRenderer;
 }
 
 const htmlEscapeChars = /[&<>]/u;
@@ -141,59 +150,84 @@ const imageHtml = (attributes: BodyAttributes) => {
 
 const emptyAttrs: BodyAttributes = {};
 
-const renderHtml: (node: BodyNode) => string = (node) => {
+const renderHtmlNode: (
+  node: BodyNode,
+  renderElement?: ElementRenderer
+) => string = (node, renderElement) => {
   if (node.type === "text") {
     return escapeText(node.value);
   }
 
-  const { tag, children } = node;
-  const attributes = node.attributes ?? emptyAttrs;
+  const renderChildren = () => {
+    let content = "";
 
-  if (!isBodyTag(tag)) {
-    return "";
-  }
-
-  if (tag === "br" || tag === "hr") {
-    return `<${tag}>`;
-  }
-
-  if (tag === "img") {
-    return imageHtml(attributes);
-  }
-
-  let content = "";
-
-  for (const child of children) {
-    content += renderHtml(child);
-  }
-
-  if (tag === "pre" && content.startsWith("\n")) {
-    return `<pre>\n${content}</pre>`;
-  }
-
-  if (tag === "a") {
-    const href = targetLink(attributes);
-
-    return href ? `<a${attribute("href", href)}>${content}</a>` : content;
-  }
-
-  if (tag === "signature") {
-    if (keepsAuthoredText(attributes.signatureEvidence)) {
-      return `<div>${content}</div>`;
+    for (const child of node.children) {
+      content += renderHtmlNode(child, renderElement);
     }
 
-    return `<div class="moz-signature">${content}</div>`;
+    return content;
+  };
+
+  const renderDefault = () => {
+    const { tag } = node;
+    const attributes = node.attributes ?? emptyAttrs;
+
+    if (!isBodyTag(tag)) {
+      return "";
+    }
+
+    if (tag === "br" || tag === "hr") {
+      return `<${tag}>`;
+    }
+
+    if (tag === "img") {
+      return imageHtml(attributes);
+    }
+
+    const content = renderChildren();
+
+    if (tag === "pre" && content.startsWith("\n")) {
+      return `<pre>\n${content}</pre>`;
+    }
+
+    if (tag === "a") {
+      const href = targetLink(attributes);
+
+      return href ? `<a${attribute("href", href)}>${content}</a>` : content;
+    }
+
+    if (tag === "signature") {
+      if (keepsAuthoredText(attributes.signatureEvidence)) {
+        return `<div>${content}</div>`;
+      }
+
+      return `<div class="moz-signature">${content}</div>`;
+    }
+
+    if (tag === "blockquote") {
+      const marker = attributes.replyHistory === true ? ' type="cite"' : "";
+
+      const cite = attribute("cite", safeQuoteSource(attributes.cite ?? ""));
+
+      return `<blockquote${marker}${cite}>${content}</blockquote>`;
+    }
+
+    return `<${tag}${htmlAttributes(tag, node.attributes)}>${content}</${tag}>`;
+  };
+
+  if (renderElement) {
+    const custom = renderElement(node, {
+      format: "html",
+      renderChildren,
+      renderDefault,
+    });
+
+    if (custom !== undefined) {
+      return custom;
+    }
   }
 
-  if (tag === "blockquote") {
-    const marker = attributes.replyHistory === true ? ' type="cite"' : "";
-
-    const cite = attribute("cite", safeQuoteSource(attributes.cite ?? ""));
-
-    return `<blockquote${marker}${cite}>${content}</blockquote>`;
-  }
-
-  return `<${tag}${htmlAttributes(tag, node.attributes)}>${content}</${tag}>`;
+  return renderDefault();
 };
 
 const blocks = new Set<BodyTag>([
@@ -262,8 +296,23 @@ const signatureText = (
 
 type ColumnReservations = Map<number, { nextColumn: number; untilRow: number }>;
 
-const plain = {
-  children(children: BodyNode[], separator = "\n\n") {
+interface PlainRenderer {
+  children: (children: BodyNode[], separator?: string) => string;
+  list: (list: BodyElement) => string;
+  node: (node: BodyNode) => string;
+  row: (
+    row: BodyElement,
+    layout: boolean,
+    rowIndex: number,
+    reserved: ColumnReservations
+  ) => string;
+  table: (table: BodyElement) => string;
+}
+
+const createPlain: (renderElement?: ElementRenderer) => PlainRenderer = (
+  renderElement
+) => ({
+  children(children, separator = "\n\n") {
     if (children.length === 1 && children[0].type === "text") {
       return children[0].value;
     }
@@ -320,72 +369,88 @@ const plain = {
     return items.join("\n");
   },
 
-  node(node: BodyNode) {
+  node(node) {
     if (node.type === "text") {
       return node.value;
     }
 
-    const { tag, children } = node;
-    const attributes = node.attributes ?? {};
+    const renderDefault = () => {
+      const { tag, children } = node;
+      const attributes = node.attributes ?? {};
 
-    if (!isBodyTag(tag)) {
-      return "";
-    }
-
-    switch (tag) {
-      case "br": {
-        return "\n";
+      if (!isBodyTag(tag)) {
+        return "";
       }
 
-      case "hr": {
-        return "---";
-      }
-
-      case "signature": {
-        return signatureText(
-          this.children(children),
-          attributes.signatureEvidence
-        );
-      }
-
-      case "blockquote": {
-        return this.children(children).split("\n").map(quoteLine).join("\n");
-      }
-
-      case "img": {
-        return (
-          imageAlt(attributes) ?? (imageSource(attributes) ? "[image]" : "")
-        );
-      }
-
-      case "a": {
-        const label = this.children(children);
-        const href = targetLink(attributes);
-
-        if (!href) {
-          return label;
+      switch (tag) {
+        case "br": {
+          return "\n";
         }
 
-        const target = href.replace(/^mailto:/iu, "");
+        case "hr": {
+          return "---";
+        }
 
-        return !label || label === target || label === href
-          ? target
-          : `${label} <${target}>`;
+        case "signature": {
+          return signatureText(
+            this.children(children),
+            attributes.signatureEvidence
+          );
+        }
+
+        case "blockquote": {
+          return this.children(children).split("\n").map(quoteLine).join("\n");
+        }
+
+        case "img": {
+          return (
+            imageAlt(attributes) ?? (imageSource(attributes) ? "[image]" : "")
+          );
+        }
+
+        case "a": {
+          const label = this.children(children);
+          const href = targetLink(attributes);
+
+          if (!href) {
+            return label;
+          }
+
+          const target = href.replace(/^mailto:/iu, "");
+
+          return !label || label === target || label === href
+            ? target
+            : `${label} <${target}>`;
+        }
+
+        case "ol":
+        case "ul": {
+          return this.list(node);
+        }
+
+        case "table": {
+          return this.table(node);
+        }
+
+        default: {
+          return this.children(children);
+        }
       }
+    };
 
-      case "ol":
-      case "ul": {
-        return this.list(node);
-      }
+    if (renderElement) {
+      const custom = renderElement(node, {
+        format: "text",
+        renderChildren: () => this.children(node.children),
+        renderDefault,
+      });
 
-      case "table": {
-        return this.table(node);
-      }
-
-      default: {
-        return this.children(children);
+      if (custom !== undefined) {
+        return custom;
       }
     }
+
+    return renderDefault();
   },
 
   row(
@@ -484,22 +549,32 @@ const plain = {
 
     return lines.filter(Boolean).join(layout ? "\n\n" : "\n");
   },
-};
+});
+
+const defaultPlain = createPlain();
 
 export const renderMailBody = (
   document: MailBodyDocument,
   options: RenderMailOptions = {}
 ) => {
   assertRenderableDocument(document);
-  const { format = "html" } = options;
+  const { format = "html", renderElement } = options;
 
   if (format === "text") {
-    return plain.children(document.children);
+    return (renderElement ? createPlain(renderElement) : defaultPlain).children(
+      document.children
+    );
+  }
+
+  if (format === "markdown") {
+    return renderMarkdownBody(document.children, renderElement);
   }
 
   if (format !== "html") {
     throw new TypeError("Unsupported mail body output format");
   }
 
-  return document.children.map(renderHtml).join("");
+  return document.children
+    .map((node) => renderHtmlNode(node, renderElement))
+    .join("");
 };

@@ -1,5 +1,6 @@
 /** Letters that a text has to hold, with the places of three of their pairs in `pairs`. */
 export interface Letters {
+  readonly kind: 0;
   readonly text: string;
   readonly first: number;
   readonly middle: number;
@@ -12,8 +13,8 @@ export interface Letters {
  */
 export type Need =
   | Letters
-  | { readonly every: readonly Need[] }
-  | { readonly some: readonly Need[] }
+  | { readonly kind: 1; readonly every: readonly Need[] }
+  | { readonly kind: 2; readonly some: readonly Need[] }
   | undefined;
 
 const variants = new Map([
@@ -136,6 +137,7 @@ export const lettersOf = (text: string) => {
 
   return {
     first: pairAt(text, 0),
+    kind: 0,
     last: pairAt(text, last),
     middle: pairAt(text, Math.floor(last / 2)),
     text,
@@ -151,7 +153,7 @@ export const holds: (need: Need) => boolean = (need) => {
     return true;
   }
 
-  if ("text" in need) {
+  if (need.kind === 0) {
     return (
       holdsPair(need.first) &&
       holdsPair(need.last) &&
@@ -160,7 +162,7 @@ export const holds: (need: Need) => boolean = (need) => {
     );
   }
 
-  if ("some" in need) {
+  if (need.kind === 2) {
     for (const part of need.some) {
       if (holds(part)) {
         return true;

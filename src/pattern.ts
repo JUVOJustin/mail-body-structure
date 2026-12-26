@@ -47,22 +47,18 @@ const partsOf: (
 const anyPlace = -1;
 
 const placeOf = ({ need }: Part) => {
-  if (need === undefined || "some" in need) {
+  if (need === undefined || need.kind === 2) {
     return anyPlace;
   }
 
-  if ("text" in need) {
+  if (need.kind === 0) {
     return need.middle;
   }
 
   let longest: Letters | undefined;
 
   for (const part of need.every) {
-    if (
-      part &&
-      "text" in part &&
-      part.text.length > (longest?.text.length ?? 0)
-    ) {
+    if (part?.kind === 0 && part.text.length > (longest?.text.length ?? 0)) {
       longest = part;
     }
   }

@@ -8,8 +8,7 @@ Find what someone wrote in an email. Quote it in a reply, with the old signature
 - **Keep formatting** such as bold, italic, lists, links, inline images and tables.
 - **Flag misleading links** when a visible web address points to another host. Keep the link by default or remove its target.
 - **Find @mentions** in Gmail, Outlook and Zammad messages.
-- **Convert a body** from plain text, HTML or Markdown to HTML or plain text.
-- **Store received mail as Markdown**, with simple data tables intact and newsletter layouts simplified.
+- **Convert a body** from plain text, HTML or Markdown into a JSON-compatible AST, then render to HTML, plain text or extensible Markdown.
 - **Mark the sections in the text** for a display or a model prompt, and strip the marks again.
 
 ```sh
@@ -33,7 +32,7 @@ parseMailBody(input); // The link keeps href and gains attributes.linkWarning.
 parseMailBody(input, { suspiciousLinks: "remove" }); // Keep the label without href.
 ```
 
-[Link warnings and Markdown options](docs/markdown.md#link-warnings) work offline. A different host can also mean legitimate tracking or mail protection.
+Link warnings work offline. A different host can also mean legitimate tracking or mail protection.
 
 ## Read the new text
 
@@ -54,7 +53,7 @@ const newText = children
 
 ## Quote a message
 
-Use the `/body` entry point to parse a message, select the text to quote and render a reply.
+Use the `/body` entry point to parse a message, select the text to quote and render a reply. To avoid loading parsers for unused formats (`parse5` for HTML, `marked` for Markdown), import from `mail-body-structure/body/text` (`parseTextMailBody`), `mail-body-structure/body/html` (`parseHtmlMailBody`) or `mail-body-structure/body/markdown` (`parseMarkdownMailBody`) — all three also export `quoteMailBody` and `renderMailBody`.
 
 ```ts
 import {
@@ -71,7 +70,10 @@ const quote = quoteMailBody(mail);
 
 renderMailBody(quote); // <blockquote type="cite"><p>Approved.</p></blockquote>
 renderMailBody(quote, { format: "text" }); // "> Approved."
+renderMailBody(quote, { format: "markdown" }); // "> Approved."
 ```
+
+`renderMailBody` also accepts `renderElement(element, { format, renderChildren, renderDefault })` to customize how any AST element (such as sized images, mentions, links or signatures) renders into HTML, plain text or custom Markdown.
 
 Both parsers accept an optional context as their second argument:
 
@@ -189,26 +191,36 @@ parseEmailBody(plainAlternative, { structure: stored });
 
 The structure is a small JSON value with line ranges and the client marker behind each one. It applies only to the exact text it was made for. See [client markup evidence](docs/reference.md#client-markup-evidence).
 
-## Store received mail as Markdown
+## Render received mail as extensible Markdown
 
-The `/markdown` entry point converts a received HTML or plain-text body to Markdown with [mdream](https://github.com/harlan-zw/mdream). Recognized reports and receipts keep their rows and columns. Layout tables become paragraphs, tracking pixels disappear, `cid:` images point where your app serves the attachment, and addresses written as text stay links.
+Parse incoming HTML or plain text into a `MailBodyDocument` AST with `parseHtmlMailBody` or `parseTextMailBody` and render it directly to Markdown (or any custom format) via `renderMailBody`:
 
 ```ts
 import {
-  htmlMailMarkdown,
-  textMailMarkdown,
-} from "mail-body-structure/markdown";
+  parseHtmlMailBody,
+  renderMailBody,
+} from "mail-body-structure/body/html";
 
-htmlMailMarkdown(
-  '<table><tr><td><b>Kit Moss</b><br>kit_moss@dock.example</td></tr></table><img src="cid:plan@example.test" alt="Plan">',
-  { contentImage: (id) => attachmentUrls.get(id) }
+const doc = parseHtmlMailBody(
+  '<p><b>Kit Moss</b><br>kit_moss@dock.example</p><img src="cid:plan@example.test" alt="Plan" width="320">'
 );
-// "**Kit Moss**  \nkit_moss@dock.example\n\n![Plan](/files/7)"
 
-textMailMarkdown("Ready.\n> *quoted*"); // "Ready.\n\n> \\*quoted\\*"
+renderMailBody(doc, {
+  format: "markdown",
+  renderElement: (element) => {
+    if (element.tag === "img" && element.attributes?.src?.startsWith("cid:")) {
+      const id = element.attributes.src.slice(4);
+      const url = attachmentUrls.get(id);
+      const size = element.attributes.width
+        ? ` "size=${element.attributes.width}x${element.attributes.height ?? "auto"}"`
+        : "";
+      return url ? `![${element.attributes.alt ?? ""}](${url}${size})` : "";
+    }
+  },
+});
 ```
 
-The converter handles malformed HTML, large bodies and deep nesting. Table handling defaults to `tables: "auto"`. Choose `"flatten"` for paragraphs throughout or `"preserve"` to send all tables to mdream. Pass more mdream plugins as `plugins` and overrides as `tagOverrides`; link pills, mention cards and similar display belong there or in your renderer. Transfer stored client markup to the Markdown with `alignMailStructure`. [Rules, client results and limits](docs/markdown.md)
+Presentation tables flatten into paragraphs, data tables stay GFM pipe tables, unsafe link/image schemes are stripped, and custom AST tags can be rendered through `renderElement`. All entry points run identically in Cloudflare Workers, Node.js, and browsers.
 
 ## Email client features
 

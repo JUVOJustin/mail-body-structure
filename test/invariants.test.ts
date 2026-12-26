@@ -1,9 +1,8 @@
-import { ELEMENT_NODE } from "@mdream/js";
 import { describe, expect, test } from "vitest";
 
+import { parseHtmlMailBody } from "../src/body/html.ts";
 import { createMailThreads, parseEmailBody } from "../src/index.ts";
 import type { ParseOptions } from "../src/index.ts";
-import { isHiddenElement } from "../src/markdown.ts";
 import { rowCache } from "../src/row-cache.ts";
 import { allBodies, testBodies } from "./bodies.test-utils.ts";
 import {
@@ -208,23 +207,17 @@ test("a block that recurs in a quoted mail of the sender hides nothing", () => {
 });
 
 test.each([
-  [{}, false],
-  [{ hidden: "" }, true],
-  [{ hidden: "Until-Found" }, false],
-  [{ style: "color: red; display : none" }, true],
-  [{ hidden: "", style: "display:block" }, false],
-  [{ style: "visibility:hidden" }, true],
-  [{ style: "visibility: collapse" }, true],
-  [{ style: "visibility: visible" }, false],
-])("an element with %o is hidden: %s", (attributes, expected) => {
-  expect(
-    isHiddenElement({
-      attributes,
-      depth: 0,
-      depthMap: new Uint16Array(0),
-      index: 0,
-      name: "div",
-      type: ELEMENT_NODE,
-    })
-  ).toBe(expected);
+  ["", false],
+  [" hidden", true],
+  [' hidden="Until-Found"', false],
+  [' style="color: red; display : none"', true],
+  [' hidden="" style="display:block"', false],
+  [' style="visibility:hidden"', true],
+  [' style="visibility: collapse"', true],
+  [' style="visibility: visible"', false],
+])("an HTML element with%s is hidden: %s", (attributes, expected) => {
+  const doc = parseHtmlMailBody(`<div${attributes}>Secret</div>`);
+  const visible = JSON.stringify(doc).includes("Secret");
+
+  expect(!visible).toBe(expected);
 });

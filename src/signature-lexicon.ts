@@ -825,10 +825,6 @@ const roleWord = new Pattern(() => `^${anyOf(roleLabel)}$`, "iu");
 export const isRoleLabel = (label: string) =>
   roleWord.test(label.trim().replace(labelEnd, "").replace(/\.$/u, ""));
 
-/** Any label of a contact channel. */
-export const isContactLabel = (label: string) =>
-  isMailLabel(label) || isWebLabel(label) || isDialWord(label.trim());
-
 const ruleMarks =
   /^(?:(?:\\?[-_=*~+#─━═—–·•✦✧◆◇]\s*){3,}|(?:\\?[.:|]\s*){5,})$/u;
 

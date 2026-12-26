@@ -10,6 +10,9 @@ import type {
   MailBodyDocument,
   MailBodyInput,
 } from "../src/body.ts";
+import { parseHtmlMailBody } from "../src/body/html.ts";
+import { parseMarkdownMailBody } from "../src/body/markdown.ts";
+import { parseTextMailBody } from "../src/body/text.ts";
 import { parseHtmlEmailBody } from "../src/html.ts";
 import { createMailThreads, keepsAuthoredText } from "../src/index.ts";
 import type { ThreadMessage } from "../src/index.ts";
@@ -143,6 +146,23 @@ describe("formats", () => {
     );
 
     expect(() => parseMailBody(unknown)).toThrow(TypeError);
+  });
+
+  test("format-specific body entry points match parseMailBody with options", () => {
+    const text = "Ready.\n-- \nHarbor desk";
+    const html = '<p><a href="https://other.example/">shop.example</a></p>';
+    const markdown = "[shop.example](https://other.example/)";
+    const options = { suspiciousLinks: "remove" } as const;
+
+    expect(parseTextMailBody(text, options)).toStrictEqual(
+      parseMailBody({ format: "text", value: text }, options)
+    );
+    expect(parseHtmlMailBody(html, options)).toStrictEqual(
+      parseMailBody({ format: "html", value: html }, options)
+    );
+    expect(parseMarkdownMailBody(markdown, options)).toStrictEqual(
+      parseMailBody({ format: "markdown", value: markdown }, options)
+    );
   });
 
   test("plaintext reply quotes, explicit mention, and signature survive as separate elements", () => {
@@ -1218,5 +1238,208 @@ describe("Markdown body tree", () => {
         "signature"
       )
     ).toHaveLength(0);
+  });
+});
+
+describe("markdown rendering and extensible elements", () => {
+  test("renders incoming HTML and plain-text ASTs to clean, safe Markdown", () => {
+    const html = [
+      "<h1>Report</h1>",
+      "<h3>Details</h3>",
+      '<p>See <strong>bold</strong>, <em>italic</em>, <s>old</s>, <code>`a`</code> and <a href="https://ok.example/a(1)">Link</a>.</p>',
+      '<p>Bad <a href="javascript:alert(1)">script</a> and <img src="cid:plan@example.test" alt="Plan [1]" width="320" height="200"> and <img src="javascript:x" alt="Fallback">.</p>',
+      "<pre><code>```ts\nconst x = 1;\n```\n</code></pre>",
+      '<ol start="3"><li>Third<br>line</li><li>Fourth</li></ol>',
+      "<ul><li>Alpha<ul><li>Nested</li></ul></li></ul>",
+      "<blockquote><p>Quoted</p><blockquote><p>Deeper</p></blockquote></blockquote>",
+      "<hr>",
+      '<table><caption>Summary</caption><thead><tr><th align="left">Item</th><th align="center">Qty</th><th align="right">Total</th><th>Note</th></tr></thead><tbody><tr><td>A|B</td><td>2</td><td>10</td><td>ok</td></tr></tbody></table>',
+      '<table role="presentation"><caption>Layout</caption><tr><td>Col 1</td><td>Col 2</td></tr></table>',
+      '<div class="moz-signature"><p>Harbor desk</p></div>',
+    ].join("");
+
+    const doc = parseHtmlMailBody(html);
+    const md = renderMailBody(doc, { format: "markdown" });
+
+    expect(md).toContain("# Report");
+    expect(md).toContain("### Details");
+    expect(md).toContain("**bold**");
+    expect(md).toContain("*italic*");
+    expect(md).toContain("~~old~~");
+    expect(md).toContain("`` `a` ``");
+    expect(md).toContain("[Link](https://ok.example/a%281%29)");
+    expect(md).toContain("Bad script");
+    expect(md).not.toMatch(/javascript:/iu);
+    expect(md).toContain("![Plan \\[1\\]](cid:plan@example.test)");
+    expect(md).toContain("Fallback");
+    expect(md).toContain("````\n```ts\nconst x = 1;\n```\n````");
+    expect(md).toContain("3. Third  \n   line\n4. Fourth");
+    expect(md).toContain("- Alpha\n  - Nested");
+    expect(md).toContain("> Quoted\n>\n>> Deeper");
+    expect(md).toContain("---");
+    expect(md).toContain(
+      "Summary\n\n| Item | Qty | Total | Note |\n| :--- | :---: | ---: | --- |\n| A\\|B | 2 | 10 | ok |"
+    );
+    expect(md).toContain("Layout\n\nCol 1\n\nCol 2");
+    expect(md).toContain("-- \nHarbor desk");
+
+    const plainDoc = parseTextMailBody("Hello *world* <tag>.\n-- \nAda");
+    expect(renderMailBody(plainDoc, { format: "markdown" })).toBe(
+      "Hello \\*world\\* &lt;tag>.\n\n-- \nAda"
+    );
+  });
+
+  test("handles empty tables, mailbox mentions, uncertain signatures, and blank emphasis in Markdown", () => {
+    const doc: MailBodyDocument = {
+      children: [
+        {
+          children: [
+            {
+              attributes: {
+                mention: { address: "ada@example.test", kind: "mailbox" },
+              },
+              children: [{ type: "text", value: "@Ada" }],
+              tag: "a",
+              type: "element",
+            },
+            { type: "text", value: " " },
+            {
+              children: [{ type: "text", value: "   " }],
+              tag: "strong",
+              type: "element",
+            },
+            {
+              attributes: { href: "https://example.test" },
+              children: [],
+              tag: "a",
+              type: "element",
+            },
+          ],
+          tag: "p",
+          type: "element",
+        },
+        {
+          children: [
+            {
+              children: [{ type: "text", value: "Empty" }],
+              tag: "caption",
+              type: "element",
+            },
+          ],
+          tag: "table",
+          type: "element",
+        },
+        {
+          children: [],
+          tag: "table",
+          type: "element",
+        },
+        {
+          attributes: { signatureEvidence: "layout" },
+          children: [{ type: "text", value: "Visible footer" }],
+          tag: "signature",
+          type: "element",
+        },
+        {
+          children: [{ type: "text", value: "-- " }],
+          tag: "signature",
+          type: "element",
+        },
+      ],
+      type: "document",
+    };
+
+    const md = renderMailBody(doc, { format: "markdown" });
+
+    expect(md).toContain("[@Ada](mailto:ada@example.test)");
+    expect(md).toContain("[https://example.test](https://example.test)");
+    expect(md).toContain("Empty");
+    expect(md).toContain("Visible footer");
+    expect(md).not.toContain("-- \n");
+  });
+
+  test("supports extensible renderElement overrides across markdown, html, and text", () => {
+    const html =
+      '<p>See <img src="https://files.example/img.png" alt="Chart" width="640" height="480"></p><div class="moz-signature"><p>Ada</p></div>';
+
+    const doc = parseHtmlMailBody(html);
+
+    const customMarkdown = renderMailBody(doc, {
+      format: "markdown",
+      renderElement(node, { renderChildren, renderDefault }) {
+        if (node.tag === "img" && node.attributes?.src) {
+          const w = node.attributes.width ?? "auto";
+          const h = node.attributes.height ?? "auto";
+
+          return `![${node.attributes.alt ?? ""}](${node.attributes.src} "size=${w}x${h}")`;
+        }
+
+        if (node.tag === "signature") {
+          return `:::signature\n${renderChildren()}\n:::`;
+        }
+
+        return renderDefault();
+      },
+    });
+
+    expect(customMarkdown).toBe(
+      'See ![Chart](https://files.example/img.png "size=640x480")\n\n:::signature\nAda\n:::'
+    );
+
+    const customHtml = renderMailBody(doc, {
+      format: "html",
+      renderElement(node, { renderChildren }) {
+        if (node.tag === "signature") {
+          return `<footer data-custom="1">${renderChildren()}</footer>`;
+        }
+      },
+    });
+
+    expect(customHtml).toContain('<footer data-custom="1"><p>Ada</p></footer>');
+
+    const customText = renderMailBody(doc, {
+      format: "text",
+      renderElement(node) {
+        if (node.tag === "img") {
+          return `[IMG:${node.attributes?.alt ?? ""}]`;
+        }
+      },
+    });
+
+    expect(customText).toContain("[IMG:Chart]");
+  });
+
+  test("decodes entities, task lists, ordered starts, and mentions directly from Markdown tokens", () => {
+    const md = [
+      "#### Heading 4",
+      "##### Heading 5",
+      "###### Heading 6",
+      "",
+      "Ready &amp; &#x1F33F; &#0; &#xD800; &unknown; @[@Robin](mailto:robin@example.test) and @ [Robin](mailto:robin@example.test)",
+      "",
+      "- [x] Done",
+      "- [ ] Open",
+      "",
+      "5. Fifth",
+      "6. Sixth",
+      "",
+      "```",
+      "const a = 1 < 2;",
+      "```",
+      "",
+      "<div>raw</div>",
+    ].join("\n");
+
+    const doc = parseMarkdownMailBody(md);
+    const rendered = renderMailBody(doc, { format: "text" });
+
+    expect(rendered).toContain("Heading 4");
+    expect(rendered).toContain("Heading 6");
+    expect(rendered).toContain("Ready & 🌿 \uFFFD \uFFFD &unknown;");
+    expect(rendered).toContain("- [x] Done");
+    expect(rendered).toContain("- [ ] Open");
+    expect(rendered).toContain("5. Fifth");
+    expect(rendered).toContain("const a = 1 < 2;");
+    expect(rendered).toContain("<div>raw</div>");
   });
 });

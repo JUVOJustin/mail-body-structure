@@ -6,7 +6,7 @@ import {
   originalMessageBanner,
 } from "./lexicon/headers.ts";
 import { Pattern } from "./pattern.ts";
-import { standaloneImage } from "./signature-evidence.ts";
+import { standaloneImage } from "./signature-links.ts";
 import type { MailParseContext } from "./thread.ts";
 
 const contactTokens =
