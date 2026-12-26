@@ -1,6 +1,7 @@
 import { anyOf } from "./lexicon/catalog.ts";
 import { legalForm } from "./lexicon/company.ts";
 import { onDomain, organizationDomain, profileHost } from "./mail-domain.ts";
+import { Pattern } from "./pattern.ts";
 
 const icon =
   /^\[!\[(?<label>[\w-]{1,24})\]\((?<src>https?:\/\/[^\s()]+)(?: "size=\d+x\d+")?\)\]\((?<target>https?:\/\/[^\s()]+)(?: "\k<label>")?\)$/iu;
@@ -101,8 +102,9 @@ const siteLinks = (line: string, site: string) => {
   return named;
 };
 
-const copyright = new RegExp(
-  `^(?:copyright\\s+)?©\\s*\\d{4}\\s+(?<brand>[\\p{L}\\d-]+)(?:,?\\s+(?<form>${anyOf(legalForm)})\\.?)?$`,
+const copyright = new Pattern(
+  () =>
+    `^(?:copyright\\s+)?©\\s*\\d{4}\\s+(?<brand>[\\p{L}\\d-]+)(?:,?\\s+(?<form>${anyOf(legalForm)})\\.?)?$`,
   "iu"
 );
 

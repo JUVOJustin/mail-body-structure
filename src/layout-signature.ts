@@ -2,6 +2,7 @@ import type { LineFeatures } from "./layout-features.ts";
 import { anyOf } from "./lexicon/catalog.ts";
 import { contentHeading as contentHeadings } from "./lexicon/contact.ts";
 import { onDomain, organizationDomain } from "./mail-domain.ts";
+import { Pattern } from "./pattern.ts";
 import { registerRow } from "./register-row.ts";
 import {
   briefReply,
@@ -199,8 +200,8 @@ interface Placement {
 const contactRow = (f: LineFeatures) =>
   f.contactOnly || f.linkOnly || f.postal || f.street || targetCount(f) > 0;
 
-const contentHeading = new RegExp(
-  `^${anyOf(contentHeadings)}\\s*[:：]?$`,
+const contentHeading = new Pattern(
+  () => `^${anyOf(contentHeadings)}\\s*[:：]?$`,
   "iu"
 );
 

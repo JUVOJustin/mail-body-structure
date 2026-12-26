@@ -3,6 +3,7 @@ import type { LineFeatures } from "./layout-features.ts";
 import { anyOf } from "./lexicon/catalog.ts";
 import { reviewRequest as reviewTerms } from "./lexicon/legal.ts";
 import { onDomain } from "./mail-domain.ts";
+import { Pattern } from "./pattern.ts";
 import { looksLikeName } from "./quoted-mails.ts";
 import { registerRow } from "./register-row.ts";
 import { lettersOf, ownerOf } from "./sender-words.ts";
@@ -168,7 +169,7 @@ export const registerEvidence = (rows: readonly string[], owner: Owner) => {
   }
 };
 
-const reviewRequest = new RegExp(anyOf(reviewTerms), "iu");
+const reviewRequest = new Pattern(() => anyOf(reviewTerms), "iu");
 
 export const introducedRegister = (
   above: readonly string[],

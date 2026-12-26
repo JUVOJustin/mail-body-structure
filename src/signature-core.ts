@@ -3,6 +3,7 @@ import { boundedOf, wordEnd, wordStart } from "./lexicon/catalog.ts";
 import { legalForm as legalForms, quantityUnit } from "./lexicon/company.ts";
 import { spelledOf } from "./lexicon/spelling.ts";
 import { onDomain, profileHost } from "./mail-domain.ts";
+import { Pattern } from "./pattern.ts";
 import { registerRow } from "./register-row.ts";
 import { perRow } from "./row-cache.ts";
 import {
@@ -36,8 +37,8 @@ const marksOnly = {
   test: (row: string) => isRuleRow(row) || repeatedMark.test(row),
 };
 
-const amount = new RegExp(
-  `[€$£¥]|${boundedOf(wordStart, wordEnd, [quantityUnit])}`,
+const amount = new Pattern(
+  () => `[€$£¥]|${boundedOf(wordStart, wordEnd, [quantityUnit])}`,
   "iu"
 );
 
@@ -149,8 +150,8 @@ const companyRowWords = 8;
  * A word that is a legal form, as "GmbH" or "Ltd." is, or the "&" or "+" of "& Co. KG". A form
  * of up to three letters counts only as the catalog spells it.
  */
-export const legalForm = new RegExp(
-  `^(?:&|\\+|${spelledOf(legalForms)}\\.?)$`,
+export const legalForm = new Pattern(
+  () => `^(?:&|\\+|${spelledOf(legalForms)}\\.?)$`,
   "u"
 );
 

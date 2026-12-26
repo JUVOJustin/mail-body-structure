@@ -4,13 +4,16 @@ import type { Concept } from "./catalog.ts";
 const escapeOrClass = /^(?:\\[pP]\{[^}]*\}|\\.|\[(?:\\.|[^\]\\])*\])/u;
 const letter = /\p{L}/u;
 
-/** The number of letters a term spells, a character class counting as one. */
-export const lettersIn = (term: string) =>
+const withoutSyntax = (term: string) =>
   term
     .replaceAll(/\\[pP]\{[^}]*\}|\\./gu, "")
     .replaceAll(/\[(?:\\.|[^\]\\])*\]/gu, "x")
-    .replaceAll(/\(\?(?:<?[=!:])?/gu, "")
-    .replaceAll(/\P{L}/gu, "").length;
+    .replaceAll(/\(\?(?:<?[=!:])?/gu, "");
+
+/** The number of letters a term spells, a character class counting as one. */
+export const lettersIn = (term: string) =>
+  (/[\\[(]/u.test(term) ? withoutSyntax(term) : term).replaceAll(/\P{L}/gu, "")
+    .length;
 
 /**
  * The longest term that a short term is: an abbreviation of up to three letters, as AG, SA, Co or
@@ -18,14 +21,29 @@ export const lettersIn = (term: string) =>
  */
 export const shortLetters = 3;
 
-const otherCases = (char: string) => {
+const readCases = (char: string) => {
   if (char === "ß") {
     return "ẞ";
   }
 
-  return [char.toLowerCase(), char.toUpperCase()]
-    .filter((variant) => variant !== char && [...variant].length === 1)
-    .join("");
+  return letter.test(char)
+    ? [char.toLowerCase(), char.toUpperCase()]
+        .filter((variant) => variant !== char && [...variant].length === 1)
+        .join("")
+    : "";
+};
+
+const knownCases = new Map<string, string>();
+
+const otherCases = (char: string) => {
+  let cases = knownCases.get(char);
+
+  if (cases === undefined) {
+    cases = readCases(char);
+    knownCases.set(char, cases);
+  }
+
+  return cases;
 };
 
 const classWithCases = (part: string) => {
@@ -39,7 +57,7 @@ const classWithCases = (part: string) => {
       inner += body.slice(at, at + 2);
       at += 1;
     } else {
-      inner += letter.test(char) ? `${char}${otherCases(char)}` : char;
+      inner += `${char}${otherCases(char)}`;
     }
   }
 
@@ -54,11 +72,15 @@ export const caseless = (term: string) => {
   let spelled = "";
 
   for (let at = 0; at < term.length; at += 1) {
-    const part = escapeOrClass.exec(term.slice(at))?.[0];
+    const char = term.charAt(at);
+
+    const part =
+      char === "\\" || char === "["
+        ? escapeOrClass.exec(term.slice(at))?.[0]
+        : undefined;
 
     if (part === undefined) {
-      const char = term.charAt(at);
-      const cases = letter.test(char) ? otherCases(char) : "";
+      const cases = otherCases(char);
       spelled += cases ? `[${char}${cases}]` : char;
     } else {
       spelled += part.startsWith("[") ? classWithCases(part) : part;

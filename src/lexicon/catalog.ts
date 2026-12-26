@@ -1,3 +1,5 @@
+import { Pattern } from "../pattern.ts";
+
 /**
  * The languages that every concept covers: an entry or a reason why the language has none.
  */
@@ -156,20 +158,20 @@ export const wordEnd = "(?!\\p{L})";
 
 /** A whole word of the concepts anywhere in a text, letters on neither side. */
 export const wordPattern = (...concepts: readonly Concept[]) =>
-  new RegExp(boundedOf(wordStart, wordEnd, concepts), "iu");
+  new Pattern(() => boundedOf(wordStart, wordEnd, concepts), "iu");
 
 /** A word of the concepts that starts a word anywhere in a text, with any ending. */
 export const stemPattern = (...concepts: readonly Concept[]) =>
-  new RegExp(boundedOf(wordStart, "", concepts), "iu");
+  new Pattern(() => boundedOf(wordStart, "", concepts), "iu");
 
 /** A word of the concepts anywhere, even inside a longer word. */
 export const partPattern = (...concepts: readonly Concept[]) =>
-  new RegExp(anyOf(...concepts), "iu");
+  new Pattern(() => anyOf(...concepts), "iu");
 
 /** A text that is one word of the concepts and nothing else. */
 export const linePattern = (...concepts: readonly Concept[]) =>
-  new RegExp(`^${anyOf(...concepts)}$`, "iu");
+  new Pattern(() => `^${anyOf(...concepts)}$`, "iu");
 
 /** A text that starts with a whole word of the concepts. */
 export const startPattern = (...concepts: readonly Concept[]) =>
-  new RegExp(`^${boundedOf("", wordEnd, concepts)}`, "iu");
+  new Pattern(() => `^${boundedOf("", wordEnd, concepts)}`, "iu");

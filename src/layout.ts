@@ -38,6 +38,7 @@ import { boundedOf } from "./lexicon/catalog.ts";
 import { credentialLabel as credentialWords } from "./lexicon/company.ts";
 import { onDomain, profileHost } from "./mail-domain.ts";
 import { meetingBlocks } from "./meeting.ts";
+import { Pattern } from "./pattern.ts";
 import { signedRegisterEnd } from "./register-footer.ts";
 import { registerRow } from "./register-row.ts";
 import { lettersOf, ownerOf } from "./sender-words.ts";
@@ -444,8 +445,8 @@ export const channelRow = (line: string) => {
   return f.mailboxes.length + f.hosts.length + f.phones > 0;
 };
 
-const credentialLabel = new RegExp(
-  boundedOf("(?:^|[\\s/-])", "", [credentialWords]),
+const credentialLabel = new Pattern(
+  () => boundedOf("(?:^|[\\s/-])", "", [credentialWords]),
   "iu"
 );
 

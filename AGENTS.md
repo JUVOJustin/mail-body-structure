@@ -6,6 +6,7 @@
 - Never tune detection to a fixture, customer or individual message. Do not add exceptions keyed to a sender, domain, exact sentence, row count or fixed order of optional fields. Use documented format markers and combine independent signals from client markup, message structure, proximity, sender and thread context, and recurring language or layout.
 - Explain in the change description which signals justify a boundary, which evidence rules it out and how conflicting signals are resolved. Preserve authored text when uncertain. Protect inline replies, corrections, questions, postscripts, examples and code in both visible and compact output.
 - Keep natural-language words in the language catalogs in `src/lexicon/`, one concept per meaning, with every supported language or a reason why it has none. Keep structure (anchors, separators, numbers, positions) at the call site. A word alone must never hide text: a short, generic or ambiguous word decides only in a structure that confirms it, and needs a counterexample case.
+- Build a pattern with catalog words as `new Pattern(() => source, flags)` and never at module level as a `RegExp`, so that loading stays cheap. [Patterns](docs/reference.md#patterns)
 - Keep scans bounded and avoid repeated parsing. Measure changes on representative long conversations and deeply nested or malformed inputs.
 
 ## Regression tests

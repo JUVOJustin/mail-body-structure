@@ -3,6 +3,7 @@ import type { DefaultTreeAdapterTypes } from "parse5";
 import { labelledForwardSubject } from "./conventions.ts";
 import { anyOf } from "./lexicon/catalog.ts";
 import { forwardedWord } from "./lexicon/headers.ts";
+import { Pattern } from "./pattern.ts";
 
 /**
  * Mail-client markup that identifies reply history, forwards and attributions
@@ -120,7 +121,7 @@ export const leadingLines = (node: Element, limit = 12) => {
 
 const banner = /^-{2,}[^-]+-{2,}$/u;
 
-const forwardWord = new RegExp(anyOf(forwardedWord), "iu");
+const forwardWord = new Pattern(() => anyOf(forwardedWord), "iu");
 
 const forwardIntroduction = (line = "") =>
   (banner.test(line) || line.endsWith(":")) && forwardWord.test(line);

@@ -1,7 +1,7 @@
+import type { SignatureEvidence } from "./evidence.ts";
 import { inspectMailLink } from "./link-warning.ts";
 import type { MailLinkWarning } from "./link-warning.ts";
 import type { MentionTarget } from "./mentions.ts";
-import type { SignatureEvidence } from "./signature-evidence.ts";
 
 const tags = [
   "p",

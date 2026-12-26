@@ -1,6 +1,6 @@
 {
   "name": "mail-body-structure",
-  "version": "0.14.3",
+  "version": "0.14.4",
   "description": "Parse, quote and render email bodies as HTML and plain text, convert received mail to Markdown, with source-addressable mail sections.",
   "license": "MIT",
   "repository": {
@@ -14,6 +14,7 @@
     "README.md"
   ],
   "type": "module",
+  "sideEffects": false,
   "exports": {
     ".": {
       "types": "./dist/index.d.ts",

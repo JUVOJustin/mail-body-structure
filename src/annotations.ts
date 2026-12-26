@@ -1,7 +1,7 @@
+import { keepsAuthoredText } from "./evidence.ts";
+import type { SignatureEvidence } from "./evidence.ts";
 import type { QuotedMail, QuotedMailHeader } from "./nested-history.ts";
 import type { MailSection } from "./parse-sections.ts";
-import type { SignatureEvidence } from "./signature-evidence.ts";
-import { keepsAuthoredText } from "./signature-evidence.ts";
 
 export interface MailAnnotationOptions {
   /**

@@ -30,13 +30,13 @@ export type {
   SectionKind,
 } from "./parse-sections.ts";
 
-export type { CardObjection, SignatureEvidence } from "./signature-evidence.ts";
+export type { SignatureEvidence } from "./evidence.ts";
 
-export {
-  cardObjection,
-  keepsAuthoredText,
-  rowObjection,
-} from "./signature-evidence.ts";
+export type { CardObjection } from "./signature-evidence.ts";
+
+export { keepsAuthoredText } from "./evidence.ts";
+
+export { cardObjection, rowObjection } from "./signature-evidence.ts";
 
 export { isMeetingLink } from "./meeting.ts";
 

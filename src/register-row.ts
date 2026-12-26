@@ -30,34 +30,38 @@ import {
   spelledOf,
   spelledTerms,
 } from "./lexicon/spelling.ts";
+import { Pattern } from "./pattern.ts";
+import { perRow } from "./row-cache.ts";
 import { nameTitle } from "./signature-lexicon.ts";
 
 const span = 240;
 const nameWords = 40;
 
-const seatWords = termsIn(registeredOffice, "de");
+const seatWords = () => termsIn(registeredOffice, "de");
 
-const officeWords = termsOf(registeredOffice).filter(
-  (term) => !seatWords.includes(term)
-);
+const officeWords = () =>
+  termsOf(registeredOffice).filter((term) => !seatWords().includes(term));
 
-const labelSource = [
-  "(?<section>HR ?[AB])",
-  "(?<trade>RCS|R\\.C\\.S\\.)",
-  "(?<economic>R\\.?E\\.?A\\.?)",
-  "(?<identity>CIF|NIF|NIP)",
-  `(?<fiscal>${spelledOf(taxNumberLabel)})`,
-  `(?<tax>${spelledOf(taxIdLabel)})`,
-  `(?<company>${spelledOf(registerNumberLabel)})`,
-  `(?<chamber>${spelledOf(registerCode)})`,
-  `(?<registered>${caseless("Registered in")})`,
-  `(?<court>${spelledOf(registerCourt, registerTerm)})`,
-  `(?<names>${spelledOf(officerLabel)})`,
-  `(?<seat>${spelledTerms(seatWords)})`,
-  `(?<office>${spelledTerms(officeWords)})`,
-].join("|");
+const labelSource = () =>
+  [
+    "(?<section>HR ?[AB])",
+    "(?<trade>RCS|R\\.C\\.S\\.)",
+    "(?<economic>R\\.?E\\.?A\\.?)",
+    "(?<identity>CIF|NIF|NIP)",
+    `(?<fiscal>${spelledOf(taxNumberLabel)})`,
+    `(?<tax>${spelledOf(taxIdLabel)})`,
+    `(?<company>${spelledOf(registerNumberLabel)})`,
+    `(?<chamber>${spelledOf(registerCode)})`,
+    `(?<registered>${caseless("Registered in")})`,
+    `(?<court>${spelledOf(registerCourt, registerTerm)})`,
+    `(?<names>${spelledOf(officerLabel)})`,
+    `(?<seat>${spelledTerms(seatWords())})`,
+    `(?<office>${spelledTerms(officeWords())})`,
+  ].join("|");
 
-const labels = new RegExp(`(?:${labelSource})(?!\\p{L})`, "gu");
+const labelled = () => `(?:${labelSource()})(?!\\p{L})`;
+
+const labels = new Pattern(labelled, "gu");
 
 const wordEnd = /[\p{L}\p{N}]/u;
 
@@ -69,7 +73,7 @@ const closes = (rest: string) => {
   return text === "" || separator.test(text);
 };
 
-const anyLabel = new RegExp(labels.source, "u");
+const anyLabel = new Pattern(labelled, "u");
 
 const lowerWord = /(?<![\p{L}\p{N}])\p{Ll}/u;
 
@@ -115,8 +119,9 @@ const numbered = (rest: string, least: number) => {
   );
 };
 
-const taxWord = new RegExp(
-  `^[-.\\s/]{0,4}${eitherOf(caseless(anyOf(numberWord, registerWord)), `${caseless("(?:e|and|und|et|y|&)")}\\s{1,3}${spelledOf(taxNumberLabel)}`)}(?!\\p{L})`,
+const taxWord = new Pattern(
+  () =>
+    `^[-.\\s/]{0,4}${eitherOf(caseless(anyOf(numberWord, registerWord)), `${caseless("(?:e|and|und|et|y|&)")}\\s{1,3}${spelledOf(taxNumberLabel)}`)}(?!\\p{L})`,
   "u"
 );
 
@@ -125,8 +130,8 @@ const taxLead = /^[-.\s]{0,4}:?\s{0,4}/u;
 const taxNumber = /^(?:[A-Z]{2,3}[ -]?\d[\d .-]{4,40}|(?:\d[ /.-]?){8,40})/u;
 const date = /^\d{1,4}[-./]\d{1,2}[-./]\d{1,4}(?!\d)/u;
 
-const currency = new RegExp(
-  `[€$£¥]|${boundedOf(wordStart, letterAfter, [quantityUnit])}`,
+const currency = new Pattern(
+  () => `[€$£¥]|${boundedOf(wordStart, letterAfter, [quantityUnit])}`,
   "iu"
 );
 
@@ -191,7 +196,7 @@ const connector = /^(?:und|and|et|y|&|&amp|von|van|de|der|den|zu)$/u;
 const nameWord = /^\p{Lu}[\p{L}'’.-]*$/u;
 const bracketed = /^\([^)]{1,12}\)$/u;
 
-const representation = new RegExp(anyOf(officerAuthority), "iu");
+const representation = new Pattern(() => anyOf(officerAuthority), "iu");
 
 const named = (rest: string) => {
   const words = rest.trim().split(/\s+/u, nameWords);
@@ -226,15 +231,16 @@ const named = (rest: string) => {
   return names > 0 && names + titles > 1;
 };
 
-const month = new RegExp(
-  `^(?:${termsIn(monthName, "en").join("|")})(?!\\p{L})`,
+const month = new Pattern(
+  () => `^(?:${termsIn(monthName, "en").join("|")})(?!\\p{L})`,
   "u"
 );
 
 const country = /^ {1,3}\p{Lu}\p{Ll}{2,30}(?: (?:and|&) \p{Lu}\p{Ll}{2,30})?/u;
 
-const afterCountry = new RegExp(
-  `^\\s{0,3}(?:$|[,;:.·|(–-]|${caseless(anyOf(numberWord, registrationLink))}(?!\\p{L}))`,
+const afterCountry = new Pattern(
+  () =>
+    `^\\s{0,3}(?:$|[,;:.·|(–-]|${caseless(anyOf(numberWord, registrationLink))}(?!\\p{L}))`,
   "u"
 );
 
@@ -327,21 +333,15 @@ const holds = (match: RegExpExecArray, rest: string) => {
  * number, a court's place, or the names after a colon have to follow.
  */
 export const registerRow = {
-  startsNames: (row: string) => {
-    labels.lastIndex = 0;
-
-    return labels.exec(row)?.groups?.names !== undefined;
-  },
-  test: (row: string) => {
+  startsNames: (row: string) => anyLabel.exec(row)?.groups?.names !== undefined,
+  test: perRow((row: string) => {
     const text = row.replaceAll(/[*_]/gu, "");
 
-    labels.lastIndex = 0;
+    if (!anyLabel.test(text)) {
+      return false;
+    }
 
-    for (
-      let match = labels.exec(text);
-      match !== null;
-      match = labels.exec(text)
-    ) {
+    for (const match of text.matchAll(labels.regExp)) {
       const from = match.index + match[0].length;
       const inWord = match.index > 0 && wordEnd.test(text[match.index - 1]);
 
@@ -351,5 +351,5 @@ export const registerRow = {
     }
 
     return false;
-  },
+  }),
 };

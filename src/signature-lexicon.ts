@@ -133,6 +133,7 @@ import {
   yourDeterminer,
 } from "./lexicon/speech.ts";
 import { eitherOf, spelledOf } from "./lexicon/spelling.ts";
+import { Pattern } from "./pattern.ts";
 import { perRow } from "./row-cache.ts";
 
 export {
@@ -156,26 +157,32 @@ const closingLength = 80;
 
 const closingEnd = "\\s*[,!.:،۔。！：，।]?$";
 
-const exactClosing = new RegExp(`^${anyOf(closing)}${closingEnd}`, "iu");
+const exactClosing = new Pattern(() => `^${anyOf(closing)}${closingEnd}`, "iu");
 
-const germanClosing = new RegExp(`^${anyIn(closing, "de")}$`, "iu");
+const germanClosing = new Pattern(() => `^${anyIn(closing, "de")}$`, "iu");
 
-const looseGermanClosing = new RegExp(`^${anyIn(looseClosing, "de")}$`, "iu");
+const looseGermanClosing = new Pattern(
+  () => `^${anyIn(looseClosing, "de")}$`,
+  "iu"
+);
 
-const abbreviation = new RegExp(`^${anyOf(closingAbbreviation)}$`, "iu");
+const abbreviation = new Pattern(() => `^${anyOf(closingAbbreviation)}$`, "iu");
 
-const looseForm = new RegExp(`^${anyOf(looseClosing)}$`, "iu");
+const looseForm = new Pattern(() => `^${anyOf(looseClosing)}$`, "iu");
 
 const koreanClosing = /^[\p{Script=Hangul}]{2,6}\s+(?:올림|드림)$/u;
 
-const thanksWords = anyOf(thanks);
+const thanksWords = () => anyOf(thanks);
 
-const thanksForm = new RegExp(`^${thanksWords}$`, "iu");
+const thanksForm = new Pattern(() => `^${thanksWords()}$`, "iu");
 
 /** Thanks at the end of a text, as " Thank you." or " Vielen Dank!" closes a framed notice. */
-export const endsWithThanks = new RegExp(`\\s+${thanksWords}[.!]?$`, "iu");
+export const endsWithThanks = new Pattern(
+  () => `\\s+${thanksWords()}[.!]?$`,
+  "iu"
+);
 
-const farewell = new RegExp(`^${anyOf(farewellWords)}$`, "iu");
+const farewell = new Pattern(() => `^${anyOf(farewellWords)}$`, "iu");
 
 const trailingMark = /[\s,;:!.。！，、]/u;
 
@@ -218,8 +225,9 @@ const joiner =
 
 const joinerMark = /[&+/–—,-]|\s(?:und|and|et)\s/iu;
 
-const placed = new RegExp(
-  `^(?<head>.+?)\\s+${anyOf(closingPlacePreposition)}\\s+(?<place>[\\p{L}\\p{M}.'’-]+(?:\\s+[\\p{L}\\p{M}.'’-]+){0,3})$`,
+const placed = new Pattern(
+  () =>
+    `^(?<head>.+?)\\s+${anyOf(closingPlacePreposition)}\\s+(?<place>[\\p{L}\\p{M}.'’-]+(?:\\s+[\\p{L}\\p{M}.'’-]+){0,3})$`,
   "iu"
 );
 
@@ -270,7 +278,7 @@ const compoundTier = (text: string) => {
   return worst === "exact" ? "exact" : "loose";
 };
 
-const placeArticle = new RegExp(`^${anyOf(determiner)}\\s`, "iu");
+const placeArticle = new Pattern(() => `^${anyOf(determiner)}\\s`, "iu");
 
 const placedTier = (text: string) => {
   const match = placed.exec(text);
@@ -398,7 +406,10 @@ export const isClosingAbbreviation = (word: string) =>
 /** A sign-off in its exact form, below which the card rules may hide a card. */
 export const isClosing = (line: string) => closingOf(line)?.tier === "exact";
 
-const salutationStart = new RegExp(`^${anyOf(salutation)}(?!\\p{L})`, "iu");
+const salutationStart = new Pattern(
+  () => `^${anyOf(salutation)}(?!\\p{L})`,
+  "iu"
+);
 
 /** A row that opens with a greeting word, as "Dear customer," or "Sehr geehrter Kunde," does. */
 export const startsWithSalutation = (line: string) =>
@@ -417,13 +428,14 @@ export const isNamedClosing = (line: string) => closingOf(line)?.named === true;
 /** A row that only thanks, as "Vielen Dank!" or "Thanks," does. */
 export const isThanks = (line: string) => closingOf(line)?.tier === "thanks";
 
-const teamSignature = new RegExp(
-  `^${anyOf(yourDeterminer)}\\s+(?:[\\p{L}\\p{N}&.+'’-]+\\s+){0,5}(?:${anyOf(supportNoun)}[- ]?)?${anyOf(teamNoun)}$`,
+const teamSignature = new Pattern(
+  () =>
+    `^${anyOf(yourDeterminer)}\\s+(?:[\\p{L}\\p{N}&.+'’-]+\\s+){0,5}(?:${anyOf(supportNoun)}[- ]?)?${anyOf(teamNoun)}$`,
   "iu"
 );
 
-const teamWord = new RegExp(
-  `(?:^|[\\s-])${anyOf(teamNoun, supportNoun)}$`,
+const teamWord = new Pattern(
+  () => `(?:^|[\\s-])${anyOf(teamNoun, supportNoun)}$`,
   "iu"
 );
 
@@ -437,8 +449,9 @@ export const isTeamSignature = (line: string) =>
 
 const conjunction = "(?:and|&)";
 
-const thanksClosing = new RegExp(
-  `^${anyIn(thanks, "en")}(?: ${conjunction} ${anyIn(closing, "en")})?\\s*,$`,
+const thanksClosing = new Pattern(
+  () =>
+    `^${anyIn(thanks, "en")}(?: ${conjunction} ${anyIn(closing, "en")})?\\s*,$`,
   "iu"
 );
 
@@ -452,14 +465,14 @@ export const isThanksClosing = (line: string) =>
   );
 
 /** A row that starts by thanking, as "Danke für Ihr Vertrauen" does. */
-export const startsWithThanks = new RegExp(
-  `^${thanksWords}(?=[^\\p{L}]|$)`,
+export const startsWithThanks = new Pattern(
+  () => `^${thanksWords()}(?=[^\\p{L}]|$)`,
   "iu"
 );
 
 /** Words that ask the reader to do something. */
-export const requestWord = new RegExp(
-  boundedOf(wordStart, wordEnd, [requestTerms]),
+export const requestWord = new Pattern(
+  () => boundedOf(wordStart, wordEnd, [requestTerms]),
   "iu"
 );
 
@@ -468,15 +481,17 @@ const obligationWord = wordPattern(obligationTerms);
 const politeImperative = /(?:^|[.!:]\s+)(?:#\S+\s+)?\p{L}+n\s+sie\b/iu;
 
 /** Whether text asks or tells the reader something: a question, a request or a duty. */
-export const asksReader = (text: string) =>
-  /[?？]/u.test(text) ||
-  requestWord.test(text) ||
-  obligationWord.test(text) ||
-  politeImperative.test(text);
+export const asksReader = perRow(
+  (text: string) =>
+    /[?？]/u.test(text) ||
+    requestWord.test(text) ||
+    obligationWord.test(text) ||
+    politeImperative.test(text)
+);
 
 /** The writer speaks of themselves. */
-export const firstPerson = new RegExp(
-  `(?:^|[^\\p{L}])${anyOf(firstPersonWords)}(?=[^\\p{L}]|$)`,
+export const firstPerson = new Pattern(
+  () => `(?:^|[^\\p{L}])${anyOf(firstPersonWords)}(?=[^\\p{L}]|$)`,
   "iu"
 );
 
@@ -539,8 +554,8 @@ export const isTitleList = (text: string) => {
 export const speaksFirstPerson = (text: string) =>
   firstPerson.test(text) && firstPerson.test(withoutSeparatorI(text));
 
-const writerNotified = new RegExp(
-  `${wordStart}${anyOf(notifyMe)}${wordEnd}`,
+const writerNotified = new Pattern(
+  () => `${wordStart}${anyOf(notifyMe)}${wordEnd}`,
   "giu"
 );
 
@@ -550,7 +565,7 @@ const writerNotified = new RegExp(
  * names themselves there only as the one to tell.
  */
 export const withoutWriterNotice = (text: string) =>
-  text.replaceAll(writerNotified, " ");
+  writerNotified.replace(text, " ");
 
 const belowWord = wordPattern(belowWords);
 
@@ -558,7 +573,7 @@ const belowWord = wordPattern(belowWords);
 export const asksAboutBelow = (text: string) =>
   belowWord.test(text) && (/[?？]/u.test(text) || requestWord.test(text));
 
-const hereWord = new RegExp(`${wordStart}${anyOf(leadIn)}[.!]?$`, "iu");
+const hereWord = new Pattern(() => `${wordStart}${anyOf(leadIn)}[.!]?$`, "iu");
 
 /**
  * A lead-in that hands over what follows it, as "Send it here.", "Bitte hierhin" or "My
@@ -570,18 +585,20 @@ export const announcesBelow = (text: string) => {
   return /[:：]$/u.test(row) || hereWord.test(row);
 };
 
-const legalTerms = termsOf(legalNoticeHeading).map((term) =>
-  term.replaceAll(" ", "\\s+")
-);
+const legalTerms = () =>
+  termsOf(legalNoticeHeading).map((term) => term.replaceAll(" ", "\\s+"));
 
-const legalHeading = new RegExp(`^${group(legalTerms)}${closingEnd}`, "iu");
+const legalHeading = new Pattern(
+  () => `^${group(legalTerms())}${closingEnd}`,
+  "iu"
+);
 
 /** A heading of a legal notice alone on its row, as "Impressum" or "Política de privacidad" is. */
 export const hasLocalizedLegalHeading = (line: string) =>
   line.length <= closingLength && legalHeading.test(line.normalize("NFC"));
 
-const disclaimerHeadingPattern = new RegExp(
-  `^${anyOf(disclaimerHeading)}${closingEnd}`,
+const disclaimerHeadingPattern = new Pattern(
+  () => `^${anyOf(disclaimerHeading)}${closingEnd}`,
   "iu"
 );
 
@@ -601,7 +618,7 @@ export const isDisclaimerHeading = (line: string) => {
 /** A postscript, as "P.S.", "PS:" or "PS " starts one. */
 export const postscript = /^p\.?\s?s\.?(?:\s*[:：]|\s|$)/iu;
 
-const dialWord = new RegExp(`^${anyOf(contactPhoneLabel)}$`, "iu");
+const dialWord = new Pattern(() => `^${anyOf(contactPhoneLabel)}$`, "iu");
 
 /**
  * Whether a word labels a phone number, such as "Tel.", "Mobile" or "T". Digits under any
@@ -610,9 +627,12 @@ const dialWord = new RegExp(`^${anyOf(contactPhoneLabel)}$`, "iu");
 export const isDialWord = (word: string) =>
   dialWord.test(word.replace(/[.:：]+$/u, ""));
 
-const mailWord = new RegExp(`^${anyOf(contactMailLabel)}$`, "iu");
+const mailWord = new Pattern(() => `^${anyOf(contactMailLabel)}$`, "iu");
 
-const webWord = new RegExp(`^${anyOf(contactWebLabel, socialNetwork)}$`, "iu");
+const webWord = new Pattern(
+  () => `^${anyOf(contactWebLabel, socialNetwork)}$`,
+  "iu"
+);
 
 const labelEnd = /\s*[:：.]?$/u;
 
@@ -624,19 +644,19 @@ export const isMailLabel = (label: string) =>
 export const isWebLabel = (label: string) =>
   webWord.test(label.trim().replace(labelEnd, ""));
 
-const pageWord = new RegExp(`^${anyOf(pageLinkLabel)}$`, "iu");
+const pageWord = new Pattern(() => `^${anyOf(pageLinkLabel)}$`, "iu");
 
 /** A label of a page that a footer links to, as "Datenschutzerklärung:" or "Imprint" is. */
 export const isPageLabel = (label: string) =>
   pageWord.test(label.trim().replace(labelEnd, ""));
 
-const officerTitles = spelledOf(officerLabel);
+const officerTitles = () => spelledOf(officerLabel);
 
-const officerWord = new RegExp(`^${officerTitles}$`, "u");
+const officerWord = new Pattern(() => `^${officerTitles()}$`, "u");
 
 /** A row that opens with an officer heading, as "Geschäftsführer:" or "persönlich haftende Gesellschafterin" does. */
-export const opensWithOfficer = new RegExp(
-  `^${officerTitles}(?:\\s*[:：]|\\s|$)`,
+export const opensWithOfficer = new Pattern(
+  () => `^${officerTitles()}(?:\\s*[:：]|\\s|$)`,
   "u"
 );
 
@@ -664,8 +684,8 @@ export const isOfficerRow = (text: string) => {
   return start !== -1 && officerNames.test(text.slice(start).trim());
 };
 
-const socialWords = new RegExp(
-  `(?:^|\\s)${anyOf(socialHeading)}(?=[\\s:：]|$)`,
+const socialWords = new Pattern(
+  () => `(?:^|\\s)${anyOf(socialHeading)}(?=[\\s:：]|$)`,
   "iu"
 );
 
@@ -683,15 +703,15 @@ export const isSocialHeading = (line: string) => {
 };
 
 /** Text that speaks of processing personal data, as "wir verarbeiten personenbezogene Daten" does. */
-export const processesPersonalData = new RegExp(
-  anyOf(processingPersonalData),
+export const processesPersonalData = new Pattern(
+  () => anyOf(processingPersonalData),
   "iu"
 );
 
 const dataStatute = wordPattern(dataProtectionLaw);
 
-const statuteArticleNumber = new RegExp(
-  `${wordStart}${anyOf(statuteArticle)}\\.?\\s*\\d`,
+const statuteArticleNumber = new Pattern(
+  () => `${wordStart}${anyOf(statuteArticle)}\\.?\\s*\\d`,
   "iu"
 );
 
@@ -708,11 +728,12 @@ export const isPrivacyNotice = (text: string) =>
  * A word by which a sentence of a confidentiality notice speaks of confidentiality, the addressee
  * or what is forbidden, as "Adressat", "unberechtigt" or "prohibited" do.
  */
-export const disclaimerTerm = new RegExp(
-  [
-    anyOf(confidentiality, addressee, unauthorised, prohibition),
-    `${wordStart}opinions or advice`,
-  ].join("|"),
+export const disclaimerTerm = new Pattern(
+  () =>
+    [
+      anyOf(confidentiality, addressee, unauthorised, prohibition),
+      `${wordStart}opinions or advice`,
+    ].join("|"),
   "iu"
 );
 
@@ -726,12 +747,13 @@ export const confidentialityWord = stemPattern(confidentiality);
 export const addresseeWord = stemPattern(addressee, meantFor);
 
 /** A word of a confidentiality notice for what the reader must do or must not do with a mail. */
-export const disclaimerAction = new RegExp(
-  boundedOf(wordStart, wordEnd, [
-    disclaimerActionTerms,
-    personalOpinion,
-    prohibition,
-  ]),
+export const disclaimerAction = new Pattern(
+  () =>
+    boundedOf(wordStart, wordEnd, [
+      disclaimerActionTerms,
+      personalOpinion,
+      prohibition,
+    ]),
   "iu"
 );
 
@@ -760,8 +782,8 @@ export const correctionWord = stemPattern(correctionTerms);
  * How a sentence of a confidentiality notice starts, as "Der Inhalt dieser E-Mail",
  * "Jede Form", "Wir bitten Sie" or "If you" do.
  */
-export const disclaimerStart = new RegExp(
-  `^${anyOf(disclaimerSentenceStart)}`,
+export const disclaimerStart = new Pattern(
+  () => `^${anyOf(disclaimerSentenceStart)}`,
   "iu"
 );
 
@@ -772,8 +794,8 @@ export const disclaimerStart = new RegExp(
  */
 export const unauthorisedThirdParty = wordPattern(thirdPartyTerms);
 
-const logoWord = new RegExp(
-  boundedOf("(?:^|[^\\p{L}])", "(?=[^\\p{L}]|$)", [logoWords]),
+const logoWord = new Pattern(
+  () => boundedOf("(?:^|[^\\p{L}])", "(?=[^\\p{L}]|$)", [logoWords]),
   "iu"
 );
 
@@ -788,7 +810,7 @@ export const isLogoText = (alt: string) =>
   !fileName.test(alt.trim()) &&
   logoWord.test(alt);
 
-const cardAddressWord = new RegExp(`^${anyOf(addressLabel)}$`, "iu");
+const cardAddressWord = new Pattern(() => `^${anyOf(addressLabel)}$`, "iu");
 
 /**
  * The label of the address row in cards of scripts without a separate postal form, as "地址" or
@@ -797,7 +819,7 @@ const cardAddressWord = new RegExp(`^${anyOf(addressLabel)}$`, "iu");
 export const isCardAddressLabel = (label: string) =>
   cardAddressWord.test(label.trim().replace(labelEnd, ""));
 
-const roleWord = new RegExp(`^${anyOf(roleLabel)}$`, "iu");
+const roleWord = new Pattern(() => `^${anyOf(roleLabel)}$`, "iu");
 
 /** A label of the sender's role in a card, as "Abteilung:" or "Position:" is. */
 export const isRoleLabel = (label: string) =>
@@ -814,23 +836,24 @@ const ruleMarks =
 export const isRuleRow = (text: string) => ruleMarks.test(text.trim());
 
 /** An academic or courtesy title, an abbreviated name part or initials, as "Dr." is. */
-export const nameTitle = new RegExp(
-  `^(?:${anyOf(academicTitle, courtesyTitle)}\\.?|(?:\\p{L}{1,5}\\.)+(?:-\\p{L}{1,12}\\.?)?)$`,
+export const nameTitle = new Pattern(
+  () =>
+    `^(?:${anyOf(academicTitle, courtesyTitle)}\\.?|(?:\\p{L}{1,5}\\.)+(?:-\\p{L}{1,12}\\.?)?)$`,
   "iu"
 );
 
-const sentFrom = new RegExp(`^${anyOf(sentFromLead)}(?=\\s)`, "iu");
+const sentFrom = new Pattern(() => `^${anyOf(sentFromLead)}(?=\\s)`, "iu");
 
-const ownerWord = new RegExp(`^${anyOf(devicePossessive)}$`, "iu");
+const ownerWord = new Pattern(() => `^${anyOf(devicePossessive)}$`, "iu");
 
-const clientBrand = new RegExp(`^${anyOf(deviceBrand)}$`, "iu");
+const clientBrand = new Pattern(() => `^${anyOf(deviceBrand)}$`, "iu");
 
-const deviceNounWord = new RegExp(`^${anyOf(deviceNoun)}$`, "u");
+const deviceNounWord = new Pattern(() => `^${anyOf(deviceNoun)}$`, "u");
 
-const channelNoun = new RegExp(`^${anyOf(appNoun)}$`, "u");
+const channelNoun = new Pattern(() => `^${anyOf(appNoun)}$`, "u");
 
-const deviceLink = new RegExp(
-  `^${anyOf(appPlatformPreposition, deviceLinkWord)}$`,
+const deviceLink = new Pattern(
+  () => `^${anyOf(appPlatformPreposition, deviceLinkWord)}$`,
   "u"
 );
 
@@ -859,22 +882,24 @@ const isDevice = (phrase: string) => {
   );
 };
 
-const apology = new RegExp(`^${anyOf(mobileApology)}$`, "iu");
+const apology = new Pattern(() => `^${anyOf(mobileApology)}$`, "iu");
 
-const platform = anyOf(appPlatform);
+const platform = () => anyOf(appPlatform);
 
-const clientApp = new RegExp(
-  `^${anyOf(getAppVerb)} (?:\\p{Lu}[\\p{L}.]*(?: \\p{Lu}[\\p{L}.]*){0,2}) ${anyOf(appPlatformPreposition)} ${platform}$`,
+const clientApp = new Pattern(
+  () =>
+    `^${anyOf(getAppVerb)} (?:\\p{Lu}[\\p{L}.]*(?: \\p{Lu}[\\p{L}.]*){0,2}) ${anyOf(appPlatformPreposition)} ${platform()}$`,
   "u"
 );
 
-const clientAppAfter = new RegExp(
-  `^\\p{Lu}[\\p{L}.]*(?: \\p{Lu}[\\p{L}.]*){0,2} ${anyOf(appPlatformPreposition)} ${platform} ${anyOf(getAppInfinitive)}$`,
+const clientAppAfter = new Pattern(
+  () =>
+    `^\\p{Lu}[\\p{L}.]*(?: \\p{Lu}[\\p{L}.]*){0,2} ${anyOf(appPlatformPreposition)} ${platform()} ${anyOf(getAppInfinitive)}$`,
   "u"
 );
 
-const verbLast = new RegExp(
-  `^${anyOf(sentFromOwnerLead)} (?<device>.+?) ${anyOf(sentParticiple)}$`,
+const verbLast = new Pattern(
+  () => `^${anyOf(sentFromOwnerLead)} (?<device>.+?) ${anyOf(sentParticiple)}$`,
   "iu"
 );
 
@@ -924,10 +949,10 @@ const sentFromDevice = (text: string) => {
   return isDevice(device) && namesDevice(device);
 };
 
-const sentMessage = new RegExp(`^${anyOf(sentMessageLead)} `, "iu");
+const sentMessage = new Pattern(() => `^${anyOf(sentMessageLead)} `, "iu");
 
 const mobileClientLine = perRow((line: string) => {
-  const text = clientText(line.normalize("NFC")).replace(sentMessage, "");
+  const text = sentMessage.replace(clientText(line.normalize("NFC")), "");
 
   if (!text || text.length > mobileLength) {
     return false;
@@ -946,7 +971,7 @@ const mobileClientLine = perRow((line: string) => {
   );
 });
 
-const clientWord = new RegExp(anyOf(mobileClientStem), "iu");
+const clientWord = new Pattern(() => anyOf(mobileClientStem), "iu");
 
 /**
  * A line a mail client adds below a mail written on the go, as "Sent from my iPhone",
@@ -968,21 +993,22 @@ const quotedSaying = /^["“„«»‚‘'].{8,}["”“»«‘’'][.!]?$/u;
 export const isMotto = (line: string) =>
   quotedSaying.test(line.replaceAll(/[*_\\]/gu, "").trim());
 
-const registeredWord = new RegExp(
-  `(?:^|[^\\p{L}])${anyOf(registrationSentence)}(?!\\p{L})`,
+const registeredWord = new Pattern(
+  () => `(?:^|[^\\p{L}])${anyOf(registrationSentence)}(?!\\p{L})`,
   "iu"
 );
 
-const registerWord = new RegExp(
-  `(?:^|[^\\p{L}])${spelledOf(
-    registerNumberLabel,
-    registerWords,
-    registeredOffice,
-    registerCode,
-    registerTerms,
-    registerCourt,
-    registerJurisdiction
-  )}(?!\\p{L})`,
+const registerWord = new Pattern(
+  () =>
+    `(?:^|[^\\p{L}])${spelledOf(
+      registerNumberLabel,
+      registerWords,
+      registeredOffice,
+      registerCode,
+      registerTerms,
+      registerCourt,
+      registerJurisdiction
+    )}(?!\\p{L})`,
   "u"
 );
 
@@ -991,19 +1017,19 @@ const registerNumber =
 
 const registrationLength = 400;
 
-const changeWord = new RegExp(
-  boundedOf(wordStart, wordEnd, [registerChange]),
+const changeWord = new Pattern(
+  () => boundedOf(wordStart, wordEnd, [registerChange]),
   "iu"
 );
 
-const changedNumber = new RegExp(
-  boundedOf(wordStart, wordEnd, [newOrOld]),
+const changedNumber = new Pattern(
+  () => boundedOf(wordStart, wordEnd, [newOrOld]),
   "u"
 );
 
 const leadInLabel = (text: string) => {
   const colon = text.search(/[:：]/u);
-  const registered = text.search(registeredWord);
+  const registered = registeredWord.exec(text)?.index ?? -1;
 
   return colon !== -1 && (registered === -1 || colon < registered);
 };
@@ -1036,9 +1062,12 @@ const fiveDigits = /\d(?:\D*\d){4}/u;
 export const isRegistrationNotice = (line: string) =>
   fiveDigits.test(line) && registrationNotice(line);
 
-const companyHeading = new RegExp(`^${anyOf(companyHeadings)}$`, "iu");
+const companyHeading = new Pattern(() => `^${anyOf(companyHeadings)}$`, "iu");
 
-const privacyHeading = new RegExp(`^${anyOf(privacyHeadingTerms)}$`, "iu");
+const privacyHeading = new Pattern(
+  () => `^${anyOf(privacyHeadingTerms)}$`,
+  "iu"
+);
 
 /** A heading of the company's legal details, as "Angaben zum Unternehmen" is. */
 export const isCompanyHeading = (line: string) =>
@@ -1059,28 +1088,29 @@ export const isPrivacyHeading = (line: string) =>
 export const isLegalHeading = (line: string) =>
   isCompanyHeading(line) || isPrivacyHeading(line);
 
-const registerTerm = new RegExp(
-  `(?:^|[^\\p{L}])${eitherOf(
-    spelledOf(
-      registerCourt,
-      registerTerms,
-      registeredOffice,
-      registerNumberLabel
-    ),
-    `${spelledOf(registerCode)} ?\\d`
-  )}(?![\\p{L}])`,
+const registerTerm = new Pattern(
+  () =>
+    `(?:^|[^\\p{L}])${eitherOf(
+      spelledOf(
+        registerCourt,
+        registerTerms,
+        registeredOffice,
+        registerNumberLabel
+      ),
+      `${spelledOf(registerCode)} ?\\d`
+    )}(?![\\p{L}])`,
   "u"
 );
 
 /** Text that names a register, a court of registration or a registered seat. */
 export const namesRegister = (text: string) => registerTerm.test(text);
 
-const noticePattern = anyOf(automatedNotice);
+const noticePattern = () => anyOf(automatedNotice);
 
 /** Text that names an automated, no-reply or unmonitored-mailbox notice anywhere. */
-export const namesNotice = new RegExp(noticePattern, "iu");
+export const namesNotice = new Pattern(noticePattern, "iu");
 
-const noticeOpener = new RegExp(`^${noticePattern}`, "iu");
+const noticeOpener = new Pattern(() => `^${noticePattern()}`, "iu");
 
 /**
  * A sentence that opens a notice why or how a mail was sent, as "You receive this email because
@@ -1095,16 +1125,17 @@ const errorWord = wordPattern(mistake);
 /** Text that tells of a mistake, as "This email was sent to the wrong recipient by mistake." does. */
 export const tellsOfError = (text: string) => errorWord.test(text);
 
-const absenceWord = new RegExp(`${anyOf(absence)}${wordEnd}`, "iu");
+const absenceWord = new Pattern(() => `${anyOf(absence)}${wordEnd}`, "iu");
 
-const monthStem = `${anyOf(monthAbbreviation)}\\p{L}*\\.?`;
+const monthStem = () => `${anyOf(monthAbbreviation)}\\p{L}*\\.?`;
 
-const dateWord = new RegExp(
-  [
-    "\\d{1,2}\\s?[./]\\s?\\d{1,2}",
-    `\\d{1,2}\\.?\\s*${monthStem}${wordEnd}`,
-    `${wordStart}${monthStem}\\s*\\d{1,2}(?!\\d)`,
-  ].join("|"),
+const dateWord = new Pattern(
+  () =>
+    [
+      "\\d{1,2}\\s?[./]\\s?\\d{1,2}",
+      `\\d{1,2}\\.?\\s*${monthStem()}${wordEnd}`,
+      `${wordStart}${monthStem()}\\s*\\d{1,2}(?!\\d)`,
+    ].join("|"),
   "iu"
 );
 
@@ -1123,13 +1154,16 @@ export const isDatedAbsence = perRow(
     dateWord.test(row)
 );
 
-const helpLead = new RegExp(`^${anyOf(helpLeadWords)}\\s*[?？]\\s*`, "iu");
+const helpLead = new Pattern(
+  () => `^${anyOf(helpLeadWords)}\\s*[?？]\\s*`,
+  "iu"
+);
 
 /** The question that opens a help row, as "Questions?" or "Fragen?" do. */
 export const helpLeadOf = (text: string) => helpLead.exec(text)?.[0];
 
-const helpPage = new RegExp(
-  `^(?:${anyOf(determiner)}\\s+)?${anyOf(helpPageWords)}$`,
+const helpPage = new Pattern(
+  () => `^(?:${anyOf(determiner)}\\s+)?${anyOf(helpPageWords)}$`,
   "iu"
 );
 
@@ -1137,8 +1171,8 @@ const helpPage = new RegExp(
 export const isHelpLabel = (label: string) =>
   helpPage.test(label.replaceAll(/[*_]/gu, "").trim());
 
-const deliveryWord = new RegExp(
-  boundedOf(wordStart, "", [deliveryLabel]),
+const deliveryWord = new Pattern(
+  () => boundedOf(wordStart, "", [deliveryLabel]),
   "iu"
 );
 
@@ -1148,13 +1182,14 @@ const deliveryWord = new RegExp(
  */
 export const isDeliveryLabel = (label: string) => deliveryWord.test(label);
 
-const messageWord = new RegExp(anyOf(messageNoun), "iu");
+const messageWord = new Pattern(() => anyOf(messageNoun), "iu");
 
 /** Text that speaks of a message or mail, as "Referenz zu dieser Nachricht" does. */
 export const namesMessage = (text: string) => messageWord.test(text);
 
-const referenceLabel = new RegExp(
-  `^(?=.{3,60}$)(?=.*${anyOf(messageNoun)})(?=.*${anyOf(messageReferenceLabel)})[\\p{L}\\s.-]+$`,
+const referenceLabel = new Pattern(
+  () =>
+    `^(?=.{3,60}$)(?=.*${anyOf(messageNoun)})(?=.*${anyOf(messageReferenceLabel)})[\\p{L}\\s.-]+$`,
   "iu"
 );
 
@@ -1166,15 +1201,19 @@ export const isMessageReferenceLabel = (label: string) =>
   referenceLabel.test(label.trim());
 
 /** A register number with its register, as "HRB 1234" or "Company number: 7842" is. */
-export const registerNumberRow = new RegExp(
-  `(?<!\\p{L})${spelledOf(registerCode, registerNumberLabel)}\\s*[:#]?\\s*\\d+`,
+export const registerNumberRow = new Pattern(
+  () =>
+    `(?<!\\p{L})${spelledOf(registerCode, registerNumberLabel)}\\s*[:#]?\\s*\\d+`,
   "u"
 );
 
-const seatWords = spelledOf(registeredOffice);
+const seatWords = () => spelledOf(registeredOffice);
 
 /** A row that opens with the company's registered seat, as "Sitz Teststadt" does. */
-export const opensWithSeat = new RegExp(`^${seatWords}(?!\\p{L})`, "u");
+export const opensWithSeat = new Pattern(
+  () => `^${seatWords()}(?!\\p{L})`,
+  "u"
+);
 
 const seatPlace = /^[: ]+\p{Lu}[\p{L} .'-]*$/u;
 
@@ -1185,54 +1224,48 @@ export const isSeatRow = (text: string) => {
   return seat !== null && seatPlace.test(text.slice(seat[0].length));
 };
 
-const courtWords = spelledOf(
-  registerCourt,
-  registerTerms,
-  registerNumberLabel,
-  legalFormName
-);
+const courtWords = () =>
+  spelledOf(registerCourt, registerTerms, registerNumberLabel, legalFormName);
 
 /** A row that opens with a register, its court or a spelled-out company form. */
-export const opensWithRegister = new RegExp(
-  `^${eitherOf(courtWords, seatWords, spelledOf(registerCode))}(?!\\p{L})`,
+export const opensWithRegister = new Pattern(
+  () =>
+    `^${eitherOf(courtWords(), seatWords(), spelledOf(registerCode))}(?!\\p{L})`,
   "u"
 );
 
 /** A company name that ends in its legal form, as "Beispiel Systeme GmbH" does. */
-export const endsWithLegalForm = new RegExp(
-  `(?<!\\p{L})${spelledOf(legalForm)}\\.?$`,
+export const endsWithLegalForm = new Pattern(
+  () => `(?<!\\p{L})${spelledOf(legalForm)}\\.?$`,
   "u"
 );
 
 /** A label of an order or a case the author refers to, followed by its number, as "Order #4567" is. */
-export const orderReference = new RegExp(
-  `^${anyOf(typedReferenceLabel)}\\s+#?\\d`,
+export const orderReference = new Pattern(
+  () => `^${anyOf(typedReferenceLabel)}\\s+#?\\d`,
   "iu"
 );
 
 /** Text that names a page of terms, privacy or the imprint, as "Datenschutzerklärung" does. */
 export const namesPolicyPage = stemPattern(policyPage);
 
-const referStart = [
-  boundedOf(wordStart, "", [requestTerms]),
-  anyOf(policyLinkLead),
-].join(" ");
+const referStart = () =>
+  [boundedOf(wordStart, "", [requestTerms]), anyOf(policyLinkLead)].join(" ");
 
-const referLead = `${referStart} ${anyOf(companyPossessive)}`;
+const referLead = () => `${referStart()} ${anyOf(companyPossessive)}`;
 
 /** A row that refers the reader to the company's terms or privacy policy. */
-export const policyNotice = new RegExp(
-  `^${referLead}${wordEnd}.*${anyOf(policyPage)}[.\\s]*$`,
+export const policyNotice = new Pattern(
+  () => `^${referLead()}${wordEnd}.*${anyOf(policyPage)}[.\\s]*$`,
   "iu"
 );
 
-const policyLinkStart = [referStart, anyOf(policyPage, footerPageLabel)].join(
-  "|"
-);
+const policyLinkStart = () =>
+  [referStart(), anyOf(policyPage, footerPageLabel)].join("|");
 
 /** A row that opens a link to the company's terms or policies, as "Bitte beachten" or "AGB" does. */
-export const opensPolicyLink = new RegExp(
-  `^(?:${policyLinkStart})${wordEnd}`,
+export const opensPolicyLink = new Pattern(
+  () => `^(?:${policyLinkStart()})${wordEnd}`,
   "iu"
 );
 
@@ -1249,8 +1282,8 @@ export const eventWord = wordPattern(event);
 export const cancelWord = wordPattern(eventChange);
 
 /** A word that opens a notice to the reader, as "Achtung" or "Important" does. */
-export const opensAttention = new RegExp(
-  `^${anyOf(attentionHeading)}${wordEnd}`,
+export const opensAttention = new Pattern(
+  () => `^${anyOf(attentionHeading)}${wordEnd}`,
   "iu"
 );
 

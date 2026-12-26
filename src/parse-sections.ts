@@ -13,6 +13,8 @@ import {
   startsMail,
   wrappedAttribution,
 } from "./conventions.ts";
+import { keepsAuthoredText } from "./evidence.ts";
+import type { SignatureEvidence } from "./evidence.ts";
 import { lineFeatures } from "./layout-features.ts";
 import { recurringSignatures, tailsOfSections } from "./layout-recurrence.ts";
 import type { MessageTails } from "./layout-recurrence.ts";
@@ -39,16 +41,11 @@ import {
   isShortDisclaimer,
   isTemplateNotice,
   isWrappedDisclaimer,
-  keepsAuthoredText,
   rowObjection,
   semanticSignatureRange,
   standaloneImage,
 } from "./signature-evidence.ts";
-import type {
-  CardObjection,
-  SentBefore,
-  SignatureEvidence,
-} from "./signature-evidence.ts";
+import type { CardObjection, SentBefore } from "./signature-evidence.ts";
 import {
   closingOf,
   isClosing,

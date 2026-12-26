@@ -5,6 +5,7 @@ import {
   mailHeaderFrom,
   originalMessageBanner,
 } from "./lexicon/headers.ts";
+import { Pattern } from "./pattern.ts";
 import { standaloneImage } from "./signature-evidence.ts";
 import type { MailParseContext } from "./thread.ts";
 
@@ -63,12 +64,14 @@ export const footerKey = (
   return rows.length >= 3 ? rows.join("\n") : undefined;
 };
 
-const copiedBanner = `\\s*(?:[-_]+\\s*)?${anyOf(forwardedMessageBanner, originalMessageBanner)}`;
+const copiedBanner = () =>
+  `\\s*(?:[-_]+\\s*)?${anyOf(forwardedMessageBanner, originalMessageBanner)}`;
 
-const copiedHeader = `\\s*${anyOf(mailHeaderFrom)}\\s*[:：]`;
+const copiedHeader = () => `\\s*${anyOf(mailHeaderFrom)}\\s*[:：]`;
 
-export const copiedContext = new RegExp(
-  `^(?:${["\\s*>", "\\s*(?:\\x60{3}|~{3})", copiedBanner, copiedHeader].join("|")})`,
+export const copiedContext = new Pattern(
+  () =>
+    `^(?:${["\\s*>", "\\s*(?:\\x60{3}|~{3})", copiedBanner(), copiedHeader()].join("|")})`,
   "iu"
 );
 
