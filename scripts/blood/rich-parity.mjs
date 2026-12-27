@@ -23,7 +23,12 @@ const parsers = {
 };
 
 const results = [];
-const convert = transport(invoke, 18);
+
+const converters = [
+  ["full", transport(invoke, 18)],
+  ["speed", transport(load("convert-Oz"), 18)],
+  ["compact", transport(load("convert-compact"), 18)],
+];
 
 const compare = (format, group, id, value, options) => {
   const expected = parseMailBody({ format, value }, options);
@@ -33,12 +38,15 @@ const compare = (format, group, id, value, options) => {
 
   if (format !== "markdown") {
     for (const output of ["markdown", "html", "text"]) {
-      const converted = JSON.parse(
-        convert(value, { ...options, input: format, output })
-      );
+      const rendered = renderMailBody(expected, { format: output });
 
-      conversions[output] =
-        converted === renderMailBody(expected, { format: output });
+      for (const [target, convert] of converters) {
+        const converted = JSON.parse(
+          convert(value, { ...options, input: format, output })
+        );
+
+        conversions[`${target}-${output}`] = converted === rendered;
+      }
     }
   }
 

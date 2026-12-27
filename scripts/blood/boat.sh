@@ -21,7 +21,7 @@ node -v
 wrangler --version
 cd scripts/blood
 node verify.mjs
-node run.mjs 7 > /tmp/boat-wrangler.log 2>&1 || { tail -30 /tmp/boat-wrangler.log; exit 1; }
+node run.mjs 7 2>&1
 node node.mjs 7
 node report.mjs
 echo BEGINCSV

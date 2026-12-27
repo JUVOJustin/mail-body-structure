@@ -123,6 +123,7 @@ test("reopen HTML clients as saved plain text and as structured text", () => {
 
   for (const { id, html: source, subject } of clients) {
     const saved = project(source, { helper: "htmlMailText" });
+
     const withRanges = project(source, {
       helper: "htmlMailStructure",
       subject,
