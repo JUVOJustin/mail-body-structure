@@ -56,10 +56,16 @@ priv fn sender(mut out: std.bytes.Bytes, raw: str) {
     let right = raw.rfind(">") ?? 0
     let name = ""
     let address = ""
-    if left < right {
+    if left < raw.len() && right == 0 {
+        name = raw[0..left].trim()
+        address = raw[left+1..raw.len()].trim()
+    } else if left < right {
         name = raw[0..left].trim()
         address = raw[left + 1..right].trim()
-    } else if raw.contains("@") { address = raw.clone() }
+    } else if raw.contains("@") {
+        address = reply_owner(raw)
+        if (try raw.rfind(" ")) is .Ok(at) { name = raw[0..at].trim() }
+    }
     else { name = raw.clone() }
     let valid = address.contains("@") && address.contains(".") && !address.contains(" ")
     if !valid && name.len() < 2 { return }
@@ -80,59 +86,183 @@ priv fn emit_part(source: str, rows: [Row], first: u64, end: u64, kind: u32, pro
     part(mut out, kind, rows[first].unit, rows[end].unit, source[rows[first].start..rows[end].start], proof)
 }
 
-priv fn emit_mail(source: str, doc: Document, first: u64, end: u64, depth: u64, more: bool, mut out: std.bytes.Bytes) {
+priv fn reply_owner(value: str) -> str {
+    if !value.contains("@") || value.len() > 400 { return "" }
+    let left = value.find("<") ?? value.len()
+    let right = value.rfind(">") ?? 0
+    if left < right { return std.text.lower(value[left + 1..right].trim_view()) }
+    let space = value.rfind(" ") ?? 0
+    std.text.lower(value[space..value.len()].trim_view())
+}
+
+// Reuse signature detection over the mail's own rows. Only the small row
+// descriptors are copied. Source offsets stay absolute; no body is rebuilt.
+priv fn emit_own(source: str, doc: Document, first: u64, end: u64, owner: str, more: bool, mut out: std.bytes.Bytes) {
     let rows = doc.rows.view_of()
-    let id = rows[first].intro
-    let body = first
+    let n = end - first
+    let body = Document { rows: Vec.with_capacity<Row>(n + 1), layout: doc.layout }
+    for i in first..end {
+        let row = rows[i]
+        row.start = row.content
+        row.level = 0
+        row.intro = 0
+        row.kind = 1
+        row.proof = 0
+        row.blank = line(source, row).trim_view().is_empty()
+        body.rows.push(row)
+    }
+    body.rows.push(rows[end])
+    signatures(source, mut body, owner, doc.layout)
+    if doc.layout || !owner.is_empty() {
+        let plain_tail = true
+        for i in 0..n { if body.rows[i].kind == 3 { plain_tail = false; break } }
+        bare_card(source, mut body, owner)
+        for i in 0..n {
+            if body.rows[i].proof == 4 && (more || (plain_tail && !line(source, body.rows[n-1]).starts_with("www."))) { body.rows[i].proof = 1 }
+            if !doc.layout && body.rows[i].proof == 1 { body.rows[i].kind = 1; body.rows[i].proof = 0 }
+        }
+    }
+    // A brief thank-you followed by a first name also occurs in the
+    // authored paragraph. It needs independent contact evidence.
+    if n > 1 && body.rows[n - 2].proof == 1 && body.rows[n - 1].proof == 1 &&
+        closing_kind(line(source, body.rows[n - 2])) == 3 && !line(source, body.rows[n - 1]).contains(" ") {
+        for i in n - 2..n { body.rows[i].kind = 1; body.rows[i].proof = 0 }
+    }
+    if doc.layout { linked_card(source, mut body, owner) }
+    if doc.layout && body.rows[n - 1].kind == 1 {
+        let closing = closing_at(source, rows, if more && first > 0 { first - 1 } else { first }, end)
+        if closing == end { closing = expanded_contact(source, rows, first, end) }
+        if closing == end { closing = registered_closing(source, body.rows, n) + first }
+        for i in closing..end {
+            body.rows[i - first].kind = 3
+            body.rows[i - first].proof = 1
+        }
+    }
+    if doc.layout && owner.is_empty() && rows[first].intro != 0 && doc.headers[rows[first].intro-1].forward {
+        for i in 0..n {
+            if body.rows[i].kind == 3 && signoff(line(source, body.rows[i])) {
+                for j in i..n {
+                    if body.rows[j].kind != 3 { break }
+                    body.rows[j].proof = 1
+                }
+                break
+            }
+        }
+    }
+    for card in doc.copies {
+        if card.first >= end || card.end <= first { continue }
+        for i in std.num.max(first, card.first)..std.num.min(end, card.end) {
+            body.rows[i - first].kind = card.kind
+            body.rows[i - first].proof = card.origin
+        }
+    }
+    let at: u64 = 0
+    while at < n {
+        let row = body.rows[at]
+        let stop = at + 1
+        while stop < n && body.rows[stop].kind == row.kind && body.rows[stop].proof == row.proof && !body.rows[stop].boundary { stop += 1 }
+        if at != 0 { out.push_str(",") }
+        emit_part(source, rows, first + at, first + stop, row.kind, row.proof, mut out)
+        out.push_str("}")
+        at = stop
+    }
+}
+
+// One mail can have several quoted runs, separated by the author's answers.
+// A reply header opens history at its body's depth. A shallower line closes
+// the mail and can introduce a sibling. Both quote depth and count are capped.
+priv fn emit_mail(source: str, doc: Document, first: u64, limit: u64, depth: u64, more: bool, carry: u64, mut budget: u64, mut out: std.bytes.Bytes) -> u64 {
+    let rows = doc.rows.view_of()
+    let head = first
+    while head < limit && rows[head].intro == 0 && line(source, rows[head]).trim_view().is_empty() { head += 1 }
+    let id = if head < limit { rows[head].intro } else { 0u64 }
+    let body = if id != 0 { std.num.min(doc.headers[id - 1].body, limit) } else { first }
+    let start = body
+    while start < limit && line(source, rows[start]).trim_view().is_empty() { start += 1 }
+    let level = if id != 0 && doc.headers[id - 1].format != 1 { rows[head].level }
+        else if start < limit { rows[start].level } else { rows[first].level }
+    let end = limit
+    budget -= 1
+    if level > 0 && budget > 0 {
+        for i in start..limit {
+            if rows[i].level < level && !line(source, rows[i]).trim_view().is_empty() { end = i; break }
+        }
+    }
+    let owner = ""
     let forward = false
     emit_part(source, rows, first, end, 4, 0, mut out)
     if id != 0 {
         let h = doc.headers[id - 1]
-        body = std.num.min(h.body, end)
         forward = h.forward
-        open_header(mut out, h.format, rows[first].unit, rows[body].unit)
-        sender(mut out, h.sender)
-        prop(mut out, "date", h.date)
-        prop(mut out, "to", h.recipient)
-        prop(mut out, "cc", h.cc)
-        prop(mut out, "subject", h.subject)
-        out.push_str("}")
+        if h.format != 0 {
+            let header_start = head
+            let marker = line(source, rows[head]).trim()
+            if marker.starts_with("___") && marker.trim_matches("_").is_empty() {
+                header_start += 1
+                while header_start < body && rows[header_start].blank { header_start += 1 }
+            }
+            open_header(mut out, h.format, rows[header_start].unit, rows[body].unit)
+            let raw = header_text(h.sender)
+            sender(mut out, raw)
+            owner = reply_owner(raw)
+            prop(mut out, "date", h.date)
+            prop(mut out, "to", h.recipient)
+            prop(mut out, "cc", h.cc)
+            prop(mut out, "subject", h.subject)
+            out.push_str("}")
+        }
+        prop(mut out, "messageId", h.message_id)
+    } else if more && carry != 0 {
+        let h = doc.headers[carry - 1]
+        owner = reply_owner(header_text(h.sender))
+        prop(mut out, "messageId", h.message_id)
     }
-    let start = body
-    while start < end && rows[start].blank { start += 1 }
-    let level = if start < end { rows[start].level } else { rows[first].level }
-    mail_fields(mut out, forward, depth, level, more)
+    mail_fields(mut out, forward && depth == 1, depth, level, more && id == 0)
     out.push_str(",\"children\":[")
-    let next = start
-    let signature = end
-    while next < end {
-        let row = rows[next]
-        if row.intro != 0 || row.level > level { break }
-        if !row.opaque && source[row.content..row.stop] == "-- " { signature = next }
-        if signature != end && authored(line(source, row)) { signature = end }
-        next += 1
-    }
-    let message_end = std.num.min(signature, next)
-    if message_end > body {
-        emit_part(source, rows, body, message_end, 1, 0, mut out)
-        out.push_str("}")
-    }
-    if signature < next {
-        if message_end > body { out.push_str(",") }
-        emit_part(source, rows, signature, next, 3, 0, mut out)
-        out.push_str("}")
-    }
-    if next < end {
+    let at = body
+    while at < end {
+        let next = at
+        while next < end {
+            let row = rows[next]
+            if row.level > level && line(source, row).trim_view().is_empty() {
+                let below = next + 1
+                while below < end && line(source, rows[below]).trim_view().is_empty() { below += 1 }
+                if below == end || rows[below].level <= level { next = below; continue }
+            }
+            if (next != head && row.intro != 0) || row.level > level { break }
+            next += 1
+        }
+        if next > at {
+            if at > body { out.push_str(",") }
+            emit_own(source, doc, at, next, owner, more, mut out)
+        }
+        if next == end { break }
         if next > body { out.push_str(",") }
-        emit_part(source, rows, next, end, 2, 0, mut out)
-        if depth < doc.limit {
+        let stop = end
+        if rows[next].level > level {
+            for i in next + 1..end {
+                if rows[i].level <= level && !line(source, rows[i]).trim_view().is_empty() { stop = i; break }
+            }
+        }
+        emit_part(source, rows, next, stop, 2, 0, mut out)
+        if depth < doc.limit && budget > 0 {
             out.push_str(",\"quoted\":[")
-            emit_mail(source, doc, next, end, depth + 1, false, mut out)
+            emit_mails(source, doc, next, stop, depth + 1, false, 0, mut budget, mut out)
             out.push_str("]")
         }
         out.push_str("}")
+        at = stop
     }
     out.push_str("]}")
+    end
+}
+
+priv fn emit_mails(source: str, doc: Document, first: u64, end: u64, depth: u64, more: bool, carry: u64, mut budget: u64, mut out: std.bytes.Bytes) {
+    let at = first
+    while at < end && budget > 0 {
+        if at > first { out.push_str(",") }
+        at = emit_mail(source, doc, at, end, depth, more && at == first, carry, mut budget, mut out)
+    }
 }
 
 priv fn document(source: str, doc: Document, links: Links, mut out: std.bytes.Bytes) {
@@ -141,11 +271,13 @@ priv fn document(source: str, doc: Document, links: Links, mut out: std.bytes.By
     let n = rows.len() - 1
     let at: u64 = 0
     let quoted = false
+    let carry: u64 = 0
+    let budget: u64 = 32
     while at < n {
         let kind = rows[at].kind
         let end = at + 1
         let forward = n
-        while end < n && rows[end].kind == kind && rows[end].proof == rows[at].proof { end += 1 }
+        while end < n && !rows[end].boundary && rows[end].kind == kind && rows[end].proof == rows[at].proof { end += 1 }
         if kind == 1 {
             for i in at..end {
                 if rows[i].intro != 0 && doc.headers[rows[i].intro - 1].forward {
@@ -156,9 +288,12 @@ priv fn document(source: str, doc: Document, links: Links, mut out: std.bytes.By
         }
         if at != 0 { out.push_str(",") }
         emit_part(source, rows, at, end, kind, rows[at].proof, mut out)
-        if doc.limit != 0 && (kind == 2 || forward < end) {
+        if doc.limit != 0 && budget > 0 && (kind == 2 || forward < end) {
             out.push_str(",\"quoted\":[")
-            emit_mail(source, doc, if kind == 2 { at } else { forward }, end, 1, quoted && rows[at].intro == 0, mut out)
+            emit_mails(source, doc, if kind == 2 { at } else { forward }, end, 1, quoted && kind == 2 && rows[at].intro == 0, carry, mut budget, mut out)
+            if kind == 2 && rows[at].intro != 0 {
+                carry = rows[at].intro
+            }
             out.push_str("]")
             quoted = kind == 2
         }
@@ -189,4 +324,41 @@ priv fn compact(source: str, doc: Document, mut out: std.bytes.Bytes) {
         start = i + 1
     }
     if hidden { std.json.push_str(mut out, result) } else { out.push_str("null") }
+}
+
+priv fn test_nested(source: str) -> str {
+    let doc = analyze(source, "", [])
+    let output = std.bytes.Bytes.with_capacity(1024)
+    document(source, doc, plain_links(source, doc), mut output)
+    std.text.from_utf8_slice(output.view_of()) ?? ""
+}
+
+test "original nested sender card reuses the message signature rules" {
+    let text = test_nested("Now.\nOn May 2, Robin <robin@dock.example> wrote:\n> Done.\n>\n> Kind regards\n> Robin Lane\n> +44 20 7946 0101\n> robin@dock.example")
+    assert text.contains("\"type\":\"signature\"")
+}
+
+test "invariant nested mobile signature under a header" {
+    let text = test_nested("Now.\r\nFrom: Kim <kim@dock.example>\r\nSent: Friday\r\nDone.\r\n\r\nSent from my iPhone")
+    assert text.contains("\"type\":\"signature\"")
+}
+
+test "counterexample nested question following a closing" {
+    let text = test_nested("Now.\nOn May 2, Robin wrote:\n> Done.\n>\n> Kind regards\n> Can you call me tomorrow?")
+    assert !text.contains("\"type\":\"signature\"")
+}
+
+test "original shallower marker resumes the nested author" {
+    let text = test_nested("Now.\nOn May 2, Robin wrote:\n> Start\n>> Deeper\n> Answer.")
+    assert text.contains("\"value\":\"> Answer.\"")
+}
+
+test "invariant shallower marker after a double quote and CRLF" {
+    let text = test_nested("Now.\r\nOn May 2, Kim wrote:\r\n> Start\r\n> > > Earlier\r\n> Corrected.")
+    assert text.contains("\"value\":\"> Corrected.\"")
+}
+
+test "counterexample equal markers belong to one nested message" {
+    let text = test_nested("Now.\nOn May 2, Kim wrote:\n> Start\n> Earlier\n> Corrected.")
+    assert !text.contains("\"depth\":2")
 }

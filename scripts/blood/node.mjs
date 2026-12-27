@@ -48,7 +48,7 @@ const sample = async (scenario, target) => {
 const run = async (rounds) => {
   const inputs = await corpus();
   const results = {};
-  const targets = ["js", "native", "wasm"];
+  const targets = ["js", "native", "wasm", "compact"];
 
   for (const [scenario, cases] of Object.entries(inputs)) {
     writeFileSync(`dist/${scenario}-inputs.json`, JSON.stringify(cases));

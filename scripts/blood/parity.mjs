@@ -25,10 +25,16 @@ import { load } from "./native.mjs";
 
 const invoke = load(process.env.BLOOD_TARGET === "native" ? "native" : "stand");
 
+const suffix = process.env.BLOOD_TARGET === "compact" ? "compact" : "Oz";
+
 const optimized =
   process.env.BLOOD_TARGET === "native"
     ? {}
-    : { 1: load("text-Oz"), 2: load("html-Oz"), 3: load("stored-Oz") };
+    : {
+        1: load(`text-${suffix}`),
+        2: load(`html-${suffix}`),
+        3: load(`stored-${suffix}`),
+      };
 
 const call =
   (id) =>

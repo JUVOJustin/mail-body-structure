@@ -16,6 +16,7 @@ export const wasm = (module) => {
   api.__wasm_call_ctors?.();
   let pointer = 0;
   let capacity = 0;
+  let bytes;
 
   const ensure = (required) => {
     if (required > 32 * 1024 * 1024) {
@@ -29,23 +30,37 @@ export const wasm = (module) => {
 
       capacity = 2 ** Math.ceil(Math.log2(required));
       pointer = api.blood_alloc(capacity, 16);
+      bytes = undefined;
 
       if (!pointer) {
         capacity = 0;
         throw new Error("Blood scratch allocation failed");
       }
     }
+
+    if (bytes?.buffer !== api.memory.buffer) {
+      bytes = new Uint8Array(api.memory.buffer, pointer, capacity);
+    }
   };
 
   return (kind, source, options) => {
-    const input = 3 * (source.length + options.length);
-    let required = input + 4096 + 4 * source.length;
+    const input = source.length + options.length;
+    let required = 4096 + 2 * input;
 
-    for (let attempt = 0; attempt < 2; attempt += 1) {
+    for (let attempt = 0; attempt < 3; attempt += 1) {
       ensure(required);
-      const bytes = new Uint8Array(api.memory.buffer, pointer, capacity);
-      const a = encoder.encodeInto(source, bytes).written;
-      const b = encoder.encodeInto(options, bytes.subarray(a)).written;
+      const { read, written: a } = encoder.encodeInto(source, bytes);
+
+      const { read: optionUnits, written: b } = encoder.encodeInto(
+        options,
+        bytes.subarray(a)
+      );
+
+      if (read !== source.length || optionUnits !== options.length) {
+        required = 3 * input;
+        continue;
+      }
+
       const out = pointer + a + b;
 
       const size = api.mail_parse(
@@ -66,7 +81,7 @@ export const wasm = (module) => {
         return new Uint8Array(api.memory.buffer, out, size);
       }
 
-      required = input + size;
+      required = a + b + size;
     }
 
     throw new Error("Inconsistent output length");

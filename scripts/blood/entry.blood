@@ -1,14 +1,8 @@
 namespace mail
 
 priv fn render_html(source: str, options: [u8], mut out: std.bytes.Bytes) {
-    let p = project(source)
-    let doc = analyze(p.text, options, p.ranges)
-    for i in 0..p.ranges.len() {
-        let first = p.ranges[i].first
-        if first >= doc.rows.len() { continue }
-        let intro = doc.rows[first].intro
-        if intro != 0 && doc.headers[intro - 1].forward { p.ranges[i].kind = 1 }
-    }
+    let p = project_html(source, options)
+    let doc = analyze_html(mut p, options)
     out.push_str("{\"document\":")
     document(p.text, doc, p.links, mut out)
     out.push_str(",\"structure\":")
@@ -28,7 +22,7 @@ priv fn render_html(source: str, options: [u8], mut out: std.bytes.Bytes) {
 pub fn parse(kind: u32, bytes: [u8], options: [u8], mut dest: [u8]) -> u32 {
     let op = kind
     let source = std.text.from_utf8_slice(bytes) ?? return 0
-    let out = std.bytes.Bytes.with_capacity(512 + source.len() * 2)
+    let out = std.bytes.Bytes.with_capacity(512 + source.len() + std.num.min(source.len(), 65536))
     if op == 2 { render_html(source, options, mut out) }
     else if op == 3 { snapshot(source, options, mut out) }
     else if op == 6 { serialize(source, options, mut out) }
@@ -41,7 +35,7 @@ pub fn parse(kind: u32, bytes: [u8], options: [u8], mut dest: [u8]) -> u32 {
     }
     let result = out.view_of()
     if result.len() <= dest.len() {
-        for i in 0..result.len() { dest[i] = result[i] }
+        std.slice.copy_bytes(mut dest, result)
     }
     result.len().to_u32()
 }

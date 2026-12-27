@@ -1,0 +1,384 @@
+namespace mail
+
+// Compare bounded same-author tails. Different text above the match is
+// essential: copies of one message provide no independent evidence.
+priv fn recurring(source: str, mut doc: Document, thread: std.json.Cursor, owner: str) {
+    let at = thread.u64_or("at", 0) ?? return
+    if at > 1024 { return }
+    let index = thread.field("index") ?? return
+    let current = index.field("messages") ?? return
+    for _ in 0..at { let _skip = (current.next_elem() ?? .None) ?? return }
+    let message = (current.next_elem() ?? .None) ?? return
+    let author = message.str_or("author", "") ?? return
+    if author.is_empty() || author.len() > 160 { return }
+    let mailbox = logo_mailbox(message.str_or("from", "") ?? "")
+    if !owner.is_empty() && !mailbox.is_empty() && owner_address(owner) != std.text.lower(mailbox) { return }
+    let end = doc.rows.len() - 1
+    for i in 0..end {
+        if doc.rows[i].kind == 2 || doc.rows[i].intro != 0 { end = i; break }
+    }
+    let start = end - std.num.min(end, 120)
+    let name = end
+    for i in start..end {
+        if doc.rows[i].opaque || doc.rows[i].level > 0 { name = end; continue }
+        if line(source, doc.rows[i]).trim_view() == author { name = i }
+    }
+    if name == end && !mailbox.is_empty() {
+        for i in start + 1..end {
+            if doc.rows[i].level > 0 || doc.rows[i].opaque || !doc.rows[i - 1].blank { continue }
+            let v = line(source, doc.rows[i]).trim_view()
+            if company(v) && site_in_card(source, doc.rows, i, end, mailbox) { name = i; break }
+        }
+    }
+    if name == end || name + 2 >= end {
+        repeated_closing(source, mut doc, index, at, author, mailbox, end)
+        return
+    }
+    if name == start { return }
+    let first_line = line(source, doc.rows[name]).trim_view()
+    let last = name
+    let phone = false
+    let email = false
+    let web = false
+    let postal = false
+    let domain = mailbox.find("@") ?? mailbox.len()
+    let own_site = false
+    for i in name + 1..std.num.min(end, name + 24) {
+        let v = line(source, doc.rows[i]).trim_view()
+        if doc.rows[i].blank { if last > name { break }; continue }
+        if domain < mailbox.len() && v == mailbox[domain + 1..mailbox.len()] && v.contains(".") {
+            own_site = true
+            web = true
+            last = i
+        }
+        else if telephone(v) { phone = true; last = i }
+        else if v.contains("@") && !v.contains(" ") {
+            if !mailbox.is_empty() && v != mailbox { break }
+            email = true
+            last = i
+        } else if v.starts_with("www.") || v.starts_with("https://") {
+            web = true
+            last = i
+        } else if !company(v) && (authored(v) || speech(v) || v.ends_with(":")) { break }
+        else if v.contains("**") && digit(v) { return }
+        else if digit(v) { postal = true }
+    }
+
+    let before = name
+    while before > start && doc.rows[before - 1].blank { before -= 1 }
+    if before == start { return }
+    let lead = line(source, doc.rows[before - 1]).trim_view()
+    let explicit = lead == "--"
+    let tier = closing_kind(lead)
+    let signed = tier == 1 || tier == 2
+    let first = if explicit || signed { before - 1 } else { name }
+    let prev = first
+    while prev > start && doc.rows[prev - 1].blank { prev -= 1 }
+    if prev == start { return }
+    let above = line(source, doc.rows[prev - 1]).trim_view()
+    if above.ends_with(":") && before < name && (!postal || (!speech(above) && has_term(LEADIN_WORDS, std.text.lower(above)))) { return }
+    let after = last + 1
+    while after < end && doc.rows[after].blank { after += 1 }
+    let extra = if after < end { line(source, doc.rows[after]).trim() } else { "" }
+    let named = named_salutation(above, author)
+    let suffix_name = shared_component(author, above)
+    let affiliation = company(above) || (!mailbox.is_empty() && name + 1 < last && above == line(source, doc.rows[name + 1]))
+    let matching = ((suffix_name && personal_name(above)) || affiliation) && prev == first && !signed && !explicit
+    let peers = index.field("messages") ?? return
+    let found = false
+    let earlier = false
+    let previous_mailbox = false
+    let preceding = false
+    let repeated_above = false
+    let following = false
+    let other_prefix = false
+    let other_suffix = false
+    let count: u64 = 0
+    for k in 0..at + 129 {
+        let peer = (peers.next_elem() ?? .None) ?? break
+        if k == at || (peer.str_or("author", "") ?? "") != author { continue }
+        let peer_mail = logo_mailbox(peer.str_or("from", "") ?? "")
+        if !mailbox.is_empty() && !peer_mail.is_empty() && peer_mail != mailbox { continue }
+        let body = peer.str_or("body", "") ?? continue
+        if body.is_empty() || body.len() > 262144 || body == source { continue }
+        let copied = source.contains(body.trim_view())
+        if copied && (mailbox.is_empty() || peer_mail != mailbox) { return }
+        count += 1
+        if count > 8 { break }
+        let tail = rows_of(body)
+        let limit = tail.len() - 1
+        let lo = limit - std.num.min(limit, 120)
+        for j in lo..limit {
+            if tail[j].level > 0 || tail[j].opaque || line(body, tail[j]).trim_view() != first_line { continue }
+            if k < at && peer_mail == mailbox && own_site && !explicit && j > 0 &&
+                same_domain_card(source, mut doc, name, last, body, tail, j) { return }
+            if k < at && peer_mail == mailbox && (try peer.field("structure")).is_err() && !explicit && !above.ends_with(":") && (before < name || !signed) &&
+                source[0..doc.rows[name].start] != body[0..tail[j].start] &&
+                confirmed_rows(source, mut doc, first, name, end, body, tail, j, mailbox) { return }
+            if last < name + 2 || !(phone || email || web) { continue }
+            let p = j
+            let same = true
+            for r in name..last + 1 {
+                if doc.rows[r].blank { continue }
+                while p < limit && tail[p].blank { p += 1 }
+                if p >= limit || tail[p].level > 0 || tail[p].opaque || line(body, tail[p]).trim_view() != line(source, doc.rows[r]).trim_view() {
+                    same = false
+                    break
+                }
+                p += 1
+            }
+            if !same || source[0..doc.rows[name].start] == body[0..tail[j].start] { continue }
+            if copied && k < at && peer_mail == mailbox && !signed && !explicit && postal && (!authored(above) || after < end) &&
+                !above.ends_with(":") && (email || (phone && web)) {
+                for r in name..last + 1 { doc.rows[r].kind = 3; doc.rows[r].proof = 0 }
+                for r in last + 1..end { doc.rows[r].kind = 1; doc.rows[r].proof = 0 }
+                return
+            }
+            if copied { continue }
+            found = true
+            if k < at {
+                earlier = true
+                if peer_mail == mailbox && !mailbox.is_empty() { previous_mailbox = true }
+            }
+            while p < limit && tail[p].blank { p += 1 }
+            if p < limit && line(body, tail[p]).trim_view() == extra {
+                following = true
+                if after + 1 < end && p + 1 < limit && signed && email && postal && extra.ends_with(":") && line(body, tail[p + 1]) == line(source, doc.rows[after + 1]) {
+                    let hours = line(source, doc.rows[after + 1])
+                    if hours.len() <= 100 && digit(hours) && hours.contains(":") && (hours.contains("–") || hours.contains("-")) && !hours.contains("?") {
+                        for r in last + 1..after + 2 {
+                            doc.rows[r].kind = 3
+                            doc.rows[r].proof = if r < after { 4 } else { 3 }
+                        }
+                        return
+                    }
+                }
+            }
+            else if k < at { other_suffix = true }
+            let b = j
+            while b > lo && tail[b - 1].blank { b -= 1 }
+            if b > lo && (signed || explicit) && line(body, tail[b - 1]).trim_view() == lead {
+                b -= 1
+                while b > lo && tail[b - 1].blank { b -= 1 }
+            }
+            if b > lo && line(body, tail[b - 1]).trim_view() == above {
+                repeated_above = true
+                if k < at || explicit || above == author { preceding = true }
+            }
+            else if k < at { other_prefix = true }
+            break
+        }
+    }
+    if !found { return }
+    if !signed && !explicit && phone && web && postal && !email && after == end &&
+        name + 1 < last && company(line(source, doc.rows[name + 1])) && has_term(LEADIN_WORDS, std.text.lower(above)) {
+        for j in name + 2..last {
+            if !postal_locality(line(source, doc.rows[j])) { continue }
+            let ref = line(source, doc.rows[name])
+            let local = mailbox[0..mailbox.find("@") ?? mailbox.len()]
+            let spelled = std.text.eq_fold(ref[0..ref.find(" ") ?? ref.len()], local)
+            for x in name..end {
+                doc.rows[x].kind = if x < j && !spelled && !speech(above) { 1 } else { 3 }
+                doc.rows[x].proof = if doc.rows[x].kind == 1 { 0 } else if x < j { 1 } else { 3 }
+            }
+            return
+        }
+    }
+    let lone = after + 1 == end
+    let question = extra.ends_with("?") || extra.ends_with("？")
+    let gratitude = word(THANKS_WORDS, extra.trim_matches(","))
+    let witnessed = previous_mailbox
+    let statutory = extra.contains(" · ") || (extra.contains(": ") && !extra.starts_with("http")) || (extra.contains(" ") && (decimal_key(extra).len() >= 6 || (extra.len() <= 120 && registered_location(std.text.lower(extra)))))
+    if after < end && following && ((statutory && legal_row(extra)) || notice(extra)) {
+        if above.starts_with("![") && !email && first >= 2 {
+            let extended = first
+            while extended > start && (doc.rows[extended - 1].blank || line(source, doc.rows[extended - 1]).starts_with("![")) { extended -= 1 }
+            if extended > start && signoff(line(source, doc.rows[extended - 1])) {
+                let small = small_graphic(above)
+                for j in extended - 1..end {
+                    doc.rows[j].kind = 3
+                    doc.rows[j].proof = if j >= name && !small && witnessed { 0 } else { 3 }
+                }
+                return
+            }
+        }
+        let tail = after + 1
+        while tail < end && legal_row(line(source, doc.rows[tail])) { tail += 1 }
+        if tail == end || (tail + 1 == end && tail > after + 1 && tail_fragment(line(source, doc.rows[tail]))) ||
+            (tail + 1 == end && notice(extra) && tail_fragment(line(source, doc.rows[tail]))) {
+            for j in first..tail { doc.rows[j].kind = 3; doc.rows[j].proof = if witnessed { 0 } else { 3 } }
+            if tail < end { doc.rows[tail].kind = 3; doc.rows[tail].proof = if digit(line(source, doc.rows[tail])) { 3 } else { 1 } }
+            return
+        }
+    }
+    if !lone && after + 1 < end && legal_row(extra) {
+        let suffix = after + 1
+        while suffix < end && doc.rows[suffix].blank { suffix += 1 }
+        let tentative = suffix + 1 == end && tail_fragment(line(source, doc.rows[suffix])) && legal_row(extra)
+        for j in first..after { doc.rows[j].kind = 3; doc.rows[j].proof = if tentative { 0 } else { 1 } }
+        doc.rows[after].kind = 3
+        doc.rows[after].proof = if tentative { 2 } else { 3 }
+        for j in after + 1..end {
+            doc.rows[j].kind = if tentative { 3 } else { 1 }
+            doc.rows[j].proof = if !tentative { 0 } else if j < suffix { 2 } else { 1 }
+        }
+        return
+    }
+    if witnessed && postal && phone && web && after + 1 < end && following && company_rule(line(source, doc.rows[end - 1])) {
+        let tentative = true
+        for j in after..end - 1 {
+            let v = line(source, doc.rows[j])
+            if doc.rows[j].opaque || doc.rows[j].level > 0 || v.len() > 80 { return }
+            if authored(v) || v.contains("?") { tentative = false }
+        }
+        for j in first..after { doc.rows[j].kind = 3; doc.rows[j].proof = 0 }
+        for j in after..end {
+            doc.rows[j].kind = if tentative { 3 } else { 1 }
+            doc.rows[j].proof = if tentative { 1 } else { 0 }
+        }
+        return
+    }
+    if signed && lone && following && postal && web && phone && statutory && !digit(extra) &&
+        !extra.contains("](") && !extra.contains("://") && !extra.contains("@") && after > last + 1 {
+        for j in first..last + 1 { doc.rows[j].kind = 3; doc.rows[j].proof = if witnessed { 0 } else { 3 } }
+        return
+    }
+    if witnessed && postal && web && phone && lone && following && extra.len() <= 512 &&
+        (profile_row(extra, false) || company_rule(extra) || extra.replace("\\", "") == "--" || company_rule(extra.replace("\\", ""))) {
+        for j in first..end { doc.rows[j].kind = 3; doc.rows[j].proof = 0 }
+        return
+    }
+    if !extra.is_empty() && (!lone || (extra.contains(":") && extra.len() > 3) || extra.contains("](")) { return }
+    let short = lone && extra.len() <= 80 && !authored(extra) && !gratitude
+    let request = short && notice_request(std.text.lower(extra))
+    let closing_tail = signed && !postal && phone && web && following && (gratitude || (short && shared_component(author, extra)))
+    let layout_tail = closing_tail || (short && !request && following && (!other_suffix || (postal && !signed)) && (!signed || postal))
+    let strong = (phone && (web || email)) || (web && email)
+    let channel_above = above.contains("://") || above.contains("www.") || above.contains("@") || telephone(above)
+    let repeated_channel = (explicit || signed) && !postal && repeated_above && channel_above &&
+        (above.starts_with("www.") || (above.contains("@") && !above.contains(" ")))
+    let evidence = !mailbox.is_empty() && strong && earlier && !question && !gratitude && !request
+    let prior = evidence && ((matching && suffix_name && repeated_above && personal_name(above)) ||
+        (postal && !signed && !explicit && after == end && ((authored(above) && (!has_term(LEADIN_WORDS, std.text.lower(above)) || speech(above))) || named || suffix_name || (above.len() > 32 && !channel_above))) ||
+        (after < end && (postal || !signed)) ||
+        (preceding && prev < first && (digit(above) || above.contains("/")) && !telephone(above) && above.len() > 3) ||
+        (signed && name == first + 1 && after == end))
+    let anchor = evidence && !signed && !explicit && after == end &&
+        ((postal && (company_rule(above) || (small_graphic(above) && repeated_above))) ||
+        (!postal && (suffix_name || (!digit(above) && shared_component_fold(author, above))) && repeated_above && prev == first) ||
+        (prev < first && !postal && !repeated_above && !above.contains(":") && above.contains(" ") && !authored(above)))
+    let certain = explicit || anchor || prior || closing_tail || repeated_channel || (signed && doc.rows[first].proof == 0 &&
+        doc.rows[first].kind == 3 && after == end && !channel_above)
+    let registry = email && !phone && !web && registered_card(source, doc.rows, name, last)
+    let sender = !registry && !explicit && email && !mailbox.is_empty() && (above == author || (!signed && after == end) || (signed && postal && after == end && !channel_above) ||
+        (prev >= 2 && !doc.rows[prev - 2].blank && !authored(above)))
+    let noun = above[0..above.find(" ") ?? above.len()]
+    let heading_overlap = !postal && !signed && !explicit && prev == first && above.contains(" ") &&
+        repeated_above && noun.len() >= 3 && !authored(above) && hint_note(above) &&
+        ((mailbox.is_empty() && team_label(author) && author.contains(noun)) ||
+        (domain < mailbox.len() && mailbox[domain + 1..mailbox.len()].contains(std.text.lower(noun))))
+    let proof: u32 = if heading_overlap { 1 } else if sender { 4 } else if certain || (registry && witnessed) { 0 } else if (question && (signed || postal)) || (signed && (authored(extra) || (short && !layout_tail))) { 1 } else { 3 }
+    let until = if layout_tail || after == end { after } else { last + 1 }
+    for i in first..until {
+        doc.rows[i].kind = 3
+        doc.rows[i].proof = proof
+    }
+    for i in until..end {
+        if layout_tail { doc.rows[i].kind = 3; doc.rows[i].proof = if !signed && digit(extra) { 3 } else { 1 } }
+        else { doc.rows[i].kind = 1; doc.rows[i].proof = 0 }
+    }
+    if certain && !signed && !explicit && postal && repeated_above && prev > start + 1 && (company_rule(above) || small_graphic(above)) {
+        let head = prev - 1
+        while head > start && doc.rows[head - 1].blank { head -= 1 }
+        if head > start + 1 && author.starts_with("${line(source, doc.rows[head - 1])} ") { head -= 1 }
+        else { head = prev - 1 }
+        for j in head..first { doc.rows[j].kind = 3; doc.rows[j].proof = 0 }
+        return
+    }
+    if preceding && !signed && !explicit && prev == first && telephone(above) && prev >= start + 3 &&
+        line(source, doc.rows[prev - 2]).contains("@") && personal_name(line(source, doc.rows[prev - 3])) {
+        for j in prev - 3..first { doc.rows[j].kind = 3; doc.rows[j].proof = 1 }
+        return
+    }
+    if repeated_channel && (!mailbox.is_empty() || (above.contains("@") && earlier)) && prev > start + 1 {
+        for j in prev - 1..first { doc.rows[j].kind = 3; doc.rows[j].proof = 1 }
+        return
+    }
+    if explicit && repeated_above && prev > start + 1 && above.len() <= 80 && above != author &&
+        (above.contains(author) || (above.contains(",") && shared_component(author, above))) && !authored(above) {
+        for j in prev - 1..first { doc.rows[j].kind = 3; doc.rows[j].proof = 3 }
+        return
+    }
+    if repeated_above && prev > start + 1 && (matching || named || (suffix_name && prev < first && !signed && !explicit)) &&
+        !word(CONTENTHEADING_WORDS, above) && !above.contains(":") && !authored(above) && !other_prefix {
+        for j in prev - 1..first {
+            doc.rows[j].kind = 3
+            doc.rows[j].proof = if certain && !signed && !explicit && prev < first && (named || author.starts_with("${above} ")) { 0 } else { 1 }
+        }
+        return
+    }
+    if preceding && tier != 3 && (above != author || signed || explicit) && !word(CONTENTHEADING_WORDS, above) && (!other_prefix || (postal && prev == first)) && !telephone(above) && !above.contains(": ") && !above.contains("!") && above.len() <= 80 && !authored(above) && !above.ends_with(":") && !(above.starts_with(":") && above.ends_with(")")) && above.len() <= 32 && !signoff(above) &&
+        ((!signed && !explicit) || above == author) && prev > start + 1 && (above == author || doc.rows[prev - 2].blank) {
+        for i in prev - 1..first {
+            doc.rows[i].kind = 3
+            doc.rows[i].proof = if above == author { 3 } else { 1 }
+        }
+    }
+}
+
+test "original recurring card on different messages from the same author" {
+    let opts = "{\"thread\":{\"at\":0,\"index\":{\"messages\":[{\"author\":\"Kim Lake\"},{\"author\":\"Kim Lake\",\"body\":\"Old.\\nKim Lake\\n+1 202 555 0134\\nwww.example.org\"}]}}}"
+    let doc = analyze("New.\nKim Lake\n+1 202 555 0134\nwww.example.org", opts, [])
+    assert doc.rows[0].kind == 1 && doc.rows[1].proof == 3 && doc.rows[3].kind == 3
+}
+
+test "invariant recurrent contact rows allow different spacing" {
+    let opts = "{\"thread\":{\"at\":1,\"index\":{\"messages\":[{\"author\":\"Lee May\",\"body\":\"One.\\nLee May\\nwww.example.org\\n+1 202 555 0134\"},{\"author\":\"Lee May\"}]}}}"
+    let doc = analyze("Two.\r\n\r\nLee May\r\nwww.example.org\r\n+1 202 555 0134", opts, [])
+    assert doc.rows[0].kind == 1 && doc.rows[2].proof == 3 && doc.rows[4].kind == 3
+}
+
+test "counterexample copied contact details from another author remain visible" {
+    let opts = "{\"thread\":{\"at\":0,\"index\":{\"messages\":[{\"author\":\"Kim Lake\"},{\"author\":\"Lee May\",\"body\":\"Old.\\nKim Lake\\n+1 202 555 0134\\nwww.example.org\"}]}}}"
+    let doc = analyze("New.\nKim Lake\n+1 202 555 0134\nwww.example.org", opts, [])
+    assert doc.rows[1].kind == 1 && doc.rows[3].kind == 1
+}
+
+priv fn shared_component(name: str, candidate: str) -> bool {
+    if candidate.len() > 64 || candidate.contains("@") || candidate.contains("/") || digit(candidate) { return false }
+    let rest = candidate.rfind(" ") ?? candidate.len()
+    let last = if rest == candidate.len() { candidate } else { candidate[rest + 1..candidate.len()] }
+    if last.len() < 3 || !title_word(last) { return false }
+    for word_in in name.split(" ") {
+        if word_in == last { return true }
+    }
+    false
+}
+
+priv fn named_salutation(value: str, author: str) -> bool {
+    if value.len() > 100 { return false }
+    let at = value.rfind(" ") ?? return false
+    let name = value[at + 1..value.len()]
+    let form = closing_kind(value[0..at])
+    (form == 1 || form == 2) && name.len() > 1 && author.starts_with("${name} ")
+}
+
+
+priv fn registered_card(source: str, rows: [Row], first: u64, last: u64) -> bool {
+    for j in first..last {
+        let v = line(source, rows[j])
+        if v.len() <= 320 && digit(v) && registered_number(std.text.lower(v)) { return true }
+    }
+    false
+}
+
+priv fn shared_component_fold(name: str, candidate: str) -> bool {
+    if candidate.len() > 64 || candidate.contains("@") || candidate.contains("/") || digit(candidate) { return false }
+    let cut = candidate.rfind(" ") ?? return false
+    let token = candidate[cut + 1..candidate.len()]
+    if token.len() < 3 { return false }
+    for part in name.split(" ") {
+        if std.text.eq_fold(token, part) { return true }
+    }
+    false
+}

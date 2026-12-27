@@ -76,7 +76,10 @@ export const parser = async (scenario, target, json = false) => {
     const { transport } = await import("./bridge.mjs");
 
     const raw = transport(
-      load(target === "wasm" ? `${scenario}-Oz` : target),
+      load(
+        { wasm: `${scenario}-Oz`, compact: `${scenario}-compact` }[target] ??
+          target
+      ),
       { text: 1, html: 2, stored: 3, compact: 4, markdown: 5, write: 6 }[
         scenario
       ]

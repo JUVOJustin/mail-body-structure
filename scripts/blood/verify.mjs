@@ -20,11 +20,14 @@ const verify = async (target) => {
   const read = await parser("stored", target);
   const parse = await parser("text", target);
 
-  const writer = await parser("write", target === "wasm" ? "stand" : target);
+  const writer = await parser(
+    "write",
+    target === "wasm" || target === "compact" ? "stand" : target
+  );
 
   const compactBlood = await parser(
     "compact",
-    target === "wasm" ? "stand" : target
+    target === "wasm" || target === "compact" ? "stand" : target
   );
 
   const check = (body, directives) => {
@@ -159,4 +162,4 @@ const verify = async (target) => {
   );
 };
 
-await Promise.all(["native", "wasm", "stand"].map(verify));
+await Promise.all(["native", "wasm", "compact", "stand"].map(verify));

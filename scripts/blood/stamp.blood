@@ -1,0 +1,155 @@
+namespace mail
+
+// Decode presentation characters only after the row has passed the cheap
+// structural checks. Source slices and UTF-16 offsets always remain untouched.
+priv fn header_text(row: str) -> str {
+    let value = header_field(row)
+    if value.contains("&") { value = value.replace("&lt;", "<").replace("&gt;", ">") }
+    value
+}
+
+priv fn header_field(row: str) -> str {
+    let value = row.trim()
+    if value.contains("：") { value = value.replace("：", ":") }
+    if value.contains("*") { value = value.replace("**", "") }
+    if value.contains("\\") { value = value.replace("\\<", "<").replace("\\>", ">").trim_matches("\\") }
+    if value.contains("](<mailto:") {
+        if (try value.find("](<mailto:")) is .Ok(stop) {
+            if (try value[0..stop].rfind("[")) is .Ok(left) {
+                if (try value[stop..value.len()].find(">)")) is .Ok(rest) {
+                    value = "${value[0..left]}${value[left+1..stop]}${value[stop+rest+2..value.len()]}"
+                }
+            }
+        }
+    }
+    value
+}
+
+priv fn name_tokens(name: str) -> bool {
+    if name.is_empty() || digit(name) { return false }
+    let count: u64 = 0
+    for part in name.split(" ") {
+        if part.is_empty() { continue }
+        if count == 0 && word(REQUESTSTART_WORDS, part) { return false }
+        let particle = count > 0 && word(PARTICLE_WORDS, part)
+        count += 1
+        if particle { continue }
+        if !title_word(part) && part.byte(0) < 224 { return false }
+        for i in 0..part.len() {
+            let b = part.byte(i)
+            if b < 128 && !std.text.is_ascii_alpha(b) && b != 39 && b != 45 && b != 46 && b != 44 { return false }
+        }
+    }
+    count > 0
+}
+
+priv fn same_mailbox(name: str, user: str) -> bool {
+    let local = user[0..user.find("+") ?? user.len()].trim()
+    if local.is_empty() || name.is_empty() || word(ROLEMAILBOX_WORDS, local) { return false }
+    let lower = std.text.lower(name)
+    let normalized = ""
+    // Latin mailbox local parts commonly drop combining accents.
+    for ch in lower.chars() {
+        let token = ""
+        token.push_char(ch)
+        if token.len() == 1 { normalized.push_char(ch); continue }
+        for group in ["aàáâãäå", "cç", "eèéêë", "iìíîï", "nñ", "oòóôõö", "uùúûü", "yýÿ"] {
+            if group.contains(token) {
+                token = group[0..1].trim()
+                break
+            }
+        }
+        normalized.push(token)
+    }
+    let first = normalized[0..normalized.find(" ") ?? normalized.len()]
+    let last = normalized[(normalized.rfind(" ") ?? 0)..normalized.len()].trim_view()
+    let tokens = std.text.lower(local).replace("-", ".").replace("_", ".")
+    for item in tokens.split(".") {
+        if item == first || item == last { return true }
+    }
+    if first.is_empty() || last.is_empty() || first.byte(0) >= 128 || last.byte(0) >= 128 { return false }
+    let a = first[0..1]
+    let b = last[0..1]
+    tokens == "${a}${b}" || tokens == "${a}${last}" || tokens == "${first}${b}" || tokens == "${first}${last}"
+}
+
+// A clock alone is not evidence that a row starts with a date. Require the
+// complete numeric or CJK date ahead of the clock and a matching mailbox,
+// multiple quoted rows, or a separately supplied quotation range below it.
+priv fn numeric_date(value: str) -> bool {
+    if value.len() > 64 || value.is_empty() { return false }
+    let date = value.replace("年", "-").replace("月", "-").replace("日", "").replace(".", "-").replace("/", "-")
+    let count: u64 = 0
+    let year = false
+    for part in date.split("-") {
+        if part.is_empty() || part.len() > 4 { return false }
+        if part.len() == 4 && count != 1 { year = true }
+        else if part.len() > 2 { return false }
+        for i in 0..part.len() {
+            if !std.text.is_ascii_digit(part.byte(i)) { return false }
+        }
+        count += 1
+    }
+    count == 3 && year
+}
+
+priv fn dated_sender(value: str, end: u64, multiple: bool, marked: bool) -> Option<Heading> {
+    if value.len() > 800 || !value.ends_with(":") { return .None }
+    let time = stamped_time(value)
+    if time < 5 || time + 1 >= value.len() { return .None }
+    let clock = time - 4
+    while clock > 0 && (std.text.is_ascii_digit(value.byte(clock - 1)) || value.byte(clock - 1) == 58) { clock -= 1 }
+    let prefix = value[0..clock].trim()
+    if prefix.is_empty() { return .None }
+    let date_end = prefix.find("(") ?? prefix.len()
+    let date = prefix[0..date_end].trim_view()
+    let numeric = numeric_date(date)
+    if !numeric && !marked { return .None }
+    let who = value[time..value.len() - 1].trim()
+    let left = who.find("<") ?? who.len()
+    let name = who[0..left].trim().trim_matches("\"")
+    let named = name_tokens(name)
+    if left < who.len() && who.ends_with(">") && left + 1 < who.len() - 1 {
+        let address = who[left + 1..who.len()-1].trim_view()
+        let at = address.find("@") ?? return .None
+        if at == 0 || !address[at+1..address.len()].contains(".") || address.contains(" ") { return .None }
+        if !marked && ((!named && !name.is_empty()) || (!multiple && !same_mailbox(name, address[0..at]))) { return .None }
+        return .Some(Heading { body: end, format: 1, sender: if named { who.clone() } else { address.to_owned() }, date: value[0..time].trim() })
+    }
+    if marked && (named || numeric || digit(prefix)) {
+        return .Some(Heading { body: end, format: 1, sender: if named { who.clone() } else { "" }, date: value[0..time].trim() })
+    }
+    .None
+}
+
+priv fn reply_header(source: str, rows: [Row], first: u64, limit: u64, marked: bool) -> Option<Heading> {
+    let depth = rows[first].level
+    let joined = ""
+    for i in first..std.num.min(limit, first + 3) {
+        let row = rows[i]
+        let label = line(source, row).trim_view()
+        if row.opaque || row.level != depth || label.is_empty() || label.len() > 800 { return .None }
+        if !joined.is_empty() { joined.push(" ") }
+        joined.push(label)
+        if !label.ends_with(":") && !label.ends_with("：") {
+            if !(digit(label) || label.contains("@") || marked) || label.ends_with(".") || label.ends_with("?") || label.ends_with("!") { break }
+            continue
+        }
+        let next = i + 1
+        while next < limit && rows[next].blank { next += 1 }
+        if next >= limit { return .None }
+        let quoted = rows[next].level > depth
+        if !quoted && (!joined.contains("@") || stamped_time(joined) == 0) { return .None }
+        let value = header_text(joined).replace("< ", "<")
+        if attribution(value, i + 1) is .Some(h) { return .Some(move h) }
+        if quoted && (i == first || marked) {
+            let below = line(source, rows[next]).trim_view()
+            let split = below.find(":") ?? below.len()
+            let nested = (below.ends_with(":") && attribution(below, next + 1) is .Some(_)) ||
+                (split < below.len() && word(FROM_WORDS, below[0..split]) && below.contains("@"))
+            return dated_sender(value, i + 1, nested || (next + 1 < limit && rows[next+1].level > depth), marked)
+        }
+        break
+    }
+    .None
+}

@@ -13,20 +13,31 @@ priv fn units(s: str) -> u64 {
 
 priv fn mention(mut links: Links, label: str, start: u64, href: str, marked: str) {
     if label.is_empty() || label.contains("\n") || href.contains(" ") || href.contains("\\") { return }
-    let prefixed = (label.starts_with("@") || label.starts_with("+")) && label.len() > 1
+    let prefixed = (label.starts_with("@") || label.starts_with("+")) && label.len() > 1 &&
+        (label.byte(1) >= 128 || std.text.is_ascii_alpha(label.byte(1)) || std.text.is_ascii_digit(label.byte(1)))
     if !prefixed && marked.is_empty() { return }
     let out = std.bytes.Bytes.new()
     out.push_str("{\"label\":")
     std.json.push_str(mut out, label)
     bounds(mut out, start, start + units(label))
     out.push_str(",\"target\":{")
-    if std.text.ascii_lower_str(href).starts_with("mailto:") {
+    if href.len() >= 7 && std.text.eq_ignore_ascii_case(href[0..href.floor_char_boundary(7)], "mailto:") {
         if !marked.is_empty() || href.contains("?") || href.contains("#") { return }
         let address = ""
         std.url.decode_segment(href[7..href.len()], mut address) ?? return
         let sep = address.find("@") ?? return
         if sep == 0 || sep > 64 || address.len() > 254 || address.contains("..") || address.starts_with(".") ||
             address.byte(sep - 1) == '.' { return }
+        for i in 0..sep {
+            let c = address.byte(i)
+            if c < 128 && !std.text.is_ascii_alpha(c) && !std.text.is_ascii_digit(c) {
+                match c {
+                    '!' | '#' | '$' | '%' | '&' | 39 | '*' | '+' | '-' | '.' | '/' | '=' |
+                    '^' | '_' | 96 | '{' | '|' | '}' | '~' => {}
+                    _ => return
+                }
+            }
+        }
         let domain = address[sep + 1..address.len()].clone()
         if !domain.contains(".") || domain.contains("@") { return }
         for item in domain.split(".") {
@@ -117,14 +128,16 @@ priv fn plain_links(source: str, doc: Document) -> Links {
         if row.opaque { continue }
         let text = source[row.start..row.stop]
         let at: u64 = 0
+        let offset = row.unit
         while at < text.len() {
             let open = text.find_from("<", at) ?? break
             let end = text.find_from(">", open) ?? break
-            let left = text[at..open].rfind("@") ?? open
+            let left = text[at..open].rfind("@") ?? (open - at)
             let start = at + left
             if start < open && open - start <= 512 && (start == 0 || whitespace(text.byte(start - 1))) {
-                mention(mut links, text[start..open].trim_end_view(), row.unit + units(text[0..start]), text[open + 1..end], "")
+                mention(mut links, text[start..open].trim_end_view(), offset + units(text[at..start]), text[open + 1..end], "")
             }
+            offset += units(text[at..end + 1])
             at = end + 1
         }
     }

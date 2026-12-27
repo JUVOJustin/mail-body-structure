@@ -1,0 +1,114 @@
+namespace mail
+
+// Return the byte after a clock stamp, so that a following name need not
+// have a comma separator. A date containing digits is not by itself a time.
+priv fn stamped_time(value: str) -> u64 {
+    for i in 1..value.len() {
+        if value.byte(i) != ':' || i + 2 >= value.len() { continue }
+        if !std.text.is_ascii_digit(value.byte(i - 1)) ||
+            !std.text.is_ascii_digit(value.byte(i + 1)) || !std.text.is_ascii_digit(value.byte(i + 2)) { continue }
+        let end = i + 3
+        if end + 2 < value.len() && value.byte(end) == ':' &&
+            std.text.is_ascii_digit(value.byte(end + 1)) && std.text.is_ascii_digit(value.byte(end + 2)) {
+            end += 3
+        }
+        return end
+    }
+    0
+}
+
+priv fn attribution(row: str, body: u64) -> Option<Heading> {
+    if !row.ends_with(":") || row.len() > 800 { return .None }
+    let raw = row[0..row.len() - 1].trim_end_view()
+    let lower = std.text.lower(raw)
+    if lower.len() != raw.len() { return .None }
+    if lower.ends_with(WRITTEN_SUFFIX) && stamped_time(raw) != 0 {
+        let last = raw.len() - WRITTEN_SUFFIX.len()
+        if lower.starts_with(PREFIX) {
+            if (try lower.find(WRITTEN_INFIX)) is .Ok(i) {
+                if i > PREFIX.len() && i + WRITTEN_INFIX.len() < last {
+                    return .Some(Heading { body, format: 1, sender: raw[i + WRITTEN_INFIX.len()..last].trim(), date: raw[PREFIX.len()..i].trim() })
+                }
+            }
+        }
+        if (try lower.find(WRITTEN_REVERSE)) is .Ok(i) {
+            if i > 0 && i + WRITTEN_REVERSE.len() < last {
+                return .Some(Heading { body, format: 1, sender: raw[0..i].trim(), date: raw[i + WRITTEN_REVERSE.len()..last].trim() })
+            }
+        }
+    }
+    if lower.starts_with(DUTCH_PREFIX) && stamped_time(raw) != 0 {
+        if (try lower.find(DUTCH_INFIX)) is .Ok(i) {
+            if i > DUTCH_PREFIX.len() && i + DUTCH_INFIX.len() < raw.len() {
+                return .Some(Heading { body, format: 1, sender: raw[i + DUTCH_INFIX.len()..raw.len()].trim(), date: raw[DUTCH_PREFIX.len()..i].trim() })
+            }
+        }
+    }
+    if lower.starts_with(PREFIX) {
+        if (try lower.find(INFIX)) is .Ok(i) {
+            if i > PREFIX.len() && i + INFIX.len() < raw.len() {
+                let date = raw[PREFIX.len()..i].trim()
+                return .Some(Heading { body, format: 1, sender: raw[i + INFIX.len()..raw.len()].trim(), date: if digit(date) { date.clone() } else { "" } })
+            }
+        }
+    }
+    if (try lower.find(REVERSE)) is .Ok(i) {
+        if i > 0 && i + REVERSE.len() < raw.len() {
+            return .Some(Heading { body, format: 1, sender: raw[0..i].trim(), date: raw[i + REVERSE.len()..raw.len()].trim() })
+        }
+    }
+    for pair in PAIRS {
+        if lower.len() <= pair.opener.len() + pair.verb.len() ||
+            !lower.starts_with(pair.opener) || !lower.ends_with(pair.verb) { continue }
+        let middle = raw[pair.opener.len()..raw.len() - pair.verb.len()].trim_view()
+        let time = stamped_time(middle)
+        if pair.stamped && time == 0 { continue }
+        let comma = middle.rfind(",") ?? middle.len()
+        if time == 0 && comma < middle.len() {
+            for j in 1..comma {
+                if middle.byte(j) == 44 && std.text.is_ascii_digit(middle.byte(j-1)) && !digit(middle[j+1..comma]) {
+                    comma = j
+                    break
+                }
+            }
+        }
+        let date = if comma < middle.len() && digit(middle[0..comma]) { middle[0..comma].trim() } else { "" }
+        let who = if comma < middle.len() { middle[comma + 1..middle.len()].trim() } else { middle.to_owned() }
+        if time > 0 && time + 1 < middle.len() && middle.byte(time) == 44 {
+            date = middle[0..time].trim()
+            who = middle[time+1..middle.len()].trim()
+        }
+        if time > 0 && time < middle.len() && middle.byte(time) == 32 && (comma == middle.len() || comma < time) {
+            if time + 4 < middle.len() && middle.byte(time + 3) == 32 {
+                let marker = middle[time + 1..time + 3]
+                if marker == "AM" || marker == "PM" || marker == "am" || marker == "pm" { time += 3 }
+            }
+            date = middle[0..time].trim()
+            who = middle[time..middle.len()].trim()
+        }
+        if who.ends_with(">)") && who.contains(" (<") {
+            who = who[0..who.len() - 1].clone().replace(" (<", " <")
+        }
+        if !who.is_empty() { return .Some(Heading { body, format: 1, sender: move who, date: move date }) }
+    }
+    .None
+}
+
+test "original clock separates a sender from an unpunctuated date" {
+    let h = attribution("Il giorno mar 4 mar 2025 alle ore 09:15 Ada Lane <ada@example.test> ha scritto:", 2) ?? Heading { body: 0, format: 0 }
+    assert h.sender == "Ada Lane <ada@example.test>" && h.date == "mar 4 mar 2025 alle ore 09:15"
+}
+
+test "invariant clock precedes a verb and sender" {
+    let h = attribution("Op di 4 mrt 2025 om 09:15:30 schreef Ada Lane:", 1) ?? Heading { body: 0, format: 0 }
+    assert h.sender == "Ada Lane" && h.date == "di 4 mrt 2025 om 09:15:30"
+}
+
+test "invariant parenthesized mailbox belongs to the sender" {
+    let h = attribution("El mar, 4 mar 2025 a las 09:15, Ada Lane (<ada@example.test>) escribió:", 2) ?? Heading { body: 0, format: 0 }
+    assert h.sender == "Ada Lane <ada@example.test>" && h.date == "mar, 4 mar 2025 a las 09:15"
+}
+
+test "counterexample authored sentence containing an attribution verb lacks a clock" {
+    assert attribution("Op pagina 23 schreef Ada:", 2) is .None
+}

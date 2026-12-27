@@ -5,12 +5,12 @@ namespace mail
 @derive(Copy)
 priv struct Cursor {
     at: u64 = 0
-    used: u64 = 0
 }
 
 @derive(Copy)
 priv struct Invalid {}
 
+@inline
 priv fn take(data: [u8], mut c: Cursor, token: str) -> bool {
     if c.at + token.len() > data.len() { return false }
     for i in 0..token.len() {
@@ -20,6 +20,7 @@ priv fn take(data: [u8], mut c: Cursor, token: str) -> bool {
     true
 }
 
+@inline
 priv fn number(data: [u8], mut c: Cursor, limit: u64) -> u64 fails { Invalid } {
     let start = c.at
     let value: u64 = 0
@@ -33,36 +34,81 @@ priv fn number(data: [u8], mut c: Cursor, limit: u64) -> u64 fails { Invalid } {
 }
 
 priv struct Body {
-    value: str
+    value: view str
     offsets: Vec<u32> = []
     size: u64
 }
 
-priv fn indexed(source: str) -> Body {
+// One checkpoint per 64 UTF-16 units. A checkpoint inside an astral
+// character records the byte immediately after the leading byte.
+priv const STRIDE: u64 = 64
+
+priv fn indexed(source: str) -> Body from { source } {
     let offsets: Vec<u32> = []
+    let bytes: [u8] = source
     let size = source.len()
     if !std.text.is_ascii(source) {
-        offsets = Vec.with_capacity<u32>(source.len() + 1)
-        for i in 0..source.len() {
-            let b = source.byte(i)
-            if b >= 128 && b < 192 { continue }
-            offsets.push(i.to_u32())
-            if b >= 240 { offsets.push(i.to_u32()) }
+        offsets = Vec.with_capacity<u32>(source.len() / STRIDE + 1)
+        let i: u64 = 0
+        size = 0
+        while i < source.len() {
+            if size % STRIDE == 0 {
+                offsets.push(i.to_u32())
+                if source.len() - i >= STRIDE && std.bytes.is_ascii(bytes[i..i + STRIDE]) {
+                    i += STRIDE
+                    size += STRIDE
+                    continue
+                }
+            }
+            let width = std.text.scalar_len(source.byte(i))
+            size += 1
+            if width == 4 {
+                if size % STRIDE == 0 { offsets.push((i + 1).to_u32()) }
+                size += 1
+            }
+            i += width
         }
-        size = offsets.len()
-        offsets.push(source.len().to_u32())
     }
-    Body { value: source.clone(), offsets: move offsets, size }
+    Body { value: source[0..source.len()], offsets: move offsets, size }
 }
 
+@inline
 priv fn pos(text: Body, at: u64) -> u64 {
-    if text.offsets.is_empty() { at } else { text.offsets[at].to_u64() }
+    if text.offsets.is_empty() || at == 0 { return at }
+    if at == text.size { return text.value.len() }
+    checkpoint_pos(text, at)
+}
+
+priv fn checkpoint_pos(text: Body, at: u64) -> u64 {
+    let block = at / STRIDE
+    let i = text.offsets[block].to_u64()
+    let left = at % STRIDE
+    if !text.value.is_char_boundary(i) {
+        if left == 0 { return i - 1 }
+        i += 3
+        left -= 1
+    }
+    let after = if block + 1 == text.offsets.len() { text.value.len() } else { text.offsets[block + 1].to_u64() }
+    let next = std.num.min(text.size, (block + 1) * STRIDE)
+    // An all-ASCII run in the current stride advances by one byte per unit.
+    if after - i == next - at + left { return i + left }
+    while left != 0 {
+        let width = std.text.scalar_len(text.value.byte(i))
+        if width == 4 {
+            if left == 1 { return i }
+            left -= 1
+        }
+        i += width
+        left -= 1
+    }
+    i
 }
 
 priv fn boundary(text: Body, at: u64) -> bool {
     if at == 0 { return true }
     let i = pos(text, at)
-    if i == 0 || pos(text, at - 1) == i { return false }
+    if i == 0 { return false }
+    if i < text.value.len() && text.value.byte(i) >= 240 && pos(text, at - 1) == i { return false }
     text.value.byte(i - 1) == 10 ||
         (text.value.byte(i - 1) == 13 && (i == text.value.len() || text.value.byte(i) != 10))
 }
@@ -82,18 +128,19 @@ priv fn header(data: [u8], mut c: Cursor) -> u32 fails { Invalid } {
     fail Invalid {}
 }
 
-// Tags 1..3 introduce sections, 4 opens a nested mail and 5 closes it.
 // Each recursive call must cover exactly the range after the mail header.
-priv fn read(text: Body, data: [u8], mut c: Cursor, mut out: [u32],
+// Validate and serialize in a single pass, discarding partial JSON on failure.
+priv fn read(text: Body, data: [u8], mut c: Cursor, mut out: std.bytes.Bytes,
              from: u64, limit: u64, depth: u64) fails { Invalid } {
     if depth > 32 { fail Invalid {} }
+    out.push_str("[")
+    let first = true
     let at = from
     while c.at < data.len() {
         if !take(data, mut c, "\n:::") { fail Invalid {} }
         if depth > 0 && (c.at == data.len() || data[c.at] == 10) {
             if at != limit { fail Invalid {} }
-            out[c.used] = 5
-            c.used += 1
+            out.push_str("]")
             return
         }
         let kind: u32 = if take(data, mut c, "message{end=") { 1 }
@@ -109,11 +156,9 @@ priv fn read(text: Body, data: [u8], mut c: Cursor, mut out: [u32],
             evidence(data, mut c)?
         } else { 0 }
         if !take(data, mut c, "}") { fail Invalid {} }
-        out[c.used] = kind
-        out[c.used + 1] = end.to_u32()
-        out[c.used + 2] = proof
-        c.used += 3
-
+        if !first { out.push_str(",") }
+        first = false
+        stored_part(mut out, text, kind, at, end, proof)
         let previous = at
         let nested = false
         while take(data, mut c, "\n:::mail{start=") {
@@ -135,47 +180,53 @@ priv fn read(text: Body, data: [u8], mut c: Cursor, mut out: [u32],
             }
             let more = take(data, mut c, " continues=true")
             if !take(data, mut c, "}") { fail Invalid {} }
-            out[c.used] = 4
-            out[c.used + 1] = start.to_u32()
-            out[c.used + 2] = stop.to_u32()
-            out[c.used + 3] = level.to_u32()
-            out[c.used + 4] = format
-            out[c.used + 5] = head.to_u32()
-            out[c.used + 6] = body.to_u32()
-            out[c.used + 7] = if more { 1 } else { 0 }
-            c.used += 8
+            out.push_str(if nested { "," } else { ",\"quoted\":[" })
+            stored_part(mut out, text, 4, start, stop, 0)
+            mail_fields(mut out, kind == 1, depth + 1, level, more)
+            if format != 0 {
+                open_header(mut out, format, head, body)
+                out.push_str("}")
+            }
+            out.push_str(",\"children\":")
             read(text, data, mut c, mut out, body, stop, depth + 1)?
+            out.push_str("}")
             nested = true
             previous = stop
         }
         if nested && previous != end { fail Invalid {} }
+        if nested { out.push_str("]") }
+        out.push_str("}")
         at = end
     }
     if depth != 0 || at != limit { fail Invalid {} }
-}
-
-priv fn stored(text: Body, data: [u8], mut out: [u32]) -> u32 {
-    let c = Cursor {}
-    if out.len() < data.len() / 4 || !take(data, mut c, ":::mail-body{version=1}") { return 0 }
-    try {
-        read(text, data, mut c, mut out, 0, text.size, 0)?
-        c.used.to_u32() + 1
-    } catch { Invalid {} => 0 }
+    out.push_str("]")
 }
 
 test "reject a signature boundary inside CRLF" {
-    let text = indexed("\r\n")
-    let out: [u32; 100] = [0; 100]
-    assert stored(text, ":::mail-body{version=1}\n:::message{end=1}\n:::signature{end=2}", mut out) == 0
+    let out = std.bytes.Bytes.new()
+    snapshot("\r\n", ":::mail-body{version=1}\n:::message{end=1}\n:::signature{end=2}", mut out)
+    assert out.to_str()? == "null"
 }
 
 // A message directive may split an astral scalar between UTF-16 units.
 // JSON escapes can represent either half without producing invalid UTF-8.
+priv fn escape_half(mut out: std.bytes.Bytes, scalar: u32, low: bool) {
+    let code = if low { 0xdc00 + (scalar & 1023) } else { 0xd800 + ((scalar - 65536) >> 10) }
+    out.push_str("\\ud")
+    out.push_byte(std.enc.hex_digit_lower(((code >> 8) & 15).to_u64()))
+    out.push_byte(std.enc.hex_digit_lower(((code >> 4) & 15).to_u64()))
+    out.push_byte(std.enc.hex_digit_lower((code & 15).to_u64()))
+}
+
 priv fn stored_part(mut out: std.bytes.Bytes, text: Body, kind: u32, at: u64, end: u64, proof: u32) {
+    if text.offsets.is_empty() {
+        part(mut out, kind, at, end, text.value[at..end], proof)
+        return
+    }
     let a = pos(text, at)
     let b = pos(text, end)
-    let low = at != 0 && pos(text, at - 1) == a
-    let high = end != 0 && pos(text, end - 1) == b
+    let low = at != 0 && a < text.value.len() && text.value.byte(a) >= 240 && pos(text, at - 1) == a
+    let high = end != 0 && b < text.value.len() && text.value.byte(b) >= 240 && pos(text, end - 1) == b
     if (!low && !high) || at == end {
         part(mut out, kind, at, end, text.value[a..b], proof)
         return
@@ -183,68 +234,50 @@ priv fn stored_part(mut out: std.bytes.Bytes, text: Body, kind: u32, at: u64, en
     part(mut out, kind, at, end, "", 0)
     out.truncate(out.len() - 1)
     if low {
-        let pair = std.utf16.utf8_to_utf16(text.value[a..a + 4])
-        out.push_str("\\u")
-        out.push_str(std.text.fmt_hex_u64(pair[1].to_u64(), 4))
+        escape_half(mut out, std.text.decode_char(text.value, a).c, true)
         a += 4
     }
     for i in a..b { std.json.push_escape_byte(mut out, text.value.byte(i)) }
     if high {
-        let pair = std.utf16.utf8_to_utf16(text.value[b..b + 4])
-        out.push_str("\\u")
-        out.push_str(std.text.fmt_hex_u64(pair[0].to_u64(), 4))
+        escape_half(mut out, std.text.decode_char(text.value, b).c, false)
     }
     out.push_str("\"")
 }
 
-priv fn emit_stored(text: Body, records: [u32], mut i: u64, from: u64, depth: u64, mut out: std.bytes.Bytes) {
-    let at = from
-    out.push_str("[")
-    let first = true
-    while i < records.len() && records[i] != 5 {
-        if !first { out.push_str(",") }
-        first = false
-        let kind = records[i]
-        let end = records[i + 1].to_u64()
-        stored_part(mut out, text, kind, at, end, records[i + 2])
-        i += 3
-        let nested = false
-        while i < records.len() && records[i] == 4 {
-            out.push_str(if nested { "," } else { ",\"quoted\":[" })
-            nested = true
-            let start = records[i + 1].to_u64()
-            let stop = records[i + 2].to_u64()
-            let body = records[i + 6].to_u64()
-            stored_part(mut out, text, 4, start, stop, 0)
-            mail_fields(mut out, kind == 1, depth + 1, records[i + 3].to_u64(), records[i + 7] != 0)
-            if records[i + 4] != 0 {
-                open_header(mut out, records[i + 4], records[i + 5].to_u64(), body)
-                out.push_str("}")
-            }
-            i += 8
-            out.push_str(",\"children\":")
-            emit_stored(text, records, mut i, body, depth + 1, mut out)
-            i += 1
-            out.push_str("}")
-        }
-        if nested { out.push_str("]") }
-        out.push_str("}")
-        at = end
-    }
-    out.push_str("]")
-}
-
 priv fn snapshot(source: str, data: [u8], mut out: std.bytes.Bytes) {
+    let c = Cursor {}
+    if !take(data, mut c, ":::mail-body{version=1}") { out.push_str("null"); return }
     let text = indexed(source)
-    let records = Vec.filled<u32>(data.len() / 4, 0)
-    let count = stored(text, data, mut records.slice_mut(0, data.len() / 4))
-    if count == 0 { out.push_str("null"); return }
-    let i: u64 = 0
-    emit_stored(text, records[0..count.to_u64() - 1], mut i, 0, 0, mut out)
+    let checkpoint = out.len()
+    read(text, data, mut c, mut out, 0, text.size, 0) catch {
+        Invalid {} => {
+            out.truncate(checkpoint)
+            out.push_str("null")
+        }
+    }
 }
 
 test "stored mail builds complete JSON" {
     let out = std.bytes.Bytes.new()
     snapshot("Hi", ":::mail-body{version=1}\n:::message{end=2}", mut out)
     assert out.to_str()? == "[{\"type\":\"message\",\"start\":0,\"end\":2,\"value\":\"Hi\"}]"
+}
+
+test "UTF-16 checkpoints preserve astral boundaries and trailing ASCII" {
+    let source = ""
+    for _ in 0..63 { source.push("a") }
+    source.push("👋é")
+    for _ in 0..127 { source.push("b") }
+    let text = indexed(source)
+    assert text.size == 193
+    assert pos(text, 63) == 63 && pos(text, 64) == 63
+    assert pos(text, 65) == 67 && pos(text, 66) == 69
+    assert pos(text, 128) == 131 && pos(text, 192) == 195
+}
+
+test "split supplementary scalar emits the matching JSON escapes" {
+    let out = std.bytes.Bytes.new()
+    snapshot("👋", ":::mail-body{version=1}\n:::message{end=1}\n:::message{end=2}", mut out)
+    let json = out.to_str()?
+    assert json.contains("\\ud83d") && json.contains("\\udc4b")
 }

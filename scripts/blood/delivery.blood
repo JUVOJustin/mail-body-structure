@@ -1,0 +1,249 @@
+namespace mail
+
+// Outlook can prepend a whitespace-flattened preview. Only keep a preview
+// attached to history when it repeats multiple consecutive copied rows.
+priv fn preview_of(source: str, rows: [Row], first: u64, matched: [u64]) -> bool {
+    if matched.len() < 2 { return false }
+    let text = line(source, rows[first]).trim_view()
+    if text.len() > 1024 || text.len() < 32 { return false }
+    let pos: u64 = 0
+    for i in 0..std.num.min(matched.len(), 24) {
+        let value = line(source, rows[matched[i]]).trim_view()
+        if pos == text.len() && i >= 2 { return true }
+        if pos + value.len() > text.len() || !text[pos..text.len()].starts_with(value) {
+            if i + 1 == matched.len() && value.contains("@") && text.ends_with(value) {
+                let key = text[pos..text.len()].find(": ") ?? return false
+                return key <= 20 && pos + key + 2 + value.len() == text.len()
+            }
+            return false
+        }
+        pos += value.len()
+        if pos < text.len() {
+            if text.byte(pos) != 32 { return false }
+            pos += 1
+        }
+    }
+    pos == text.len()
+}
+
+priv fn delivery_key(raw: str) -> str {
+    let value = std.text.lower(raw)
+    if value.contains(" ") && digit(value) {
+        for suffix in STREETSUFFIX_WORDS.split("|") {
+            if suffix.len() <= 3 || !suffix.is_char_boundary(3) { continue }
+            value = value.replace("${suffix} ", "${suffix[0..3]}. ")
+        }
+    }
+    if (try value.rfind(", ")) is .Ok(i) {
+        if i > 0 && std.text.is_ascii_digit(value.byte(0)) && word(COUNTRYNAME_WORDS, value[i+2..value.len()]) {
+            value = value[0..i].trim()
+        }
+    }
+    if value.ends_with(")") {
+        if (try value.rfind(" (")) is .Ok(i) {
+            if notice_exact(value[i+2..value.len()-1], OFFICER) { value = value[0..i].trim() }
+        }
+    }
+    value.replace(": ", " ")
+}
+
+// The policy must belong to the copied organization. A question, a request,
+// a second link or user text after the link invalidates the entire addition.
+priv fn delivery_policy(raw: str, site: str) -> bool {
+    if raw.len() > 2048 || raw.contains("?") || raw.contains("!") || !raw.ends_with(").") { return false }
+    let s = std.text.lower(raw)
+    if !statute(s) || !notice_contains(s, DATAPROTECTIONLAW, false) ||
+        !has_term(PROCESSING_WORDS, s) || !has_term(PERSONALDATA_WORDS, s) { return false }
+    let start = s.find("](https://") ?? return false
+    let label = s.rfind("[") ?? return false
+    if label >= start || start + 10 >= s.len() || !s[start + 10..s.len()].starts_with("${site}/") ||
+        !has_term(PRIVACYWORD_WORDS, s[start+10..s.len()]) || s[start+10..s.len()-2].contains(")") { return false }
+    if notice_contains(s[label..start], NOTICEREQUESTS, false) || word(REQUESTSTART_WORDS, s[label+1..s.find_from(" ", label) ?? start]) { return false }
+    let prose = s[0..label].trim()
+    if notice_contains(prose, NOTICEREQUESTS, false) {
+        let pos = prose.rfind(", ") ?? return false
+        let reference = prose[pos+2..prose.len()].trim()
+        if reference.len() > 60 || reference.contains(".") || !notice_contains(reference, POLICYLINKLEAD, false) ||
+            !notice_contains(reference, COMPANYPOSSESSIVE, false) || notice_contains(prose[0..pos], NOTICEREQUESTS, false) { return false }
+    }
+    true
+}
+
+// Read only fields copied from a delimited sender card. Verify both contact
+// channels and distinct registration values before accepting linked notices.
+priv fn delivered_card(source: str, mut doc: Document, matched: [u64], start: u64, trusted: bool) -> u64 {
+    let n = doc.rows.len() - 1
+    let first = matched.len()
+    while first > 0 && matched.len() - first < 24 {
+        first -= 1
+        if line(source, doc.rows[matched[first]]) == "-- " { break }
+    }
+    if first + 4 >= matched.len() || line(source, doc.rows[matched[first]]) != "-- " { return start }
+    for i in matched[first]..start {
+        if doc.rows[i].kind != 2 { return start }
+    }
+    doc.copies.push(Range { first: matched[first], end: start, kind: 3, origin: 0 })
+    if !trusted { return start }
+    if start < n && line(source, doc.rows[start]) == "-- " { return repeating_card(source, mut doc, matched, first, start) }
+    if start == n || line(source, doc.rows[start]) != line(source, doc.rows[matched[first+1]]) { return start }
+    let known: Vec<str> = []
+    for i in first + 1..matched.len() {
+        let value = line(source, doc.rows[matched[i]])
+        if value.len() > 240 { return start }
+        known.push(delivery_key(value))
+    }
+    let phone = false
+    let site = ""
+    let record = ""
+    let registered = false
+    let k = start
+    let limit = std.num.min(start + 64, n)
+    while k < limit {
+        if doc.rows[k].blank { k += 1; continue }
+        let value = line(source, doc.rows[k])
+        if value.len() > 240 || value.contains("](") { return start }
+        if notice_exact(std.text.lower(header_text(value)), PRIVACYHEADING) { break }
+        let fields = value.to_owned().replace(" - ", " | ").replace(" · ", " | ").replace(" – ", " | ")
+        for part in fields.split(" | ") {
+            let key = delivery_key(part)
+            let found = false
+            for other in known {
+                if other == key { found = true; break }
+            }
+            if !found { return start }
+            if (try key.find("@")) is .Ok(at) { site = key[at+1..key.len()].trim() }
+            else if digit(key) {
+                let split = key.rfind(" ") ?? 0
+                let prefix = key[0..split]
+                if word(REGISTERCODE_WORDS, prefix) || word(TAX_WORDS, prefix) {
+                    if !record.is_empty() && record != key { registered = true }
+                    record = key.clone()
+                } else if telephone(key) { phone = true }
+            }
+        }
+        k += 1
+    }
+    if !registered || !phone || !site.contains(".") || k == limit { return start }
+    let notice = k
+    for _ in 0..2 {
+        if k >= limit || !notice_exact(std.text.lower(header_text(line(source, doc.rows[k]))), PRIVACYHEADING) { break }
+        let text = k + 1
+        while text < limit && doc.rows[text].blank { text += 1 }
+        if text == limit || !delivery_policy(line(source, doc.rows[text]), site) { break }
+        k = text + 1
+        while k < limit && doc.rows[k].blank { k += 1 }
+    }
+    if notice == k { return start }
+    doc.copies.push(Range { first: start, end: notice, kind: 3, origin: 0 })
+    doc.copies.push(Range { first: notice, end: k, kind: 3, origin: 1 })
+    k
+}
+
+test "original linked processing notice belongs to the confirmed site" {
+    assert delivery_policy("We process your personal data to answer enquiries under Art. 6 GDPR. [More](https://dock.example/privacy).", "dock.example")
+}
+
+test "invariant German notice carries the statute in the opposite order" {
+    assert delivery_policy("Zur Bearbeitung verarbeiten wir Ihre personenbezogenen Daten nach Art. 6 DSGVO. [Weitere Informationen](https://dock.example/datenschutz).", "dock.example")
+}
+
+test "counterexample authored request before a policy link" {
+    assert !delivery_policy("We process your personal data to answer enquiries under Art. 6 GDPR. Please contact me. [More](https://dock.example/privacy).", "dock.example")
+}
+
+priv fn extra_detail(value: str) -> bool {
+    if value.len() > 150 || value.contains("@") || value.contains("?") || value.contains("!") || value.contains("](") { return false }
+    if (try value.find(": ")) is .Ok(colon) {
+        return notice_exact(std.text.lower(value[0..colon]), OFFICER) && personal_name(value[colon+2..value.len()])
+    }
+    let at = value.find(" ") ?? return false
+    if at < 4 || at > 6 { return false }
+    for i in 0..at {
+        if !std.text.is_ascii_digit(value.byte(i)) { return false }
+    }
+    let city = value[at+1..value.len()].trim().replace(",", "")
+    personal_name(city)
+}
+
+// A second delimited copy of a known contact card can include delivery
+// fields. Validate its ordered contact rows before accepting any additions.
+priv fn repeating_card(source: str, mut doc: Document, matched: [u64], first: u64, start: u64) -> u64 {
+    let n = doc.rows.len() - 1
+    let pos = first + 1
+    let k = start + 1
+    let limit = std.num.min(start + 48, n)
+    let contact = false
+    while k < limit && pos < matched.len() {
+        let v = line(source, doc.rows[k]).trim_view()
+        if v == line(source, doc.rows[matched[pos]]).trim_view() {
+            if v.contains("@") || telephone(v) { contact = true }
+            pos += 1
+        } else if !v.is_empty() && !extra_detail(v) { return start }
+        k += 1
+    }
+    if !contact || pos < matched.len() { return start }
+    while k < limit && doc.rows[k].blank { k += 1 }
+    if k < limit {
+        let value = line(source, doc.rows[k]).trim_view()
+        if (try value.find(" ")) is .Ok(space) {
+            if word(REGISTERCODE_WORDS, value[0..space]) && space + 1 < value.len() {
+                let digits = true
+                for i in space + 1..value.len() {
+                    if !std.text.is_ascii_digit(value.byte(i)) { digits = false; break }
+                }
+                if digits { k += 1 }
+            }
+        }
+    }
+    while k < limit && doc.rows[k].blank { k += 1 }
+    doc.copies.push(Range { first: start, end: k, kind: 3, origin: 0 })
+    if k < limit && notice_exact(std.text.lower(line(source, doc.rows[k])), PRIVACYHEADING) {
+        let next = k + 1
+        while next < limit && doc.rows[next].blank { next += 1 }
+        if next < limit {
+            let text = std.text.lower(line(source, doc.rows[next]))
+            if text.len() <= 200 && notice_contains(text, PRIVACYNOTICE, true) && !notice_request(text) &&
+                text.ends_with(".") && !text[0..text.len()-1].contains(".") && !notice_protected(text) {
+                doc.copies.push(Range { first: k, end: next, kind: 3, origin: 1 })
+                doc.copies.push(Range { first: next, end: next+1, kind: 1, origin: 0 })
+                return next + 1
+            }
+        }
+    }
+    k
+}
+
+// A repeated delimiter with mismatching fields is not a trusted card.
+// Preserve each changed field even when unchanged fields surround it.
+priv fn partial_repetition(source: str, mut doc: Document, matched: [u64], start: u64) -> bool {
+    let n = doc.rows.len() - 1
+    if start + 1 >= n || line(source, doc.rows[start]) != "-- " || matched.len() < 4 { return false }
+    let title = line(source, doc.rows[start+1])
+    let from = matched.len() - std.num.min(matched.len(), 24)
+    let card = matched.len()
+    for i in from..matched.len() {
+        if line(source, doc.rows[matched[i]]) == title { card = i; break }
+    }
+    if card == matched.len() || card + 3 >= matched.len() { return false }
+    let delimited = card > 0 && line(source, doc.rows[matched[card - 1]]) == "-- "
+    if delimited {
+        doc.copies.push(Range { first: start, end: start+1, kind: 3, origin: 0 })
+        doc.copies.push(Range { first: start+1, end: start+2, kind: 3, origin: 1 })
+    } else { doc.rows[start].kind = 1 }
+    for i in start+2..n {
+        if doc.rows[i].intro != 0 || doc.rows[i].level != 0 { break }
+        let value = line(source, doc.rows[i]).trim_view()
+        if value.is_empty() { continue }
+        let known = false
+        for j in card..matched.len() {
+            if value == line(source, doc.rows[matched[j]]).trim_view() { known = true; break }
+        }
+        if !known {
+            if (try value.find(" ")) is .Ok(space) {
+                if word(REGISTERCODE_WORDS, value[0..space]) && digit(value) && !value[space+1..value.len()].contains(" ") { continue }
+            }
+            doc.rows[i].kind = 1
+        }
+    }
+    true
+}

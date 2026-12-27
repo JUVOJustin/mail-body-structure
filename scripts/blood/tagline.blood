@@ -1,0 +1,147 @@
+namespace mail
+
+// A standing notice below a card must refer to the message, its restricted
+// readership and a remedy. A sentence addressed to the reader is insufficient.
+priv fn tagline_notice(text: str) -> bool {
+    if text.contains("?") || text.contains("？") || text.contains("@") || !text.ends_with(".") ||
+        !notice_contains(text, PRINTEDMAIL, false) || !notice_contains(text, MISDELIVERYACTION, false) ||
+        notice_contains(text, MARKETINGCORRECTION, false) { return false }
+    if has_term(DISCLAIMERHEADING_WORDS, text) { return true }
+    has_term(ADDRESSEE_WORDS, text) && (notice_contains(text, UNAUTHORISEDTHIRDPARTY, false) || misdelivery(text))
+}
+
+priv fn tagline_history(source: str, rows: [Row], first: u64, image: u64, notice: u64, end: u64, thread: std.json.Cursor, owner: str) -> u32 {
+    let at = thread.u64_or("at", 0) ?? return 0
+    if at == 0 || at > 1024 { return 0 }
+    let peers = (thread.field("index") ?? return 0).field("messages") ?? return 0
+    let before = source[rows[first].start..rows[image].start]
+    let after = source[rows[notice].start..rows[end - 1].stop]
+    let logo = line(source, rows[image]).trim_view()
+    let earlier = ""
+    let seen: u64 = 0
+    let level: u32 = 0
+    for _ in 0..at {
+        let peer = (peers.next_elem() ?? .None) ?? break
+        if logo_mailbox(peer.str_or("from", "") ?? "") != owner_address(owner) { continue }
+        seen += 1
+        if seen > 8 { break }
+        let body = peer.str_or("body", "") ?? continue
+        if body.len() > 262144 || body.is_empty() || source.contains(body.trim_view()) { continue }
+        let start = body.find(before) ?? continue
+        if start == 0 || body.byte(start - 1) != 10 { continue }
+        let last = body.find_from(after, start + before.len()) ?? continue
+        let mark = body[start + before.len()..last].trim_view()
+        if mark == logo { return 3 }
+        if mark.len() > 512 || mark.contains("\n") || !inline_image(mark) { continue }
+        let prefix = checksum(body[0..start].trim_view())
+        if level > 0 && prefix != earlier { level = 2 }
+        else if level == 0 { earlier = prefix; level = 1 }
+    }
+    level
+}
+
+priv fn tagline_card(source: str, mut doc: Document, owner: str, options: [u8]) {
+    if !source.contains("<http") || !source.contains("**") || (!source.contains(" I ") && !source.contains(" | ")) { return }
+    let at = owner.rfind("@") ?? return
+    let host = owner[at + 1..owner.len()].trim().trim_matches(">")
+    let end = doc.rows.len() - 1
+    while end > 0 && doc.rows[end - 1].kind == 2 { end -= 1 }
+    let site = end
+    let lead = end
+    for i in end - std.num.min(end, 48)..end {
+        let row = doc.rows[i]
+        if !notice_row(row) || row.blank { continue }
+        let v = line(source, row).trim_view()
+        if v.len() > 240 { continue }
+        if v.starts_with("**") && v.ends_with("**") && (v.contains(" I ") || v.contains(" | ")) { lead = i }
+        if lead >= i || !v.starts_with("<http") || !v.ends_with(">") { continue }
+        let url = std.text.lower(v[1..v.len() - 1].clone().trim_matches("/"))
+        if !web(url) { continue }
+        let offset = (url.find("://") ?? continue) + 3
+        if comparable(url[offset..url.len()]) == host { site = i; break }
+    }
+    if site == end || lead < 3 || site - lead > 14 { return }
+    let name = social_previous(doc.rows, lead)
+    let date = lead
+    let top = line(source, doc.rows[name]).trim_view()
+    if top.starts_with("**") && top.ends_with("**") && digit(top) && top.len() < 140 &&
+        !top.contains("?") && !notice_request(std.text.lower(top)) {
+        date = name
+        name = social_previous(doc.rows, date)
+    }
+    let signed = social_previous(doc.rows, name)
+    if signed == name || signed == 0 || !personal_name(line(source, doc.rows[name]).trim_view()) { return }
+    let sign = line(source, doc.rows[signed]).trim_view()
+    let direct = signoff(sign)
+    if !direct && closing_kind(sign) != 2 { return }
+    let title = false
+    for i in signed..site {
+        let row = doc.rows[i]
+        if !notice_row(row) { return }
+        if i < lead || row.blank { continue }
+        let value = line(source, row).trim_view()
+        if value.len() > 120 || authored(value) || value.contains("?") || value.contains(":") ||
+            value.contains("@") || digit(value) || notice_request(std.text.lower(value)) { return }
+        if i > lead {
+            if speech(value) || !title_word(value) { return }
+            title = true
+        }
+    }
+    if !title { return }
+    let image = site + 1
+    while image < end && doc.rows[image].blank { image += 1 }
+    let notice = image
+    let limit = image
+    if image < end {
+        if !inline_image(line(source, doc.rows[image]).trim_view()) { return }
+        notice += 1
+        while notice < end && doc.rows[notice].blank { notice += 1 }
+        limit = notice
+        while limit < end && !doc.rows[limit].blank { limit += 1 }
+        if limit > notice && (doc.rows[limit].start - doc.rows[notice].start > 2048 ||
+            !tagline_notice(notice_text(source, doc.rows, notice, limit))) { return }
+    }
+    for i in site..limit { if !notice_row(doc.rows[i]) { return } }
+    let after = limit
+    while after < end && doc.rows[after].blank { after += 1 }
+    let evidence: u32 = 0
+    if limit > notice && after == end {
+        if (try std.json.Cursor.new(options).field("thread")) is .Ok(thread) {
+            evidence = tagline_history(source, doc.rows, name, image, notice, limit, thread, owner)
+        }
+    }
+    if !direct && evidence == 0 { return }
+    let stop = if after == end { end } else { limit }
+    for i in signed..stop {
+        if !direct && evidence != 3 && i > name && (i < lead || evidence < 2) { continue }
+        let proof: u32 = 1
+        if !direct && evidence != 3 {
+            if evidence >= 2 && i == name { proof = 0 }
+            if evidence >= 2 && i >= lead { proof = 3 }
+        } else if evidence >= 2 {
+            proof = 0
+            if (!direct && i == signed) || (date != lead && i == date) { proof = 1 }
+            if evidence == 2 && i >= image && i < notice { proof = 3 }
+        }
+        doc.rows[i].kind = 3
+        doc.rows[i].proof = proof
+    }
+}
+
+test "original signed professional tagline and matching homepage" {
+    let source = "Updated.\n\nBest regards,\nAlex\n\n**Training I Coaching**\n\nSpeech Consultant\n\n<https://www.birch.example>"
+    let doc = analyze(source, "{\"from\":\"alex@birch.example\"}", [])
+    assert doc.rows[0].kind == 1 && doc.rows[2].kind == 3 && doc.rows[9].proof == 1
+}
+
+test "invariant wrapped restriction and logo stop above a question" {
+    let source = "Updated.\r\n\r\nRegards,\r\nAlex\r\n**Training | Coaching**\r\nSpeech Consultant\r\n<https://birch.example>\r\n![Logo](cid:logo)\r\n\r\nThis message is intended only for the recipient.\r\nUnauthorised third parties must notify us.\r\n\r\nAre you available?"
+    let doc = analyze(source, "{\"from\":\"alex@birch.example\"}", [])
+    assert doc.rows[0].kind == 1 && doc.rows[2].kind == 3 && doc.rows[10].proof == 1 && doc.rows[12].kind == 1
+}
+
+test "counterexample authored statement after the site vetoes tagline evidence" {
+    let source = "Updated.\n\nBest regards,\nAlex\n\n**Training I Coaching**\n\nSpeech Consultant\n\n<https://www.birch.example>\n\nSend the invoice on Friday."
+    let doc = analyze(source, "{\"from\":\"alex@birch.example\"}", [])
+    assert doc.rows[0].kind == 1 && doc.rows[5].kind == 1 && doc.rows[11].kind == 1
+}

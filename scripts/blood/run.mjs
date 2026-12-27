@@ -186,12 +186,21 @@ const local = async (entry, cases, n, expected) => {
 };
 
 const rounds = Number(process.argv[2] ?? 7);
+const selected = process.argv.at(3);
 const results = {};
 const inputs = await corpus();
+
+if (selected && !Object.hasOwn(inputs, selected)) {
+  throw new RangeError("Unknown scenario");
+}
 
 await fetch("data:,warm").then((r) => r.text());
 
 for (const [scenario, cases] of Object.entries(inputs)) {
+  if (selected && selected !== scenario) {
+    continue;
+  }
+
   const parse = await parser(scenario, "js");
 
   const serialized = JSON.stringify(
@@ -199,19 +208,27 @@ for (const [scenario, cases] of Object.entries(inputs)) {
   );
 
   const expected = JSON.parse(serialized);
-  const entries = ["js", "blood"].map((kind) => `dist/${scenario}-${kind}.mjs`);
+
+  const entries = ["js", "blood", "compact"].map(
+    (kind) => `dist/${scenario}-${kind}.mjs`
+  );
 
   for (const entry of entries) {
     results[entry] = { ...size(entry), samples: [] };
   }
 
   for (let i = 0; i < rounds; i += 1) {
-    for (const entry of i % 2 ? entries.toReversed() : entries) {
+    for (const entry of entries) {
       const sample = await local(entry, cases, repeats[scenario], expected);
       sample.active = startup(entry);
       results[entry].samples.push(sample);
       process.stderr.write(`${entry} ${JSON.stringify(sample)}\n`);
-      writeFileSync("dist/local.json", JSON.stringify(results, null, 2));
+      writeFileSync(
+        selected ? `dist/local-${selected}.json` : "dist/local.json",
+        JSON.stringify(results, null, 2)
+      );
     }
+
+    entries.push(entries.shift());
   }
 }

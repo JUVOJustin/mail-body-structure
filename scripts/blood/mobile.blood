@@ -1,0 +1,275 @@
+namespace mail
+
+// Match a complete catalog phrase at the start, longest first. All candidates
+// are short, with bounds taken from the client-line grammar.
+priv fn lead_size(table: str, text: str) -> u64 {
+    let count: u64 = 0
+    let best: u64 = 0
+    for i in 0..text.len() {
+        if text.byte(i) != 32 { continue }
+        if word(table, text[0..i]) { best = i + 1 }
+        count += 1
+        if count == 5 { break }
+    }
+    best
+}
+
+priv fn title_word(text: str) -> bool {
+    if text.is_empty() { return false }
+    let b = text.byte(0)
+    if b < 128 { return std.text.is_ascii_upper(b) || std.text.is_ascii_digit(b) }
+    for ch in text.chars() {
+        let c = ""
+        c.push_char(ch)
+        return std.text.lower(c) != c
+    }
+    false
+}
+
+priv fn device_name(text: str) -> bool {
+    let known = false
+    let count: u64 = 0
+    let words = text.replace("-", " ")
+    for item in words.split(" ") {
+        if item.is_empty() { continue }
+        count += 1
+        if count > 5 { return false }
+        let branded = item.len() > 2 && item.byte(0) == 'i' && std.text.is_ascii_upper(item.byte(1))
+        if branded || word(BRAND_WORDS, item) || word(DEVICE_WORDS, item) { known = true }
+        else if !title_word(item) && !word(APP_WORDS, item) && !word(LINK_WORDS, item) &&
+            !word(PLATFORMLINK_WORDS, item) { return false }
+    }
+    known
+}
+
+priv fn client_format(raw: str) -> bool {
+    let first = raw.find(" ") ?? return false
+    if !word(MOBILELEAD_WORDS, raw[0..first]) {
+        let last = raw.rfind(" ") ?? return false
+        let verb = raw[last + 1..raw.len()]
+        if word(MOBILETURKISH_WORDS, verb) {
+            // Possessive and case endings follow the brand after an apostrophe.
+            let mark = raw.find("'") ?? (raw.find("’") ?? return false)
+            let after = mark + if raw.byte(mark) == 39 { 1 } else { 3 }
+            if after >= last || last - after < 3 || last - after > 16 { return false }
+            for i in after..last {
+                let b = raw.byte(i)
+                if b < 128 && !std.text.is_ascii_lower(b) { return false }
+            }
+            return device_name(raw[0..mark])
+        }
+        if !word(APPAFTER_WORDS, verb) { return false }
+    }
+    let preface = lead_size(SENTMESSAGE_WORDS, raw)
+    let text = raw[preface..raw.len()]
+    let end = text.rfind(" ") ?? return false
+    let last = text[end + 1..text.len()]
+    let start = lead_size(SENT_WORDS, text)
+    if start != 0 {
+        for _ in 0..2 {
+            let size = lead_size(POSSESSIVE_WORDS, text[start..text.len()])
+            if size == 0 { break }
+            start += size
+        }
+        return device_name(text[start..text.len()])
+    }
+    if word(PARTICIPLE_WORDS, last) {
+        let cut = lead_size(SENTOWNER_WORDS, text)
+        return cut > 0 && cut < end && device_name(text[cut..end])
+    }
+    let prefix = lead_size(GETAPP_WORDS, text)
+    let suffix = word(APPAFTER_WORDS, last)
+    if prefix == 0 && !suffix { return false }
+    let limit = if suffix { end } else { text.len() }
+    if limit <= prefix { return false }
+    let phrase = text[prefix..limit].clone()
+    let names: u64 = 0
+    let parts: u64 = 0
+    for i in 0..phrase.len() {
+        if phrase.byte(i) != 32 { continue }
+        parts += 1
+        if parts > 3 || !title_word(phrase[names..i]) { return false }
+        for j in names..i {
+            let b = phrase.byte(j)
+            if b < 128 && !std.text.is_ascii_alpha(b) && b != '.' { return false }
+        }
+        names = i + 1
+        let size = lead_size(PLATFORMLINK_WORDS, phrase[names..phrase.len()])
+        if size > 0 {
+            let platform = phrase[names + size..phrase.len()]
+            let space = platform.find(" ") ?? platform.len()
+            if space < platform.len() {
+                for j in space + 1..platform.len() {
+                    if !std.text.is_ascii_digit(platform.byte(j)) { return false }
+                }
+            }
+            return word(PLATFORM_WORDS, platform[0..space])
+        }
+    }
+    false
+}
+
+// Normalize only the short candidate. A link contributes its visible label,
+// never the URL, and any text outside the link must still match the grammar.
+priv fn client_label(value: str) -> str {
+    let result = ""
+    let i: u64 = 0
+    while i < value.len() {
+        let c = value.byte(i)
+        if c == '*' || c == '_' { i += 1; continue }
+        if c == '!' && i + 1 < value.len() && value.byte(i + 1) == '[' { i += 1; continue }
+        if c == '[' {
+            let closing = value.find_from("](", i + 1) ?? return ""
+            let end = value.find_from(")", closing + 2) ?? return ""
+            let url = value[closing + 2..end]
+            if url.contains("(") || url.contains(" ") { return "" }
+            result.push(value[i + 1..closing])
+            i = end + 1
+            continue
+        }
+        if c == '<' {
+            let end = value.find_from(">", i + 1) ?? return ""
+            let url = value[i + 1..end]
+            if url.contains(" ") || (!web(url) && !url.starts_with("mailto:")) { return "" }
+            result.push(" ")
+            i = end + 1
+            continue
+        }
+        let start = i
+        i += 1
+        while i < value.len() && (value.byte(i) & 192) == 128 { i += 1 }
+        result.push(value[start..i])
+    }
+    let clean = ""
+    for token in result.split(" ") {
+        if token.is_empty() { continue }
+        if !clean.is_empty() { clean.push(" ") }
+        clean.push(token)
+    }
+    clean
+}
+
+priv fn mobile_line(value: str) -> bool {
+    if value.len() > 480 || !value.contains(" ") { return false }
+    let label = if value.contains("[") || value.contains("<") || value.contains("*") ||
+        value.contains("_") || value.contains("  ") { client_label(value) } else { "" }
+    let raw = if label.is_empty() { value.trim_view() } else { label.trim_view() }
+    if raw.is_empty() || raw.contains("?") || (raw.len() > 120 && units(raw) > 120) { return false }
+    let trim = if raw.ends_with(".") || raw.ends_with("!") { 1u64 } else { 0u64 }
+    let text = raw[0..raw.len() - trim]
+    let end = text.len()
+    let suffix = end
+    for sep in [", ", "; ", ". ", "! ", " – ", " — ", " - "] {
+        let found = text.find(sep) ?? end
+        if found < end { end = found; suffix = end + sep.len() }
+    }
+    if !client_format(text[0..end]) { return false }
+    if end == text.len() { return true }
+    let tail = std.text.lower(text[suffix..text.len()].trim_view())
+    if tail.is_empty() { return false }
+    let budget: u64 = 32768
+    for program in MOBILEAPOLOGY {
+        if notice_end(tail, 0, program, 0, mut budget) == tail.len() { return true }
+    }
+    false
+}
+
+priv fn above_client(rows: [Row], at: u64) -> u64 {
+    let i = at
+    while i > 0 && at - i <= 3 {
+        i -= 1
+        if !rows[i].blank { return i }
+    }
+    at
+}
+
+priv fn client_signer(source: str, rows: [Row], at: u64) -> u64 {
+    let name = above_client(rows, at)
+    if name == at || rows[name].kind != 1 || rows[name].opaque { return at }
+    let above = above_client(rows, name)
+    if above == name || rows[above].kind != 1 || rows[above].opaque { return at }
+    let who = line(source, rows[name]).trim_view()
+    if !personal_name(who) || signoff(who) || speech(who) { return at }
+    let words: u64 = 1
+    for i in 0..who.len() { if who.byte(i) == 32 { words += 1 } }
+    if words > 3 { return at }
+    let prior = line(source, rows[above]).trim_view()
+    if signoff(prior) && above_client(rows, above) != above { return above }
+    if authored(prior) { name } else { at }
+}
+
+priv fn mobile_footer(source: str, mut doc: Document, at: u64) -> bool {
+    let n = doc.rows.len() - 1
+    if at + 1 < n && !doc.rows[at + 1].blank && doc.rows[at + 1].kind != 2 && doc.rows[at + 1].intro == 0 { return false }
+    if !mobile_line(line(source, doc.rows[at])) { return false }
+    let end = at + 1
+    while end < n && doc.rows[end].blank { end += 1 }
+    if end < n && doc.rows[end].kind == 1 && doc.rows[end].intro == 0 && doc.rows[end].level == 0 { return false }
+    if end < n && doc.rows[end].kind == 1 { end = at + 1 }
+    let start = client_signer(source, doc.rows, at)
+    for i in start..end {
+        doc.rows[i].kind = 3
+        if start < at { doc.rows[i].proof = 1 }
+    }
+    true
+}
+
+test "original mobile device footer" {
+    assert mobile_line("Sent from my iPhone")
+}
+
+test "invariant device precedes participle" {
+    assert mobile_line("Von meinem Handy gesendet.")
+}
+
+test "counterexample authored sentence names a device" {
+    assert !mobile_line("Sent from my iPhone while I was travelling")
+}
+
+test "original linked app promotion uses its visible label" {
+    assert mobile_line("[Get Outlook for iOS](https://app.example.test/store?lang=en)")
+}
+
+test "invariant formatted app promotion with verb last" {
+    assert mobile_line("**Outlook für Android herunterladen**")
+}
+
+test "counterexample authored sentence next to an app link" {
+    assert !mobile_line("[Get Outlook for Android](https://app.example.test/) by tomorrow")
+}
+
+test "original branded phone with an inflected possessive and client verb" {
+    assert mobile_line("iPhone'umdan gönderildi")
+}
+
+test "invariant possessive after typographic apostrophe" {
+    assert mobile_line("iPad’imdan gönderildi")
+}
+
+test "counterexample arbitrary noun and client verb do not confirm a device" {
+    assert !mobile_line("Kutu'mdan gönderildi")
+}
+
+test "original signed device footer after the complete reply" {
+    let source = "It is confirmed.\n\nAda\n\nSent from my iPhone"
+    let doc = analyze(source, "", [])
+    assert doc.rows[0].kind == 1 && doc.rows[2].kind == 3 && doc.rows[4].proof == 1
+}
+
+test "invariant signed device footer includes the gap before history" {
+    let source = "Can you check?\r\nRia Moss\r\nSent from my iPad\r\n\r\nOn Monday, Bo wrote:\r\n> Earlier"
+    let doc = analyze(source, "", [])
+    assert doc.rows[1].proof == 1 && doc.rows[3].kind == 3 && doc.rows[4].kind == 2
+}
+
+test "counterexample mobile example above a question stays visible" {
+    let source = "Suggested footer:\n\nSent from my iPhone\n\nIs this okay?"
+    let doc = analyze(source, "", [])
+    assert doc.rows[2].kind == 1 && doc.rows[4].kind == 1
+}
+
+test "counterexample unconfirmed quoted example remains visible below a footer" {
+    let source = "Can you check?\nRia Moss\nSent from my iPad\n\n> Earlier"
+    let doc = analyze(source, "", [])
+    assert doc.rows[1].proof == 1 && doc.rows[3].kind == 1 && doc.rows[4].kind == 1
+}

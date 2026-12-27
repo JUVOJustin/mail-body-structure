@@ -3,6 +3,18 @@ import { createRequire } from "node:module";
 
 import { wasm } from "./bridge.mjs";
 
+const fit = (buffer, value) => {
+  if (3 * value.length <= buffer.length) {
+    return buffer;
+  }
+
+  const bytes = Buffer.byteLength(value);
+
+  return bytes <= buffer.length
+    ? buffer
+    : Buffer.alloc(2 ** Math.ceil(Math.log2(bytes)));
+};
+
 export const load = (target) => {
   const dir = `${import.meta.dirname}/dist`;
 
@@ -18,16 +30,21 @@ export const load = (target) => {
     "uint32_t mail_parse(uint32_t, void *, size_t, void *, size_t, void *, size_t)"
   );
 
+  let a = Buffer.alloc(4096);
+  let b = Buffer.alloc(4096);
   let out = Buffer.alloc(4096);
 
   return (kind, source, options) => {
-    const a = Buffer.from(source);
-    const b = Buffer.from(options);
-    let n = call(kind, a, a.length, b, b.length, out, out.length);
+    a = fit(a, source);
+    b = fit(b, options);
+
+    const sourceBytes = a.write(source);
+    const optionBytes = b.write(options);
+    let n = call(kind, a, sourceBytes, b, optionBytes, out, out.length);
 
     if (n > out.length) {
       out = Buffer.alloc(n);
-      n = call(kind, a, a.length, b, b.length, out, out.length);
+      n = call(kind, a, sourceBytes, b, optionBytes, out, out.length);
     }
 
     if (!n || n > out.length) {

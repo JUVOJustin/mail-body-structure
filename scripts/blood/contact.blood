@@ -1,0 +1,176 @@
+namespace mail
+
+// Contact labels belong to a card only when the entire field is a single
+// address on the named network or on the same domain as the mailbox.
+priv fn contact_target(value: str, domain: str) -> u32 {
+    if value.len() > 512 || value.contains("?") || value.contains("@") { return 0 }
+    let split = value.find(":") ?? return 0
+    if split == 0 || split > 90 { return 0 }
+    let text = std.text.lower(value)
+    if text.len() != value.len() { return 0 }
+    let label = text[0..split].trim_view()
+    let href = text[split + 1..text.len()].trim_view()
+    if href.is_empty() || href.contains(" ") || href.contains("\\") { return 0 }
+    let absolute = if href.starts_with("www.") { "https://${href}" } else { href.to_owned() }
+    if !web(absolute) { return 0 }
+    let url = std.url.parse_view(absolute) ?? return 0
+    if !url.userinfo.is_empty() || url.host.is_empty() { return 0 }
+    if notice_exact(label, SOCIALNETWORK) {
+        let host = comparable(url.host)
+        let dot = host.find(".") ?? return 0
+        if host[0..dot] == label && !host[dot + 1..host.len()].contains(".") && url.path.len() > 1 { return 1 }
+        return 0
+    }
+    if !site_match(url.host, domain) { return 0 }
+    if notice_exact(label, CONTACTWEBLABEL) { return 1 }
+    if notice_exact(label, PAGELINKLABEL) { return 2 }
+    0
+}
+
+priv fn notice_contact(text: str, company_name: str, phone: str) -> u32 {
+    if text.len() > 280 || text.contains("?") || text.contains("!") || text.contains("@") { return 0 }
+    let comma = text.find(",") ?? return 0
+    if text[0..comma].trim_view() != company_name { return 0 }
+    let field = text[comma + 1..text.len()].trim_view()
+    if telephone(field) && phone_label(field) && decimal_key(field) == decimal_key(phone) { return 2 }
+    if digit(field) && field.contains(",") && !authored(field) && !notice_request(std.text.lower(field)) { return 1 }
+    0
+}
+
+priv fn contact_fields(source: str, mut doc: Document, owner: str) {
+    let n = doc.rows.len() - 1
+    if n < 6 || !source.contains("@") || !source.contains(":") || (!source.contains("://") && !source.contains("www.")) { return }
+    let end = n
+    while end > 0 && (doc.rows[end - 1].blank || doc.rows[end - 1].kind == 2) { end -= 1 }
+    if end < 5 { return }
+    let start = end
+    let email = end
+    let phone = end
+    let limit = end - std.num.min(end, 24)
+    for i in limit..end {
+        let row = doc.rows[i]
+        if row.opaque || row.intro != 0 || row.level != 0 {
+            start = end
+            email = end
+            phone = end
+            continue
+        }
+        let text = line(source, row).trim_view()
+        if text.is_empty() { continue }
+        if start == end && row.kind == 3 { start = i }
+        if text.len() > 512 { continue }
+        if text.contains("@") && !text.contains(" ") && !text.contains("](") { email = i }
+        else if telephone(text) && phone_label(text) { phone = i }
+    }
+    if email == end { return }
+    let address = std.text.lower(line(source, doc.rows[email]).trim())
+    let at = address.find("@") ?? return
+    let domain = address[at + 1..address.len()]
+    if !domain.contains(".") || address.contains("<") || address.contains(">") || at == 0 { return }
+    let sender = logo_mailbox(owner)
+    if !sender.is_empty() && sender != address { return }
+    let standalone = start == end
+    if standalone {
+        if sender.is_empty() || phone == end { return }
+        let last = std.text.lower(line(source, doc.rows[end - 1]).trim())
+        if !notice_exact(last, LEGALNOTICEHEADING) { return }
+        start = email
+        while start > limit && !doc.rows[start - 1].blank { start -= 1 }
+        if start == 0 || !personal_name(line(source, doc.rows[start]).trim_view()) { return }
+    } else if !signoff(line(source, doc.rows[start]).trim_view()) { return }
+    if start >= email || start == 0 { return }
+    let company_at = end
+    let marked = false
+    let website = false
+    let pages: u64 = 0
+    let heading = end
+    let uncertain = false
+    for i in start + 1..end {
+        let row = doc.rows[i]
+        if row.blank || i == email || i == phone { continue }
+        let value = line(source, row).trim_view()
+        if value.len() > 512 || value.contains("?") || value.contains("？") { return }
+        if i + 1 == end && heading != end { break }
+        if value.ends_with(":") && notice_exact(std.text.lower(value[0..value.len() - 1].trim()), LEGALNOTICEHEADING) {
+            heading = i
+            continue
+        }
+        if standalone && i + 1 == end { break }
+        if company(value) || (value.ends_with(".") && value.contains(". ")) {
+            company_at = i
+            uncertain = value.ends_with(".") && value.contains(". ")
+        } else if value.starts_with("www.") || web(value) {
+            let url = if web(value) { value.to_owned() } else { "https://${value}" }
+            let parsed = std.url.parse_view(url) ?? return
+            if !site_match(parsed.host, domain) { return }
+            website = true
+        } else if personal_name(value) && i < email && !speech(value) { continue }
+        else {
+            let kind = contact_target(value, domain)
+            if kind == 0 { return }
+            if kind == 1 { marked = true } else { pages += 1 }
+        }
+    }
+    if company_at == end { return }
+    let last: u32 = 0
+    if !marked || heading != end {
+        if phone == end || !website || sender.is_empty() { return }
+        if heading != end {
+            if heading + 2 != end { return }
+            last = notice_contact(line(source, doc.rows[end - 1]).trim_view(), line(source, doc.rows[company_at]).trim_view(), line(source, doc.rows[phone]).trim_view())
+            if last == 0 { return }
+        } else if pages == 0 && !standalone { return }
+    }
+    for i in start..end {
+        doc.rows[i].kind = 3
+        doc.rows[i].proof = if standalone { 4 } else if uncertain { 1 } else if i + 1 == end { last } else { 0 }
+    }
+}
+
+test "original labelled website matches the company mailbox" {
+    let source = "It is confirmed.\n\nKind regards\nAda Moss\nBirch Press Ltd\nWebsite: www.birch.example\nada@birch.example"
+    let doc = analyze(source, "", [])
+    assert doc.rows[0].kind == 1 && doc.rows[2].kind == 3 && doc.rows[5].proof == 0
+}
+
+test "invariant labelled network profile" {
+    let source = "Ready.\r\n\r\nKind regards\r\nAda Moss\r\nBirch Press Ltd\r\nInstagram: https://instagram.example/birch\r\nada@birch.example"
+    let doc = analyze(source, "", [])
+    assert doc.rows[0].kind == 1 && doc.rows[2].kind == 3 && doc.rows[5].proof == 0
+}
+
+test "counterexample unrelated web link cannot authenticate a card" {
+    assert contact_target("Website: www.birch.example.other", "birch.example") == 0
+    assert contact_target("Instagram: https://other.example/birch", "birch.example") == 0
+}
+
+test "original repeated company and phone under legal heading" {
+    let source = "Approved.\n\nKind regards\nAda Moss\nBirch Press Ltd\nTel: +1 202 555 0184\nada@birch.example\nwww.birch.example\n\nDisclaimer:\nBirch Press Ltd, Tel: +1 202 555 0184"
+    let doc = analyze(source, "{\"from\":\"Ada Moss <ada@birch.example>\"}", [])
+    assert doc.rows[0].kind == 1 && doc.rows[9].kind == 3 && doc.rows[10].proof == 2
+}
+
+test "invariant company address after a privacy heading retains layout evidence" {
+    let source = "Approved.\n\nKind regards\nAda Moss\nBirch Press Ltd\nTel: +1 202 555 0184\nada@birch.example\nwww.birch.example\n\nPrivacy policy:\nBirch Press Ltd, 54 Bridge Street, Bristol BS1 3TX"
+    let doc = analyze(source, "{\"from\":\"ada@birch.example\"}", [])
+    assert doc.rows[0].kind == 1 && doc.rows[9].kind == 3 && doc.rows[10].proof == 1
+}
+
+test "counterexample corrected legal phone remains visible" {
+    assert notice_contact("Birch Press Ltd, Tel: +1 202 555 0145", "Birch Press Ltd", "Tel: +1 202 555 0184") == 0
+}
+
+test "original bold relay labels reproduce the contact" {
+    let source = "**Name:** Ada Moss\n**Email:** ada@birch.example"
+    assert relay_card(source, rows_of(source), 2, "website@press.example", "Ada Moss", "ada@birch.example")
+}
+
+test "invariant linked relay mailbox matches both fields" {
+    let source = "Email: [ada@birch.example](mailto:ada@birch.example)\nName: Ada Moss"
+    assert relay_card(source, rows_of(source), 2, "website@press.example", "Ada Moss", "ada@birch.example")
+}
+
+test "counterexample relay target contradicts its visible mailbox" {
+    let source = "Name: Ada Moss\nEmail: [ada@birch.example](mailto:another@birch.example)"
+    assert !relay_card(source, rows_of(source), 2, "website@press.example", "Ada Moss", "ada@birch.example")
+}

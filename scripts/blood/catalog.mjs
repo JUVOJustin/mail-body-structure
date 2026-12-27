@@ -1,13 +1,100 @@
 import { writeFileSync } from "node:fs";
 
-import { closing, thanks } from "../../dist/lexicon/closings.js";
+import * as clients from "../../dist/lexicon/clients.js";
+import {
+  closing,
+  thanks,
+  looseClosing,
+  closingAbbreviation,
+  closingPlacePreposition,
+  farewell,
+} from "../../dist/lexicon/closings.js";
+import {
+  legalFormName,
+  officeLabel,
+  officerAuthority,
+  numberWord,
+  roleMailbox,
+  countryName,
+  bankLabel,
+  legalForm,
+  deliveryLabel,
+  credentialLabel,
+  typedReferenceLabel,
+  officerLabel,
+} from "../../dist/lexicon/company.js";
+import {
+  contentHeading,
+  formNameLabel,
+  formMailLabel,
+  relayMailbox,
+  contactPhoneLabel,
+  academicTitle,
+  logoWord,
+  streetSuffix,
+  socialHeading,
+  socialNetwork,
+  contactWebLabel,
+  pageLinkLabel,
+  legalNoticeHeading,
+  addressWord,
+} from "../../dist/lexicon/contact.js";
 import * as headers from "../../dist/lexicon/headers.js";
 import {
   confidentiality,
+  privacyWord,
+  processingPersonalData,
   addressee,
   disclaimerHeading,
+  unauthorisedThirdParty,
+  obligationWord,
+  correctionWord,
 } from "../../dist/lexicon/legal.js";
-import { firstPerson, leadIn } from "../../dist/lexicon/speech.js";
+import {
+  sentMessageLead,
+  teamSignOff,
+  linkPrompt,
+} from "../../dist/lexicon/notices.js";
+import {
+  registrationSentence,
+  registerWord,
+  registerJurisdiction,
+  shareCapital,
+  registerTerm,
+  registerCode,
+  registerNumberLabel,
+  taxIdLabel,
+  registerCourt,
+  registeredOffice as corporateSeat,
+} from "../../dist/lexicon/register.js";
+import {
+  firstPerson,
+  leadIn,
+  belowWord,
+  referralLead,
+  referral,
+  determiner,
+  relativeDay,
+  weekday,
+  monthName,
+  monthAbbreviation,
+  dayPart,
+  timePreposition,
+  absence,
+  statusWord,
+  seasonWish,
+  teamNoun,
+  event,
+  eventChange,
+  meetingJoin,
+  meetingService,
+  meetingWord,
+  helpLead,
+  helpPage,
+  attentionHeading,
+  relocationWord,
+} from "../../dist/lexicon/speech.js";
+import { noticeTables, programs } from "./notices.mjs";
 
 const terms = (item) => Object.values(item.terms).filter(Array.isArray).flat();
 
@@ -18,11 +105,21 @@ const expand = (pattern) => {
     );
 
   if (!match) {
-    if (/[()[\]{}+*?\\|.^$]/u.test(pattern)) {
+    const token = /(?<part>\\\.|[ \p{L}-])\?/u.exec(pattern);
+
+    if (token) {
+      return [token.groups.part, ""].flatMap((choice) =>
+        expand(pattern.replace(token[0], choice))
+      );
+    }
+
+    const literal = pattern.replaceAll("\\.", "");
+
+    if (/[()[\]{}+*?\\|.^$]/u.test(literal)) {
       throw new Error(`Non-finite catalog entry: ${pattern}`);
     }
 
-    return [pattern];
+    return [pattern.replaceAll("\\.", ".")];
   }
 
   const { choices, optional, letters } = match.groups;
@@ -35,13 +132,120 @@ const expand = (pattern) => {
   return variants.flatMap((value) => expand(pattern.replace(match[0], value)));
 };
 
+const words = (array) => ({ terms: { all: array } });
+
+const processing = terms(processingPersonalData).map((pattern) =>
+  pattern
+    .replace("\\p{L}*", "")
+    .split(".{0,80}")
+    .map((value) => value.trim())
+);
+
 const data = {
+  logoWord,
+  officerAuthority,
+  registerJurisdiction,
+  processing: words(processing.map(([first]) => first)),
+  personalData: words(processing.map(([, second]) => second)),
+  teamSignOff,
+  meeting: words(
+    [meetingJoin, meetingService, meetingWord]
+      .flatMap(terms)
+      .map((x) => x.replaceAll("\\b", ""))
+  ),
+  registry: registerTerm,
+  registerCourt,
+  registerCode,
+  registerNumberLabel,
+  tax: words(terms(taxIdLabel).map((x) => x.replaceAll("[.\\s-]{0,3}", ""))),
+  delivery: words(terms(deliveryLabel).map((x) => x.replace("(?!\\p{L})", ""))),
+  referral: words(
+    [...terms(referralLead), ...terms(referral)].map((x) =>
+      x
+        .replaceAll("\\s+", " ")
+        .replaceAll("\\s", " ")
+        .replace("(?!\\p{L})", "")
+        .replace("[, ]+", " ")
+    )
+  ),
+  bank: words(terms(bankLabel).map((x) => x.replace("\\p{L}*", ""))),
+  form: legalForm,
+  contentHeading,
+  formNameLabel,
+  formMailLabel,
+  relayMailbox,
+  conjunction: headers.nameConjunction,
+  academicTitle,
+  particle: headers.nameParticle,
+  phoneLabel: contactPhoneLabel,
+  teamNoun,
+  abbreviation: closingAbbreviation,
+  place: closingPlacePreposition,
+  capital: shareCapital,
+  mobileLead: words(
+    [
+      clients.sentFromLead,
+      clients.sentFromOwnerLead,
+      clients.getAppVerb,
+      sentMessageLead,
+    ]
+      .flatMap(terms)
+      .flatMap(expand)
+      .map((value) => value.split(" ")[0])
+  ),
+  mobileTurkish: words(
+    headers.mailHeaderSent.terms.tr.filter((value) =>
+      clients.mobileClientStem.terms.tr.some((stem) => value.endsWith(stem))
+    )
+  ),
+  sent: clients.sentFromLead,
+  sentMessage: sentMessageLead,
+  possessive: clients.devicePossessive,
+  device: clients.deviceNoun,
+  app: clients.appNoun,
+  link: clients.deviceLinkWord,
+  platformLink: clients.appPlatformPreposition,
+  platform: words(
+    terms(clients.appPlatform).map((x) => x.replace("(?: \\d+)?", ""))
+  ),
+  brand: words(
+    terms(clients.deviceBrand).filter((x) => !x.includes("\\p{Lu}"))
+  ),
+  getApp: clients.getAppVerb,
+  appAfter: clients.getAppInfinitive,
+  sentOwner: clients.sentFromOwnerLead,
+  participle: clients.sentParticiple,
   from: headers.mailHeaderFrom,
   date: headers.mailHeaderSent,
   recipient: headers.mailHeaderTo,
   subject: headers.mailHeaderSubject,
   copy: headers.mailHeaderCc,
   priority: headers.mailHeaderImportance,
+  formField: headers.formFieldLabel,
+  forwardLead: headers.forwardedWord,
+  weekday,
+  textPointer: headers.quotedTextPointer,
+  textNoun: headers.quotedTextNoun,
+  countryName,
+  privacyWord,
+  streetSuffix,
+  firstContact: headers.firstContactBanner,
+  firstContactLink: headers.firstContactLink,
+  roleMailbox,
+  requestStart: headers.addressedRequestStart,
+  labelledForward: words(
+    Object.entries(headers.forwardPrefix.terms).flatMap(
+      ([language, prefixes]) => {
+        const labels = headers.mailHeaderSubject.terms[language];
+
+        return Array.isArray(labels) && Array.isArray(prefixes)
+          ? labels.flatMap((label) =>
+              prefixes.map((prefix) => `${label}:${prefix}`)
+            )
+          : [];
+      }
+    )
+  ),
   forward: headers.forwardPrefix,
   reply: headers.replyPrefix,
   original: headers.originalMessageBanner,
@@ -60,12 +264,65 @@ const tables = Object.entries(data).map(([name, item]) => {
     ...new Set(
       terms(item)
         .flatMap(expand)
-        .map((v) => v.toLowerCase())
+        .flatMap((v) =>
+          item === closing
+            ? [v.toLowerCase(), v.toLowerCase().normalize("NFD")]
+            : [v.toLowerCase()]
+        )
     ),
   ].toSorted();
 
   return `priv const ${name.toUpperCase()}_WORDS: str = "|${values.join("|")}|"`;
 });
+
+for (const item of [
+  legalFormName,
+  officeLabel,
+  numberWord,
+  registrationSentence,
+  registerWord,
+]) {
+  tables.push(programs(item.name, terms(item)));
+}
+
+tables.push(
+  programs("registerLead", [registerTerm, registerCourt].flatMap(terms)),
+  programs("mobileApology", terms(clients.mobileApology))
+);
+
+for (const item of [socialHeading, socialNetwork, event, linkPrompt]) {
+  tables.push(programs(item.name, terms(item)));
+}
+
+tables.push(
+  programs(
+    "marketingCorrection",
+    terms(correctionWord).map((term) => `${term}*`)
+  ),
+  programs(
+    "marketingChange",
+    terms(eventChange).map((term) =>
+      term.replaceAll(/(?<letter>[a-z])\+/gu, "$<letter>$<letter>?")
+    )
+  ),
+  programs("corporateSeat", terms(corporateSeat))
+);
+
+for (const item of [contactWebLabel, pageLinkLabel, legalNoticeHeading]) {
+  tables.push(programs(item.name, terms(item)));
+}
+
+for (const item of [
+  helpLead,
+  helpPage,
+  attentionHeading,
+  relocationWord,
+  addressWord,
+  obligationWord,
+  unauthorisedThirdParty,
+]) {
+  tables.push(programs(item.name, terms(item)));
+}
 
 const pairs = [];
 
@@ -90,15 +347,56 @@ tables.push(
 );
 
 const [german, reverse] = headers.replyAttribution.terms.de;
+const [written, reversedWritten] = headers.stampedReplyAttribution.terms.de;
+const [dutch] = headers.stampedReplyAttribution.terms.nl;
 
 for (const [name, value] of Object.entries({
+  dutch_prefix: `${dutch.split(" ")[0]} `,
+  dutch_infix: dutch.split("?!")[1].split(")")[0],
   prefix: `${german.split(" ")[0]} `,
   infix: german.split("?!")[1].split(")")[0],
   reverse: reverse.split("?!")[1].split(")")[0],
+  written_infix: written.split("?!")[1].split(")")[0],
+  written_reverse: reversedWritten.split("?!")[1].split(")")[0],
+  written_suffix: ` ${written.split(" ").at(-1)}`,
 })) {
   tables.push(
     `priv const ${name.toUpperCase()}: str = "${value.toLowerCase()}"`
   );
 }
+
+tables.push(
+  programs(
+    "leave",
+    terms(absence).filter((x) => !x.includes("(?!"))
+  ),
+  programs("calendar", [monthName, monthAbbreviation].flatMap(terms)),
+  programs("below", terms(belowWord)),
+  programs(
+    "officer",
+    terms(officerLabel).map((x) => x.replace("[:*/]", "[:/]"))
+  ),
+  programs(
+    "notes",
+    [
+      relativeDay,
+      weekday,
+      monthName,
+      dayPart,
+      timePreposition,
+      absence,
+      statusWord,
+      seasonWish,
+    ]
+      .flatMap(terms)
+      .map((x) => x.split("(?!")[0])
+  ),
+  programs("credentials", terms(credentialLabel)),
+  programs("refLabels", terms(typedReferenceLabel)),
+  ...noticeTables(),
+  ...[looseClosing, farewell, determiner].map((item) =>
+    programs(item.name, terms(item))
+  )
+);
 
 writeFileSync("catalog.blood", `namespace mail\n\n${tables.join("\n")}\n`);

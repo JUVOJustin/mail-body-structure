@@ -1,0 +1,161 @@
+namespace mail
+
+// Help leads contain a question mark by design. Only the combination of
+// an exact lead, a support link and a signed team permits joining the row.
+priv fn team_help(source: str, mut doc: Document, last: u64) {
+    let v = line(source, doc.rows[last]).trim_view()
+    if v.len() > 800 { return }
+    let text = std.text.lower(v)
+    let mark = text.find("?") ?? return
+    if !notice_exact(text[0..mark].trim_view(), HELPLEAD) { return }
+    let team = social_previous(doc.rows, last)
+    let sign = social_previous(doc.rows, team)
+    if team == last || sign == team || sign == 0 { return }
+    for i in sign..last {
+        if doc.rows[i].opaque || doc.rows[i].intro != 0 || doc.rows[i].level > 0 || doc.rows[i].kind == 2 { return }
+    }
+    let name = line(source, doc.rows[team]).trim()
+    if !signoff(line(source, doc.rows[sign]).trim_view()) || name.contains("?") ||
+        !team_label(name.replace("'", " ").replace("’", " ")) { return }
+    for i in sign..team + 1 {
+        doc.rows[i].kind = 3
+        doc.rows[i].proof = 1
+    }
+    let rest = text[mark + 1..text.len()]
+    let open = rest.find("[") ?? return
+    let close = rest.find_from("](", open + 1) ?? return
+    let end = rest.find_from(")", close + 2) ?? return
+    let label = rest[open + 1..close].trim_view()
+    let target = rest[close + 2..end]
+    if !web(target) || target.contains(" ") || rest.contains("?") || !notice_contains(label, HELPPAGE, false) { return }
+    let plain = client_label(rest)
+    if plain.len() > 200 || plain.contains(". ") || notice_request(plain) { return }
+    for token in plain.split(" ") { if word(FIRSTPERSON_WORDS, token) { return } }
+    for i in team + 1..last + 1 {
+        doc.rows[i].kind = 3
+        doc.rows[i].proof = 1
+    }
+}
+
+priv fn emphasized_notice(text: str) -> bool {
+    if text.len() < 5 || text.len() > 320 || text.contains("?") { return false }
+    if !(text.starts_with("**") && text.ends_with("**")) && !(text.starts_with("__") && text.ends_with("__")) { return false }
+    let value = std.text.lower(text[2..text.len() - 2].trim())
+    if notice_contains(value, MARKETINGCHANGE, false) || notice_contains(value, MARKETINGCORRECTION, false) ||
+        notice_request(value) { return false }
+    if value.ends_with(":") && notice_exact(value[0..value.len() - 1], ATTENTIONHEADING) { return true }
+    if !digit(value) { return false }
+    if notice_contains(value, RELOCATIONWORD, false) { return true }
+    if !notice_contains(value, ADDRESSWORD, false) { return false }
+    let digits: u64 = 0
+    for i in 0..value.len() {
+        if std.text.is_ascii_digit(value.byte(i)) { digits += 1 } else { digits = 0 }
+        if digits >= 4 { return true }
+    }
+    false
+}
+
+priv fn service_tail(source: str, mut doc: Document, owner: str) {
+    let n = doc.rows.len() - 1
+    if n < 4 || doc.rows[n - 1].kind != 1 || doc.rows[n - 1].opaque || doc.rows[n - 1].level > 0 { return }
+    let last = n - 1
+    let tail = line(source, doc.rows[last]).trim_view()
+    if tail.contains("?") { team_help(source, mut doc, last); return }
+    let promotion = tail.contains(" www.") && !tail.ends_with(".") && tail.len() < 240
+    let heading = last
+    if !promotion {
+        if last >= 2 && digit(tail) && legal_row(tail) && company(line(source, doc.rows[last - 1])) { heading = last - 2 }
+        if owner.is_empty() || !emphasized_notice(line(source, doc.rows[heading]).trim_view()) { return }
+    }
+    let site = social_previous(doc.rows, heading)
+    if site == heading || site < 4 { return }
+    let homepage = line(source, doc.rows[site]).trim_view()
+    if !homepage.starts_with("www.") || homepage.contains(" ") || homepage.contains("/") { return }
+    let domain = comparable(homepage)
+    let mailbox = social_previous(doc.rows, site)
+    let address = line(source, doc.rows[mailbox]).trim_view()
+    if !address.ends_with("@${domain}") || (!owner.is_empty() && owner_address(owner) != address) { return }
+    let phone = social_previous(doc.rows, mailbox)
+    let number = line(source, doc.rows[phone]).trim_view()
+    if !telephone(number) || !phone_label(number) { return }
+    let signed = n
+    let identity = false
+    let organization = false
+    let uncertain = false
+    let first = phone - std.num.min(phone, 12)
+    let j = phone
+    while j > first {
+        j -= 1
+        let row = doc.rows[j]
+        if row.blank { continue }
+        let value = line(source, row).trim_view()
+        if value.len() > 120 || value.contains("?") { return }
+        if signoff(value) { signed = j; break }
+        if company(value) || (value.ends_with(".") && value.contains(". ")) {
+            organization = true
+            uncertain = value.ends_with(".") && value.contains(". ")
+        } else if personal_name(value) && !speech(value) { identity = true }
+        else if !digit(value) || authored(value) || value.ends_with(":") || notice_request(std.text.lower(value)) { return }
+    }
+    if signed == n || signed == 0 || !identity || !organization { return }
+    for i in signed..n {
+        let row = doc.rows[i]
+        if row.opaque || row.intro != 0 || row.level != 0 || row.kind == 2 { return }
+    }
+    let proof: u32 = if uncertain { 1 } else if !promotion && !number.contains(":") { 4 } else { 0 }
+    let stop = n
+    if promotion {
+        let space = tail.rfind(" ") ?? return
+        let target = tail[space + 1..tail.len()]
+        if !target.starts_with("${homepage}/") { return }
+        let lead = std.text.lower(tail[0..space].trim())
+        if lead.is_empty() || lead.contains(". ") || notice_request(lead) || notice_contains(lead, MARKETINGCORRECTION, false) { return }
+        for item in lead.split(" ") {
+            if word(FIRSTPERSON_WORDS, item) || (item.len() > 2 && item.byte(1) == 39 && word(FIRSTPERSON_WORDS, item[0..2])) {
+                stop = site + 1
+                proof = 1
+                break
+            }
+        }
+    }
+    for i in signed..stop {
+        doc.rows[i].kind = 3
+        doc.rows[i].proof = if i >= heading && proof == 0 { 1 } else { proof }
+    }
+}
+
+test "original team closing and a linked help page" {
+    let source = "It has shipped.\n\nKind regards\nThe Birch team\n\nQuestions? Visit our [help center](https://support.birch.example)."
+    let doc = analyze(source, "", [])
+    assert doc.rows[0].kind == 1 && doc.rows[2].proof == 1 && doc.rows[5].proof == 1
+}
+
+test "invariant French team and translated help question" {
+    let source = "C’est prêt.\r\n\r\nCordialement\r\nL'équipe Birch\r\n\r\nDes questions ? Consultez notre [centre d'aide](https://aide.birch.example)."
+    let doc = analyze(source, "", [])
+    assert doc.rows[0].kind == 1 && doc.rows[2].proof == 1 && doc.rows[5].proof == 1
+}
+
+test "counterexample authored question beside a project link" {
+    let source = "It has shipped.\n\nKind regards\nThe Birch team\n\nQuestions? Please reply in the [work log](https://notes.birch.example)."
+    let doc = analyze(source, "", [])
+    assert doc.rows[0].kind == 1 && doc.rows[2].proof == 1 && doc.rows[5].kind == 1
+}
+
+test "original promotional link follows the matching company website" {
+    let source = "Approved.\n\nKind regards\nAda Moss\nBirch Press Ltd\nTel: +1 202 555 0184\nada@birch.example\nwww.birch.example\n\nVisit our catalog at www.birch.example/store"
+    let doc = analyze(source, "", [])
+    assert doc.rows[0].kind == 1 && doc.rows[9].proof == 1
+}
+
+test "invariant emphasized address after a sender card" {
+    let source = "Approved.\n\nKind regards\nAda Moss\nBirch Press Ltd\nTel: +1 202 555 0184\nada@birch.example\nwww.birch.example\n\n**New address: 12 Oak Street, Seattle 98101**"
+    let doc = analyze(source, "{\"from\":\"ada@birch.example\"}", [])
+    assert doc.rows[0].kind == 1 && doc.rows[9].proof == 1
+}
+
+test "counterexample first person link announcement remains authored" {
+    let source = "Approved.\n\nKind regards\nAda Moss\nBirch Press Ltd\nTel: +1 202 555 0184\nada@birch.example\nwww.birch.example\n\nI posted the proofs at www.birch.example/proofs"
+    let doc = analyze(source, "", [])
+    assert doc.rows[0].kind == 1 && doc.rows[9].kind == 1
+}

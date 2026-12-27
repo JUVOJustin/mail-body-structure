@@ -1,0 +1,273 @@
+namespace mail
+
+// Compare the contact block to a previously visible one from this mailbox.
+// Require a name, independent contact evidence, and the same three-quarters
+// overlap as layout-thread. Evidence is then assigned row by row. Differences
+// stay visible even when the changed row is surrounded by identical rows.
+priv fn confirmed_rows(source: str, mut doc: Document, first: u64, name: u64, end: u64,
+    body: str, prior: [Row], old: u64, mailbox: str) -> bool {
+    if old == 0 || !prior[old - 1].blank || end - name > 32 || end <= name + 1 ||
+        mailbox.is_empty() || source.len() - doc.rows[name].start > 8192 { return false }
+    let separator = mailbox.find("@") ?? return false
+    let from = old
+    while from > 0 && prior[from - 1].blank { from -= 1 }
+    if from == 0 { return false }
+    let lead = line(body, prior[from - 1]).trim_view()
+    if lead == "--" || lead.ends_with(":") { return false }
+    let signed = signoff(lead)
+    if !signed && first == name { return false }
+    let stop = old
+    let phone = false
+    let site = false
+    let email = false
+    let postal = false
+    let names: u64 = 0
+    let matched: u64 = 0
+    let seen: [u32; 32] = [1; 32]
+    let finish = name
+    for i in old..std.num.min(prior.len() - 1, old + 32) {
+        let row = prior[i]
+        if row.opaque || row.level > 0 { break }
+        if row.blank { continue }
+        let text = line(body, row).trim_view()
+        if text.len() > 320 || text.ends_with("?") { break }
+        if phone && site && ((text.contains("[") && !text.contains("](")) || text.starts_with("<") ||
+            inline_image(text) || (text.contains(":") && text.contains("](") && !text.starts_with("[")) ||
+            (text.contains(":") && digit(text) && !legal_row(text))) { break }
+        if telephone(text) && phone_label(text) { phone = true }
+        else if text == mailbox { email = true }
+        else if text.starts_with("www.") && !text.contains(" ") { site = true }
+        else if postal_locality(text) { postal = true }
+        else if card_objection(text) && !registered_number(std.text.lower(text)) { break }
+        else if authored(text) && !notice(text) && !company(text) { break }
+        names += 1
+        let key = std.text.lower(text)
+        for j in name..end {
+            if doc.rows[j].opaque || doc.rows[j].kind == 2 || doc.rows[j].level > 0 || doc.rows[j].intro != 0 { return false }
+            if seen[j - name] != 1 || doc.rows[j].blank { continue }
+            let candidate = line(source, doc.rows[j]).trim_view()
+            if candidate.len() > 320 || candidate.ends_with("?") { continue }
+            let exact = candidate == text
+            if !exact && std.text.lower(candidate) != key { continue }
+            seen[j - name] = if exact { 0 } else { 3 }
+            finish = std.num.max(finish, j + 1)
+            matched += 1
+            break
+        }
+        stop = i + 1
+    }
+    if stop == old || !postal || !(phone && site) || matched * 4 < names * 3 || matched < 3 { return false }
+    if !signed && !email && !authored(lead) && !lead.ends_with(",") { return false }
+    let until = finish
+    while until < end && doc.rows[until].blank { until += 1 }
+    if until < end {
+        let next = line(source, doc.rows[until]).trim_view()
+        if next.contains(":") && digit(next) && !legal_row(next) && !next.contains("](") &&
+            !next.contains("://") && !next.starts_with("[") { return false }
+        if next.contains(": ") && !legal_row(next) && !next.contains("](") && !next.starts_with("[") { return false }
+        if card_objection(next) && !next.starts_with("https://") && !registered_number(std.text.lower(next)) {
+            if (next.contains(":") && digit(next)) || next.contains("](") { return false }
+        }
+        if notice_request(std.text.lower(next)) && next.contains(" ") { return false }
+    }
+    for j in first..until {
+        if doc.rows[j].opaque || doc.rows[j].kind == 2 || doc.rows[j].intro != 0 { return false }
+    }
+    let previous: u32 = 0
+    for j in first..until {
+        if j >= name && !doc.rows[j].blank { previous = seen[j - name] }
+        doc.rows[j].kind = 3
+        doc.rows[j].proof = previous
+    }
+    for j in until..end {
+        let value = line(source, doc.rows[j]).trim_view()
+        if doc.rows[j].opaque || doc.rows[j].level != 0 || doc.rows[j].kind == 2 || doc.rows[j].intro != 0 { break }
+        if value.len() > 320 || value.contains("?") || ((authored(value) || notice_request(std.text.lower(value))) && !notice(value)) ||
+            value.contains(" | ") || meeting_ahead(source, doc.rows, j) || (value.contains(": ") && value.contains("](") && !value.starts_with("[")) {
+            doc.rows[j].kind = 1
+            doc.rows[j].proof = 0
+            break
+        }
+        if value.starts_with("https://") && value.contains("/") && !value.contains(mailbox[separator + 1..mailbox.len()]) {
+            let path = value[8..value.len()]
+            if path.contains("/") && !path.ends_with("/") { doc.rows[j].kind = 1; doc.rows[j].proof = 0; break }
+        }
+        doc.rows[j].kind = 3
+        doc.rows[j].proof = if inline_image(value) || value.starts_with("<") ||
+            (value.starts_with("[") && (value.contains("]:") || value.contains(".") && value.ends_with("]"))) { 3 } else { 1 }
+    }
+    true
+}
+
+test "original prior visible card separates inserted material" {
+    let source = "Now.\n\nKind regards\n\nLee Brown\nAway until Friday\nStudio\n12345 Town\n+49 30 555 0100\nwww.studio.example"
+    let before = "Earlier.\n\nKind regards\n\nLee Brown\nStudio\n12345 Town\n+49 30 555 0100\nwww.studio.example"
+    let doc = Document { rows: rows_of(source) }
+    assert confirmed_rows(source, mut doc, 2, 4, 10, before, rows_of(before), 4, "lee@studio.example")
+    assert doc.rows[4].proof == 0 && doc.rows[5].proof == 1 && doc.rows[6].proof == 0
+}
+
+test "invariant previous address with a changed telephone" {
+    let source = "New.\r\n\r\nLee Brown\r\nStudio\r\n12345 Town\r\n+49 30 555 0111\r\nwww.studio.example"
+    let before = "Earlier.\n\nKind regards\n\nLee Brown\nStudio\n12345 Town\n+49 30 555 0100\nwww.studio.example"
+    let doc = Document { rows: rows_of(source) }
+    assert confirmed_rows(source, mut doc, 2, 2, 7, before, rows_of(before), 4, "lee@studio.example")
+    assert doc.rows[4].proof == 0 && doc.rows[5].proof == 1 && doc.rows[6].proof == 0
+}
+
+test "counterexample only a person's name and role repeat" {
+    let source = "New.\n\nLee Brown\nStudio\nElsewhere"
+    let before = "Earlier.\n\nKind regards\n\nLee Brown\nStudio\n12345 Town\n+49 30 555 0100\nwww.studio.example"
+    let doc = Document { rows: rows_of(source) }
+    assert !confirmed_rows(source, mut doc, 2, 2, 5, before, rows_of(before), 4, "lee@studio.example")
+    assert doc.rows[2].kind == 1
+}
+
+// An escaped Markdown rule belongs to the message. Keep the ambiguous
+// short line before it visible, independent of the contact block above.
+priv fn escaped_tail(source: str, mut doc: Document, first: u64, end: u64, n: u64) -> bool {
+    if n - end > 8 { return false }
+    let rule = line(source, doc.rows[n - 1])
+    if !rule.starts_with("\\") || !company_rule(rule) { return false }
+    let item = end
+    while item < n && doc.rows[item].blank { item += 1 }
+    if item + 1 >= n { return false }
+    let v = line(source, doc.rows[item])
+    if v.len() > 48 || v.contains("?") || v.contains(":") || !v.ends_with(".") { return false }
+    for j in item..n {
+        if doc.rows[j].kind != 1 || doc.rows[j].opaque || doc.rows[j].intro != 0 || doc.rows[j].level > 0 { return false }
+        if j != item && j < n - 1 && !doc.rows[j].blank { return false }
+    }
+    for j in first..item { doc.rows[j].kind = 3; doc.rows[j].proof = 0 }
+    doc.rows[item].kind = 3
+    doc.rows[item].proof = 1
+    true
+}
+
+priv fn small_graphic(value: str) -> bool {
+    if !inline_image(value) || value.len() > 4096 { return false }
+    if (try value.find("size=")) is .Ok(at) {
+        let i = at + 5
+        let width: u64 = 0
+        let height: u64 = 0
+        while i < value.len() && std.text.is_ascii_digit(value.byte(i)) && width <= 600 {
+            width = 10 * width + (value.byte(i) - '0').to_u64()
+            i += 1
+        }
+        if width == 0 || width > 600 || i == value.len() || value.byte(i) != 'x' { return false }
+        i += 1
+        while i < value.len() && std.text.is_ascii_digit(value.byte(i)) && height <= 300 {
+            height = 10 * height + (value.byte(i) - '0').to_u64()
+            i += 1
+        }
+        return height != 0 && height <= 300 && width * height <= 120000
+    }
+    let close = value.find("](") ?? return false
+    if close <= 2 { return false }
+    let alt = value[2..close].trim_view()
+    !alt.contains(".") && has_term(LOGOWORD_WORDS, std.text.lower(alt))
+}
+
+priv fn separate_absence(source: str, mut doc: Document) {
+    let n = doc.rows.len() - 1
+    let start = n - std.num.min(n, 64)
+    for i in start + 1..n {
+        let row = doc.rows[i]
+        if row.kind != 3 || row.blank || row.opaque || row.proof != 0 ||
+            doc.rows[i - 1].kind != 3 || i + 1 >= n || doc.rows[i + 1].kind != 3 { continue }
+        let v = line(source, row)
+        if v.len() > 160 || !digit(v) || !v.contains(" ") || v.contains("@") || v.contains("://") { continue }
+        let lower = std.text.lower(v)
+        if notice_contains(lower, LEAVE, false) && notice_contains(lower, CALENDAR, false) {
+            doc.rows[i].proof = 1
+        }
+    }
+}
+
+test "original leave dates stay visible within a signed contact block" {
+    let source = "Done.\n\nKind regards\nLee Brown\nNorth Star Ltd\nOut of office 4–9 March\nTel 020 7946 0101\nwww.star.example"
+    let doc = analyze(source, "", [])
+    assert doc.rows[5].kind == 3 && doc.rows[5].proof == 1 && doc.rows[6].proof == 0
+}
+
+test "invariant localized leave notices use month abbreviations" {
+    let source = "Erledigt.\r\n\r\nViele Grüße\r\nEva Winter\r\nWerk GmbH\r\nUrlaub 6. bis 9. Okt\r\n+49 30 555 0107\r\nwww.werk.example"
+    let doc = analyze(source, "", [])
+    assert doc.rows[5].kind == 3 && doc.rows[5].proof == 1 && doc.rows[6].proof == 0
+}
+
+test "counterexample a month in an address does not indicate leave" {
+    let source = "Done.\n\nKind regards\nLee Brown\nNorth Star Ltd\n4 March Street\nTel 020 7946 0101\nwww.star.example"
+    let doc = analyze(source, "", [])
+    assert doc.rows[5].kind == 3 && doc.rows[5].proof == 0
+}
+
+test "original ambiguous short line before an escaped rule stays visible" {
+    let source = "Done.\n\nRegards\nLee Brown\n+49 30 5550101\nwww.star.example\nSee you soon.\n\n\\---"
+    let doc = analyze(source, "", [])
+    assert doc.rows[5].proof == 0 && doc.rows[6].proof == 1 && doc.rows[7].kind == 1
+}
+
+test "invariant escaped equals rule after an intervening paragraph" {
+    let source = "Ready.\r\n\r\nKind regards\r\nLee Brown\r\nTel 020 7946 0107\r\nwww.star.example\r\n\r\nAll finished.\r\n\r\n\\==="
+    let doc = analyze(source, "", [])
+    assert doc.rows[6].proof == 0 && doc.rows[7].proof == 1 && doc.rows[9].kind == 1
+}
+
+test "counterexample a question before a rule stays authored" {
+    let source = "Ready.\n\nKind regards\nLee Brown\n+49 30 5550101\nwww.star.example\nAre you coming?\n\n\\---"
+    let doc = analyze(source, "", [])
+    assert doc.rows[6].kind == 1 && doc.rows[8].kind == 1
+}
+
+test "original an image of logo dimensions" {
+    assert small_graphic("![](cid:x \"size=520x120\")")
+}
+
+test "invariant an image uses a fragment for dimensions" {
+    assert small_graphic("![station](cid:y#size=400x300)")
+}
+
+test "counterexample large artwork and unknown images" {
+    assert !small_graphic("![logo](cid:y#size=600x300)") && !small_graphic("![unknown.png](cid:y)")
+}
+
+priv fn site_in_card(source: str, rows: [Row], first: u64, end: u64, mailbox: str) -> bool {
+    let at = mailbox.find("@") ?? return false
+    let domain = mailbox[at + 1..mailbox.len()]
+    if !domain.contains(".") { return false }
+    let phone = false
+    let postal = false
+    for i in first + 1..std.num.min(end, first + 16) {
+        let v = line(source, rows[i])
+        if rows[i].opaque || rows[i].blank || rows[i].level > 0 || v.len() > 160 || authored(v) { return false }
+        if postal_locality(v) { postal = true }
+        if telephone(v) && phone_label(v) { phone = true }
+        if v == "www.${domain}" { return phone && postal }
+    }
+    false
+}
+
+priv fn same_domain_card(source: str, mut doc: Document, first: u64, last: u64, old: str, rows: [Row], before: u64) -> bool {
+    let span = last - first
+    if span < 3 || before + span >= rows.len() - 1 || !rows[before - 1].blank || !doc.rows[first - 1].blank ||
+        source[0..doc.rows[first].start] == old[0..rows[before].start] { return false }
+    let supported = false
+    for j in 0..span + 1 {
+        let a = doc.rows[first + j]
+        let b = rows[before + j]
+        if a.opaque || b.opaque || a.level != 0 || b.level != 0 || a.blank || b.blank { return false }
+        let value = line(source, a)
+        let prior = line(old, b)
+        if value.len() > 128 || authored(value) || value.contains("?") { return false }
+        if telephone(value) && telephone(prior) && phone_label(value) && phone_label(prior) { supported = true }
+        else if value != prior { return false }
+        else if digit(value) && value.contains(":") && (value.contains("–") || value.contains("-")) { supported = true }
+    }
+    if !supported { return false }
+    for j in 0..span + 1 {
+        doc.rows[first + j].kind = 3
+        doc.rows[first + j].proof = if line(source, doc.rows[first + j]) == line(old, rows[before + j]) { 0 } else { 1 }
+    }
+    true
+}

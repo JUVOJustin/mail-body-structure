@@ -1,45 +1,57 @@
 namespace mail
 
-// Iterative HTML projection. Newlines stay pending until visible content arrives.
-// Origin identifies the client markup that supplied a line range.
+// A boundary owns its descendants until its element closes. Delay emitting
+// separators until the next nonempty span so the last segment needs no trim.
 priv struct Projection {
     text: str = ""
     ranges: Vec<Range> = []
+    protected: Vec<Range> = []
     links: Links = Links {}
     measured: u64 = 0
     offset: u64 = 0
     row: u64 = 0
     pending: u64 = 0
-    origin: u32 = 0
+    gap: str = ""
+    literal_end: u64 = 0
+    separator: Style = Style {}
+    prior: Style = Style {}
+    authored: bool = false
+    subject: u32 = 0
 }
 
 @derive(Copy)
 priv struct Style {
     origin: u32 = 0
+    segment: u64 = 0
     quote: bool = false
     gmail: bool = false
     hidden: bool = false
+    opaque: bool = false
+    literal: bool = false
+    card: bool = false
+    until: u64 = 0
 }
 
+@derive(Copy)
 priv struct Frame {
-    tag: str
+    first: u64
     prior: Style
     start: u64
-    href: str = ""
-    marked: str = ""
+    attrs: u64
+    end: u64
 }
 
 priv fn block(tag: str) -> bool {
     match tag {
-        "div" | "p" | "blockquote" | "li" | "tr" | "table" | "pre" | "hr" |
-        "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "section" | "article" => true
+        "div" | "p" | "blockquote" | "li" | "tr" |
+        "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => true
         _ => false
     }
 }
 
 priv fn whitespace(c: u8) -> bool { c == 32 || c == 9 || c == 10 || c == 13 || c == 12 }
 
-priv fn attr(src: str, name: str) -> str {
+priv fn attr(src: str, name: str) -> view str from { src } {
     let i: u64 = 0
     while i < src.len() {
         while i < src.len() && whitespace(src.byte(i)) { i += 1 }
@@ -47,6 +59,7 @@ priv fn attr(src: str, name: str) -> str {
         while i < src.len() && !whitespace(src.byte(i)) && src.byte(i) != '=' { i += 1 }
         let end = i
         while i < src.len() && whitespace(src.byte(i)) { i += 1 }
+        if name == "hidden" && std.text.eq_ignore_ascii_case(src[start..end], name) { return src[start..end] }
         if i >= src.len() || src.byte(i) != '=' { continue }
         i += 1
         while i < src.len() && whitespace(src.byte(i)) { i += 1 }
@@ -59,82 +72,49 @@ priv fn attr(src: str, name: str) -> str {
             if (quoted && src.byte(i) == c) || (!quoted && whitespace(src.byte(i))) { break }
             i += 1
         }
-        if std.text.ascii_lower_str(src[start..end].clone()) == name { return src[value..i].clone() }
+        if std.text.eq_ignore_ascii_case(src[start..end], name) { return src[value..i] }
         if quoted && i < src.len() { i += 1 }
     }
-    ""
+    src[0..0]
 }
 
-priv fn style_of(tag: str, attrs: str, parent: Style) -> Style {
-    let s = parent
-    if tag == "script" || tag == "style" || tag == "head" || tag == "title" || tag == "template" {
-        s.hidden = true
+priv fn yahoo(name: str) -> bool {
+    if name == "yahoo_quoted" { return true }
+    if !name.starts_with("ydp") || !name.ends_with("yahoo_quoted") || name.len() <= 15 { return false }
+    for i in 3..name.len() - 12 {
+        let c = name.byte(i)
+        if !(std.text.is_ascii_digit(c) || (c >= 'a' && c <= 'f')) { return false }
     }
-    let classes = attr(attrs, "class").split(" ")
-    let id = attr(attrs, "id")
-    if std.text.ascii_lower_str(id) == "divrplyfwdmsg" {
-        s.quote = true
-        s.origin = 6
-    } else if tag == "blockquote" {
-        s.quote = true
-        if parent.gmail && classes.contains("gmail_quote") { s.origin = 3 }
-        else if std.text.ascii_lower_str(attr(attrs, "type")) == "cite" && !classes.contains("Apple-paste-as-quotation") {
-            s.origin = 2
-        }
-    } else if tag == "div" && classes.contains("gmail_quote") {
-        s.quote = true
-        s.gmail = true
-    } else if parent.gmail && classes.contains("gmail_attr") {
-        s.origin = 4
-    } else if classes.contains("yahoo_quoted") {
-        s.quote = true
-        s.origin = 5
-    } else if !s.quote && (classes.contains("gmail_signature") || classes.contains("moz-signature") ||
-        classes.contains("protonmail_signature_block") || classes.contains("protonmail_signature_block-user") ||
-        classes.contains("protonmail_signature_block-proton") || attr(attrs, "data-smartmail") == "gmail_signature" ||
-        id == "Signature" || id == "AppleMailSignature") { s.origin = 1 }
-    s
+    true
 }
 
-priv fn append(mut p: Projection, s: Style, value: str) {
-    if s.hidden || value.is_empty() { return }
-    let decoded = if value.contains("&") { html.decode_entities(value) } else { value.clone() }
-    let text = decoded.replace(" ", " ")
-    if text.trim_view().is_empty() && (p.pending > 0 || p.text.is_empty()) { return }
-    let newline = p.pending > 0 || p.text.is_empty()
-    if !p.text.is_empty() {
-        let count = std.num.min(p.pending, 2)
-        for _ in 0..count { p.text.push("\n") }
-        p.row += count
-        if p.origin >= 2 && s.origin != p.origin && !p.ranges.is_empty() {
-            let last = p.ranges.len() - 1
-            p.ranges[last].end = p.row
-        }
+priv fn classed(classes: str, name: str) -> bool {
+    let i: u64 = 0
+    while i < classes.len() {
+        while i < classes.len() && whitespace(classes.byte(i)) { i += 1 }
+        let start = i
+        while i < classes.len() && !whitespace(classes.byte(i)) { i += 1 }
+        let item = classes[start..i]
+        if item == name || (name == "yahoo_quoted" && yahoo(item)) { return true }
     }
-    p.pending = 0
-    if p.origin != s.origin {
-        p.origin = s.origin
-        if p.origin != 0 {
-            let kind: u32 = if p.origin == 1 { 3 } else { 2 }
-            p.ranges.push(Range { first: p.row, end: p.row + 1, kind, origin: p.origin })
-            if kind == 3 && !text.starts_with("-- ") {
-                p.text.push("-- \n")
-                p.row += 1
-            }
-        }
-    }
-    if newline && s.quote { p.text.push("> ") }
-    let raw = text.replace("\r\n", "\n").replace("\r", "\n")
-    for c in raw.chars() {
-        if c == 10 { p.row += 1 }
-    }
-    if newline { p.text.push(raw.trim_start_view()) } else { p.text.push(raw) }
-    if p.origin != 0 {
-        let last = p.ranges.len() - 1
-        p.ranges[last].end = p.row + 1
-    }
+    false
 }
 
+priv fn web_header(id: str) -> bool {
+    let i: u64 = 0
+    while i + 2 <= id.len() && std.text.ascii_lower(id.byte(i)) == 'x' && id.byte(i + 1) == '_' { i += 2 }
+    std.text.eq_ignore_ascii_case(id[i..id.len()], "divrplyfwdmsg")
+}
+
+priv fn desktop_header(css: str) -> bool {
+    if css.len() > 4096 || css.len() < 30 { return false }
+    let s = std.text.ascii_lower_str(css).replace(" ", "").replace("\t", "").replace("\n", "").replace("\r", "").replace("1.0pt","1pt").replace("3.0pt","3pt")
+    if s.contains("border-style:solidnonenone") && s.contains("border-width:1pt") &&
+        (s.contains("border-color:rgb(181,196,223)") || s.contains("border-color:rgb(225,225,225)") ||
+         s.contains("border-color:#b5c4df") || s.contains("border-color:#e1e1e1")) { return true }
+    if !s.contains("border-top:solid#e1e1e11pt;padding:3pt") && !s.contains("border-top:solid#b5c4df1pt;padding:3pt") { return false }
+    s.replace("0in","0").replace("0cm","0").contains("padding:3pt000")
+}
 priv fn tag_end(s: str, at: u64) -> u64 {
     let quote: u8 = 0
     for i in at..s.len() {
@@ -147,10 +127,306 @@ priv fn tag_end(s: str, at: u64) -> u64 {
     s.len()
 }
 
-priv fn project(src: str) -> Projection {
+// Inspect only a bounded prefix when a client marker needs sibling or field
+// evidence. Match div depth so a following unrelated header cannot confirm it.
+@derive(Copy)
+priv struct Preview {
+    fields: u64 = 0
+    has_quote: bool = false
+    marker: bool = false
+    cites: bool = false
+    forward: bool = false
+    only_child: bool = false
+}
+
+priv fn preview(src: str, at: u64) -> Preview {
+    let result = Preview {}
+    let stop = src.floor_char_boundary(std.num.min(at + 8192, src.len()))
+    let s = src[at..stop]
+    let i: u64 = 0
+    let level: u64 = 1
+    let first = true
+    let has_label = false
+    for _ in 0..512 {
+        if i >= s.len() { break }
+        let open = s.find_from("<", i) ?? s.len()
+        let text = s[i..open].trim_view()
+        if !text.is_empty() {
+            if first {
+                if text.starts_with("--") && text.ends_with("--") {
+                    result.forward = word(FORWARDED_WORDS, text.to_owned().trim_matches("-").trim_view())
+                }
+                first = false
+            }
+            if !has_label && (text.contains(":") || text.contains("：")) {
+                result.fields += 1
+                has_label = true
+            }
+        }
+        if open == s.len() { break }
+        let end = tag_end(s, open + 1)
+        if end == s.len() { break }
+        i = end + 1
+        let closing = s.byte(open + 1) == '/'
+        let left = if closing { open + 2 } else { open + 1 }
+        let pos = left
+        while pos < end && !whitespace(s.byte(pos)) && s.byte(pos) != '/' { pos += 1 }
+        let tag = s[left..pos]
+        let attrs = s[pos..end]
+        if tag == "div" {
+            if closing { level -= 1 } else {
+                if level == 1 && classed(attr(attrs, "class"), "gmail_attr") { result.marker = true }
+                level += 1
+            }
+            if level == 0 {
+                let more = s[i..s.len()].trim_start_view()
+                result.only_child = more.starts_with("</div>")
+                if more.starts_with("<blockquote") {
+                    let close = tag_end(more, 11)
+                    let rest = more[11..close]
+                    result.cites = std.text.eq_ignore_ascii_case(attr(rest,"type"),"cite") || classed(attr(rest,"class"),"gmail_quote")
+                }
+                break
+            }
+        }
+        if tag == "blockquote" && !closing { result.has_quote = true }
+        if tag == "br" || tag == "div" || tag == "p" { has_label = false }
+    }
+    result
+}
+
+// Layout tables often have one text cell and a logo. Count non-graphic
+// cells only in the same row, ignoring inner tables and presentational roles.
+priv fn data_table(src: str, at: u64, role: str) -> bool {
+    if std.text.eq_ignore_ascii_case(role, "presentation") || std.text.eq_ignore_ascii_case(role, "none") { return false }
+    let stop = src.floor_char_boundary(std.num.min(at + 8192, src.len()))
+    let s = src[at..stop]
+    let i: u64 = 0
+    let level: u64 = 0
+    let cells: u64 = 0
+    let cell = false
+    let graphic = false
+    let text = false
+    for _ in 0..512 {
+        let open = s.find_from("<", i) ?? break
+        if cell && !s[i..open].trim_view().is_empty() { text = true }
+        let end = tag_end(s, open + 1)
+        if end == s.len() { break }
+        i = end + 1
+        let closing = s.byte(open + 1) == '/'
+        let left = if closing { open + 2 } else { open + 1 }
+        let pos = left
+        while pos < end && !whitespace(s.byte(pos)) && s.byte(pos) != '/' { pos += 1 }
+        let tag = s[left..pos]
+        if std.text.eq_ignore_ascii_case(tag, "table") {
+            if !closing { level += 1 }
+            else if level == 0 { break }
+            else { level -= 1 }
+            continue
+        }
+        if level != 0 { continue }
+        if std.text.eq_ignore_ascii_case(tag, "thead") || std.text.eq_ignore_ascii_case(tag, "th") ||
+            std.text.eq_ignore_ascii_case(tag, "caption") { return true }
+        let row = std.text.eq_ignore_ascii_case(tag, "tr")
+        if row || std.text.eq_ignore_ascii_case(tag, "td") {
+            if cell && (text || !graphic) { cells += 1 }
+            if cells > 1 { return true }
+            if row { cells = 0 }
+            cell = !row && !closing
+            text = false
+            graphic = false
+        } else if cell && std.text.eq_ignore_ascii_case(tag, "img") { graphic = true }
+    }
+    false
+}
+
+priv fn style_of(tag: str, attrs: str, parent: Style, src: str, at: u64, stack: [Frame], p: Projection) -> Style {
+    let s = parent
+    if tag == "script" || tag == "style" || tag == "head" || tag == "title" || tag == "template" {
+        s.hidden = true
+    }
+    if tag == "pre" || tag == "code" || (!attrs.is_empty() && (!attr(attrs, "hidden").is_empty() ||
+        std.text.eq_ignore_ascii_case(attr(attrs, "aria-hidden"), "true"))) {
+        s.opaque = true
+        s.literal = true
+    }
+    if tag == "table" && !s.opaque { s.opaque = data_table(src, at, attr(attrs, "role")) }
+    if s.hidden || s.segment != 0 || s.card || (attrs.is_empty() && tag != "blockquote") { return s }
+    let classes = attr(attrs, "class")
+    let id = attr(attrs, "id")
+    if tag == "blockquote" {
+        s.quote = true
+        if classed(classes,"gmail_quote") && (parent.gmail || p.prior.origin == 4) { s.origin = 3 }
+        else if std.text.eq_ignore_ascii_case(attr(attrs, "type"),"cite") && !classed(classes,"Apple-paste-as-quotation") { s.origin = 2 }
+    } else if tag == "div" && web_header(id) {
+        s.origin = 6
+        s.quote = true
+        s.until = stack.len()
+    } else if tag == "div" && classed(classes, "gmail_quote") && !classed(classes,"gmail_quote_container") {
+        let info = preview(src, at)
+        s.gmail = true
+        if info.forward || (info.marker && !info.has_quote) { s.origin = 3; s.quote = true }
+        else if !info.has_quote { s.quote = true }
+    } else if tag == "div" && (classed(classes,"gmail_attr") || classed(classes,"moz-cite-prefix")) {
+        if preview(src, at).cites { s.origin = 4; s.quote = true }
+    } else if tag == "div" && classed(classes,"yahoo_quoted") {
+        s.quote = true
+        s.origin = 5
+    } else if classed(classes,"gmail_signature") || classed(classes,"moz-signature") ||
+        classed(classes,"protonmail_signature_block") || classed(classes,"protonmail_signature_block-user") ||
+        classed(classes,"protonmail_signature_block-proton") || attr(attrs, "data-smartmail") == "gmail_signature" ||
+        id == "Signature" || id == "AppleMailSignature" {
+        s.card = true
+        if p.authored { s.origin = 1 }
+    } else if tag == "div" && desktop_header(attr(attrs,"style")) {
+        let info = preview(src, at)
+        if info.fields >= 2 {
+            s.quote = true
+            s.origin = 6
+            s.until = stack.len()
+            if info.only_child && !stack.is_empty() && std.text.eq_ignore_ascii_case(src[stack[stack.len() - 1].first..stack[stack.len() - 1].attrs], "div") && stack[stack.len() - 1].start == p.text.len() { s.until -= 1 }
+        }
+    }
+    if s.quote || s.origin != 0 { s.segment = at }
+    s
+}
+
+priv fn fragment(mut p: Projection, s: Style, value: str) {
+    if value.is_empty() { return }
+    // A standalone -- is content. Suppress it only when a following line
+    // inside the same card confirms the client supplied its own separator.
+    if p.separator.segment != 0 && !value.trim_view().is_empty() {
+        let marker = p.separator
+        p.separator = Style {}
+        if marker.segment != s.segment || p.pending == 0 { emit_text(mut p, marker, "--") }
+    }
+    if s.origin == 1 && p.prior.segment != s.segment && value.trim_view() == "--" {
+        p.separator = s
+        p.pending = 0
+    } else { emit_text(mut p, s, value) }
+}
+
+priv fn emit_text(mut p: Projection, s: Style, value: str) {
+    let before = p.prior
+    let boundary = before.segment != s.segment
+    let skip = p.text.is_empty() || boundary
+    let begin = if skip { value.len() - value.trim_start_view().len() } else { 0 }
+    let raw = value[begin..value.len()]
+    let text = raw.trim_end_view()
+    if text.is_empty() {
+        if !skip { p.gap.push(value) }
+        return
+    }
+    let signature = s.origin == 1
+    let duplicate = signature && boundary && (p.text == "--" || p.text.ends_with("\n--"))
+    if !p.text.is_empty() && !duplicate {
+        let count = if boundary { 2u64 } else { std.num.min(p.pending, 2) }
+        if count == 0 { p.text.push(p.gap) }
+        for i in 0..count {
+            p.text.push("\n")
+            if s.quote && (i + 1 == count || !boundary) { p.text.push("> ") }
+        }
+        p.row += count
+        if boundary && before.origin >= 2 && !p.ranges.is_empty() {
+            let last = p.ranges.len() - 1
+            p.ranges[last].end = p.row
+        }
+    } else if s.quote { p.text.push("> ") }
+    p.pending = 0
+    p.gap.clear()
+    p.prior = s
+    if boundary && s.origin != 0 {
+        let kind: u32 = if signature { 3 } else { 2 }
+        p.ranges.push(Range { first: p.row, end: p.row + 1, kind, origin: s.origin })
+        if signature {
+            if duplicate { p.text.push(" \n") } else { p.text.push("-- \n") }
+            p.row += 1
+
+        }
+    }
+    if !s.card && !p.authored {
+        for c in text.chars() {
+            if c > 127 || std.text.is_ascii_alpha(c.to_u8()) || std.text.is_ascii_digit(c.to_u8()) { p.authored = true; break }
+        }
+    }
+    p.text.push(text)
+    if s.literal { p.literal_end = p.text.len() }
+    if raw.len() > text.len() { p.gap.push(raw[text.len()..raw.len()]) }
+    if s.origin != 0 {
+        let last = p.ranges.len() - 1
+        p.ranges[last].end = p.row + 1
+    } else if s.opaque {
+        let n = p.protected.len()
+        if n > 0 && p.protected[n - 1].end >= p.row {
+            p.protected[n - 1].end = p.row + 1
+        } else {
+            p.protected.push(Range { first: p.row, end: p.row + 1, kind: 1, origin: 0 })
+        }
+    }
+}
+
+priv fn append(mut p: Projection, s: Style, value: str) {
+    if s.hidden || value.is_empty() { return }
+    if !value.contains("&") && !value.contains(" ") && !value.contains("\r") && !value.contains("\n") {
+        fragment(mut p, s, value)
+        return
+    }
+    let decoded = if value.contains("&") { html.decode_entities(value) } else { value.clone() }
+    if decoded.contains(" ") { decoded = decoded.replace(" ", " ") }
+    let start: u64 = 0
+    for i in 0..decoded.len() {
+        let c = decoded.byte(i)
+        if c != 10 && c != 13 { continue }
+        fragment(mut p, s, decoded[start..i])
+        if !(c == 10 && i > 0 && decoded.byte(i - 1) == 13) { p.pending += 1 }
+        start = i + 1
+    }
+    fragment(mut p, s, decoded[start..decoded.len()])
+}
+
+priv fn anchor(mut p: Projection, src: str, frame: Frame) {
+    if frame.start < p.literal_end || frame.start >= p.text.len() { return }
+    let attrs = src[frame.attrs..frame.end]
+    let raw = p.text[frame.start..p.text.len()]
+    let label = raw.trim_view()
+    let start = p.text.len() - label.len()
+    let left = if label.starts_with("> ") { start + 2 } else { start }
+    let marked = attr(attrs, "data-mention-user-id")
+    let target = attr(attrs, "href")
+    let mail = target.len() >= 7 && std.text.eq_ignore_ascii_case(target[0..target.floor_char_boundary(7)], "mailto:")
+    // Some editors link only the name and leave the @ or + outside.
+    if mail && left > p.literal_end && left == frame.start && !label.starts_with("@") && !label.starts_with("+") {
+        let c = p.text.byte(left - 1)
+        if c == '@' || c == '+' {
+            let prefix = p.text[0..left - 1]
+            if prefix.is_empty() || whitespace(prefix.byte(prefix.len() - 1)) || prefix.ends_with("(") ||
+                prefix.ends_with("[") || prefix.ends_with("{") || prefix.ends_with("“") ||
+                prefix.ends_with("‘") || prefix.ends_with("„") { left -= 1 }
+        }
+    }
+    if left < p.measured { return }
+    let visible = p.text[left..p.text.len()]
+    let candidate = !marked.is_empty() || visible.starts_with("@") || visible.starts_with("+")
+    if !candidate && (mail || !visible.contains(".")) { return }
+    let href = html.decode_entities(target.to_owned())
+    if !mail { warning(mut p.links, visible, href) }
+    if !candidate { return }
+    p.offset += units(p.text[p.measured..left])
+    p.measured = left
+    mention(mut p.links, visible, p.offset, href, marked)
+}
+
+priv fn subject_kind(subject: str) -> u32 {
+    let end = subject.find(":") ?? return 0
+    let prefix = subject[0..end].trim_view()
+    if word(REPLY_WORDS, prefix) { 2 } else if word(FORWARD_WORDS, prefix) { 1 } else { 0 }
+}
+
+priv fn project_html(src: str, options: [u8]) -> Projection {
     let stack: Vec<Frame> = []
     let style = Style {}
-    let p = Projection {}
+    let p = Projection { text: std.text.with_capacity(std.num.min(src.len(), 65536)) }
+    if !options.is_empty() { p.subject = subject_kind(std.json.Cursor.new(options).str_or("subject", "") ?? "") }
     let at: u64 = 0
     while at < src.len() {
         let open = src.find_from("<", at) ?? src.len()
@@ -159,6 +435,14 @@ priv fn project(src: str) -> Projection {
         if src[open..src.len()].starts_with("<!--") {
             at = (src.find_from("-->", open + 4) ?? src.len()) + 3
             continue
+        }
+        if open + 1 < src.len() {
+            let c = src.byte(open + 1)
+            if !std.text.is_ascii_alpha(c) && c != '/' && c != '!' && c != '?' {
+                append(mut p, style, "<")
+                at = open + 1
+                continue
+            }
         }
         let end = tag_end(src, open + 1)
         if end == src.len() {
@@ -169,44 +453,192 @@ priv fn project(src: str) -> Projection {
         let first = if close { open + 2 } else { open + 1 }
         let pos = first
         while pos < end && !whitespace(src.byte(pos)) && src.byte(pos) != '/' { pos += 1 }
-        let tag = std.text.ascii_lower_str(src[first..pos].clone())
+        let raw = src[first..pos]
+        let lower = ""
+        let copied = first
+        for j in first..pos {
+            let c = src.byte(j)
+            if c >= 'A' && c <= 'Z' {
+                lower.push(src[copied..j])
+                lower.push_byte(std.text.ascii_lower(c) & 127)
+                copied = j + 1
+            }
+        }
+        if copied > first { lower.push(src[copied..pos]) }
+        let tag = if lower.is_empty() { raw } else { lower[0..lower.len()] }
         at = end + 1
         if tag == "br" && !style.hidden { p.pending += 1; continue }
-        let before = style
         if close {
             let n = stack.len()
             let k = n
-            while k > 0 && n - k < 64 && stack[k - 1].tag != tag { k -= 1 }
-            if k == 0 || stack[k - 1].tag != tag { continue }
-            if tag == "a" && !style.hidden {
-                let frame = stack[k - 1]
-                let raw = p.text[frame.start..p.text.len()]
-                let label = raw.trim()
-                let start = frame.start + raw.len() - raw.trim_start_view().len()
-                if start >= p.measured {
-                    p.offset += units(p.text[p.measured..start])
-                    p.measured = start
-                    mention(mut p.links, label, p.offset, frame.href, frame.marked)
-                    warning(mut p.links, label, frame.href)
-                }
+            while k > 0 && n - k < 64 && !std.text.eq_ignore_ascii_case(src[stack[k - 1].first..stack[k - 1].attrs], tag) { k -= 1 }
+            if k == 0 || !std.text.eq_ignore_ascii_case(src[stack[k - 1].first..stack[k - 1].attrs], tag) { continue }
+            if tag == "a" && !style.hidden && !style.literal { anchor(mut p, src, stack[k - 1]) }
+            if !style.hidden && block(tag) { p.pending += 1 }
+            if !style.hidden && tag == "pre" && p.pending == 0 { p.pending = 1 }
+            let prior = stack[k - 1].prior
+            if style.origin == 6 && k - 1 >= style.until && prior.origin != 6 {
+                prior.origin = 6
+                prior.until = style.until
+                prior.segment = style.segment
+                prior.quote = true
             }
-            style = stack[k - 1].prior
-            if before.origin == 6 { style.origin = 6; style.quote = true }
+            style = prior
             stack.truncate(k - 1)
         } else if tag != "img" && tag != "meta" && tag != "input" && tag != "link" && tag != "hr" && !tag.starts_with("!") {
-            style = style_of(tag, src[pos..end], before)
-            let frame = Frame { tag: tag.clone(), prior: before, start: p.text.len() }
-            if tag == "a" {
-                frame.href = html.decode_entities(attr(src[pos..end], "href"))
-                frame.marked = attr(src[pos..end], "data-mention-user-id")
-            }
-            stack.push(frame)
+            let before = style
+            style = style_of(tag, src[pos..end], before, src, at, stack, p)
+            stack.push(Frame { first, prior: before, start: p.text.len(), attrs: pos, end })
         }
-        if before.hidden || style.hidden { continue }
-        if style.quote != before.quote || style.origin != before.origin { p.pending = 2 }
-        else if block(tag) { p.pending = std.num.max(p.pending, 1) }
+    }
+    if p.separator.segment != 0 {
+        let marker = p.separator
+        emit_text(mut p, marker, "--")
     }
     p
+}
+
+priv fn project(src: str) -> Projection {
+    project_html(src, "")
+}
+
+priv fn outlook_fields(text: str, rows: [Row], first: u64, end: u64) -> Heading {
+    let h = Heading { body: first, format: 0 }
+    for j in first..std.num.min(end, first + 12) {
+        let value = line(text, rows[j]).trim_view()
+        if value.is_empty() { continue }
+        let split = value.find(":") ?? break
+        if split > 80 { break }
+        let key = value[0..split].trim_view()
+        let field = value[split + 1..value.len()].trim_view()
+        if word(SUBJECT_WORDS, key) {
+            h.subject = field.to_owned()
+            h.forward = subject_kind(field) == 1
+        } else if word(FROM_WORDS, key) { h.sender = field.to_owned() }
+        else if word(RECIPIENT_WORDS, key) { h.recipient = field.to_owned() }
+        else if word(COPY_WORDS, key) { h.cc = field.to_owned() }
+        else if word(DATE_WORDS, key) { h.date = field.to_owned() }
+        h.body = j + 1
+    }
+    if !h.sender.is_empty() && !h.date.is_empty() && (!h.recipient.is_empty() || !h.subject.is_empty()) {
+        h.format = 3
+        return h
+    }
+    Heading { body: first, format: 0, forward: h.forward }
+}
+
+priv fn client_header(text: str, mut doc: Document, r: Range, subject: u32) -> bool {
+    let start = r.first
+    let row = doc.rows[start]
+    let value = line(text, row)
+    let id = row.intro
+    let forward = id != 0 && doc.headers[id - 1].forward
+    if r.origin == 6 {
+        let alt = if id == 0 { outlook_fields(text, doc.rows, start, r.end) } else { Heading { body: start, format: 0 } }
+        if subject != 0 { forward = subject == 1 } else { forward = forward || alt.forward }
+        if id != 0 { doc.headers[id - 1].forward = forward }
+        else if forward || alt.format != 0 {
+            alt.forward = forward
+            doc.headers.push(alt)
+            doc.rows[start].intro = doc.headers.len()
+        }
+    } else if r.origin == 2 && value.ends_with(":") {
+        let next = start + 1
+        while next < r.end && line(text, doc.rows[next]).trim_view().is_empty() { next += 1 }
+        if next < r.end {
+            let child = doc.rows[next].intro
+            let banner = word(FORWARDED_WORDS, value[0..value.len() - 1].trim_view())
+            if child != 0 && (banner || (doc.headers[child - 1].sender.contains("@") && !doc.headers[child - 1].subject.is_empty())) {
+                doc.rows[start].intro = child
+                doc.rows[next].intro = 0
+                doc.headers[child - 1].forward = true
+                forward = true
+            }
+        }
+    } else if r.origin == 4 && id == 0 && stamped_time(value) != 0 {
+        if attribution(value, start + 1) is .Some(header) {
+            doc.headers.push(header)
+            doc.rows[start].intro = doc.headers.len()
+        }
+    }
+    forward
+}
+
+priv fn card_text(text: str, mut doc: Document, r: Range) {
+    let first = r.first + 1
+    if first >= r.end { return }
+    let top = line(text, doc.rows[first])
+    if notice(top) {
+        for j in first + 1..r.end { doc.rows[j].proof = 1 }
+    } else if authored(top) && !signoff(top) {
+        // Client containers can include a typed answer before a real closing.
+        for j in r.first..r.end {
+            if j > first && (signoff(line(text, doc.rows[j])) || telephone(line(text, doc.rows[j]))) { break }
+            doc.rows[j].kind = 1
+            doc.rows[j].proof = 0
+        }
+    }
+}
+
+priv fn analyze_html(mut p: Projection, options: [u8]) -> Document {
+    let doc = analyze(p.text, options, p.ranges)
+    let subject = p.subject
+    let history_start = doc.rows.len() - 1
+    for i in 0..p.ranges.len() {
+        let r = p.ranges[i]
+        if r.kind == 3 {
+            card_text(p.text, mut doc, r)
+            continue
+        }
+        let forward = client_header(p.text, mut doc, r, subject)
+        if r.origin == 6 && subject == 1 { subject = 0 }
+        if forward { p.ranges[i].kind = 1 }
+        else { history_start = std.num.min(history_start, r.first) }
+        if r.origin == 6 || forward {
+            for j in r.first..r.end { doc.rows[j].kind = if forward { 1 } else { 2 } }
+        }
+    }
+    if history_start < doc.rows.len() - 1 {
+        for j in 0..history_start {
+            let row = doc.rows[j]
+            if row.intro == 0 || row.level != 0 || doc.headers[row.intro - 1].format != 3 { continue }
+            // A pasted header before independently identified client history
+            // stays visible, with the enclosed mail retained as a forward.
+            doc.headers[row.intro - 1].forward = true
+            for k in j..history_start { doc.rows[k].kind = 1 }
+            break
+        }
+    }
+    for r in p.protected {
+        // Layout and contact details inside an example are literal text.
+        // Keep explicit signature delimiters and strong quote evidence.
+        let delimiter = false
+        for j in r.first..r.end {
+            if doc.rows[j].kind != 3 { delimiter = false; continue }
+            if line(p.text, doc.rows[j]) == "--" { delimiter = true }
+            if !delimiter {
+                doc.rows[j].kind = 1
+                doc.rows[j].proof = 0
+            }
+        }
+        let j = r.end
+        while j + 1 < doc.rows.len() && doc.rows[j].blank {
+            doc.rows[j].kind = 1
+            doc.rows[j].proof = 0
+            j += 1
+        }
+    }
+    let n = doc.rows.len() - 1
+    for j in 1..n {
+        if !doc.rows[j].blank { continue }
+        let previous = doc.rows[j - 1].kind
+        let following = doc.rows[j + 1].kind
+        if (previous == 2 && (following == 2 || following == 3)) || (previous == 3 && following == 2) {
+            doc.rows[j].kind = previous
+            doc.rows[j].proof = doc.rows[j - 1].proof
+        }
+    }
+    doc
 }
 
 priv fn base36(n: u64) -> str {
@@ -273,4 +705,71 @@ test "invariant Thunderbird card with entity and break" {
 test "counterexample pasted quotation is not a client history range" {
     let p = project("<blockquote class=Apple-paste-as-quotation type=cite>Example</blockquote>")
     assert p.ranges.is_empty() && p.text == "> Example"
+}
+
+test "original Outlook header establishes a boundary for following siblings" {
+    let p = project("<p>Now</p><div id=divRplyFwdMsg>From: Ada<br>Sent: 13:15<br>To: Bo</div><div>Then</div>")
+    assert p.text == "Now\n\n> From: Ada\n> Sent: 13:15\n> To: Bo\n> Then"
+    assert p.ranges.len() == 1 && p.ranges[0].origin == 6 && p.ranges[0].end == 6
+}
+
+test "invariant prefixed Outlook id with an authored sibling outside the container" {
+    let p = project("<section><DIV ID='x_X_divRplyFwdMsg'>From: Ada<br>Subject: Status</DIV><div>Then</div></section><p>Still here?</p>")
+    assert p.text == "> From: Ada\n> Subject: Status\n> Then\n\nStill here?"
+    assert p.ranges.len() == 1 && p.ranges[0].end == 4
+}
+
+test "counterexample decorative rule without a header stays authored" {
+    let p = project("<div style='border-top:solid #E1E1E1 1pt;padding:3pt 0 0 0'>Notes: confirm?</div><div>Please advise.</div>")
+    assert p.text == "Notes: confirm?\nPlease advise." && p.ranges.is_empty()
+}
+
+test "original Gmail attribution owns only the cited sibling" {
+    let p = project("<div class=gmail_quote><div class=gmail_attr>On Monday, Bo wrote:</div><blockquote class=gmail_quote>Before</blockquote>Answer?</div>")
+    assert p.text == "> On Monday, Bo wrote:\n\n> Before\n\nAnswer?"
+    assert p.ranges.len() == 2 && p.ranges[0].origin == 4 && p.ranges[1].end == 4
+}
+
+test "invariant Thunderbird marker before a citation" {
+    let p = project("<div class=moz-cite-prefix>On Friday, Bo wrote:</div> <blockquote type='cite'>Previous<br>Second</blockquote>")
+    assert p.text == "> On Friday, Bo wrote:\n\n> Previous\n> Second"
+    assert p.ranges.len() == 2 && p.ranges[1].origin == 2
+}
+
+test "counterexample unconfirmed Gmail attribution is authored" {
+    let p = project("<div class=gmail_attr>Can I use the following?</div><p>Example</p>")
+    assert p.text == "Can I use the following?\nExample" && p.ranges.is_empty()
+}
+
+test "original literal pre retains an indented closing and contacts" {
+    let p = project("Preview.<br><pre>Regards,\n  Ada Lane\n  ada@example.test\n  Tel: +1 202 555 0184</pre>")
+    let d = analyze_html(mut p, "")
+    assert p.text.contains("\n  Ada Lane\n") && d.rows[1].kind == 1 && d.rows[4].kind == 1
+}
+
+test "invariant data table protects the contact example" {
+    let p = project("Example.<br><table><tr><td>Contact</td><td>Office</td></tr><tr><td>Regards,<br>Ada Lane<br>ada@example.test<br>Tel: +1 202 555 0184</td></tr></table>")
+    let d = analyze_html(mut p, "")
+    assert p.protected.len() == 1 && d.rows[2].kind == 1 && d.rows[5].kind == 1
+}
+
+test "counterexample a layout table and logo do not suppress a real signature" {
+    let p = project("Now.<br><table><tr><td><a><img></a></td><td>Regards,<br>Ada Lane<br>ada@example.test<br>Tel: +1 202 555 0184</td></tr></table>")
+    let d = analyze_html(mut p, "")
+    assert p.protected.is_empty() && d.rows[1].kind == 3 && d.rows[4].kind == 3
+}
+
+test "original outside activator is included in a mailbox mention" {
+    let p = project("🌊 @<a href='mailto:ada@example.test'>Ada</a>")
+    assert p.text == "🌊 @Ada" && p.links.mentions.contains("\"start\":3,\"end\":7")
+}
+
+test "invariant plus activator spans a formatted link" {
+    let p = project("(<a href='MAILTO:ada@example.test'><b>+A</b>da</a>)")
+    assert p.text == "(+Ada)" && p.links.mentions.contains("\"label\":\"+Ada\"")
+}
+
+test "counterexample hidden or literal activators create no mention" {
+    let p = project("x@<a href='mailto:ada@example.test'>Ada</a> <span hidden>@</span><a href='mailto:ada@example.test'>Ada</a><a href='mailto:ada@example.test'><code>@Ada</code></a>")
+    assert p.text == "x@Ada @Ada@Ada" && p.links.mentions.is_empty()
 }
