@@ -1,12 +1,12 @@
 # Blood mail parser for Cloudflare Workers
 
-This is an experimental implementation of the 0.15.0 public APIs. The npm entry points and production source are unchanged. Keep the release in production while the differences in the fragment probe are under review.
+This is an experimental implementation of the 0.15.0 public APIs. The npm entry points and production source are unchanged. The experiment measures output parity on named inputs. Keep the release in production until real workloads and edge resource limits have also been evaluated.
 
 ## Which implementation to use
 
-For a Worker that needs the full library, the compact Wasm build is the best starting point for further testing. It took **54.12 µs per warm call** versus 201.02 µs for the release (3.71× throughput). Active startup fell from 41.80 to 13.00 ms. Median workerd RSS was 176.03 MiB (3.4% lower). The gzip upload grew from 193.28 to 731.12 KiB. The speed build reached 48.96 µs per call (4.11× throughput) with 185.17 MiB RSS and a 1005.76 KiB upload. For stored reads alone, the small JS bundle remains attractive.
+For a Worker that needs the full library, the compact Wasm build is the best starting point for further testing. It took **156.80 µs per warm call** versus 392.42 µs for the release (2.50× throughput). Active startup fell from 81.70 to 22.90 ms. Median workerd RSS was 177.73 MiB (-2.7% relative to JS). The gzip upload grew from 193.28 to 804.30 KiB. The speed build reached 164.70 µs per call (2.38× throughput) with 187.68 MiB RSS and a 1117.69 KiB upload. For stored reads alone, JS had the smallest bundle and the lowest startup time.
 
-Across the seven full Worker rounds, compact Wasm had lower active startup in 7/7, shorter first requests in 7/7, faster warm calls in 7/7 and lower RSS in 7/7. Warm times ranged from 144.36–228.69 µs for JS, 37.55–74.58 µs for speed and 45.61–69.64 µs for compact. These are within-run comparisons. CPU availability and runtime overhead vary between VMs.
+Across the seven full Worker rounds, compact Wasm had lower active startup in 7/7, shorter first requests in 7/7, faster warm calls in 6/7 and lower RSS in 7/7. Warm times ranged from 295.41–567.06 µs for JS, 121.29–503.48 µs for speed and 131.03–419.02 µs for compact. The speed build beat JS on warm time in all seven rounds. The two Wasm distributions overlap widely. Choose compact for its smaller upload and lower RSS, and repeat the measurements under representative load before choosing on throughput alone. CPU availability and runtime overhead vary between VMs.
 
 ### Local Wrangler on Boat
 
@@ -14,21 +14,21 @@ Each entry is the median of seven fresh runs. JS is the current release. Blood a
 
 | Host | API | Build | Startup ms | Ready or load ms | First ms | Warm µs/mail | RSS MiB | Peak MiB | Upload KiB | Gzip KiB |
 | --- | --- | --- | --: | --: | --: | --: | --: | --: | --: | --: |
-| local | text | js | 27.90 | 708.82 | 66.83 | 235.69 | 176.99 | 176.99 | 250.9 | 105.79 |
-| local | text | blood | 10.00 | 683.85 | 29.34 | 47.78 | 179.63 | 179.63 | 1405.07 | 550.2 |
-| local | text | compact | 9.80 | 662.50 | 25.42 | 54.33 | 171.96 | 171.96 | 1076.17 | 446.06 |
-| local | html | js | 31.00 | 759.99 | 57.24 | 202.32 | 178.33 | 178.33 | 427.2 | 151.84 |
-| local | html | blood | 10.60 | 663.62 | 29.76 | 56.34 | 181.59 | 181.59 | 1548.82 | 618.72 |
-| local | html | compact | 10.60 | 718.84 | 28.90 | 59.65 | 172.02 | 172.02 | 1183.23 | 501.93 |
-| local | stored | js | 13.80 | 1231.98 | 34.85 | 15.02 | 158.33 | 158.33 | 4.91 | 2.06 |
-| local | stored | blood | 15.70 | 1246.12 | 41.07 | 10.00 | 159.83 | 159.83 | 51.36 | 19.84 |
-| local | stored | compact | 18.50 | 1190.45 | 40.87 | 12.41 | 158.10 | 158.10 | 32.74 | 15.79 |
-| local | convert | js | 35.50 | 801.91 | 22.29 | 146.01 | 180.32 | 180.32 | 522.16 | 182.71 |
-| local | convert | blood | 10.40 | 676.89 | 24.87 | 46.18 | 180.35 | 180.35 | 1627.14 | 652 |
-| local | convert | compact | 9.30 | 664.14 | 23.63 | 59.24 | 174.41 | 174.41 | 1250.95 | 531.23 |
-| local | full | js | 41.80 | 857.04 | 67.09 | 201.02 | 182.15 | 182.15 | 550.37 | 193.28 |
-| local | full | blood | 12.60 | 694.87 | 31.72 | 48.96 | 185.17 | 185.17 | 2621.71 | 1005.76 |
-| local | full | compact | 13.00 | 708.10 | 30.42 | 54.12 | 176.03 | 176.03 | 1725.91 | 731.12 |
+| local | text | js | 48.50 | 1271.50 | 107.90 | 457.16 | 176.55 | 176.55 | 250.9 | 105.79 |
+| local | text | blood | 20.30 | 1195.11 | 52.70 | 133.14 | 180.21 | 180.21 | 1716.42 | 659.02 |
+| local | text | compact | 19.00 | 1165.45 | 43.83 | 164.53 | 172.77 | 172.77 | 1254.15 | 521.17 |
+| local | html | js | 56.40 | 1325.81 | 110.64 | 395.87 | 178.85 | 178.85 | 427.2 | 151.84 |
+| local | html | blood | 20.80 | 1221.55 | 42.58 | 148.96 | 180.64 | 180.64 | 1834.6 | 718.88 |
+| local | html | compact | 18.10 | 1205.02 | 52.09 | 161.61 | 174.06 | 174.06 | 1351.08 | 573.73 |
+| local | stored | js | 13.60 | 1264.15 | 41.81 | 18.09 | 158.27 | 158.27 | 4.91 | 2.06 |
+| local | stored | blood | 16.60 | 1278.88 | 35.08 | 11.33 | 159.46 | 159.46 | 54.42 | 20.55 |
+| local | stored | compact | 14.50 | 1274.11 | 49.74 | 14.96 | 157.92 | 157.92 | 33.91 | 16.34 |
+| local | convert | js | 71.50 | 1426.21 | 35.41 | 298.00 | 180.58 | 180.58 | 522.16 | 182.71 |
+| local | convert | blood | 20.10 | 1191.44 | 38.08 | 127.10 | 182.09 | 182.09 | 1912.24 | 750.98 |
+| local | convert | compact | 20.00 | 1243.22 | 57.43 | 171.19 | 174.17 | 174.17 | 1416.94 | 602.38 |
+| local | full | js | 81.70 | 1649.13 | 218.49 | 392.42 | 182.70 | 182.70 | 550.37 | 193.28 |
+| local | full | blood | 24.30 | 1441.60 | 69.30 | 164.70 | 187.68 | 187.68 | 2971.91 | 1117.69 |
+| local | full | compact | 22.90 | 1302.75 | 51.95 | 156.80 | 177.73 | 177.73 | 1896.95 | 804.3 |
 
 ### Node on the same VM
 
@@ -36,54 +36,88 @@ Native loads the entire shared library in every scenario. Wasm loads the special
 
 | Host | API | Build | Startup ms | Ready or load ms | First ms | Warm µs/mail | RSS MiB | Peak MiB | Upload KiB | Gzip KiB |
 | --- | --- | --- | --: | --: | --: | --: | --: | --: | --: | --: |
-| node | text | js |  | 51.74 | 56.07 | 241.56 | 91.70 | 93.22 |  |  |
-| node | text | native |  | 11.71 | 0.42 | 10.25 | 63.79 | 63.79 |  |  |
-| node | text | wasm |  | 4.42 | 8.83 | 26.22 | 72.30 | 75.16 |  |  |
-| node | text | compact |  | 3.56 | 6.57 | 30.56 | 70.12 | 70.53 |  |  |
-| node | html | compact |  | 4.44 | 7.39 | 28.74 | 69.43 | 69.56 |  |  |
-| node | html | js |  | 66.22 | 51.50 | 210.03 | 94.39 | 95.17 |  |  |
-| node | html | native |  | 13.33 | 0.40 | 11.30 | 62.95 | 62.95 |  |  |
-| node | html | wasm |  | 4.76 | 9.44 | 26.44 | 74.04 | 76.48 |  |  |
-| node | stored | wasm |  | 1.64 | 1.22 | 3.89 | 64.75 | 65.83 |  |  |
-| node | stored | compact |  | 1.87 | 0.91 | 4.91 | 64.67 | 66.16 |  |  |
-| node | stored | js |  | 51.89 | 0.54 | 6.61 | 69.93 | 71.51 |  |  |
-| node | stored | native |  | 10.11 | 0.25 | 2.74 | 71.06 | 72.20 |  |  |
-| node | convert | native |  | 12.44 | 0.34 | 14.56 | 63.84 | 63.84 |  |  |
-| node | convert | wasm |  | 5.05 | 4.08 | 28.80 | 77.11 | 77.76 |  |  |
-| node | convert | compact |  | 4.50 | 3.24 | 40.56 | 72.38 | 72.38 |  |  |
-| node | convert | js |  | 74.96 | 4.28 | 163.06 | 94.05 | 95.84 |  |  |
-| node | full | js |  | 73.70 | 61.41 | 168.79 | 97.66 | 98.61 |  |  |
-| node | full | native |  | 12.23 | 0.46 | 11.15 | 64.25 | 64.25 |  |  |
-| node | full | wasm |  | 6.16 | 9.45 | 27.86 | 83.28 | 84.45 |  |  |
-| node | full | compact |  | 4.78 | 7.27 | 32.44 | 75.60 | 75.72 |  |  |
+| node | text | js |  | 95.61 | 119.43 | 518.29 | 93.36 | 94.10 |  |  |
+| node | text | native |  | 22.18 | 0.64 | 50.03 | 64.34 | 64.34 |  |  |
+| node | text | wasm |  | 8.54 | 18.95 | 79.94 | 77.51 | 79.88 |  |  |
+| node | text | compact |  | 7.53 | 16.48 | 123.89 | 72.71 | 72.71 |  |  |
+| node | html | compact |  | 8.30 | 12.97 | 126.54 | 75.02 | 75.02 |  |  |
+| node | html | js |  | 124.63 | 105.61 | 396.49 | 96.43 | 96.71 |  |  |
+| node | html | native |  | 21.14 | 0.49 | 48.31 | 63.57 | 63.57 |  |  |
+| node | html | wasm |  | 9.72 | 16.70 | 89.33 | 76.63 | 79.74 |  |  |
+| node | stored | wasm |  | 3.59 | 2.05 | 7.63 | 64.66 | 66.23 |  |  |
+| node | stored | compact |  | 3.54 | 1.59 | 9.87 | 65.08 | 66.29 |  |  |
+| node | stored | js |  | 90.10 | 0.86 | 14.85 | 70.14 | 71.82 |  |  |
+| node | stored | native |  | 18.48 | 0.34 | 4.66 | 70.88 | 71.86 |  |  |
+| node | convert | native |  | 20.04 | 0.50 | 58.09 | 64.39 | 64.39 |  |  |
+| node | convert | wasm |  | 11.19 | 7.53 | 96.00 | 77.90 | 79.86 |  |  |
+| node | convert | compact |  | 8.78 | 6.20 | 133.67 | 75.77 | 75.90 |  |  |
+| node | convert | js |  | 146.61 | 8.70 | 359.97 | 95.66 | 97.05 |  |  |
+| node | full | js |  | 154.66 | 152.90 | 400.38 | 97.58 | 99.08 |  |  |
+| node | full | native |  | 21.03 | 0.69 | 50.28 | 64.64 | 64.64 |  |  |
+| node | full | wasm |  | 11.36 | 22.20 | 83.31 | 84.57 | 84.57 |  |  |
+| node | full | compact |  | 10.48 | 21.04 | 119.48 | 77.00 | 77.00 |  |  |
 
 ### Longer inputs
 
-Milliseconds per parse in Node from [seven measured batches](stress.csv). The [stress script](stress.mjs) checks the full document before timing. Each history has the indicated number of earlier messages of 60 lines each. The same prepared thread is reused. The JS API can read its objects directly. Blood serializes, transfers and reads those objects for every call. This is a material cost for long histories. Closings repeats a sign-off and name 1,000 times.
+Milliseconds per parse in Node from [seven measured batches](stress.csv). The [stress script](stress.mjs) checks the full document before timing. Each history has the indicated number of earlier messages of 60 lines each. Each release call uses its existing thread index. In the first table Blood serializes and reads that same thread on each call. The second table separates the optional cost to prepare and release a Blood snapshot from the cost of parsing with a retained snapshot. Closings repeats a sign-off and name 1,000 times.
 
 | Workload   | Release JS | Native Blood | Wasm speed | Wasm compact |
 | ---------- | ---------: | -----------: | ---------: | -----------: |
-| thread-10  |      0.350 |        0.195 |      0.245 |        0.329 |
-| thread-50  |      0.294 |        0.740 |      0.989 |        1.235 |
-| thread-120 |      0.323 |        1.798 |      2.416 |        3.050 |
-| thread-129 |      0.385 |        2.077 |      2.678 |        3.068 |
-| closings   |      1.335 |        1.278 |      2.130 |        3.147 |
+| thread-10  |      0.954 |        0.649 |      1.032 |        1.495 |
+| thread-50  |      0.738 |        1.868 |      2.386 |        3.247 |
+| thread-120 |      0.666 |        3.230 |      4.628 |        5.699 |
+| thread-129 |      0.644 |        3.189 |      4.339 |        5.866 |
+| closings   |      2.646 |        8.265 |     11.903 |       19.094 |
 
-With 129 earlier messages, compact Wasm took 3.068 ms per call versus 0.385 ms for JS. The warm Worker advantage applies to the mixed workload without a thread index. Retaining a prepared index in Blood across calls is a candidate for a separate experiment.
+| History | Native setup | Native reuse | Speed setup | Speed reuse | Compact setup | Compact reuse |
+| --- | --: | --: | --: | --: | --: | --: |
+| thread-10 | 0.300 | 0.344 | 0.382 | 0.547 | 0.391 | 0.914 |
+| thread-50 | 1.280 | 0.339 | 1.686 | 0.533 | 2.081 | 0.908 |
+| thread-120 | 2.836 | 0.319 | 3.578 | 0.467 | 3.811 | 0.768 |
+| thread-129 | 2.793 | 0.266 | 3.707 | 0.389 | 3.452 | 0.690 |
+
+With 129 earlier messages, compact Wasm took 5.866 ms per ordinary parse and 0.690 ms per parse using an existing snapshot. Setup and disposal took 3.452 ms. The release took 0.644 ms per parse. Reuse requires the same thread position and options. A new message in the conversation needs a new snapshot. The Worker table excludes this optional path.
+
+The speed build took 0.389 ms per repeated parse with a prepared 129-message history. The largest slowdown came from 1,000 repeated sign-offs and names. The compact parser took 19.094 ms there versus 2.646 ms for JS. The cost of evaluating candidates on dense, ambiguous closing sequences deserves separate profiling. The mixed Worker numbers cannot predict that case.
+
+### Wasm linear memory
+
+The [memory probe](memory.mjs) measures the byte capacity of each full module’s linear memory in Node. The first batch contains the same 48 cases as the mixed Worker. Each repeat adds 100 batches. Between repeats the probe parses a 319,495-byte message with one unusually long line. The [byte counts](memory.csv) show allocator capacity. They exclude V8 code, JavaScript objects and the rest of the process. Do not add them to RSS.
+
+| Build | Initial MiB | One batch | After 100 more | Large input | After 100 more small batches |
+| --- | --: | --: | --: | --: | --: |
+| Speed | 1.3125 | 1.4375 | 1.4375 | 2.6250 | 2.6250 |
+| Compact | 1.3125 | 1.4375 | 1.4375 | 2.6250 | 2.6250 |
 
 The [raw samples](samples.csv) include every round, including startup profiles with zero active samples. Local Wrangler measures a development runtime. Its RSS includes the process and its runtime overhead. These figures cannot establish production isolate memory or edge cold-start latency.
 
 ## Output comparisons
 
-- [Section comparison](parity.mjs) checks the original release against native Blood and both Worker builds. It compares all 6,593 text documents, their compact text, 124 HTML client projections, 6,593 stored reads and 6,593 writes independently. All outputs matched at the measured checkpoint. All source ranges reconstructed their input. No additional typed rows were hidden. Each of the 124 HTML examples was also reopened as plain text and with its saved structure. All 248 comparisons matched for sections, compact content and source reconstruction.
+All 985 Blood tests passed. The repository checks, 8,354 release tests and 8,262 coverage tests passed. The public adapters passed 8,357 tests for both full Wasm builds. Three of those tests cover user callbacks. The Blood linter reported 19 suggestions, mostly manual search loops. The compiler requires the explicit copy of a raw tag name that the linter suggests removing.
+
+- [Section comparison](parity.mjs) checks the original release against native Blood and both Worker builds. It compares all 6,593 text documents, their compact text, 124 HTML client projections, 6,593 stored reads and 6,593 writes independently. All outputs matched. The 2,111 cases with thread options also matched on the prepared path. All source ranges reconstructed their input. No additional typed rows were hidden. Each of the 124 HTML examples was also reopened as plain text and with its saved structure. All 248 comparisons matched for sections, compact content and source reconstruction.
 - [Rich comparison](rich-parity.mjs) compares 6,803 documents from text, HTML and Markdown. The direct converter additionally compares all three output formats on the 6,717 text and HTML cases, for 20,151 renderings per implementation. All matched in native Blood, both specialized Wasm converters and the full Wasm builds.
 - The [public API test configuration](public.config.mjs) runs the 8,354 existing repository tests with public imports redirected to Blood adapters. All passed. Internal TypeScript helpers imported directly by the tests still execute in TypeScript. Some adapters additionally assert against the release. Separate tests check caller callbacks, HTML helpers, annotations, rendering, thread indexes, stored structure and invalid directives.
 - [Without context](no-context.mjs) repeats 3,106 fixture bodies without the originally supplied sender, thread or other options. It compares flat and nested trees, both compact views, HTML-independent rich text and reconstruction per case. The [rich suite](rich.config.mjs) also compares the release inside the repository's invariant tests. All 3,106 matched on all six checks.
 - The [verification harness](verify.mjs) mutates and truncates snapshots at each character. It checks nesting limits, CRLF boundaries, split surrogate pairs, signature evidence and round trips. Each timed Worker verifies all results against the release before measuring warm calls. The comparison uses synthetic inputs only.
 
-### Where the outputs still differ
+### Generated mail and review findings
 
-The [fragment probe](fragments.mjs) deterministically combines unrelated headers, sign-offs, names and delimiters, including truncated and malformed combinations. Of 6,000 generated inputs (5,998 distinct), 1,853 had a different document. Of the first 4,000 inputs, 740 had different compact text. Blood returned less text on 17 and more on 723, measured by summing trimmed line lengths in UTF-16 units. For example, an isolated quote marker followed by a greeting and mobile footer can leave the footer visible in the release and hidden in Blood. Unusual translated contact blocks and full Unicode normalization also need more work. The probe records per-case differences in the build directory. The optional `--replay` flag repeats the original review generator. It produced only 1,406 distinct inputs and repeated many cases. The default uses integer arithmetic within the safe range to cover a wider variety. Do not interpret these probes as production frequencies. In particular, keep the current parser when loss of authored text is unacceptable.
+The [fragment probe](fragments.mjs) combines unrelated headers, sign-offs, names, client footers, links and delimiters. It checks every document twice, once through the object binding and once as serialized JSON. It also checks the compact value, including the distinction between absent output and a string. Each mismatch fails the command. An object property set to `undefined` disappears in JSON. To preserve the release's own properties, Blood supplies a list of such paths for the object binding. The Worker returns ordinary JSON.
+
+| Generator | Inputs | Distinct within run | Object differences | JSON differences | Compact differences |
+| --- | --: | --: | --: | --: | --: |
+| Review replay | 6,000 | 1,406 | 0 | 0 | 0 |
+| Seed 7 | 6,000 | 5,998 | 0 | 0 | 0 |
+| Seed 20261227 | 6,000 | 5,999 | 0 | 0 | 0 |
+
+At the preceding checkpoint (fe3a5db), seed 7 found 1,853 different documents and 740 compact differences in its first 4,000 comparisons. The additional seed initially found 41 document and ten compact differences after the first two runs matched. The failures guided changes to the general rules. All three are now regression sets. Counts include duplicates. They measure agreement with the release. They cannot establish detection accuracy in real mail. Unseen malformed markup, translated contacts and differences in Unicode handling remain risks.
+
+The changes address the following evidence from independent reviews.
+
+- A pasted pair of fields can be the subject of a question. History needs supporting context. Distinguish an introduced forward from a reply and keep the forward visible. A new quoted section following an inline reply uses the deepest still-open mail at or above its quote depth.
+- The [layout decoder](layout-decode.blood) scores a bounded run of unprotected lines. It tracks channel types, sender ownership and repetition in earlier history. A following question, labelled destination or conflicting identity can veto an inferred boundary. A logo alone cannot establish a sender. An inferred company footer and a separate device signer keep their own boundaries even when they have equal evidence.
+- [Client footers](mobile.blood) use the language catalogs and surrounding text. A device line can corroborate an adjacent signer. A later request or example can keep the apparent footer in the message. An isolated job title cannot take the place of a person's name. [Delimiters](delimiters.blood) respect code fences, protected rows and the start of another letter.
 
 ## How mail detection hooks into the parser
 
@@ -119,10 +153,25 @@ const markdown = JSON.parse(
 
 The document marks the blockquote with `replyHistory: true`. The conversion returns `Booked.\n\n> Friday?`. Use only the operation needed by the caller. The numeric dispatch interface in [entry.blood](entry.blood) is experimental and lives outside the npm exports.
 
+### Reusing one thread context
+
+For repeated parses with identical options, the text and full modules also expose a caller-owned snapshot through the bridge. The input must include a thread obtained for a particular message. Changing the options or thread requires a new snapshot.
+
+```js
+const snapshot = instance.prepare({ thread });
+try {
+  const document = JSON.parse(snapshot.parse(source));
+} finally {
+  snapshot.dispose();
+}
+```
+
+[Preparation](prepared.blood) stores the encoded options and a directory of offsets with two opening-line keys per prior message. A key can exclude impossible candidates. Positive matches still require comparison of the source rows. Complex or oversized histories use ordinary comparison. The bridge caps live snapshots at 32 and 8 MiB total per instance. Release each handle explicitly. Releasing it returns space to the allocator and does not shrink the Wasm memory.
+
 ## What reduced overhead
 
 - [Saved cursors](parse-fields.blood) locate the option fields in one pass so each flag lookup can skip a large serialized conversation. The detector considers earlier identities throughout the thread and bounds its whole-copy search to the recent window. It tracks repeated contacts separately.
-- [Closing lookups](closing.blood) use byte-length offsets generated from the existing language catalogs. The detector stops a speculative candidate at a later sign-off before contact details can connect the two.
+- [Closing lookups](closing.blood) use an initial-word index and byte-length offsets generated from the existing language catalogs. The detector stops a speculative candidate at a later sign-off before contact details can connect the two.
 - [Stored reads](stored.blood) use byte offsets directly on ASCII text. For other text they keep a checkpoint every 64 UTF-16 units. This avoids a full offset table while retaining exact source ranges.
 - The Wasm module hands the result to the host before releasing its bytes. An unexpectedly large result no longer triggers another parse. Capping Binaryen inlining limits the amount of code V8 must optimize in a single function. The timings include the host transition and copying the serialized result.
 
@@ -130,7 +179,7 @@ The document marks the blockquote with `replyHistory: true`. The conversion retu
 
 [Workers supports Wasm SIMD, lacks threads and has partial experimental WASI support](https://developers.cloudflare.com/workers/runtime-apis/webassembly/). The [Wrangler bundler](https://developers.cloudflare.com/workers/wrangler/bundling/) imports the precompiled module. The [bridge](bridge.mjs) instantiates once per module, writes UTF-8 directly into reusable linear memory and refreshes views after memory growth. A single synchronous host import, `env.mail_result`, copies the finished JSON string before Blood frees it. It avoids reparsing a long message when the output would exceed a guessed capacity. Smaller requests release oversized scratch allocations. The Wasm memory high-water mark can still stay elevated. Input strings must be encodable as UTF-8.
 
-The [build](build.mjs) also compiles and inspects `wasm32-wasi`. That artifact imports `wasi_snapshot_preview1.proc_exit` and omits the allocator exports required by this binding. No parser operation requires operating-system services. Both measured builds use freestanding `wasm32`, SIMD and Binaryen with a cap of 128 on one-caller inlining to limit large functions and compiler memory. The speed build uses Blood release level 3 and Binaryen -Oz. Compact uses Blood z, merges similar functions, optimizes for size to convergence and strips nonessential sections. The [optimization probe](optimize.mjs) checks five variants and rotates 15 measured batches per API. Native uses the full shared library through Koffi.
+The [build](build.mjs) also compiles and inspects `wasm32-wasi`. That artifact imports `wasi_snapshot_preview1.proc_exit` and omits the allocator exports required by this binding. No parser operation requires operating-system services. Both measured builds use freestanding `wasm32`, SIMD and Binaryen with a cap of 128 on one-caller inlining to limit large functions and compiler memory. The speed build uses Blood release level 3 and Binaryen -O3. Compact uses Blood z, merges similar functions, optimizes for size to convergence and strips nonessential sections. The [optimization probe](optimize.mjs) checks five variants and rotates 15 measured batches per API. The [final local Node trial](optimization.csv) of the mixed workload took 63.18 µs with Binaryen -O3 and 65.43 µs with -Oz. The choice favors the mixed workload. The fastest variant varied by operation. These tuning measurements were separate from the isolated Boat results. Native uses the full shared library through Koffi.
 
 ## Measurement method
 
@@ -159,7 +208,11 @@ blood test
 blood lint
 node build.mjs
 node verify.mjs
-node fragments.mjs
+for binary in native full-O3 full-compact; do
+  BLOOD_STAND=$binary node fragments.mjs
+  BLOOD_STAND=$binary node fragments.mjs --replay
+  BLOOD_STAND=$binary BLOOD_SEED=20261227 node fragments.mjs
+done
 cd ../..
 for target in native wasm compact; do
   BLOOD_TARGET=$target pnpm exec vitest run --testTimeout=60000 --maxWorkers=2 --config scripts/blood/vitest.config.mjs
@@ -168,7 +221,7 @@ BLOOD_TARGET=native pnpm exec vitest run --testTimeout=60000 --config scripts/bl
 for suite in public annotation helpers html render rich no-context wrap; do
   pnpm exec vitest run --testTimeout=60000 --maxWorkers=2 --config scripts/blood/$suite.config.mjs
 done
-for binary in full-Oz full-compact; do
+for binary in full-O3 full-compact; do
   for suite in public rich no-context; do
     BLOOD_STAND=$binary pnpm exec vitest run --testTimeout=60000 --maxWorkers=2 --config scripts/blood/$suite.config.mjs
   done
@@ -184,4 +237,5 @@ node run.mjs 7
 node node.mjs 7
 node report.mjs
 node stress.mjs
+node memory.mjs
 ```
