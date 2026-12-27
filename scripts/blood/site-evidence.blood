@@ -1,0 +1,74 @@
+namespace mail
+
+// A website or phone number can be part of a reply. Require sender affiliation,
+// a business identity or a postal address before marking the card.
+priv fn corroborated_channel(source: str, rows: [Row], first: u64, end: u64, owner: str, website: bool) -> bool {
+    let domain = organization_domain(owner_address(owner))
+    for i in first..end {
+        if rows[i].blank { continue }
+        let v = line(source,rows[i]).trim_view()
+        if (website && (company(v) || team_label(v))) || lf_street(v) || postal_locality(v) { return true }
+        if !domain.is_empty() && (web(v) || v.starts_with("www.")) && on_domain(lf_host(v),domain) { return true }
+    }
+    false
+}
+
+test "original a link under an unverified signer stays in the message" {
+    let v = analyze("Confirmed.\nKind regards,\nAda Doe\nhttps://dock.example/forum","",[])
+    assert v.rows[1].kind == 1 && v.rows[3].kind == 1
+}
+
+test "invariant an unverified site and another closing with CRLF" {
+    let v = analyze("Revised.\r\nBest regards,\r\nSam West\r\nwww.bay.example","",[])
+    assert v.rows[1].kind == 1 && v.rows[3].kind == 1
+}
+
+test "counterexample a company corroborates the site under its closing" {
+    let v = analyze("Confirmed.\nKind regards,\nDock Ltd\nhttps://dock.example/forum","",[])
+    assert v.rows[0].kind == 1 && v.rows[1].proof == 1 && v.rows[3].proof == 1
+}
+
+test "original a new closing contradicts an unfinished signature" {
+    let v = analyze("Confirmed.\nKind regards,\nRobin Lane\nrobin@dock.example\nBest regards,","{\"from\":\"robin@dock.example\"}",[])
+    assert v.rows[1].kind == 1 && v.rows[3].kind == 1 && v.rows[4].kind == 1
+}
+
+test "invariant a change of language does not corroborate a contact block" {
+    let v = analyze("On file.\r\nBest regards,\r\nRobin Lane\r\nrobin@dock.example\r\nMit freundlichen Grüßen","{\"from\":\"robin@dock.example\"}",[])
+    assert v.rows[1].kind == 1 && v.rows[3].kind == 1 && v.rows[4].kind == 1
+}
+
+test "counterexample a matching address ends a named signoff" {
+    let v = analyze("Confirmed.\nKind regards,\nRobin Lane\nrobin@dock.example","{\"from\":\"robin@dock.example\"}",[])
+    assert v.rows[0].kind == 1 && v.rows[1].proof == 1 && v.rows[3].proof == 1
+}
+
+test "original an attribution separates a closing from an address" {
+    let v = analyze("Confirmed.\nThanks,\nDock Ltd\nOn Monday, Robin wrote:\n12 Anchor Lane\nwww.bay.example","",[])
+    assert v.rows[1].kind == 1 && v.rows[3].kind == 1 && v.rows[5].kind == 1
+}
+
+test "invariant a dated attribution does not connect two blocks" {
+    let v = analyze("Updated.\r\nMit freundlichen Grüßen\r\nGlen GmbH\r\nOn May 2, Robin Lane <robin@dock.example> wrote:\r\n12 Anchor Lane\r\nwww.bay.example","",[])
+    assert v.rows[1].kind == 1 && v.rows[3].kind == 1 && v.rows[5].kind == 1
+}
+
+test "counterexample an uninterrupted address supports a company card" {
+    let v = analyze("Confirmed.\nThanks,\nDock Ltd\n12 Anchor Lane\nwww.bay.example","",[])
+    assert v.rows[0].kind == 1 && v.rows[1].proof == 1 && v.rows[4].proof == 1
+}
+
+test "original gratitude above a title and phone has no confirmed signer" {
+    let v = analyze("Approved.\nThanks,\nSam West\nHead of Sales\nPhone: +44 20 7946 0101","",[])
+    assert v.rows[1].kind == 1 && v.rows[4].kind == 1
+}
+
+test "invariant an unsigned forwarded role and telephone stay authored" {
+    let v = test_nested("Begin forwarded message:\r\nAll ready.\r\nThanks,\r\nAlex Dale\r\nOffice of Policy\r\nPhone: +44 20 7946 0112")
+    assert !v.contains("\"type\":\"signature\"") && v.contains("\"kind\":\"forward\"")
+}
+
+test "counterexample a sender match corroborates a personal contact" {
+    let v = analyze("Approved.\nThanks,\nSam West\nHead of Sales\nPhone: +44 20 7946 0101","{\"from\":\"sam@cove.example\"}",[])
+    assert v.rows[0].kind == 1 && v.rows[1].proof == 1 && v.rows[4].proof == 1
+}

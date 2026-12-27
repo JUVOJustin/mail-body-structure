@@ -1,0 +1,102 @@
+namespace mail
+
+priv fn organization_domain(value: str) -> str {
+    let v = std.text.lower(value)
+    let host = v[if (try v.rfind("@")) is .Ok(at) { at+1 } else { 0u64 }..v.len()].trim_view()
+    let last = host.rfind(".") ?? return ""
+    if last == 0 || last + 1 == host.len() { return "" }
+    let start = if (try host[0..last].rfind(".")) is .Ok(prev) { prev+1 } else { 0u64 }
+    if start > 0 && last+3 == host.len() && word(PUBLICSECONDLEVEL_WORDS,host[start..last]) {
+        start = if (try host[0..start-1].rfind(".")) is .Ok(prev) { prev+1 } else { 0u64 }
+    }
+    let site = host[start..host.len()]
+    let name = site[0..site.find(".") ?? site.len()]
+    if name.is_empty() || word(PUBLICPROVIDERS_WORDS,name) { "" } else { site.clone() }
+}
+
+priv fn on_domain(value: str, domain: str) -> bool {
+    if domain.is_empty() { return false }
+    let start = if (try value.rfind("@")) is .Ok(at) { at+1 } else { 0u64 }
+    let host = value[start..value.len()]
+    if host.len() < domain.len() { return false }
+    let cut = host.len() - domain.len()
+    (cut == 0 || host.byte(cut-1) == '.') && std.text.eq_fold(host[cut..host.len()],domain)
+}
+
+priv fn identity_fold(value: str) -> str {
+    let lower = std.text.lower(value)
+    if std.text.is_ascii(lower) { return lower }
+    let text = ""
+    for ch in lower.chars() {
+        if ch >= 768 && ch <= 879 { continue }
+        if ch < 128 || ch >= 592 { text.push_char(ch); continue }
+        let one = ""
+        one.push_char(ch)
+        for group in ["aàáâãäåāăą", "cçćĉċč", "dď", "eèéêëēĕėęě", "gĝğġģ", "hĥ", "iìíîïĩīĭį", "jĵ", "kķ", "lĺļľ", "nñńņň", "oòóôõöōŏő", "rŕŗř", "sśŝşš", "tţť", "uùúûüũūŭůűų", "wŵ", "yýÿŷ", "zźżž"] {
+            if group.contains(one) { one = group[0..1].trim(); break }
+        }
+        text.push(one)
+    }
+    text
+}
+
+priv fn owner_words(text: str, mut target: Vec<str>) {
+    let v = identity_fold(text)
+    let i: u64 = 0
+    while i < v.len() {
+        let start = i
+        let chars: u64 = 0
+        while notice_letter(v,i) { i += std.text.scalar_len(v.byte(i)); chars += 1 }
+        if chars >= 3 || (chars == 2 && v.byte(start) >= 224) {
+            let token = v[start..i]
+            if !word(GENERICTOKENS_WORDS,token) { target.push(token.clone()) }
+        }
+        if i < v.len() { i += std.text.scalar_len(v.byte(i)) }
+    }
+}
+
+priv fn sender_identity(address: str, display_name: str) -> SenderIdentity {
+    let sender = SenderIdentity { mailbox: std.text.lower(address.trim_view()) }
+    if !display_name.is_empty() { owner_words(display_name,mut sender.name_tokens) }
+    if (try sender.mailbox.find("@")) is .Ok(at) {
+        owner_words(sender.mailbox[0..at],mut sender.name_tokens)
+        sender.site = organization_domain(sender.mailbox)
+        if !sender.site.is_empty() {
+            sender.domain = identity_fold(sender.site[0..sender.site.find(".") ?? sender.site.len()])
+            sender.name_tokens.push(sender.domain.clone())
+        }
+    }
+    sender
+}
+
+priv fn sender_name_hits(f: LineFeatures, sender: SenderIdentity) -> u64 {
+    if sender.name_tokens.is_empty() { return 0 }
+    let v = identity_fold(f.text)
+    let i: u64 = 0
+    let hits: u64 = 0
+    while i < v.len() {
+        let start = i
+        let chars: u64 = 0
+        while notice_letter(v,i) { i += std.text.scalar_len(v.byte(i)); chars += 1 }
+        if chars >= 3 || (chars == 2 && v.byte(start) >= 224) {
+            for name in sender.name_tokens {
+                if name == v[start..i] { hits += 1; break }
+            }
+        }
+        if i < v.len() { i += std.text.scalar_len(v.byte(i)) }
+    }
+    hits
+}
+
+priv fn own_mailbox(f: LineFeatures, sender: SenderIdentity) -> bool {
+    if sender.mailbox.is_empty() { return false }
+    for value in f.mailboxes { if value == sender.mailbox { return true } }
+    false
+}
+
+priv fn own_domain(f: LineFeatures, sender: SenderIdentity) -> bool {
+    if sender.site.is_empty() { return false }
+    for value in f.hosts { if on_domain(value,sender.site) { return true } }
+    for value in f.mailboxes { if on_domain(value,sender.site) { return true } }
+    false
+}

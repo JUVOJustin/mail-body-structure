@@ -37,44 +37,110 @@ inputs.push([
   {},
 ]);
 
-const variants = [
-  ["js", (source, options) => JSON.stringify(parseEmailBody(source, options))],
-  ["native", transport(load("native"), 1)],
-  ["wasm", transport(load("text-Oz"), 1)],
-  ["compact", transport(load("text-compact"), 1)],
+const engines = [
+  ["native", load("native")],
+  ["wasm", load("text-O3")],
+  ["compact", load("text-compact")],
 ];
 
 for (const [name, source, options] of inputs) {
-  const expected = parseEmailBody(source, options);
-  const samples = new Map();
+  const handles = [];
 
-  for (const [target, run] of variants) {
-    samples.set(target, []);
-    assert.deepEqual(JSON.parse(run(source, options)), expected);
-  }
+  try {
+    const expected = parseEmailBody(source, options);
 
-  for (let round = 0; round < 9; round += 1) {
-    for (const [target, run] of variants) {
-      const start = performance.now();
-      let length = 0;
+    const variants = [
+      ["js", () => JSON.stringify(parseEmailBody(source, options)).length],
+    ];
 
-      for (let i = 0; i < 5; i += 1) {
-        length += run(source, options).length;
+    for (const [target, invoke] of engines) {
+      const run = transport(invoke, 1);
+      const plain = run(source, options);
+      assert.deepEqual(JSON.parse(plain), expected);
+      variants.push([target, () => run(source, options).length]);
+
+      if (options.thread) {
+        const handle = invoke.prepare(options);
+        handles.push(handle);
+        assert.equal(handle.parse(source), plain);
+        variants.push(
+          [
+            `${target}-prepare`,
+            () => {
+              const snapshot = invoke.prepare(options);
+              snapshot.dispose();
+
+              return snapshot.byteLength;
+            },
+          ],
+          [`${target}-prepared`, () => handle.parse(source).length]
+        );
       }
-
-      if (round > 1) {
-        samples.get(target).push((performance.now() - start) / 5);
-      }
-
-      assert.ok(length > 0);
     }
 
-    variants.push(variants.shift());
+    const samples = new Map(variants.map(([target]) => [target, []]));
+
+    for (let round = 0; round < 9; round += 1) {
+      for (const [target, run] of variants) {
+        const start = performance.now();
+        let length = 0;
+
+        for (let i = 0; i < 5; i += 1) {
+          length += run();
+        }
+
+        if (round > 1) {
+          samples.get(target).push((performance.now() - start) / 5);
+        }
+
+        assert.ok(length > 0);
+      }
+
+      variants.push(variants.shift());
+    }
+
+    for (const [target, values] of samples) {
+      process.stdout.write(
+        `stress,${name},${target},${values.map((v) => v.toFixed(4)).join(",")}\n`
+      );
+    }
+  } finally {
+    for (const handle of handles) {
+      handle.dispose();
+    }
+  }
+}
+
+const [[, sample, original]] = inputs;
+
+for (const [, invoke] of engines) {
+  const options = structuredClone(original);
+  const run = transport(invoke, 1);
+  const before = run(sample, options);
+  const prior = invoke.prepare(options);
+
+  try {
+    options.history = { nested: false };
+    const after = run(sample, options);
+    assert.notEqual(after, before);
+    const changed = invoke.prepare(options);
+
+    try {
+      assert.equal(changed.parse(sample), after);
+      assert.equal(prior.parse(sample), before);
+      const revised = `Changed.\r\n${sample}`;
+      assert.equal(changed.parse(revised), run(revised, options));
+    } finally {
+      changed.dispose();
+    }
+
+    assert.throws(() => changed.parse(sample));
+    assert.equal(prior.parse(sample), before);
+  } finally {
+    prior.dispose();
   }
 
-  for (const [target, values] of samples) {
-    process.stdout.write(
-      `stress,${name},${target},${values.map((v) => v.toFixed(4)).join(",")}\n`
-    );
-  }
+  prior.dispose();
+  assert.throws(() => prior.parse(sample));
+  assert.throws(() => invoke.prepare({}));
 }

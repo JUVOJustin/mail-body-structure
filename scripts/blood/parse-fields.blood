@@ -6,7 +6,7 @@ namespace mail
 priv struct ParseFields {
     sender: str = ""
     layout: bool = true
-    thread: Option<std.json.Cursor> = .None
+    has_thread: bool = false
     structure: Option<std.json.Cursor> = .None
     history: Option<std.json.Cursor> = .None
     protected: Option<std.json.Cursor> = .None
@@ -18,7 +18,9 @@ priv fn parse_fields(input: std.json.Cursor) -> ParseFields from {input} {
     while true {
         let saved = stream
         let field = (stream.next_field() ?? .None) ?? break
-        if std.json.key_eq(field.key_raw, "thread") { data.thread = .Some(saved) }
+        // The large thread was already validated above. Borrow its opening
+        // position instead of rescanning the entire value with next_field.
+        if std.json.key_eq(field.key_raw, "thread") { data.has_thread = true }
         else if std.json.key_eq(field.key_raw, "from") { data.sender = std.text.lower(field.value.as_str() ?? "") }
         else if std.json.key_eq(field.key_raw, "layout") { data.layout = field.value.as_bool() ?? true }
         else if std.json.key_eq(field.key_raw, "protectedLines") { data.protected = .Some(saved) }

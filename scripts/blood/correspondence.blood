@@ -25,12 +25,15 @@ priv fn registered_closing(source: str, rows: [Row], n: u64) -> u64 {
 // literal. Do not remove opaque protection during normal quote detection.
 priv fn decorated_tail(source: str, mut doc: Document, owner: str) {
     let n = doc.rows.len()-1
-    if n < 5 || !doc.rows[n-1].opaque || doc.rows[n-1].kind != 1 { return }
+    if n < 5 || doc.rows[n-1].opaque || doc.rows[n-1].kind == 2 { return }
     let rule = line(source, doc.rows[n-1]).trim_view()
     if rule.len() <= 5 || rule.len() > 128 || (rule.byte(0) != '~' && rule.byte(0) != 96) { return }
     for i in 1..rule.len() { if rule.byte(i) != rule.byte(0) { return } }
     let start = n-1
-    while start > 1 && n-start < 20 && doc.rows[start-1].opaque && doc.rows[start-1].kind == 1 { start -= 1 }
+    while start > 1 && n-start < 20 && !doc.rows[start-1].opaque && doc.rows[start-1].kind != 2 {
+        start -= 1
+        if line(source,doc.rows[start]).trim_view() == rule { break }
+    }
     if start <= 2 || start + 2 >= n || line(source, doc.rows[start]).trim_view() != rule || doc.rows[start-1].opaque { return }
     if doc.rows[n-1].start - doc.rows[start].start > 4096 { return }
     let lead = line(source, doc.rows[start-1]).trim_view()

@@ -166,7 +166,7 @@ export default worker((body, args) => JSON.stringify(parse(body, args)));`
   );
 
   for (const [variant, suffix] of [
-    ["blood", "Oz"],
+    ["blood", "O3"],
     ["compact", "compact"],
   ]) {
     writeFileSync(

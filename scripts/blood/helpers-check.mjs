@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 
-import { transport, wasm } from "./bridge.mjs";
+import { objectTransport, transport, wasm } from "./bridge.mjs";
 
 const invoke = wasm(
   new WebAssembly.Module(
@@ -15,15 +15,13 @@ const invoke = wasm(
 );
 
 const run = transport(invoke, 11);
-const parse = transport(invoke, 1);
 
 const helper = (name, source, args) =>
   JSON.parse(run(source ?? "", { helper: name, ...args })) ?? undefined;
 
 const scalar = (name) => (source) => helper(name, source);
 
-export const parseEmailBody = (source, options) =>
-  JSON.parse(parse(source, options));
+export const parseEmailBody = objectTransport(invoke);
 
 export const isMobileClientLine = scalar("isMobileClientLine");
 export const isMeetingLink = scalar("isMeetingLink");

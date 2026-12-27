@@ -2,7 +2,7 @@ import { writeFileSync } from "node:fs";
 import { isDeepStrictEqual } from "node:util";
 
 import { parseEmailBody, compactMailText } from "../../dist/index.js";
-import { transport } from "./bridge.mjs";
+import { objectTransport, transport } from "./bridge.mjs";
 import { load } from "./native.mjs";
 
 const fragments = [
@@ -56,10 +56,17 @@ const fragments = [
 const invoke = load("stand");
 const parse = transport(invoke, 1);
 const compact = transport(invoke, 4);
+const parseObject = objectTransport(invoke);
 const replay = process.argv.includes("--replay");
 const seen = new Set();
 
-let seed = 7;
+const initial = Number(process.env.BLOOD_SEED ?? 7);
+
+if (!Number.isSafeInteger(initial) || initial < 1 || initial >= 2_147_483_647) {
+  throw new RangeError("Use a seed between 1 and 2147483646");
+}
+
+let seed = initial;
 
 const choose = (limit) => {
   seed = replay
@@ -84,36 +91,42 @@ const results = Array.from({ length: 6000 }, (_, id) => {
   const reference = parseEmailBody(body, options);
   const actual = JSON.parse(parse(body, options));
 
-  const equal = isDeepStrictEqual(reference, actual);
+  const equal = isDeepStrictEqual(reference, parseObject(body, options));
 
-  if (id >= 4000) {
-    return { id, equal };
-  }
+  const serialized = JSON.stringify(reference);
+  const wireEqual = isDeepStrictEqual(JSON.parse(serialized), actual);
 
-  const expected = compactMailText(body, reference.children) ?? body;
-  const output = JSON.parse(compact(body, options)) ?? body;
+  const expected = compactMailText(body, reference.children) ?? null;
+  const output = JSON.parse(compact(body, options));
 
   return {
     id,
     equal,
+    wireEqual,
     compact: expected === output,
-    delta: length(output) - length(expected),
+    delta: length(output ?? body) - length(expected ?? body),
   };
 });
 
 writeFileSync(
-  replay ? "dist/replay.json" : "dist/fragments.json",
+  `dist/${replay ? "replay" : "fragments"}${initial === 7 ? "" : `-${initial}`}.json`,
   JSON.stringify(results, null, 2)
 );
 
 process.stdout.write(
   `${JSON.stringify({
+    seed: initial,
     documents: results.length,
     distinct: seen.size,
     different: results.filter((x) => !x.equal).length,
-    compact: results.filter((x) => x.compact !== undefined).length,
+    differentJson: results.filter((x) => !x.wireEqual).length,
+    compact: results.length,
     differentCompact: results.filter((x) => x.compact === false).length,
     shorter: results.filter((x) => x.delta < 0).length,
     longer: results.filter((x) => x.delta > 0).length,
   })}\n`
 );
+
+if (results.some((item) => !item.equal || !item.wireEqual || !item.compact)) {
+  process.exitCode = 1;
+}

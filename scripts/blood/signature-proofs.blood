@@ -1,0 +1,181 @@
+namespace mail
+
+// Assert each row, including empty lines, so that a stronger proof never
+// silently absorbs a title, an example or an authored continuation.
+priv fn signature_proofs(v: str, options: str, expected: str) -> bool {
+    let doc = analyze(v,options,[])
+    if doc.rows.len() != expected.len()+1 { return false }
+    for i in 0..expected.len() {
+        let row = doc.rows[i]
+        let code = if row.kind == 1 { 'M' } else if row.kind != 3 { 'X' }
+            else if row.proof == 0 { 'S' } else if row.proof == 1 { 'L' }
+            else if row.proof == 2 { 'P' } else { 'D' }
+        if code != expected.byte(i) { return false }
+    }
+    true
+}
+
+test "original a sender mailbox and site confirm the card through its logo" {
+    let source = "Please send it today.\nBest regards,\nAria Bell\naria@river.example\nwww.river.example\n![Logo](https://river.example/logo.png)\nCan we meet?"
+    assert signature_proofs(source,"{\"from\":\"aria@river.example\"}","MSSSSSM")
+}
+
+test "invariant the closing and two contact channels stop before a question" {
+    let source = "Please send it today.\r\nBest regards,\r\nAria Bell\r\naria@river.example\r\nwww.river.example\r\nAre you coming?"
+    assert signature_proofs(source,"{\"from\":\"aria@river.example\"}","MSSSSM")
+}
+
+test "counterexample one contact alone does not permit compact deletion" {
+    let source = "Please send it today.\nBest regards,\nAria Bell\naria@river.example\nAre you coming?"
+    assert signature_proofs(source,"{\"from\":\"aria@river.example\"}","MLLLM")
+}
+
+test "original a title after contact channels keeps layout evidence" {
+    let source = "Please send it today.\nBest regards,\nAria Bell\naria@river.example\nTel: +44 20 7946 0101\nHead of Operations"
+    assert signature_proofs(source,"{\"from\":\"aria@river.example\"}","MSSSSL")
+}
+
+test "invariant a following message break leaves the extra title authored" {
+    let source = "Please send it today.\r\nBest regards,\r\nAria Bell\r\nTel: +44 20 7946 0101\r\naria@river.example\r\nHead of Operations\r\n-----Original Message-----"
+    assert signature_proofs(source,"{\"from\":\"aria@river.example\"}","MSSSSMM")
+}
+
+test "counterexample a contact later in the card corroborates an earlier title" {
+    let source = "Please send it today.\nBest regards,\nAria Bell\nHead of Operations\naria@river.example\nTel: +44 20 7946 0101"
+    assert signature_proofs(source,"{\"from\":\"aria@river.example\"}","MSSSSS")
+}
+
+test "original an attribution separates a phone from a later mailbox" {
+    let source = "Please send it today.\nBest regards,\nTel: +44 20 7946 0101\nOn Tuesday, Finn wrote:\naria@river.example\nBest regards,"
+    assert signature_proofs(source,"{\"from\":\"aria@river.example\"}","MMMMMM")
+}
+
+test "invariant a name appearing after the phone cannot confirm the preceding rows" {
+    let source = "Please send it today.\r\nBest regards,\r\nTel: +44 20 7946 0101\r\nAria Bell\r\naria@river.example"
+    assert signature_proofs(source,"{\"from\":\"aria@river.example\"}","MMMLL")
+}
+
+test "counterexample placing the signer before both contact methods supplies evidence" {
+    let source = "Please send it today.\nBest regards,\nAria Bell\nTel: +44 20 7946 0101\naria@river.example"
+    assert signature_proofs(source,"{\"from\":\"aria@river.example\"}","MSSSS")
+}
+
+test "original a trailing locality gets position evidence after both channels" {
+    let source = "Please send it today.\nBest regards,\nAria Bell\nTel: +44 20 7946 0101\nwww.river.example\n40210 Northport\n> Earlier text."
+    assert signature_proofs(source,"{\"from\":\"aria@river.example\"}","MSSSSPM")
+}
+
+test "invariant the same locality may end the message" {
+    let source = "Please send it today.\r\nBest regards,\r\nAria Bell\r\nTel: +44 20 7946 0101\r\nwww.river.example\r\n40210 Northport"
+    assert signature_proofs(source,"{\"from\":\"aria@river.example\"}","MSSSSP")
+}
+
+test "counterexample a question is no part of the contact card" {
+    let source = "Please send it today.\nBest regards,\nAria Bell\nTel: +44 20 7946 0101\nwww.river.example\nWhat time?"
+    assert signature_proofs(source,"{\"from\":\"aria@river.example\"}","MLLLLM")
+}
+
+test "original the mailbox confirms only its signer before a forwarded block" {
+    let source = "Please send it today.\nBest regards,\nAria Bell\nHead of Operations\nBegin forwarded message:\nHello."
+    assert signature_proofs(source,"{\"from\":\"aria@river.example\"}","MSSLMM")
+}
+
+test "invariant the title at the end stays in compact output" {
+    let source = "Please send it today.\r\nBest regards,\r\nAria Bell\r\nHead of Operations"
+    assert signature_proofs(source,"{\"from\":\"aria@river.example\"}","MSSL")
+}
+
+test "counterexample another signer cannot use the sender identity" {
+    let source = "Please send it today.\nBest regards,\nSam Holt\nHead of Operations\nBegin forwarded message:\nHello."
+    assert signature_proofs(source,"{\"from\":\"aria@river.example\"}","MLLLMM")
+}
+
+test "original adjacent device rows share the attached name evidence" {
+    let source = "Please send it today.\nSubject: Update\n\nSent from my iPhone\nSent from my iPhone"
+    assert signature_proofs(source,"{\"from\":\"aria@river.example\"}","MLLLL")
+}
+
+test "invariant an app row may follow the device row" {
+    let source = "Please send it today.\r\nSubject: Update\r\n\r\nSent from my iPhone\r\nGet Outlook for iOS"
+    assert signature_proofs(source,"{\"from\":\"aria@river.example\"}","MLLLL")
+}
+
+test "counterexample device rows without an attached name need no layout evidence" {
+    let source = "Please send it today.\nSent from my iPhone\nSent from my iPhone"
+    assert signature_proofs(source,"{\"from\":\"aria@river.example\"}","MSS")
+}
+
+test "original a list marker before an organization can precede a complete contact panel" {
+    let source = "Please send it today.\nBest regards,\n* one item\nRiver Lodge Ltd\nhttps://river.example/about\nRegistered in England No. 12345678\nTel: +44 20 7946 0101"
+    assert signature_proofs(source,"{}","MSSSSSS")
+}
+
+test "invariant the same panel needs no register number" {
+    let source = "Please send it today.\r\nBest regards,\r\n* one item\r\nRiver Lodge Ltd\r\nhttps://river.example/about\r\nTel: +44 20 7946 0101"
+    assert signature_proofs(source,"{}","MSSSSS")
+}
+
+test "counterexample a list entry cannot supply the missing identity" {
+    let source = "Please send it today.\nBest regards,\n* one item\nhttps://river.example/about\nTel: +44 20 7946 0101"
+    assert signature_proofs(source,"{}","MMMLL")
+}
+
+test "original weak thanks phrases do not replace the exact closing above a card" {
+    let source = "Please send it today.\nBest regards,\nThanks,\nRiver Lodge Ltd\nThanks,\n```\naria@river.example\nhttps://river.example/about"
+    assert signature_proofs(source,"{}","MSSSSSSS")
+}
+
+test "invariant an email and website may corroborate the signer alone" {
+    let source = "Please send it today.\r\nBest regards,\r\nRiver Lodge Ltd\r\naria@river.example\r\nhttps://river.example/about"
+    assert signature_proofs(source,"{}","MSSSS")
+}
+
+test "counterexample a new exact closing resets the candidate before its contacts" {
+    let source = "Please send it today.\nBest regards,\nViele Grüße\nTel: +44 20 7946 0101\naria@river.example"
+    assert signature_proofs(source,"{\"from\":\"aria@river.example\"}","MLLLL")
+}
+
+test "original a logo after one phone does not establish a card above a question" {
+    let source = "Hi.\nKind regards,\nLee Bay\n+44 20 7946 0101\n![Logo](https://canal.example/logo.png)\nDo you agree?"
+    assert signature_proofs(source,"{\"from\":\"lee@canal.example\"}","MMMMMM")
+}
+
+test "invariant changing the graphic and preceding sentence preserves the question" {
+    let source = "I have the invoices.\r\nKind regards,\r\nLee Bay\r\n+44 20 7946 0101\r\n![Logo](https://canal.example/mark.png)\r\nDo you agree?"
+    assert signature_proofs(source,"{\"from\":\"lee@canal.example\"}","MMMMMM")
+}
+
+test "counterexample a trailing illustrated phone block can end an authored paragraph" {
+    let source = "I have the invoices.\nKind regards,\nLee Bay\n+44 20 7946 0101\n![Logo](https://canal.example/mark.png)"
+    assert signature_proofs(source,"{\"from\":\"lee@canal.example\"}","MLLLL")
+}
+
+test "original a locality before a question cannot justify deleting a contact panel" {
+    let source = "We can proceed.\nKind regards,\nLee Bay\n+44 20 7946 0101\nwww.canal.example\n40210 Northport\nDo you agree?"
+    assert signature_proofs(source,"{\"from\":\"lee@canal.example\"}","MLLLLMM")
+}
+
+test "invariant an authored continuation after the locality also blocks deletion" {
+    let source = "We can proceed.\r\nKind regards,\r\nLee Bay\r\n+44 20 7946 0101\r\nwww.canal.example\r\n40210 Northport\r\nThat is my number."
+    assert signature_proofs(source,"{\"from\":\"lee@canal.example\"}","MLLLLMM")
+}
+
+test "counterexample positional evidence ends before the trailing status" {
+    let source = "We can proceed.\nKind regards,\nLee Bay\n+44 20 7946 0101\nwww.canal.example\n40210 Northport\nOkay"
+    assert signature_proofs(source,"{\"from\":\"lee@canal.example\"}","MSSSSPL")
+}
+
+test "original a single name-like row above a phone and logo is not authored prose" {
+    let source = "Hi.\nKind regards,\nLee Bay\n+44 20 7946 0101\n![Logo](https://canal.example/logo.png)"
+    assert signature_proofs(source,"{\"from\":\"lee@canal.example\"}","MMMMM")
+}
+
+test "invariant an isolated capitalized word cannot justify inferring a card" {
+    let source = "Ready.\r\nKind regards,\r\nLee Bay\r\n+44 20 7946 0101\r\n![Logo](https://canal.example/logo.png)"
+    assert signature_proofs(source,"{\"from\":\"lee@canal.example\"}","MMMMM")
+}
+
+test "counterexample explicit prose before a phone and logo supports a layout mark" {
+    let source = "I agree.\nKind regards,\nLee Bay\n+44 20 7946 0101\n![Logo](https://canal.example/logo.png)"
+    assert signature_proofs(source,"{\"from\":\"lee@canal.example\"}","MLLLL")
+}

@@ -1,0 +1,154 @@
+namespace mail
+
+// Only cardinalities and ownership are consumed by the verdict. The bit
+// set keeps repeated observations of a single channel from counting twice.
+priv const CARD_MAIL: u32 = 1
+priv const CARD_PHONE: u32 = 2
+priv const CARD_WEB: u32 = 4
+priv const CARD_ADDRESS: u32 = 8
+priv const CARD_PERSON: u32 = 16
+priv const OWNER_NAME: u32 = 32
+priv const OWNER_MAIL: u32 = 64
+priv const OWNER_DOMAIN: u32 = 128
+priv const OWNER_BITS: u32 = 224
+priv const IMPOSSIBLE: f64 = -1000000000000000000.0
+
+@derive(Copy)
+priv struct LayoutScore {
+    card: f64 = 0.0
+    footer: f64 = 0.0
+    closing: bool = false
+    repeated: bool = false
+    tags: u32 = 0
+    hits: u64 = 0
+    own_site: bool = false
+    own_address: bool = false
+    signs: bool = false
+}
+
+// The five states advance monotonically from message to closing, contact
+// card, footer and back to message. Carry the winning boundaries with each
+// score, so decoding needs four live paths and no backtracking matrix.
+@derive(Copy)
+priv struct LayoutRoute {
+    value: f64 = IMPOSSIBLE
+    first: u64 = 0
+    card_end: u64 = 0
+    end: u64 = 0
+    signed: bool = false
+}
+
+priv fn rule_bonus(f: LineFeatures) -> f64 {
+    if signature_delimiter(f.raw.trim_view()) { 3.0 } else if f.rule { 2.0 } else { 0.0 }
+}
+
+priv fn decode_card(run: [LineFeatures], offset: u64, lines: [LayoutScore], loose: bool, above_forward: bool) -> LayoutRoute {
+    let closing = LayoutRoute {}
+    let card = LayoutRoute {}
+    let footer = LayoutRoute {}
+    let after = LayoutRoute {}
+    for i in 0..lines.len() {
+        let t = i+offset
+        let f = run[t]
+        let step = lines[i]
+        let gap: f64 = if !loose && t > 0 && f.gap == 0 { -1.5 } else { 0.0 }
+        let below = t > 0 && run[t-1].closing_form
+        let enter = -4.5 + gap + (if below && run[t-1].prose < 0.75 { 1.5 } else { 0.0 })
+        let base = enter + step.card + rule_bonus(f)
+        if i == 0 {
+            if offset > 0 || above_forward { card = LayoutRoute { value: base, card_end: 1, end: 1 } }
+            continue
+        }
+
+        // Update in reverse order. Equal scores keep the earlier candidate,
+        // preferring to stay in the current state over a new transition.
+        if card.value-3.0 > after.value { after = card; after.value -= 3.0 }
+        if footer.value-3.0 > after.value { after = footer; after.value -= 3.0 }
+        footer.value += step.footer
+        let next = card.value - 0.5 + step.footer
+        if next > footer.value { footer = card; footer.value = next }
+        footer.end = i+1
+
+        let named: f64 = if f.name_like && (step.tags & OWNER_NAME) == 0 { 1.5 } else { 0.0 }
+        card.value += step.card
+        let signed = closing.value + step.card + named
+        if signed > card.value { card = closing; card.value = signed }
+        let fresh = base + (if below { named } else { 0.0 })
+        if fresh > card.value { card = LayoutRoute { value: fresh, first: i } }
+        card.card_end = i+1
+        card.end = i+1
+
+        if step.closing {
+            let start = -3.5 + gap + 0.5
+            closing.value += 0.5
+            if start >= closing.value { closing = LayoutRoute { value: start, first: i, signed: true } }
+        } else if !f.image || f.large_image { closing = LayoutRoute {} }
+    }
+    let best = card
+    if footer.value > best.value { best = footer }
+    if after.value > best.value { best = after }
+    best
+}
+
+priv fn brief_reply(raw: str) -> bool {
+    let second = false
+    let size: u64 = 0
+    for ch in raw.trim_view().chars() {
+        if ch == 32 {
+            if second && size != 0 { return false }
+            second = true
+            size = 0
+            continue
+        }
+        if !std.text.is_alphabetic(ch) && !(ch >= 768 && ch <= 879) { return false }
+        if second && ch >= 65 && ch <= 90 { return false }
+        size += 1
+        if size > 16 || (second && size > 12) { return false }
+    }
+    size > 0
+}
+
+priv fn detached_reply(run: [LineFeatures], lines: [LayoutScore], first: u64, last: u64) -> bool {
+    let f = run[last]
+    if f.gap == 0 || (lines[last].tags & OWNER_BITS) != 0 { return false }
+    let phone = !f.label.is_empty() && f.contact_only && f.phones == 1 && target_count(f) == 1
+    if !phone && !brief_reply(f.raw) { return false }
+    let address = false
+    let number = false
+    for i in first..last {
+        if run[i].gap == 0 && !run[i].mailboxes.is_empty() { address = true }
+        if run[i].phones > 0 && (!phone || run[i].label == f.label) { number = true }
+    }
+    address && number
+}
+
+priv fn card_verdict(run: [LineFeatures], lines: [LayoutScore], path: LayoutRoute, sender: SenderIdentity) -> Option<LayoutSplit> {
+    let first = path.first
+    let end = path.end
+    if detached_reply(run, lines, first, end-1) { end -= 1 }
+    let card_end = std.num.min(end, path.card_end)
+    if card_end <= first { return .None }
+    let tags: u32 = 0
+    let repeated = false
+    let matches = false
+    for i in first..card_end {
+        let line = lines[i]
+        tags |= line.tags
+        if line.repeated { repeated = true }
+        if line.own_site || line.hits > 1 { matches = true }
+    }
+    let owned = (tags & OWNER_BITS) != 0
+    let channels = tags & (CARD_MAIL | CARD_PHONE | CARD_WEB)
+    let reachable = channels != 0 || (tags & CARD_ADDRESS) != 0
+    if (!sender.name_tokens.is_empty() && !owned) ||
+        (path.end < run.len() && !owned && !repeated && !(path.signed && reachable)) { return .None }
+    if !sender.site.is_empty() && channels == CARD_WEB && !matches { return .None }
+    let describes = (tags & (CARD_PERSON | CARD_ADDRESS | OWNER_NAME)) != 0 ||
+        (channels != 0 && (channels & (channels-1)) != 0)
+    if (reachable && !describes) || (!reachable && !path.signed) { return .None }
+    let result = LayoutSplit { start: run[first].index, card_end: run[card_end-1].index+1, end: run[end-1].index+1 }
+    for i in first..card_end {
+        if lines[i].repeated || (lines[i].tags & OWNER_BITS) != 0 { result.owned.push(run[i].index) }
+    }
+    .Some(move result)
+}

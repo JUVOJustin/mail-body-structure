@@ -21,7 +21,7 @@ import { synthetic } from "./synthetic.mjs";
 
 const invoke = load(process.env.BLOOD_TARGET === "native" ? "native" : "stand");
 
-const suffix = process.env.BLOOD_TARGET === "compact" ? "compact" : "Oz";
+const suffix = process.env.BLOOD_TARGET === "compact" ? "compact" : "O3";
 
 const optimized =
   process.env.BLOOD_TARGET === "native"
@@ -79,6 +79,21 @@ const protectedRows = (rows, children) => {
 const compare = (group, id, body, options, rows = []) => {
   const expected = parseEmailBody(body, options);
   const actual = text(body, options);
+
+  if (options?.thread) {
+    const handle = (optimized[1] ?? invoke).prepare(options);
+
+    try {
+      const prepared = JSON.parse(handle.parse(body));
+      expect(
+        isDeepStrictEqual(prepared, expected),
+        `${group}/${id} prepared`
+      ).toBe(true);
+    } finally {
+      handle.dispose();
+    }
+  }
+
   const directives = writeMailDirectives(body, expected.children);
   const restored = stored(body, directives);
   const visible = compactMailText(body, expected.children) ?? null;

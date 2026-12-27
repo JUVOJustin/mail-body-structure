@@ -1,0 +1,546 @@
+namespace mail
+
+test "original a matching sender address after prose has layout evidence only" {
+    let source = "The dock is open.\nmira@canal.example"
+    let doc = analyze(source,"{\"from\":\"mira@canal.example\"}",[])
+    assert doc.rows[0].kind == 1 && doc.rows[1].kind == 3 && doc.rows[1].proof == 1
+}
+
+test "invariant a gap and CRLF preserve an uncertain sender address" {
+    let source = "All received.\r\n\r\nmira@canal.example"
+    let doc = analyze(source,"{\"from\":\"mira@canal.example\"}",[])
+    assert doc.rows[0].kind == 1 && doc.rows[1].kind == 1 && doc.rows[2].kind == 3 && doc.rows[2].proof == 1
+}
+
+test "counterexample an introduced destination stays in the message" {
+    let source = "Please send to:\nmira@canal.example"
+    let doc = analyze(source,"{\"from\":\"mira@canal.example\"}",[])
+    assert doc.rows[0].kind == 1 && doc.rows[1].kind == 1
+}
+
+test "original a signed company and registry entry form a visible footer" {
+    let doc = analyze("Approved.\nKind regards,\nCanal Ltd\nRegistered in England No. 12345678","{\"from\":\"mira@canal.example\"}",[])
+    assert doc.rows[0].kind == 1 && doc.rows[1].kind == 3 && doc.rows[3].proof == 1
+}
+
+test "invariant a name and a telephone after prose give a visible contact" {
+    let doc = analyze("I will be there.\nMira Lane\n+44 20 7946 0101","{\"from\":\"mira@canal.example\"}",[])
+    assert doc.rows[0].kind == 1 && doc.rows[1].kind == 3 && doc.rows[2].proof == 1
+}
+
+test "counterexample a sender address answering a question stays authored" {
+    let doc = analyze("Which is correct?\nmira@canal.example","{\"from\":\"mira@canal.example\"}",[])
+    assert doc.rows[0].kind == 1 && doc.rows[1].kind == 1
+}
+
+// A long Markdown rule divides independent letters. Strong separators
+// belong to neither run. Shorter rules can be part of a contact card.
+priv fn letter_rule(line: str) -> bool {
+    if line.len() < 10 { return false }
+    let text = line.trim_view()
+    if text.len() < 10 { return false }
+    let c = text.byte(text.len()-1)
+    if c != '=' && c != '#' { return false }
+    let count: u64 = 0
+    let at: u64 = 0
+    while at < text.len() {
+        if text.byte(at) == 92 { at += 1 }
+        if at == text.len() || text.byte(at) != c { return false }
+        count += 1
+        at += 1
+    }
+    count >= 10
+}
+
+
+priv fn reaches_card(v: str) -> bool {
+    if v.contains("@") || v.contains("://") || v.contains("www.") { return true }
+    let prev = false
+    for i in 0..v.len() {
+        let digit_here = std.text.is_ascii_digit(v.byte(i))
+        if prev && digit_here { return true }
+        prev = digit_here
+    }
+    false
+}
+
+priv fn layout_text(source: str, row: Row) -> view str {
+    source[row.start..row.stop]
+}
+
+priv fn layout_lead(source: str, rows: [Row], first: u64, card: u64) -> u64 {
+    let i = card
+    let top = card
+    let count: u64 = 0
+    let signed = layout_closing_kind(plain_line(layout_text(source,rows[card]))) != 0
+    while i > first && count < 4 {
+        i -= 1
+        if rows[i].blank { continue }
+        if rows[i].level != 0 || rows[i].opaque { break }
+        let v = plain_line(layout_text(source,rows[i]))
+        if v.is_empty() { break }
+        let form = layout_closing_kind(v)
+        if form != 0 {
+            if signed && count == 0 { break }
+            if form == 3 {
+                let name = plain_line(layout_text(source,rows[top]))
+                if top-i <= 2 && v.ends_with(",") && word(ENGLISHTHANKS_WORDS,v[0..v.len()-1].trim_view()) &&
+                    name.contains(" ") && line_features(name,top).name_like && !signatory_team(name) { return i }
+                return top
+            }
+            if form == 4 { break }
+            return i
+        }
+        if !panel_rule(v) && !company(v) {
+            let f = line_features(v,i)
+            if !f.name_like || !objection_reason(v).is_empty() || title_list(v) ||
+                (!personal_name(v) && signer_kind(v,f) != 1) { break }
+        }
+        count += 1
+        top = i
+    }
+    card
+}
+
+priv fn layout_trim(rows: [Row], first: u64, end: u64) -> u64 {
+    let last = end
+    while last > first && rows[last-1].blank { last -= 1 }
+    last
+}
+
+priv fn letter_link(v: str, site: str) -> bool {
+    if site.is_empty() || v.len() > 4096 || !v.contains("://") { return false }
+    let text = plain_line(v)
+    let url = if text.starts_with("<") && text.ends_with(">") { text[1..text.len()-1] } else { text[0..text.len()] }
+    if !web(url) || url.contains(" ") { return false }
+    let start = (url.find("://") ?? return false)+3
+    let end = url.find_from("/",start) ?? (url.find_from("?",start) ?? return false)
+    end+1 < url.len() && !on_domain(url[start..end],site) && !profile_row(v,false)
+}
+
+priv fn layout_objection(source: str, rows: [Row], first: u64, split: LayoutSplit) -> bool {
+    let card: Vec<str> = []
+    let above: Vec<str> = []
+    let top = split.start
+    let next = top
+    let count: u64 = 0
+    while next > 0 && count < 6 {
+        if next <= first && count > 0 { break }
+        next -= 1
+        if rows[next].blank { continue }
+        let v = plain_line(layout_text(source,rows[next]))
+        if count == 0 { top = next }
+        if is_sign_off(v) { top = next; break }
+        if next < first { break }
+        count += 1
+    }
+    let adjacent = true
+    for i in top..split.start {
+        if rows[i].blank {
+            if adjacent { above.push("") }
+            adjacent = false
+        } else {
+            above.push(layout_text(source,rows[i]).to_owned())
+            adjacent = true
+        }
+    }
+    let leading = true
+    let signed = false
+    let contacts: Vec<str> = []
+    for i in split.start..split.end {
+        if rows[i].opaque || rows[i].level > 0 { return true }
+        let v = layout_text(source,rows[i])
+        if i < split.card_end {
+            if v.contains("@") || telephone(v) { contacts.push(line_key(v)) }
+            if !rows[i].blank || (i > split.start && !rows[i-1].blank) { card.push(v.to_owned()) }
+        }
+        if rows[i].blank { continue }
+        let plain = plain_line(v)
+        if plain.is_empty() { continue }
+        let kind = closing_kind(plain)
+        let closing = kind == 1 || kind == 2 || kind == 5
+        if i > split.start && kind != 0 && !(leading && closing && signed) { return true }
+        if !closing { leading = false }
+        signed = closing
+    }
+    if !card_reason(card,above,!split.owned.is_empty()).is_empty() { return true }
+    if !contacts.is_empty() {
+        for j in split.end..rows.len()-1 {
+            if rows[j].kind == 2 || rows[j].blank { continue }
+            let v = layout_text(source,rows[j])
+            if letter_rule(v) { break }
+            if !v.contains("@") && !telephone(v) { continue }
+            let key = line_key(v)
+            for contact in contacts { if key == contact { return true } }
+        }
+    }
+    false
+}
+
+// Use the same nonblank horizon as layout.ts. Scan for cheap signals
+// before allocating a feature vector, particularly on prose-only input.
+priv fn describe_letter(source: str, rows: [Row], first: u64, end: u64, reach: u64) -> Vec<LineFeatures> {
+    let count: u64 = 0
+    let at = end
+    let possible = false
+    while at > first && count < reach {
+        at -= 1
+        let row = rows[at]
+        if row.blank { continue }
+        count += 1
+        if !possible && !row.opaque && reaches_card(layout_text(source,row)) { possible = true }
+    }
+    if count < 2 { return [] }
+    if !possible {
+        for j in at..end {
+            let row = rows[j]
+            if row.blank || row.opaque || row.level > 0 { continue }
+            let v = layout_text(source,row).trim_view()
+            if v.len() > 640 { continue }
+            let marked = v.contains("*") || v.contains("_") || v.contains("`") || v.contains("\\")
+            if (if marked { is_sign_off(plain_line(v)) } else { is_sign_off(v) }) { possible = true; break }
+        }
+        if !possible { return [] }
+    }
+    let run: Vec<LineFeatures> = []
+    let previous = layout_trim(rows,first,at)
+    for i in at..end {
+        let row = rows[i]
+        if row.blank { continue }
+        let v = layout_text(source,row)
+        let f = if row.opaque { LineFeatures { index: i, blank: false, protected_line: true } } else { line_features(v.to_owned(),i) }
+        f.gap = i-previous
+        if row.level > 0 || (!row.opaque && service_link(v)) { f.protected_line = true }
+        previous = i+1
+        if !f.blank { run.push(f) }
+    }
+    run
+}
+
+priv fn bound_card(source: str, rows: [Row], run: [LineFeatures], split: LayoutSplit, site: str) -> LayoutSplit {
+    let end = split.end
+    let below = split.card_end
+    for f in run {
+        if f.index < split.start || f.index >= end { continue }
+        if letter_link(f.raw,site) { end = layout_trim(rows,split.start,f.index); break }
+        if f.index < split.card_end && target_count(f) > 0 && objection_reason(f.raw).is_empty() { below = f.index+1 }
+    }
+    let card_end = std.num.min(split.card_end,end)
+    if below < end {
+        for i in below..end {
+            if rows[i].blank { continue }
+            let value = layout_text(source,rows[i])
+            let reason = objection_reason(value)
+            if reason.is_empty() || notice(value) { continue }
+            if i < card_end {
+                if reason != "label" || digit(value) { break }
+                let colon = value.find(":") ?? (value.find("：") ?? 0)
+                if colon > 0 && colon < 192 && notice_contains(std.text.lower(value[0..colon]),CREDENTIALS,false) { break }
+            }
+            end = layout_trim(rows,split.start,i)
+            card_end = std.num.min(end,card_end)
+            break
+        }
+    }
+    LayoutSplit { start: split.start, end, card_end, owned: split.owned.clone() }
+}
+
+priv fn history_label(raw: str) -> str {
+    let v = raw.trim_view()
+    let b = std.bytes.Bytes.with_capacity(v.len())
+    let gap = false
+    for ch in v.chars() {
+        if std.text.is_whitespace(ch) {
+            gap = !b.is_empty()
+        } else if ch != '>' || !b.is_empty() {
+            if gap { b.push_byte(32); gap = false }
+            let _ = b.push_scalar(std.text.lower_char(ch))
+        }
+    }
+    b.to_str() ?? ""
+}
+
+priv struct HistoryLabels {
+    ready: bool = false
+    keys: Set<str>
+}
+
+priv fn score_letter(source: str, mut doc: Document, first: u64, end: u64, reach: u64, owner: str, forward: bool, mut history: HistoryLabels) {
+    let run = describe_letter(source,doc.rows,first,end,reach)
+    if run.len() < 2 { return }
+    if !history.ready {
+        history.ready = true
+        let count: u64 = 0
+        for row in doc.rows {
+            if row.kind != 2 || row.blank { continue }
+            let key = history_label(layout_text(source,row))
+            if units(key) >= 6 { let _ = history.keys.insert(key) }
+            count += 1
+            if count == 150 { break }
+        }
+    }
+    if !history.keys.is_empty() {
+        for k in 0..run.len() {
+            if run[k].raw.len() >= 6 { run[k].repeated_in_history = history.keys.contains(history_label(run[k].raw)) }
+        }
+    }
+    let sender = sender_identity(owner,"")
+    let found = split_signature(run,sender,forward) ?? return
+    let split = bound_card(source,doc.rows,run,found,sender.site)
+    if split.start >= split.card_end || split.end > end { return }
+    let lead = layout_lead(source,doc.rows,first,split.start)
+    if lead == split.start { lead = named_layout_lead(source,doc.rows,first,lead,owner,run) }
+    let above = layout_trim(doc.rows,first,lead)
+    if above > first {
+        let v = layout_text(source,doc.rows[above-1]).trim_view()
+        if v.len() <= 2048 && (v.ends_with(":") || v.ends_with("：") ||
+            (row_request(std.text.lower(v)) && !v.ends_with(".")) || card_question(v)) { return }
+    }
+    let index = above
+    for _ in 0..3 {
+        if index <= first { break }
+        let v = layout_text(source,doc.rows[index-1]).trim_view()
+        if (v.ends_with("?") || v.ends_with("？")) && (index == lead || v.contains("](") || index != above) { return }
+        if v.len() > 0 && !v.contains("](") && !company_rule(v) { break }
+        index = layout_trim(doc.rows,first,index-1)
+    }
+    let pointer = above
+    for _ in 0..3 {
+        if pointer <= first { break }
+        let v = layout_text(source,doc.rows[pointer-1]).trim_view()
+        if v.ends_with(":") || v.ends_with("：") { return }
+        if v.len() > 200 || !company(v) { break }
+        pointer = layout_trim(doc.rows,first,pointer-1)
+    }
+    let linked = false
+    let foreign = false
+    let typed = false
+    let reached = false
+    let styled = false
+    for f in run {
+        if f.index < lead { continue }
+        if f.index >= split.end {
+            let colon = f.raw.find(":") ?? (f.raw.find("：") ?? 0)
+            if colon > 0 && colon < 192 && f.raw.contains("](") && !f.image && !web(f.raw) && !notice(f.raw) { return }
+            if f.index >= found.end && !f.blank && !f.protected_line &&
+                (!objection_reason(f.raw).is_empty() || financial(f.raw)) && !notice(f.raw) { typed = true }
+            continue
+        }
+        if f.emphasized && f.words > 1 { styled = true }
+        if f.text.ends_with(".") && f.text.contains(". ") && (f.text.rfind(" ") ?? 0)+3 == f.text.len() { return }
+        if !owner.is_empty() && !f.mailboxes.is_empty() {
+            if own_mailbox(f,sender) { linked = true } else { foreign = true }
+        }
+        if target_count(f) > 0 || f.postal || f.street || registration_clause(f.raw) || notice(f.raw) || company(f.text) {
+            reached = true
+        }
+    }
+    if (!linked && foreign) || !reached { return }
+    if forward {
+        if owner.is_empty() || found.end != layout_trim(doc.rows,first,end) { return }
+        if !is_sign_off(plain_line(layout_text(source,doc.rows[split.start]))) {
+            for i in first..split.start {
+                if !doc.rows[i].blank && !is_sign_off(plain_line(layout_text(source,doc.rows[i]))) { return }
+            }
+        }
+        if !std.text.lower(source[doc.rows[split.start].start..doc.rows[found.end].start]).contains(owner) { return }
+    }
+    let objected = layout_objection(source,doc.rows,first,split)
+    let last = split.end
+    if objected || typed {
+        let late = layout_trim(doc.rows,first,end)
+        if late > split.end {
+            for f in run {
+                if f.index < split.end { continue }
+                if layout_closing_kind(f.text) != 0 ||
+                    (f.index+1 == late && f.name_like && sender_name_hits(f,sender) > 0) { return }
+                if f.index >= found.end && !f.protected_line && !post_script(std.text.lower(f.raw)) &&
+                    !misdelivery(std.text.lower(f.raw)) && (row_request(std.text.lower(f.raw)) || financial(f.raw) ||
+                    (styled && !linked && f.ends_sentence && !objection_reason(f.raw).is_empty())) { return }
+            }
+        }
+        let own = signed_channels(run,found,sender)
+        if own > found.start && !layout_objection(source,doc.rows,first,LayoutSplit {
+            start: found.start, end: own, card_end: own, owned: found.owned.clone()
+        }) {
+            lead = found.start
+            last = own
+        } else {
+            if objected { return }
+            let closed = layout_closing_kind(plain_line(layout_text(source,doc.rows[split.start]))) != 0
+            let i = split.start
+            for _ in 0..6 {
+                if closed { break }
+                let pos = layout_trim(doc.rows,first,i)
+                if pos <= first { break }
+                i = pos-1
+                let v = plain_line(layout_text(source,doc.rows[i]))
+                closed = is_sign_off(v) || (pos == layout_trim(doc.rows,first,split.start) && closing_kind(v) == 3)
+            }
+            if !closed { return }
+            while last > lead {
+                let v = layout_text(source,doc.rows[last-1]).trim_view()
+                if !v.ends_with(":") && !v.ends_with("：") { break }
+                last = layout_trim(doc.rows,lead,last-1)
+            }
+        }
+    }
+    for i in lead..last {
+        doc.rows[i].kind = 3
+        doc.rows[i].proof = 1
+    }
+}
+
+priv fn score_piece(source: str, mut doc: Document, first: u64, end: u64, signed: bool, owner: str, mut history: HistoryLabels) {
+    if end <= first { return }
+    let stop = end
+    let forward = false
+    for i in first..end {
+        let row = doc.rows[i]
+        if row.blank || row.opaque || row.stop-row.start > 1600 { continue }
+        let v = layout_text(source,row).trim_view()
+        if forward_intro(v) || (v.len() <= 320 && word(FORWARDED_WORDS,v)) { stop = i; forward = true; break }
+        if (v.contains(":") || v.contains("：")) && mail_opening(source,doc.rows,i) {
+            stop = i
+            break
+        }
+    }
+    if stop <= first { return }
+    let reach: u64 = if signed { 24 } else { 48 }
+    // A device footer and its signer form a distinct run. Other
+    // inferred closings already consumed the end of this letter.
+    let open = !signed || doc.rows[end].proof == 0
+    let closing = signed && !doc.rows[end].client_start && is_sign_off(plain_line(layout_text(source,doc.rows[end])))
+    if !closing && (open || doc.rows[end].client_start) {
+        score_letter(source,mut doc,first,stop,reach,owner,forward,mut history)
+        if open { layout_closing(source,mut doc,first,stop,owner) }
+        if stop == end { notification_block(source,mut doc,first,end) }
+        if signed && doc.rows[end-1].kind == 3 && doc.rows[end].client_start { doc.rows[end].boundary = true }
+    }
+}
+
+// Infer only on authored spans. Never overwrite ranges confirmed by
+// structure, a reply marker, a client footer or the thread comparison.
+priv fn layout_runs(source: str, mut doc: Document, owner: str) {
+    let history = HistoryLabels { keys: Set.new<str>() }
+    let n = doc.rows.len()-1
+    let at: u64 = 0
+    while at < n {
+        if doc.rows[at].kind != 1 { at += 1; continue }
+        let first = at
+        while at < n && doc.rows[at].kind == 1 { at += 1 }
+        let previous = layout_trim(doc.rows,0,first)
+        let next = at
+        while next < n && doc.rows[next].blank { next += 1 }
+        let signed = next < n && doc.rows[next].kind == 3
+        if previous > 0 && next < n && doc.rows[previous-1].kind != 3 { continue }
+        let part = first
+        for i in first..at {
+            if doc.rows[i].blank || !letter_rule(layout_text(source,doc.rows[i])) { continue }
+            score_piece(source,mut doc,part,i,false,owner,mut history)
+            part = i+1
+        }
+        score_piece(source,mut doc,part,at,signed,owner,mut history)
+    }
+}
+
+// An isolated name above the card needs independent support from the
+// sender or a mailbox in the card. A title can follow a full name.
+priv fn named_layout_lead(source: str, rows: [Row], first: u64, card: u64, owner: str, run: [LineFeatures]) -> u64 {
+    let candidate = card
+    let pos = card
+    for _ in 0..2 {
+        let above = layout_trim(rows,first,pos)
+        if above <= first || pos-above > 1 { break }
+        let at = above-1
+        if rows[at].level != 0 || rows[at].opaque { break }
+        let v = layout_text(source,rows[at]).trim_view()
+        if v.len() > 200 { break }
+        let f = line_features(v.to_owned(),at)
+        let kind = signer_kind(v,f)
+        if kind == 0 { break }
+        if kind == 1 && f.name_like && (at == first || rows[at-1].blank) {
+            let named = company(v) || (pos < card && f.words >= 2 && f.words <= 4) || closing_sender(v,owner)
+            for item in run {
+                if item.index < card || item.index >= card+8 { continue }
+                if item.index == card && item.name_like && std.text.eq_fold(v,item.text) { named = true }
+                for address in item.mailboxes {
+                    if closing_sender(v,address) { named = true; break }
+                }
+                if named { break }
+            }
+            if named { candidate = at }
+        }
+        pos = at
+    }
+    candidate
+}
+
+// If the author resumes after signing, retain only the contiguous
+// contact channels through the author's mailbox. An objection inside
+// that narrower span still vetoes it.
+priv fn signed_channels(run: [LineFeatures], split: LayoutSplit, sender: SenderIdentity) -> u64 {
+    if sender.mailbox.is_empty() { return 0 }
+    let signed = false
+    let distance: u64 = 0
+    let end: u64 = 0
+    let closed = false
+    for f in run {
+        let closing = layout_closing_kind(f.text) != 0
+        if f.index <= split.start {
+            if closing { signed = true; distance = 0 }
+            else if f.index < split.start {
+                distance += 1
+                if distance > 4 || !(f.name_like || f.rule || (f.image && !f.large_image)) { signed = false }
+            }
+            if f.index != split.start { continue }
+            if !signed { return 0 }
+        }
+        if end == 0 {
+            if f.index >= split.card_end { return 0 }
+            if own_mailbox(f,sender) { end = f.index+1 }
+            continue
+        }
+        if closing { return 0 }
+        if closed { continue }
+        if f.index != end || !f.contact_only || f.image || !objection_reason(f.raw).is_empty() ||
+            f.raw.contains("?") || f.raw.contains("#") { closed = true; continue }
+        for address in f.mailboxes { if address != sender.mailbox { closed = true } }
+        if f.hosts.len() > 0 && f.raw.contains("://") {
+            let from = (f.raw.find("://") ?? 0)+3
+            if (try f.raw.find_from("/",from)) is .Ok(slash) && slash+1 < f.raw.len() { closed = true }
+        }
+        if !closed { end += 1 }
+    }
+    end
+}
+
+test "original a forward needs the current sender in the complete candidate" {
+    let source = "www.canal.example\nFrom: Lee Bay <lee@canal.example>\nBegin forwarded message:\nReady?"
+    let doc = analyze(source,"{\"from\":\"lee@canal.example\"}",[])
+    assert doc.rows[0].proof == 1 && doc.rows[1].kind == 1 && doc.rows[3].kind == 1
+}
+
+test "invariant a longer forward retains its attributed fields after a CRLF break" {
+    let source = "www.canal.example\r\nFrom: Lee Bay <lee@canal.example>\r\nBegin forwarded message:\r\nUpdated information."
+    let doc = analyze(source,"{\"from\":\"lee@canal.example\"}",[])
+    assert doc.rows[0].proof == 1 && doc.rows[1].kind == 1 && doc.rows[3].kind == 1
+}
+
+test "counterexample a forwarded third party address cannot establish the senders own site" {
+    let source = "www.canal.example\nFrom: Someone Else <other@host.example>\nBegin forwarded message:\nReady?"
+    let doc = analyze(source,"{\"from\":\"lee@canal.example\"}",[])
+    assert doc.rows[0].kind == 1 && doc.rows[1].kind == 1 && doc.rows[3].kind == 1
+}
+
+test "original a repeated line in quoted history ignores quote markers" {
+    assert history_label("> River Trading") == history_label("River Trading")
+}
+
+test "invariant nested quote markers spacing and casing share history evidence" {
+    assert history_label(" > > River   Trading\t") == history_label("river trading")
+}
+
+test "counterexample preserve meaningful punctuation and text inside a history key" {
+    assert history_label("> River > Trading") != history_label("River Trading")
+}

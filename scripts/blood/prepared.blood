@@ -1,0 +1,159 @@
+namespace mail
+
+// A caller-owned snapshot contains the unmodified JSON, lightweight
+// fields, a directory of message offsets and a 12-byte trailer. Only
+// Blood reads the directory. All offsets are relative to the snapshot,
+// never to the address of a transient compiler allocation.
+priv const PREPARE_CONTEXT: u32 = 65537
+priv const PARSE_CONTEXT: u32 = 65538
+priv const RECORD_BYTES: u64 = 20
+
+// Used only for rejection. A collision, a Markdown token or non-ASCII
+// text requires the ordinary comparison, which handles full Unicode.
+priv fn opening_key(value: str) -> u32 {
+    if value.is_empty() || value.len() > 4096 || copy_markup(value) { return 0 }
+    let h: u32 = 0x811c9dc5
+    for i in 0..value.len() {
+        let c = value.byte(i)
+        if c >= 'A' && c <= 'Z' { c += 32 }
+        h = (h ^ c.to_u32()).wrapping_mul(0x01000193)
+    }
+    h
+}
+
+// The start of a complete alignment must appear in the current mail.
+// Identity scoring may also skip the first nonblank line. Keep both
+// keys, and opt out for a leading image which can be skipped entirely.
+priv fn opening_record(prior: std.json.Cursor, mut out: std.bytes.Bytes) {
+    let source = prior.str_or("body","") ?? ""
+    let first: u32 = 0
+    let second: u32 = 0
+    let count: u64 = 0
+    if !source.is_empty() && source.len() <= 262144 {
+        let rows = rows_of(source)
+        count = rows.len()
+        for row in rows {
+            if row.blank { continue }
+            let v = line(source,row).trim_view()
+            let key = opening_key(v)
+            if first == 0 {
+                first = key
+                if key == 0 { break }
+                second = first
+            } else { second = key; break }
+        }
+    }
+    out.push_u32_le(0)
+    out.push_u32_le(0)
+    out.push_u32_le(first)
+    out.push_u32_le(second)
+    out.push_u32_le(count.to_u32())
+}
+
+priv fn prepare_context(options: [u8], mut dest: [u8]) -> u32 {
+    if options.is_empty() || options.len() > 8388608 { return 0 }
+    let raw = std.json.Cursor.new(options)
+    let thread = raw.field("thread") ?? return 0
+    let at = thread.u64_or("at",0) ?? return 0
+    let index = thread.field("index") ?? return 0
+    let messages = index.field("messages") ?? return 0
+    if !((messages.kind() ?? return 0) is .Array) { return 0 }
+    let out = std.bytes.Bytes.with_capacity(128 + RECORD_BYTES * std.num.min(at,2048))
+    out.push_str("{\"thread\":{\"at\":")
+    out.push_u64(at)
+    prop(mut out,"from",thread.str_or("from","") ?? "")
+    out.push_byte(125)
+    let fields = raw
+    while (fields.next_field() ?? return 0) is .Some(field) {
+        if std.json.key_eq(field.key_raw,"thread") { continue }
+        out.push_str(",\"")
+        out.push_bytes(field.key_raw)
+        out.push_str("\":")
+        out.push_bytes(field.value.raw() ?? return 0)
+    }
+    out.push_byte(125)
+    let meta = out.len()
+    if meta > 262144 { return 0 }
+    if at <= 2048 {
+        for _ in 0..at {
+            let item = (messages.next_elem() ?? return 0) ?? break
+            let size = (item.raw() ?? return 0).len()
+            let pos = out.len()
+            opening_record(item,mut out)
+            let stop = messages.offset()
+            if stop < size || stop > options.len() { return 0 }
+            out.put_u32_le(pos,(stop-size).to_u32())
+            out.put_u32_le(pos+4,stop.to_u32())
+        }
+    }
+    out.push_u32_le(options.len().to_u32())
+    out.push_u32_le(meta.to_u32())
+    out.push_u32_le(PARSE_CONTEXT)
+    let result = out.view_of()
+    if result.len() <= dest.len() { let _ = std.slice.copy_bytes(mut dest,result) }
+    result.len().to_u32()
+}
+
+priv fn prepared_document(source: str, data: [u8]) -> Option<Document> {
+    let n = data.len()
+    if n < 12 || std.bytes.load_u32_le(data,n-4) != PARSE_CONTEXT { return .None }
+    let raw = std.bytes.load_u32_le(data,n-12).to_u64()
+    let records = raw + std.bytes.load_u32_le(data,n-8).to_u64()
+    if raw == 0 || raw >= records || records > n-12 || (n-12-records) % RECORD_BYTES != 0 { return .None }
+    .Some(analyze_context(source,data[0..raw],[],true,true,data[raw..records],data[records..n-12]))
+}
+
+// Suppress a scan only where it could not affect alignment, identity,
+// peer discovery, or the work limit. A complex case still reads the
+// complete original messages. The index never decides a positive match.
+priv fn opening_filter(source: str, doc: Document, table: [u8], at: u64, mut keys: Set<u32>) -> bool {
+    if at == 0 || at > 2048 || table.len() != at*RECORD_BYTES || doc.headers.len() != 1 { return false }
+    let h = doc.headers[0]
+    let n = doc.rows.len()-1
+    if h.forward || h.format != 3 || h.body >= n || doc.rows[h.body].level != 0 ||
+        reply_owner(header_text(h.sender)).is_empty() { return false }
+    // Per prior: header walk, alignment, scoring, possible replay.
+    let bound = 4*n*at
+    for p in 0..at {
+        bound += 2*std.bytes.load_u32_le(table,p*RECORD_BYTES+16).to_u64()
+        if bound >= 262144 { return false }
+    }
+    for i in h.body..n {
+        let row = doc.rows[i]
+        if row.blank { continue }
+        let key = opening_key(line(source,row).trim_view())
+        if key == 0 { return false }
+        let _ = keys.insert(key)
+    }
+    true
+}
+
+test "original first line of the quoted message can be omitted for identity" {
+    let source = "Now.\nFrom: Kim <k@lab.example>\nSent: Friday\nPlease confirm the scheduled delivery.\nCan we collect on Monday?"
+    let options = "{\"thread\":{\"at\":2,\"index\":{\"messages\":[{\"id\":\"other\",\"body\":\"An unrelated request.\"},{\"id\":\"earlier\",\"from\":\"k@lab.example\",\"body\":\"Good morning.\\nPlease confirm the scheduled delivery.\\nCan we collect on Monday?\"}]}}}"
+    let doc = test_context(source,options)
+    assert doc.headers[0].message_id == "earlier" && doc.rows[0].kind == 1
+}
+
+test "invariant normalized links and CRLF preserve an inline answer" {
+    let source = "Now.\r\nFrom: Sam <s@bay.example>\r\nSent: Monday\r\n**Please review the order.**\r\nI will call.\r\n[Confirm the date.](https://bay.example)\r\nShould we ask for a van?"
+    let options = "{\"history\":{\"maxDepth\":4},\"thread\":{\"at\":1,\"index\":{\"messages\":[{\"id\":\"original\",\"from\":\"s@bay.example\",\"body\":\"Please review the order.\\nConfirm the date.\\nShould we ask for a van?\"}]}}}"
+    let doc = test_context(source,options)
+    assert doc.limit == 4 && doc.headers[0].message_id == "original" && doc.rows[4].kind == 1 && doc.rows[5].kind == 2
+}
+
+test "counterexample a changed request cannot identify the original message" {
+    let source = "Now.\nFrom: Kim <k@lab.example>\nSent: Friday\nPlease cancel the scheduled delivery.\nCan you stop the driver?"
+    let options = "{\"thread\":{\"at\":1,\"index\":{\"messages\":[{\"id\":\"earlier\",\"from\":\"k@lab.example\",\"body\":\"Please confirm the scheduled delivery.\\nCan we collect on Monday?\"}]}}}"
+    let doc = test_context(source,options)
+    assert doc.headers[0].message_id.is_empty() && doc.rows[0].kind == 1
+}
+
+priv fn test_context(source: str, options: str) -> Document {
+    let state: [u8; 2048] = [0; 2048]
+    let n = prepare_context(options,mut state).to_u64()
+    let packed = std.bytes.Bytes.new()
+    packed.push_str(options)
+    packed.push_bytes(state[0..n])
+    prepared_document(source,packed.view_of()) ?? Document {}
+}

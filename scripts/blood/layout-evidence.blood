@@ -1,0 +1,203 @@
+namespace mail
+
+test "original a policy link after a request to read it belongs to a footer" {
+    assert layout_footer("Please read our [privacy policy](https://port.example/privacy).")
+}
+
+test "invariant a page heading can label the policy URL directly" {
+    assert layout_footer("Mentions légales : https://port.example/legal")
+}
+
+test "counterexample a request to change the policy is authored text" {
+    assert !layout_footer("Please change our [privacy policy](https://port.example/privacy).")
+}
+
+test "original a registered office can give a named location" {
+    assert layout_footer("Registered office: Willow Quay")
+}
+
+test "invariant a field naming corporate officers is also legal evidence" {
+    assert layout_footer("Geschäftsführung: Hilde Stern")
+}
+
+test "counterexample a question about the registered office remains visible" {
+    assert !layout_footer("Registered office: can you send the new number?")
+}
+
+// A legal heading on its own, a labelled address, or a request to consult
+// the organization's policy page are all footer evidence. Questions and
+// changes to those details remain prose, even next to an existing card.
+priv fn layout_footer(raw: str) -> bool {
+    if raw.is_empty() || raw.len() > 8192 { return false }
+    let text = raw.trim_view()
+    if text.contains("![") && (text.starts_with("![") || text.starts_with("[![")) {
+        let f = line_features(raw,0)
+        if f.image { return true }
+    }
+    let value = if text.contains("*") || text.contains("_") { text.to_owned().replace("*","").replace("_","") } else { text.to_owned() }
+    let lower = std.text.lower(value)
+    layout_legal(value,lower)
+}
+
+priv fn layout_legal(value: str, lower: str) -> bool {
+    if lower.contains("?") || lower.contains("？") || post_script(lower) { return false }
+    let sep = lower.find(":") ?? lower.len()
+    let label = lower[0..sep].trim_view()
+    if lower.len() <= 400 && notice_exact(lower.trim_matches(":").trim_matches("：").trim_view(),LEGALNOTICEHEADING) { return true }
+    if lower.len() >= 26 && row_disclaimer(lower) { return true }
+    if sep < lower.len() {
+        let rest = lower[sep+1..lower.len()].trim_view()
+        if (web(rest) || rest.starts_with("<http") || (rest.starts_with("[") && rest.contains("]("))) &&
+            (notice_exact(label,PAGELINKLABEL) || notice_exact(label,LEGALNOTICEHEADING) || notice_exact(label,POLICYPAGE)) { return true }
+        let officer = notice_exact(label,OFFICERDE)
+        let office = notice_exact(label,POSTALSEAT)
+        let registered = word(REGISTRY_WORDS,label) || word(REGISTERNUMBERLABEL_WORDS,label) || word(REGISTERCOURT_WORDS,label)
+        if officer || office || registered || word(DISCLAIMERHEADING_WORDS,label) {
+            if ((office || registered) && digit(rest)) || legal_row(value) { return true }
+            if notice_request(rest) { return false }
+            let at = value.find(":") ?? return false
+            for part in value[at+1..value.len()].clone().split(" ") {
+                if part.len() >= 3 && std.text.is_ascii_lower(part.byte(0)) && std.text.is_ascii_lower(part.byte(1)) &&
+                    std.text.is_ascii_lower(part.byte(2)) && !word(CONJUNCTION_WORDS,part) && !word(PARTICLE_WORDS,part) { return false }
+            }
+            return true
+        }
+    }
+    if lower.contains("](") && notice_contains(lower,POLICYPAGE,false) {
+        let at = lower.find("[") ?? return false
+        let lead = lower[0..at].trim_view()
+        if notice_contains(lead,PRIVACYHEADING,true) ||
+            (notice_contains(lead,NOTICEREQUESTS,true) && notice_contains(lead,POLICYLINKLEAD,false) &&
+            notice_contains(lead,COMPANYPOSSESSIVE,false)) {
+            let start = at
+            while start < lower.len() {
+                let open = lower.find_from("[",start) ?? break
+                let close = lower.find_from("]",open+1) ?? break
+                if notice_contains(lower[open+1..close],POLICYPAGE,true) { return true }
+                start = close+1
+            }
+        }
+    }
+    if notice_contains(lower,REGISTERLEAD,true) {
+        let begin = value.find(" ") ?? return false
+        let place = value[begin+1..value.len()].trim_view()
+        if word(REGISTERCOURT_WORDS,value[0..begin]) && personal_name(place) { return true }
+        return layout_register(value,lower)
+    }
+    if digit(lower) && row_registry(lower) { return true }
+    false
+}
+
+test "original a chamber identifier may follow a company name" {
+    assert layout_register("Dunes Ltd, KvK 98765432", "dunes ltd, kvk 98765432")
+}
+
+test "invariant court and register number can occur after an address" {
+    assert layout_register("Port AG, Amtsgericht Nordheim HRB 4321", "port ag, amtsgericht nordheim hrb 4321")
+}
+
+test "counterexample a currency amount after a tax label is not a registry number" {
+    assert !layout_register("VAT 1200 USD", "vat 1200 usd")
+}
+
+// A compact identifier can occur inside an address line. The tax label,
+// chamber code or registration word needs a number in the same field.
+priv fn layout_register(value: str, lower: str) -> bool {
+    if lower.len() > 2048 || lower.contains("?") { return false }
+    if (try lower.find(":")) is .Ok(colon) {
+        let label = lower[0..colon].trim_view()
+        if notice_exact(label,CORPORATESEAT) || notice_exact(label,OFFICER) {
+            let at = value.find(":") ?? return false
+            let raw = value[at+1..value.len()].trim_view()
+            if !raw.is_empty() && (personal_name(raw) || registered_officer(raw) || registered_office(raw)) { return true }
+        }
+    }
+    if !digit(lower) { return registered_location(lower) }
+    if !lower.contains("rcs") && !lower.contains("r.c.s.") &&
+        (numbered_tax(lower) || (registered_number(lower) && decimal_key(lower).len() >= 6)) { return true }
+    if notice_contains(lower,REGISTRATIONSENTENCE,false) && notice_contains(lower,NUMBERWORD,false) && decimal_key(lower).len() >= 5 { return true }
+    let i: u64 = 0
+    while i < lower.len() {
+        let start = i
+        while i < lower.len() && lower.byte(i) != 32 && lower.byte(i) != 58 && lower.byte(i) != 44 && lower.byte(i) != 124 { i += 1 }
+        let stop = i
+        while i < lower.len() && (lower.byte(i) == 32 || lower.byte(i) == 58 || lower.byte(i) == 44 || lower.byte(i) == 124) { i += 1 }
+        if stop <= start || stop-start > 30 || i == lower.len() { continue }
+        let label = lower[start..stop]
+        let code = word(REGISTERCODE_WORDS,label)
+        let tax = !code && word(TAX_WORDS,label)
+        if !code && !tax { continue }
+        let number = i
+        let min: u64 = 8
+        if code && (label == "hrb" || label == "hra") { min = 2 }
+        if code && (label == "rcs" || label == "r.c.s.") {
+            if !notice_letter(lower,number) { continue }
+            number = (lower.find_from(" ",number) ?? continue)+1
+            min = 9
+        }
+        if (tax || label == "rea" || label == "r.e.a.") && notice_letter(lower,number) {
+            let country = number
+            while number < lower.len() && std.text.is_ascii_alpha(lower.byte(number)) { number += 1 }
+            let identity = label == "cif" || label == "nif" || label == "nip"
+            if number-country > 3 || (number-country < 2 && !identity) { continue }
+            min = if identity { 7 } else { 5 }
+        }
+        let digits: u64 = 0
+        while number < lower.len() {
+            let c = lower.byte(number)
+            if std.text.is_ascii_digit(c) { digits += 1 }
+            else if c != 32 && c != 46 && c != 45 && c != 47 { break }
+            number += 1
+        }
+        if digits >= min && !notice_letter(lower,number) { return true }
+    }
+    false
+}
+
+test "original wrapped legal clauses retain the confidentiality notice" {
+    let run = [line_features("This email is confidential and intended solely for",0),
+        line_features("the addressee. If you are not the intended recipient,",1),
+        line_features("please notify the sender and delete this email.",2)]
+    assert wrapped_legal(run)
+}
+
+test "invariant a wrap between two complete legal sentences" {
+    let run = [line_features("This email is confidential and intended solely for the addressee.",0),
+        line_features("If you are not the intended recipient, please delete it.",1)]
+    assert wrapped_legal(run)
+}
+
+test "counterexample a request beside a disclaimer remains authored" {
+    let run = [line_features("This email is confidential and intended solely for the addressee.",0),
+        line_features("Please send the draft tomorrow.",1)]
+    assert !wrapped_legal(run)
+}
+
+priv fn wrapped_legal(lines: [LineFeatures]) -> bool {
+    if lines.len() < 2 { return false }
+    let text = ""
+    let width: u64 = 0
+    let closed = true
+    for f in lines {
+        if f.rule { continue }
+        if f.question || f.digits > 0 || f.protected_line || f.text.is_empty() || text.len() > 4096 { return false }
+        let piece = std.text.lower(f.text)
+        if !closed && (width < 45 || (!lf_lower(std.text.decode_char(f.text,0).c) &&
+            !notice_contains(piece,LAYOUTTERM,false) && !notice_contains(piece,PRINTEDMAIL,false))) { return false }
+        if !text.is_empty() { text.push(" ") }
+        text.push(piece)
+        closed = f.text.ends_with(".") || f.text.ends_with("!")
+        width = f.chars
+    }
+    if !closed || !notice_contains(text,LAYOUTCLAUSE,true) { return false }
+    let start: u64 = 0
+    while start < text.len() {
+        let end = std.num.min(text.find_from(". ",start) ?? text.len(),text.find_from("! ",start) ?? text.len())
+        let part = text[start..end].trim_view()
+        if (start != 0 && !notice_contains(part,LAYOUTCLAUSE,true)) || !notice_contains(part,LAYOUTTERM,false) { return false }
+        start = end+2
+    }
+    row_disclaimer(text) || disclaimer_sentences(text) ||
+        (notice_contains(text,THISMESSAGE,false) && notice_contains(text,UNAUTHORISEDTHIRDPARTY,false) &&
+        (notice_contains(text,RECIPIENTRESTRICTION,false) || notice_contains(text,MISTAKE,false)))
+}

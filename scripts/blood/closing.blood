@@ -104,6 +104,16 @@ test "counterexample initials in a question are not a signoff" {
 priv fn closing_kind(text: str) -> u32 {
     if text.len() > 128 || text.is_empty() || text.contains("?") || text.contains("@") || text.contains(":") ||
         text.contains("|") || digit(text) { return 0 }
+    // Each joined greeting, named signoff and place-qualified closing
+    // starts with a catalog phrase. Leave all punctuation and Unicode
+    // to the full grammar, including abbreviations and quoted names.
+    if (try text.find(" ")) is .Ok(first) {
+        let plain = first > 0
+        for i in 0..first {
+            if !std.text.is_ascii_alpha(text.byte(i)) { plain = false; break }
+        }
+        if plain && !indexed_word(CLOSINGLEAD_WORDS, CLOSINGLEAD_INDEX, text[0..first]) { return 0 }
+    }
     let tier = single_closing(text)
     if tier != 0 { return tier }
     if !text.contains(" ") { return 0 }
@@ -246,4 +256,18 @@ priv fn indexed_lower(words: str, offsets: [u16], key: str) -> bool {
 priv fn indexed_word(words: str, offsets: [u16], key: str) -> bool {
     if key.is_empty() || key.len() > 160 { return false }
     indexed_lower(words, offsets, std.text.lower(key))
+}
+
+test "original a place after the signoff preserves closing evidence" {
+    assert closing_kind("Kind regards from Northborough") == 1
+}
+
+test "invariant punctuation and a name follow the signoff" {
+    assert closing_kind("Kind regards, Val") == 5
+    assert closing_kind("!Have a nice day!") == 4
+    assert closing_kind("Schöne Grüße und bis bald") == 2
+}
+
+test "counterexample authored prose before a place remains visible" {
+    assert closing_kind("Meet me from Monday") == 0
 }

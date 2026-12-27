@@ -1,0 +1,74 @@
+namespace mail
+
+test "original an original-message banner in a forward opens nested history" {
+    let source = "For review.\nBegin forwarded message:\nPlease see below.\n-----Original Message-----\nEarlier note."
+    let text = test_nested(source)
+    assert text.contains("\"kind\":\"history\",\"depth\":2")
+    assert text.contains("\"value\":\"Earlier note.\"")
+    assert analyze(source,"",[]).rows[3].kind == 1
+}
+
+test "invariant spaces and a different length rule inside a forward" {
+    let source = "Begin forwarded message:\r\n-- Original Message ----\r\nEarlier question?"
+    let text = test_nested(source)
+    assert text.contains("\"kind\":\"history\",\"depth\":2")
+    assert text.contains("\"value\":\"Earlier question?\"")
+    assert analyze(source,"",[]).rows[1].kind == 1
+}
+
+test "counterexample quoted wording and an incomplete rule keep the question visible" {
+    let source = "Begin forwarded message:\n-- Original Message\nCan I edit that label?"
+    let text = test_nested(source)
+    assert !text.contains("\"kind\":\"history\"")
+    assert text.contains("-- Original Message\\nCan I edit that label?")
+    assert analyze(source,"",[]).rows[1].kind == 1
+}
+
+// A worded separator is enough to open another mail *inside* known history.
+// A top-level separator still needs a sender and date before hiding anything.
+priv fn inner_banner(source: str, row: Row) -> bool {
+    if row.opaque || row.stop - row.content > 1200 { return false }
+    let label = line(source, row).trim_view()
+    label.starts_with("--") && label.ends_with("--") && word(ORIGINAL_WORDS, label.to_owned().trim_matches("-").trim_view())
+}
+
+test "original adjacent nested banners and a marked mail share one quote section" {
+    let source = "Begin forwarded message:\n> Older note.\nBegin forwarded message:\nAnother note."
+    let text = test_nested(source)
+    assert text.contains("\"value\":\"> Older note.\\nBegin forwarded message:\\nAnother note.\",\"quoted\"")
+    assert text.contains("\"kind\":\"history\",\"depth\":2,\"quoteDepth\":0")
+}
+
+test "invariant a ruled banner after multiple quote markers also shares the section" {
+    let source = "Begin forwarded message:\r\n>> Can we meet?\r\n--- Original Message ---\r\nOlder."
+    let text = test_nested(source)
+    assert text.contains("\"value\":\">> Can we meet?\\r\\n--- Original Message ---\\r\\nOlder.\",\"quoted\"")
+    assert text.contains("\"kind\":\"history\",\"depth\":2,\"quoteDepth\":2")
+}
+
+test "counterexample an answer between two quotes belongs to the forwarding author" {
+    let source = "Begin forwarded message:\n> Older note.\nMy answer.\nBegin forwarded message:\nAnother note."
+    let text = test_nested(source)
+    assert text.contains("\"value\":\"My answer.\\n\"")
+    assert !text.contains("\"value\":\"> Older note.\\nMy answer.")
+}
+
+test "original a quoted attribution after a forwarded note starts its own history" {
+    let source = "Begin forwarded message:\nFor reference.\nOn Monday, Lee wrote:\n> Which port?"
+    let doc = analyze(source, "", [])
+    assert doc.rows[0].kind == 1 && doc.rows[1].kind == 1
+    assert doc.rows[2].kind == 2 && doc.rows[3].kind == 2
+}
+
+test "invariant a wrapped forward with an answer after the attribution" {
+    let source = "For review.\r\n---- Forwarded message ----\r\n\r\nOn Wednesday, Mira wrote:\r\n>> Where is it?\r\nAt the dock."
+    let doc = analyze(source, "", [])
+    assert doc.rows[1].kind == 1 && doc.rows[3].kind == 2 && doc.rows[4].kind == 2
+    assert doc.rows[5].kind == 1
+}
+
+test "counterexample an unaffiliated quote in a forward remains part of its content" {
+    let source = "Begin forwarded message:\nFor reference.\n> Which port?\nPlease confirm."
+    let doc = analyze(source, "", [])
+    assert doc.rows[0].kind == 1 && doc.rows[2].kind == 1 && doc.rows[3].kind == 1
+}

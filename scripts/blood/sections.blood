@@ -13,6 +13,7 @@ priv struct Row {
     proof: u32 = 0
     intro: u64 = 0
     boundary: bool = false
+    client_start: bool = false
 }
 
 priv struct Heading {
@@ -48,11 +49,33 @@ priv struct Document {
     unmatched: u64 = 0
     limit: u64 = 8
     layout: bool = true
+    nested_mail: bool = false
+}
+
+// Match a complete catalog entry without allocating a delimited search key.
+// Keys cannot contain a separator, so no overlapping match can start inside one.
+priv fn catalog_has(table: str, key: str) -> bool {
+    if key.is_empty() { return false }
+    let from: u64 = 1
+    while from + key.len() < table.len() {
+        let start = std.bytes.find(table, from, table.len(), key)
+        let end = start + key.len()
+        if end >= table.len() { return false }
+        if table.byte(start-1) == '|' && table.byte(end) == '|' { return true }
+        from = end
+    }
+    false
 }
 
 priv fn word(table: str, candidate: str) -> bool {
-    !candidate.is_empty() && candidate.len() <= 160 && !candidate.contains("|") &&
-        table.contains("|${std.text.lower(candidate)}|")
+    if candidate.is_empty() || candidate.len() > 160 { return false }
+    let fold = false
+    for i in 0..candidate.len() {
+        let c = candidate.byte(i)
+        if c == '|' { return false }
+        if c >= 128 || (c >= 'A' && c <= 'Z') { fold = true }
+    }
+    if fold { catalog_has(table, std.text.lower(candidate)) } else { catalog_has(table, candidate) }
 }
 
 priv fn digit(s: str) -> bool {
@@ -69,6 +92,7 @@ priv fn rows_of(source: str) -> Vec<Row> {
     let unit: u64 = 0
     let fence: u8 = 0
     let width: u64 = 0
+    let interior: u64 = 0
     while at < source.len() || rows.is_empty() {
         let start = at
         let first = unit
@@ -87,17 +111,26 @@ priv fn rows_of(source: str) -> Vec<Row> {
         }
         let content = start
         while content < stop && content - start < 3 && source.byte(content) == ' ' { content += 1 }
-        let opaque = fence != 0
+        // Only a completed pair protects its interior. Preserve marker
+        // lines and incomplete examples as source for the ordinary scan.
+        let opaque = false
         if content < stop && (source.byte(content) == 96 || source.byte(content) == '~') {
             let c = source.byte(content)
             let end = content
             while end < stop && source.byte(end) == c { end += 1 }
-            if fence == 0 && end - content >= 3 {
-                fence = c
-                width = end - content
-                opaque = true
-            } else if c == fence && end - content >= width && source[end..stop].trim_view().is_empty() {
-                fence = 0
+            if end - content >= 3 && (end - content <= 5 || width > 5 || end < stop) {
+                if fence == 0 {
+                    fence = c
+                    width = end - content
+                    interior = rows.len()+1
+                } else if c == fence && end - content >= width && source[end..stop].trim_view().is_empty() {
+                    for j in interior..rows.len() {
+                        rows[j].opaque = true
+                        rows[j].level = 0
+                        rows[j].content = rows[j].start
+                    }
+                    fence = 0
+                }
             }
         }
         let level: u64 = 0
@@ -149,8 +182,8 @@ priv fn telephone(text: str) -> bool {
 priv fn has_term(table: str, text: str) -> bool {
     let i: u64 = 0
     while i < table.len() {
-        let end = table.find_from("|", i) ?? table.len()
-        if end > i && text.contains(table[i..end]) { return true }
+        let end = std.bytes.find_byte(table, i, table.len(), '|')
+        if end > i && end-i <= text.len() && std.bytes.find(text, 0, text.len(), table[i..end]) < text.len() { return true }
         i = end + 1
     }
     false
@@ -207,36 +240,38 @@ priv fn dotted_company(source: str, rows: [Row], first: u64, end: u64) -> bool {
 }
 
 priv fn signatures(source: str, mut doc: Document, owner: str, layout: bool) {
+    let mobile = ClientScan {}
+    let in_forward = false
     let n = doc.rows.len() - 1
     let delimiter = n
     let i: u64 = 0
     while i < n {
         let row = doc.rows[i]
-        if row.intro != 0 && doc.headers[row.intro - 1].forward { break }
+        if row.intro != 0 && doc.headers[row.intro-1].forward {
+            // An unruled pasted envelope can still end before an explicit
+            // signature or client footer. Do not infer a signer inside it.
+            if doc.headers[row.intro-1].format == 0 || line(source,row).starts_with("--") { break }
+            in_forward = true
+        }
         if row.opaque || row.kind != 1 || row.level != 0 || row.blank {
             i += 1
             continue
         }
         let text = line(source, row)
-        if mobile_footer(source, mut doc, i) {
+        if mobile_footer(source, mut doc, i, mut mobile) {
             i += 1
             continue
         }
-        let explicit = source[row.start..row.stop] == "-- "
-        if explicit && delimiter == n { delimiter = i }
-        let bare = text == "--"
-        if bare && !explicit {
-            let below = i+1
-            while below < n && doc.rows[below].blank && !doc.rows[below].opaque { below += 1 }
-            if below < n && doc.rows[below].kind == 1 && doc.rows[below].level == 0 {
-                let v = line(source,doc.rows[below]).trim_view()
-                let p = v.find(":") ?? v.len()
-                if p < v.len() && p <= 64 && (word(FROM_WORDS,v[0..p]) || word(SUBJECT_WORDS,v[0..p]) ||
-                    word(RECIPIENT_WORDS,v[0..p])) { i += 1; continue }
-            }
+        let raw = source[row.start..row.stop]
+        if signature_delimiter(raw) {
+            let rule = explicit_rule(raw)
+            if rule && delimiter == n { delimiter = i }
+            i = std.num.max(i+1,delimited_footer(source,mut doc,i,owner,rule))
+            continue
         }
-        if !explicit && !bare && i > 0 && !doc.rows[i - 1].blank && line(source, doc.rows[i - 1]) == text && doc.rows[i - 1].kind == 1 { i += 1; continue }
-        let form = if !explicit && !bare { closing_kind(text) } else { 0 }
+        if in_forward { i += 1; continue }
+        if i > 0 && !doc.rows[i - 1].blank && line(source, doc.rows[i - 1]) == text && doc.rows[i - 1].kind == 1 { i += 1; continue }
+        let form = closing_kind(text)
         if layout && form == 5 && i > 0 && i + 1 == n {
             let at = text.rfind(",") ?? text.len()
             let name = text[std.num.min(at + 1, text.len())..text.len()].trim_view()
@@ -246,14 +281,14 @@ priv fn signatures(source: str, mut doc: Document, owner: str, layout: bool) {
             i += 1
             continue
         }
-        if i == 0 && !explicit && !bare && form != 2 { i += 1; continue }
-        let possible = form != 0
-        if !explicit && !possible && !bare { i += 1; continue }
+        if i == 0 && form != 2 { i += 1; continue }
+        if form == 0 { i += 1; continue }
         let prior = i
         while prior > 0 && doc.rows[prior - 1].blank { prior -= 1 }
-        if prior > 0 && possible {
+        if prior > 0 {
             let above = line(source, doc.rows[prior - 1])
             if card_question(above) { i += 1; continue }
+            if above.ends_with(":") && attribution(above,prior) is .Some(_) { i += 1; continue }
             if above.ends_with(":") && above.len() < 128 && (has_term(DELIVERY_WORDS, std.text.lower(above)) || (i + 1 < n && doc.rows[i + 1].blank)) { i += 1; continue }
         }
         let gratitude = form == 3 || form == 4
@@ -276,30 +311,26 @@ priv fn signatures(source: str, mut doc: Document, owner: str, layout: bool) {
         let images: u64 = 0
         let deep_link = false
         let identity = form == 5
+        let established = identity
+        let channels = false
+        let suffix = n
         let details = false
         let stop = n
-        let core = n
         let placeholder = false
+        let interruption = false
         while end < n && end - i <= 64 {
             let child = doc.rows[end]
             if child.opaque || child.level > 0 || child.kind != 1 || child.intro != 0 { break }
             let value = line(source, child)
+            if signature_delimiter(source[child.start..child.stop]) { break }
+            // A client footer establishes its own signer and evidence.
+            if mobile_line(value) && ends_mobile_run(source,doc.rows,end,mut mobile) { protected = true; break }
             if child.blank { separate = true; end += 1; continue }
             // Another closing starts a new candidate. Contact evidence below
             // it cannot turn an earlier unconfirmed sign-off into a card.
-            if possible && !phone && !website && !mailbox && !registered &&
-                (value == text || (identity && signoff(value))) { break }
-            if (explicit || bare) && value.len() <= 800 && value.ends_with(":") && value.contains("@") &&
-                attribution(value,end+1) is .Some(_) {
-                core = end+1
-                end += 1
-                continue
-            }
-            if (explicit || bare) && value.trim_view() == "--" {
-                core = end + 1
-                end += 1
-                continue
-            }
+            if value.len() <= 240 && (value == text || signoff(value)) && single_closing(value) == 1 { break }
+            if !channels && !established && end-i <= 6 && value.len() <= 128 &&
+                (company(value) || is_team_signature(value) || personal_name(value) && client_person(value)) { established = true }
             if value.starts_with("[") && value.ends_with("]") && !value.contains("](") && value.contains(":") { placeholder = true }
             if (phone && mailbox && !registered && value.starts_with("\\") && company_rule(value)) || value.starts_with("___") || value.starts_with("---") || value.starts_with("-- ") { break }
             if gratitude && value.starts_with("![") && !identity && !phone && !mailbox { protected = true; break }
@@ -320,19 +351,21 @@ priv fn signatures(source: str, mut doc: Document, owner: str, layout: bool) {
                 continue
             }
             if contact && !phone && value.contains(":") && value.len() < 200 && has_term(DELIVERY_WORDS, std.text.lower(value)) { break }
+            if (value.ends_with(":") || value.ends_with("：")) && attribution(value,end) is .Some(_) { break }
             if (identity || end > i + 1) && card_objection(value) && (!doc.rows[end - 1].blank || (!phone && !mailbox && !website)) {
                 if (mailbox || phone || website) && (notice_request(std.text.lower(value)) || authored(value)) { break }
                 protected = true
                 break
             }
-            let registration = value.len() <= 320 && digit(value) && registered_number(std.text.lower(value))
-            if registration { registered = true }
+            let registry = value.len() <= 320 && digit(value) && registered_number(std.text.lower(value))
+            if registry { registered = true }
+            let registration = registry || (channels && !doc.rows[end-1].blank && !authored(value) && registration_clause(value))
             let number = !registration && telephone(value)
-            let after_card = (mailbox || phone || website || (explicit && identity)) && doc.rows[end - 1].blank
+            let after_card = (mailbox || phone || website) && doc.rows[end - 1].blank
             let address = value.contains("@") && !value.contains(" ")
             let web = !address && !value.contains(" ") && (value.starts_with("www.") || value.starts_with("https://") || value.starts_with("http://"))
             if after_card && number && phone { break }
-            if !explicit && number && !phone && !phone_label(value) && !value.contains("://") && !value.contains("|") {
+            if number && !phone && !phone_label(value) && !value.contains("://") && !value.contains("|") {
                 protected = true
                 break
             }
@@ -358,12 +391,13 @@ priv fn signatures(source: str, mut doc: Document, owner: str, layout: bool) {
                 }
                 break
             }
+            if (mailbox || phone || website) && value.ends_with(",") && notice_contains(std.text.lower(value),SALUTATION,true) { interruption = true }
+            if ((value.starts_with("* ") || value.starts_with("- ")) && (channels || established || authored(value))) ||
+                public_header(value,false) || mobile_line(value) { interruption = true }
             if !phone && !mailbox && !number && !address && postal_locality(value) { locality = true }
             separate_before = separate
-            if number || site || address { images = 0 }
-            if (explicit || bare) && (number || site || address || registration || postal_locality(value) || inline_image(value) || legal_row(value)) {
-                core = end + 1
-            }
+            if number || site || address { images = 0; channels = true }
+            else if channels && suffix == n && !registration && !inline_image(value) && !layout_footer(value) { suffix = end }
             if number { phone = true; phones += 1 }
             else if site {
                 website = true
@@ -381,34 +415,35 @@ priv fn signatures(source: str, mut doc: Document, owner: str, layout: bool) {
                 shared = domain < owner.len() && word(ROLEMAILBOX_WORDS, value[0..split]) && owner[domain..owner.len()] == value[split..value.len()]
             }
             else if !identity && !digit(value) && !value.contains(":") && value.len() <= 64 {
-                identity = value.contains(" ") || explicit || (bare && word(TEAMNOUN_WORDS, value) && i > 0 && doc.rows[i-1].blank && end+1 < n && doc.rows[end+1].blank) || (value.len() > 2 && value.byte(0) >= 224 && value.len() <= 24 && end == i + 1)
+                identity = value.contains(" ") || (value.len() > 2 && value.byte(0) >= 224 && value.len() <= 24 && end == i + 1)
                 full = end == i + 1 && identity
             } else { details = true }
             end += 1
         }
-        if bare && core == n && i + 1 < end && line(source, doc.rows[i + 1]).contains(":") && !phone && !mailbox && !website { i += 1; continue }
-        if protected && !explicit { i += 1; continue }
-        let at_boundary = end == n || doc.rows[end].kind == 2 || doc.rows[end].intro != 0
-        if possible && end < n && doc.rows[end].intro != 0 && doc.headers[doc.rows[end].intro - 1].forward && !contact && (phone || website) { i += 1; continue }
-        if possible && !owner.is_empty() && website && !mailbox && !full && identity && i + 2 < n {
+        if protected || (channels && !established && !joined && (!identity || suffix < n)) { i += 1; continue }
+        let at_marker = end < n && doc.rows[end].kind == 1 && signature_delimiter(source[doc.rows[end].start..doc.rows[end].stop])
+        let at_boundary = end == n || doc.rows[end].kind == 2 || doc.rows[end].intro != 0 || at_marker
+        if end < n && doc.rows[end].intro != 0 && doc.headers[doc.rows[end].intro - 1].forward && !contact && (phone || website) { i += 1; continue }
+        if !owner.is_empty() && website && !mailbox && !full && identity && i + 2 < n {
             let from = owner_address(owner)
             let at = from.find("@") ?? from.len()
             let who = if doc.rows[i + 1].blank { i + 2 } else { i + 1 }
             if at < from.len() && !same_mailbox(line(source, doc.rows[who]), from[0..at]) &&
                 !source[row.start..doc.rows[end].start].contains(from[at + 1..from.len()]) { i += 1; continue }
         }
-        if possible && end < n && doc.rows[end].level > 0 && prior > 0 && doc.rows[0].kind == 2 { i += 1; continue }
+        if end < n && doc.rows[end].level > 0 && prior > 0 && doc.rows[0].kind == 2 { i += 1; continue }
         let sender = layout && contact && (locality || (gratitude && details && text.ends_with(",") && separate_before) || (separate_before && !doc.rows[i + 1].blank)) && phone && identity && !joined
         let more = !at_boundary && end < n && (speech(line(source, doc.rows[end])) ||
             (owner.is_empty() && !website && doc.rows[end - 1].blank &&
                 !legal_row(line(source, doc.rows[end])) && !meeting_ahead(source, doc.rows, end)))
-        if explicit && core == n && end < n && end - i > 64 { core = i + 1 }
-        let certain = explicit || (bare && end < n && (doc.rows[end].level > row.level || doc.rows[end].kind == 2)) ||
-            (bare && core < n && at_boundary) || (bare && (at_boundary || (identity && (details || phone || (!owner.is_empty() && i + 1 < n && same_mailbox(line(source, doc.rows[i + 1]), owner[0..owner.find("@") ?? owner.len()]))) && end < n && authored(line(source, doc.rows[end])))) && (identity || mailbox || phone)) ||
+        let certain =
             ((form == 1 || form == 5) && identity && phone && !spaced_suffix && (!separate_before || contact) &&
                 ((mailbox && (contact || owner.is_empty() || (shared && !locality && !dotted_company(source, doc.rows, i, end))) && (contact || details || at_boundary) && (at_boundary || stop < n || contact || (details && !more && !dotted_company(source, doc.rows, i, end)))) ||
                   (website && full && !deep_link && phones == 1 && at_boundary)))
-        if placeholder && !explicit { certain = false }
+        if form == 1 && established && suffix == n && !spaced_suffix && !at_marker && !placeholder &&
+            ((!separate_before && !locality) || contact) && (mailbox && website && (contact || owner.is_empty() && end == n) ||
+                phone && website && !mailbox && end == n) { certain = true }
+        if interruption || placeholder || at_marker { certain = false }
         if form == 3 && !at_boundary && (!phone || (!owner.is_empty() && mailbox && !contact)) { i += 1; continue }
         if layout && form == 1 && end > i + 2 && doc.rows[i + 2].blank && team_label(line(source, doc.rows[i + 1])) &&
             !mailbox && !phone && !website {
@@ -419,39 +454,111 @@ priv fn signatures(source: str, mut doc: Document, owner: str, layout: bool) {
             i += 2
             continue
         }
-        if layout && form != 0 && end > i + 2 && !mailbox && !phone && !website &&
-            personal_name(line(source, doc.rows[i + 1])) && (hint_note(line(source, doc.rows[i + 2])) ||
-                (doc.rows[i + 2].blank && i + 3 < n && !line(source, doc.rows[i + 1]).contains(" ") && hint_note(line(source, doc.rows[i + 3])))) {
-            doc.rows[i].kind = 3
-            doc.rows[i].proof = 1
-            doc.rows[i + 1].kind = 3
-            doc.rows[i + 1].proof = 1
-            i += 2
+        let numbered = at_boundary && form <= 2 && end == i + 2 && numbered_label(line(source, doc.rows[i + 1]))
+        let first_name = i+1
+        while first_name < end && doc.rows[first_name].blank { first_name += 1 }
+        let who = if first_name < end { line(source,doc.rows[first_name]).trim() } else { "" }
+        let person = !who.is_empty() && (personal_name(plain_line(who)) || team_label(who))
+        let signer = false
+        let full_name = false
+        if person {
+            let f = line_features(who,first_name)
+            signer = team_label(who) || (signer_kind(who,f) == 1 && !hint_note(f.text))
+            full_name = signer && f.name_like && f.words >= 2 && f.words <= 4 && !signatory_team(f.text)
+        }
+        // A short status or absence notice below a signer stays authored.
+        // A standalone title cannot supply the writer for a closing.
+        let note_row = i+2
+        if note_row < n && doc.rows[note_row].blank && !who.contains(" ") { note_row += 1 }
+        if layout && signer && form <= 2 && first_name == i+1 && !mailbox && !phone && !website &&
+            (end == n || doc.rows[end].kind != 1) && note_row < end && hint_note(line(source,doc.rows[note_row])) && !line(source,doc.rows[note_row]).ends_with(":") {
+            closing_mark(mut doc,i,first_name,first_name+1,false)
+            i = first_name+1
             continue
         }
-        let numbered = at_boundary && form <= 2 && end == i + 2 && numbered_label(line(source, doc.rows[i + 1]))
-        let named = at_boundary && end == i + 2 && form <= 3 && (personal_name(line(source, doc.rows[i + 1])) || team_label(line(source, doc.rows[i + 1])))
+        let last = end == n || doc.rows[end].kind != 1 || (at_marker && !company(who)) ||
+            (doc.rows[end].intro != 0 && doc.headers[doc.rows[end].intro-1].forward)
+        let named = last && end == i + 2 && signer && (form <= 2 || (form == 3 && full_name && text.ends_with(",")))
         let named_owner = if layout && named && form == 1 && !owner.is_empty() && prior > 0 &&
             (only_names_above(source, doc.rows, prior) || (prior == i && line(source, doc.rows[i+1]).contains(" ") && personal_name(line(source, doc.rows[i+1]))) || (prior > 1 && source[0..row.start].contains(owner) && source[0..row.start].contains("\n${line(source, doc.rows[i + 1])} "))) {
             let local = owner_address(owner)
             same_mailbox(line(source, doc.rows[i + 1]), local[0..local.find("@") ?? local.len()])
         } else { false }
-        let titled = at_boundary && end == i + 3 && (form == 1 || (form == 2 && text.contains(" "))) && personal_name(line(source, doc.rows[i + 1])) &&
+        let titled = last && end == i + 3 && (form == 1 || (form == 2 && text.contains(" "))) && personal_name(line(source, doc.rows[i + 1])) &&
             personal_name(line(source, doc.rows[i + 2]))
-        let professional = at_boundary && form == 1 && end == i + 4 &&
+        let professional = last && form == 1 && end == i + 4 &&
             personal_name(line(source, doc.rows[i + 1])) && personal_name(line(source, doc.rows[i + 2])) &&
             company(line(source, doc.rows[i + 3])) && !hint_note(line(source, doc.rows[i + 2]))
-        let short_name = at_boundary && form == 1 && end == i + 4 && doc.rows[i + 2].blank &&
+        let short_name = last && form == 1 && end == i + 4 && doc.rows[i + 2].blank &&
             personal_name(line(source, doc.rows[i + 1])) && line(source, doc.rows[i + 3]).len() <= 32 &&
             !signoff(line(source, doc.rows[i + 3])) && !authored(line(source, doc.rows[i + 3])) && !hint_note(line(source, doc.rows[i + 3]))
-        let inferred = possible && layout && (professional || short_name || numbered || named || titled || (identity && (registered || phone || contact || (at_boundary && (relay || (owner.is_empty() && mailbox && (end == n || end > i + 5)) || website)))))
-        if !explicit && !at_boundary && stop == n && (!certain || authored(line(source, doc.rows[end])) || !meeting_ahead(source, doc.rows, end)) {
+        // Preserve inline replies and examples inside an otherwise
+        // plausible contact card. A leave notice can be part of a card.
+        if !certain && (mailbox || phone || website) {
+            for j in first_name+1..end {
+                let item = line(source,doc.rows[j])
+                if item.is_empty() { continue }
+                if item == who || item == line(source,doc.rows[j-1]) ||
+                    item.starts_with("```") || item.starts_with("~~~") ||
+                    (item.len() < 128 && !item.contains(":") && !item.contains("@") && !digit(item) &&
+                    hint_note(item) && !personal_name(item) && !notice_contains(std.text.lower(item),LEAVE,false)) {
+                    interruption = true
+                    break
+                }
+            }
+        }
+        // A logo alone cannot corroborate a phone number. When a
+        // standalone card ends the letter, let layout check for authored
+        // prose above. A following question also needs its own assessment.
+        if phone && !mailbox && !website && !registered && phones == 1 {
+            if !details || (images > 0 && (at_boundary || (end < n && (line(source,doc.rows[end]).trim_view().ends_with("?") || line(source,doc.rows[end]).trim_view().ends_with("？"))))) {
+                interruption = true
+            }
+        }
+        let inferred = layout && !interruption && (at_boundary || !gratitude || phone && mailbox) && (signer || joined || phone && mailbox || numbered) &&
+            (professional || short_name || numbered || named || titled || (identity && (registered || phone || contact ||
+                (at_boundary && (relay || (owner.is_empty() && mailbox && (end == n || end > i + 5)) || website)))))
+        if !at_boundary && stop == n && (!certain || authored(line(source, doc.rows[end])) || !meeting_ahead(source, doc.rows, end)) {
             while end > i + 1 && doc.rows[end - 1].blank { end -= 1 }
         }
         if layout && inferred && full && form == 1 && phone && website && !mailbox && !deep_link && !at_boundary &&
             escaped_tail(source, mut doc, i, end, n) { i = n; continue }
+        if layout && titled && !owner.is_empty() && first_name == i+1 && !channels && prior == i && signer &&
+            closing_sender(who,owner_address(owner)) {
+            closing_mark(mut doc,i,first_name,end,true)
+            i = end
+            continue
+        }
+        if certain && suffix < end && contact && !registered && !joined {
+            let item = line(source,doc.rows[suffix])
+            if !item.contains(":") && !digit(item) && !item.contains("@") && personal_name(item) {
+                if end == n && layout && end == suffix+1 {
+                    doc.rows[suffix].kind = 3
+                    doc.rows[suffix].proof = 1
+                }
+                end = suffix
+            }
+        }
+        if established && form == 1 && phone && website && !mailbox && suffix < end &&
+            postal_locality(line(source,doc.rows[suffix])) && !locality && !interruption && !separate_before {
+            // Position evidence ends at the locality. It cannot cover a
+            // continuation or override an objection from a following row.
+            if end == n || doc.rows[end].kind == 2 || doc.rows[end].level > 0 {
+                stop = suffix
+                certain = true
+                if layout { for j in suffix+1..end { doc.rows[j].kind = 3; doc.rows[j].proof = 1 } }
+                end = suffix+1
+            } else { end = suffix }
+        }
+        if inferred && !certain && !named_owner && !registered && !joined {
+            if end < n && single_closing(line(source,doc.rows[end])) == 1 { i += 1; continue }
+            if !mailbox && !locality && ((website && !phone) || (!website && phones == 1 && gratitude && owner.is_empty())) &&
+                !corroborated_channel(source,doc.rows,first_name,end,owner,website) { i += 1; continue }
+        }
         if certain || inferred || named_owner {
-            let start = if gratitude && !named && !certain && !(sender && text.ends_with(",")) {
+            let thanked = form == 3 && full_name && first_name <= i+2 && text.ends_with(",") &&
+                word(ENGLISHTHANKS_WORDS,text[0..text.len()-1].trim_view())
+            let start = if gratitude && !named && !thanked && !certain && !(sender && text.ends_with(",")) {
                 if form == 4 && text.contains(" ") && end > i + 2 && !dotted_company(source, doc.rows, i, end) { i + 2 } else { i + 1 }
             } else { i }
             if gratitude && sender && locality && i + 2 < n && line(source, doc.rows[i + 2]).contains(" ") && !personal_name(line(source, doc.rows[i + 2])) {
@@ -463,8 +570,7 @@ priv fn signatures(source: str, mut doc: Document, owner: str, layout: bool) {
             for j in start..end {
                 doc.rows[j].kind = 3
                 if j >= stop { doc.rows[j].proof = 2 }
-                else if (explicit || bare) && j >= core && !doc.rows[j].blank { doc.rows[j].proof = 1 }
-                else if sender && !explicit { doc.rows[j].proof = 4 }
+                else if sender { doc.rows[j].proof = 4 }
                 else if !certain && !named_owner { doc.rows[j].proof = 1 }
             }
             i = end
@@ -498,11 +604,18 @@ priv fn analyze_with_history(source: str, options: [u8], ranges: [Range], allow_
 }
 
 priv fn analyze_options(source: str, options: [u8], ranges: [Range], allow_nested: bool, allow_layout: bool) -> Document {
+    analyze_context(source,options,ranges,allow_nested,allow_layout,[],[])
+}
+
+priv fn analyze_context(source: str, options: [u8], ranges: [Range], allow_nested: bool, allow_layout: bool,
+    metadata: [u8], table: [u8]) -> Document {
     let doc = Document { rows: rows_of(source) }
-    let stream = std.json.Cursor.new(options)
+    let stream = if metadata.is_empty() { std.json.Cursor.new(options) } else { std.json.Cursor.new(metadata) }
     let fields = parse_fields(stream)
-    let thread_field = fields.thread ?? std.json.Cursor.new("{}")
-    let conversation = saved_option(mut thread_field)
+    let conversation: Option<std.json.Cursor> = .None
+    if fields.has_thread {
+        if (try stream.field("thread")) is .Ok(input) { conversation = .Some(input) }
+    }
     let owner = fields.sender.clone()
     let direct = !owner.is_empty()
     let earlier = false
@@ -561,6 +674,9 @@ priv fn analyze_options(source: str, options: [u8], ranges: [Range], allow_neste
             doc.limit = if nested { cap } else { 0 }
         }
     }
+    if !metadata.is_empty() {
+        if (try std.json.Cursor.new(options).field("thread")) is .Ok(original) { conversation = .Some(original) }
+    }
     if !allow_nested { doc.limit = 0 }
     doc.layout = layout
     introductions(source, mut doc)
@@ -568,7 +684,7 @@ priv fn analyze_options(source: str, options: [u8], ranges: [Range], allow_neste
     for r in ranges { supplied.push(r) }
     for r in supplied { apply_range(source, mut doc, r) }
     if !options.is_empty() && (!doc.headers.is_empty() || source.contains(">")) {
-        if conversation is .Some(thread) { refine(source, mut doc, thread) }
+        if conversation is .Some(thread) { refine(source, mut doc, thread,options,table) }
     }
     signatures(source, mut doc, owner, layout)
     if layout || !owner.is_empty() { bare_card(source, mut doc, owner) }
@@ -615,6 +731,8 @@ priv fn analyze_options(source: str, options: [u8], ranges: [Range], allow_neste
         contact_context(source,mut doc)
         late_card(source,mut doc)
     }
+    if layout && supplied.is_empty() && conversation is .None { layout_runs(source,mut doc,owner_address(owner)) }
+    fill_signature_gaps(mut doc)
     normalize_signature_gaps(mut doc)
     doc
 }

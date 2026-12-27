@@ -91,7 +91,7 @@ priv fn senderless_card(source: str, mut doc: Document) {
     }
     if !signed && company_rule(above) && name != n { signed = true }
     if standalone && signed { return }
-    let free_prose = above.contains(" ") && !digit(above) && !above.contains("@") && !above.contains("://") &&
+    let free_prose = !closing_list(above) && above.contains(" ") && !digit(above) && !above.contains("@") && !above.contains("://") &&
         !personal_name(above) && !authored(above) && (above.find(" ") ?? 0) != (above.rfind(" ") ?? 0)
     if !signed && (closing_kind(above) != 0 || doc.rows[from-1].kind == 3) { return }
     if signed { start = from-1 }
@@ -280,4 +280,22 @@ test "counterexample joined address at the end of the letter" {
     let v = "The valve is fixed.\n\nKind regards\n\nJo Smith\nLakeside Print Ltd | South Lane 11 | 40210 Newport\n\nE-Mail: jo.smith@lakeside.example | Web: www.lakeside.example\nTel 0211 5550147"
     let doc = analyze(v, "", [])
     assert doc.rows[2].kind == 3 && doc.rows[8].proof == 1
+}
+
+test "original a bullet inside an address list cannot establish authored prose" {
+    let source = "Station Ltd\n12345 Northport\nOwl Street 99\n* one item\nHead of Operations\nStation Ltd\n+44 20 7946 0101\nwww.station.example"
+    let doc = analyze(source,"",[])
+    assert doc.rows[0].kind == 1 && doc.rows[3].kind == 1 && doc.rows[5].kind == 1 && doc.rows[7].kind == 1
+}
+
+test "invariant another phone and bullet type retain the complete list" {
+    let source = "Station Ltd\r\nwww.station.example\r\n12345 Northport\r\nOwl Street 99\r\n- another office\r\nHead of Operations\r\nStation Ltd\r\n+44 20 7946 0112\r\nwww.station.example"
+    let doc = analyze(source,"",[])
+    assert doc.rows[0].kind == 1 && doc.rows[4].kind == 1 && doc.rows[6].kind == 1 && doc.rows[8].kind == 1
+}
+
+test "counterexample prose above the address list supports the separate card" {
+    let source = "Here is the draft.\n12345 Northport\nOwl Street 99\n* one item\nHead of Operations\nStation Ltd\n+44 20 7946 0101\nwww.station.example"
+    let doc = analyze(source,"",[])
+    assert doc.rows[0].kind == 1 && doc.rows[3].kind == 1 && doc.rows[5].kind == 3 && doc.rows[7].proof == 1
 }

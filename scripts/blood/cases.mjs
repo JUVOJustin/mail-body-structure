@@ -105,7 +105,7 @@ export const parser = async (scenario, target, json = false) => {
     const { transport } = await import("./bridge.mjs");
 
     const invoke = load(
-      { wasm: `${scenario}-Oz`, compact: `${scenario}-compact` }[target] ??
+      { wasm: `${scenario}-O3`, compact: `${scenario}-compact` }[target] ??
         target
     );
 

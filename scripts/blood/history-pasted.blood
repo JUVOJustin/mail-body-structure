@@ -1,0 +1,148 @@
+namespace mail
+
+test "original pasted sender uses later fields to confirm the copy, without consuming prose" {
+    let source = "From: Lea <lee@bay.example>\nSent: Monday 08:15\nNote\nTo: Alex\nCopy"
+    let text = test_nested(source)
+    assert text.contains("\"kind\":\"forward\"") && !text.contains("\"to\":")
+    assert text.contains("\"value\":\"Note\\nTo: Alex\\nCopy\"")
+}
+
+test "invariant a reordered pasted block can include an unfamiliar field" {
+    let source = "Sent: Monday 08:15\r\nFrom: Lea <lee@bay.example>\r\nAgenda: Sailing\r\nWhat time?"
+    let text = test_nested(source)
+    assert text.contains("\"kind\":\"forward\"") && text.contains("\"mailbox\":\"lee@bay.example\"")
+    assert analyze(source,"",[]).rows[2].kind == 1
+}
+
+test "counterexample two fields with no additional evidence do not introduce a mail" {
+    let source = "From: Lea <lee@bay.example>\nSent: Monday 08:15\nNote\nWhat time?"
+    assert !test_nested(source).contains("\"quoted\"")
+}
+
+test "original a broken sender-led header retains its original message banner" {
+    let source = "---- Original Message ----\nFrom: Lea <lee@bay.example>\nNote\nSent: Friday 10:00\nTo: Alex\nEnd"
+    let text = test_nested(source)
+    assert text.contains("\"format\":\"banner\"") && !text.contains("\"mailbox\":")
+    assert analyze(source,"",[]).rows[2].kind == 1
+}
+
+test "invariant empty presentation marks between fields do not interrupt a header" {
+    let source = "From: Lea <lee@bay.example>\r\n```\r\nSubject: Trip\r\nSent: Wednesday 08:15\r\nNote"
+    let text = test_nested(source)
+    assert text.contains("\"format\":\"header\"") && text.contains("\"subject\":\"Trip\"")
+    assert analyze(source,"",[]).rows[2].kind == 1
+}
+
+test "counterexample an unsupported original message label stays literal" {
+    let source = "---- Original Message ----\nFrom: Lea <lee@bay.example>\nNote\nSent: Friday 10:00\nEnd"
+    assert !test_nested(source).contains("\"quoted\"")
+}
+
+test "original nearby forward banner keeps a dated envelope inside the copy" {
+    let source = "Begin forwarded message:\nNote\nFrom: Lea <lee@bay.example>\nSent: Monday 08:15\nSubject: Trip\nReply."
+    assert test_nested(source).contains("\"kind\":\"history\",\"depth\":2")
+    assert analyze(source,"",[]).rows[2].kind == 1
+}
+
+test "invariant a short forward preface can contain a gap" {
+    let source = "Begin forwarded message:\r\n\r\nReview.\r\nFrom: Jo <jo@dock.example>\r\nSent: Sunday 12:00\r\nReply."
+    assert test_nested(source).contains("\"kind\":\"history\",\"depth\":2")
+    assert analyze(source,"",[]).rows[3].kind == 1
+}
+
+test "counterexample a distant banner cannot demote independent Outlook history" {
+    let source = "Begin forwarded message:\nNote\nReply\nAlso\nFrom: Lea <lee@bay.example>\nSent: Monday 08:15\nSubject: Trip\nReply."
+    assert analyze(source,"",[]).rows[4].kind == 2
+}
+
+test "original repeated senders open history before the first full nested header" {
+    let source = "Yes.\n-- \nFrom: Erik <erik@bay.example>\nFrom: Lea <lee@bay.example>\nSent: Monday 08:15\nReply."
+    let text = test_nested(source)
+    assert text.contains("\"kind\":\"history\",\"depth\":2")
+    assert analyze(source,"",[]).rows[1].kind == 2
+}
+
+test "invariant a blank between consecutive senders preserves the history boundary" {
+    let source = "Yes.\r\nFrom: Robin <robin@bay.example>\r\n\r\nFrom: Jo <jo@bay.example>\r\nSent: Friday 10:00\r\nDraft."
+    assert analyze(source,"",[]).rows[1].kind == 2
+}
+
+test "counterexample prose before a new sender is not part of the header" {
+    let source = "Yes.\nFrom: Robin <robin@bay.example>\nPlease confirm.\nFrom: Jo <jo@bay.example>\nSent: Friday 10:00\nDraft."
+    let doc = analyze(source,"",[])
+    assert doc.rows[1].kind == 1 && doc.rows[2].kind == 1 && doc.rows[3].kind == 2
+}
+
+// Outlook accepts duplicate fields while the nested reader starts a new
+// envelope at a second sender. Keep the lead inside the outer history.
+priv fn prior_sender_start(source: str, rows: [Row], first: u64, body: u64) -> u64 {
+    if !public_header(line(source,rows[first]),true) { return first }
+    let at = first
+    let start = first
+    while at > 0 && body-at < 8 {
+        at -= 1
+        let row = rows[at]
+        if row.opaque || row.level != 0 || row.intro != 0 || row.stop-row.start > 1600 { break }
+        if row.blank { continue }
+        let v = line(source,row).trim_view()
+        if public_header(v,true) { start = at; continue }
+        if public_header(v,false) { continue }
+        if start < first && (signature_delimiter(v) || quote_rule(v)) { start = at }
+        break
+    }
+    start
+}
+
+test "original a pasted mail can end before a delimited signature" {
+    let source = "From: Jo <jo@bay.example>\nSent: Monday 08:15\nSubject: Sailing\nNote.\n-- \nVal"
+    let doc = analyze(source,"",[])
+    assert doc.rows[3].kind == 1 && doc.rows[4].kind == 3 && doc.rows[5].kind == 3
+    assert test_nested(source).contains("\"kind\":\"forward\"")
+}
+
+test "invariant a reordered pasted mail can end before a mobile footer" {
+    let source = "Sent: Monday 10:00\r\nFrom: Lea <lee@bay.example>\r\nTo: Alex\r\nCall me.\r\nSent from my iPhone"
+    let doc = analyze(source,"",[])
+    assert doc.rows[3].kind == 1 && doc.rows[4].kind == 3
+    assert test_nested(source).contains("\"kind\":\"forward\"")
+}
+
+test "counterexample a request under a bare separator in a pasted message is still authored" {
+    let source = "From: Lea <lee@bay.example>\nSent: Monday 08:15\nSubject: Sailing\nNote.\n--\nPlease confirm."
+    let doc = analyze(source,"",[])
+    assert doc.rows[4].kind == 1 && doc.rows[5].kind == 1
+}
+
+test "original a timestamp in a generic field confirms a pasted block" {
+    let source = "From: Lea <lee@bay.example>\nSent: Tuesday\nAgenda: 12:00\nCan I go?"
+    assert test_nested(source).contains("\"kind\":\"forward\"")
+}
+
+test "invariant a numeric date confirms an unfamiliar label in the copied block" {
+    let source = "From: Jo <jo@bay.example>\r\nSent: Monday\r\nReview: 2025-03-24\r\nAny news?"
+    assert test_nested(source).contains("\"kind\":\"forward\"")
+}
+
+test "counterexample a bare number in a generic field cannot confirm a copied header" {
+    let source = "From: Lea <lee@bay.example>\nSent: Monday\nAgenda: 2026\nCan I go?"
+    assert !test_nested(source).contains("\"quoted\"")
+}
+
+test "original repeated senders without a preceding reply are visible" {
+    let source = "From: Mira <mira@bay.example>\nFrom: Jo <jo@bay.example>\nSent: Monday 08:15\nDraft."
+    assert !test_nested(source).contains("\"quoted\"")
+    assert analyze(source,"",[]).rows[2].kind == 1
+}
+
+test "invariant introductory whitespace cannot supply an earlier reply" {
+    let source = "\r\n\r\nFrom: Jo <jo@bay.example>\r\n\r\nFrom: Robin <robin@bay.example>\r\nDate: Friday 10:00\r\nQuestion?"
+    assert !test_nested(source).contains("\"quoted\"")
+    assert analyze(source,"",[]).rows[4].kind == 1
+}
+
+test "counterexample a message preceding repeated senders supplies the reply" {
+    let source = "Reply.\nFrom: Mira <mira@bay.example>\nFrom: Jo <jo@bay.example>\nSent: Monday 08:15\nDraft."
+    let doc = analyze(source,"",[])
+    assert doc.rows[0].kind == 1 && doc.rows[1].kind == 2 && doc.rows[2].kind == 2
+    assert test_nested(source).contains("\"kind\":\"history\",\"depth\":2")
+}

@@ -1,0 +1,39 @@
+namespace mail
+
+test "original an empty Markdown marker extends the quote through the gap" {
+    let source = "Begin forwarded message:\n> Quoted.\n```\nAnswer."
+    let text = test_nested(source)
+    assert text.contains("\"value\":\"> Quoted.\\n```\\n\",\"quoted\"")
+    assert text.contains("\"value\":\"Answer.\"")
+}
+
+test "invariant a nested gap under a deeper marker retains its line endings" {
+    let source = "Begin forwarded message:\r\n>> Previous question?\r\n```\r\nReply."
+    let text = test_nested(source)
+    assert text.contains("\"value\":\">> Previous question?\\r\\n```\\r\\n\",\"quoted\"")
+    assert text.contains("\"value\":\"Reply.\"")
+}
+
+test "counterexample a ruled boundary closes the deeper quoted mail" {
+    let source = "Begin forwarded message:\n> Quoted.\n___\nAnswer."
+    let text = test_nested(source)
+    assert text.contains("\"value\":\"> Quoted.\\n\",\"quoted\"")
+    assert text.contains("\"value\":\"___\\nAnswer.\"")
+}
+
+// Match the normalized text used for quote depth. A presentation-only row
+// has no text to resume the parent, but a formatting rule is significant.
+priv fn history_gap(source: str, row: Row) -> bool {
+    let v = line(source, row).trim_view()
+    if v.is_empty() { return true }
+    let first = v.byte(0)
+    if row.opaque || (first != 96 && first != 42 && first != 95) { return false }
+    let ruled = v.len() >= 3
+    for i in 0..v.len() {
+        let c = v.byte(i)
+        if c == 42 || c == 95 { continue }
+        if c != 96 && c != 32 && c != 9 { return false }
+        ruled = false
+    }
+    !ruled
+}

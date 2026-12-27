@@ -713,6 +713,9 @@ priv fn fold_notices(source: str, mut doc: Document, owner: str) {
     if prev.kind == 3 {
         let heading = if start + 1 < end && opening.len() <= 120 && notice_exact(std.text.lower(opening), PRIVACYHEADING) { start + 1 } else { start }
         let kind = card_notice(notice_text(source, doc.rows.view_of(), heading, end), prev.proof)
+        // A device line establishes no company identity for a short
+        // confidentiality statement below it.
+        if kind == 1 && prev.proof == 0 && mobile_line(line(source,prev)) { return }
         if kind == 1 && heading == start && prev.proof == 1 {
             let label = line(source, prev)
             if label.len() <= 120 && notice_exact(std.text.lower(label), PRIVACYHEADING) &&
@@ -1249,4 +1252,22 @@ test "invariant adjacent notice and reversed contact channels" {
 test "counterexample an authored request to call a company is not a contact card" {
     let doc = analyze("Ready.\n\nRegards,\n\nAutomated message. Do not reply.\n\nPlease call Harbor Ltd.\nTel. +49 30 5550188\nwww.harbor.example","",[])
     assert doc.rows[2].kind == 1 && doc.rows[6].kind == 1 && doc.rows[8].kind == 1
+}
+
+test "original a device footer cannot corroborate a short confidentiality statement" {
+    let source = "We can proceed.\nSent from my iPhone\nThis email is confidential and intended solely for the addressee."
+    let doc = analyze(source,"",[])
+    assert doc.rows[0].kind == 1 && doc.rows[1].kind == 3 && doc.rows[1].proof == 0 && doc.rows[2].kind == 1
+}
+
+test "invariant app promotion and an alternate notice stay separate" {
+    let source = "We can proceed.\r\nGet Outlook for iOS\r\nThis communication is confidential and intended solely for the addressee."
+    let doc = analyze(source,"{\"from\":\"robin@station.example\"}",[])
+    assert doc.rows[0].kind == 1 && doc.rows[1].kind == 3 && doc.rows[2].kind == 1
+}
+
+test "counterexample a full signed card lends evidence to a short notice" {
+    let source = "We can proceed.\nBest regards,\nRobin Lane\nTel: +44 20 7946 0101\nrobin@station.example\nThis email is confidential and intended solely for the addressee."
+    let doc = analyze(source,"{\"from\":\"robin@station.example\"}",[])
+    assert doc.rows[0].kind == 1 && doc.rows[1].kind == 3 && doc.rows[5].kind == 3
 }

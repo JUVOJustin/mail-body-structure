@@ -20,9 +20,17 @@ priv fn render_html(source: str, options: [u8], mut out: std.bytes.Bytes) {
 @export("mail_parse")
 pub fn parse(kind: u32, bytes: [u8], options: [u8], mut dest: [u8]) -> u32 {
     let op = kind
+    if kind == PREPARE_CONTEXT {
+        if op != 1 && op != PREPARE_CONTEXT { return 0 }
+        return prepare_context(options,mut dest)
+    }
     let source = std.text.from_utf8_slice(bytes) ?? return 0
     let out = std.bytes.Bytes.with_capacity(512 + source.len() + std.num.min(source.len(), 65536))
-    if op == 2 { render_html(source, options, mut out) }
+    if op == 65539 || (op == 1 && kind == 65539) {
+        let doc = analyze(source,options,[])
+        object_document(source,doc,mut out)
+    }
+    else if op == 2 { render_html(source, options, mut out) }
     else if op == 11 { public_helper(source, options, mut out) }
     else if op == 3 { snapshot(source, options, mut out) }
     else if op == 6 { serialize(source, options, mut out) }
@@ -38,8 +46,8 @@ pub fn parse(kind: u32, bytes: [u8], options: [u8], mut dest: [u8]) -> u32 {
     else if op == 18 { convert_mail(source, options, mut out) }
     else if op == 17 { adapt_text(source, options, mut out) }
     else {
-        let doc = analyze(source, options, [])
-        if op == 1 { document(source, doc, plain_links(source, doc), mut out) }
+        let doc = if kind == PARSE_CONTEXT { prepared_document(source,options) ?? return 0 } else { analyze(source, options, []) }
+        if op == 1 || op == PARSE_CONTEXT { document(source, doc, plain_links(source, doc), mut out) }
         else if op == 4 { compact(source, doc, mut out) }
         else { return 0 }
     }

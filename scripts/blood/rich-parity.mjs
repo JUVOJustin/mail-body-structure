@@ -26,7 +26,7 @@ const results = [];
 
 const converters = [
   ["full", transport(invoke, 18)],
-  ["speed", transport(load("convert-Oz"), 18)],
+  ["speed", transport(load("convert-O3"), 18)],
   ["compact", transport(load("convert-compact"), 18)],
 ];
 

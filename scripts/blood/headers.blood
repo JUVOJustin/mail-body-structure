@@ -1,6 +1,10 @@
 namespace mail
 
 priv fn header_block(source: str, rows: [Row], first: u64) -> Option<Heading> {
+    read_envelope(source, rows, first, false)
+}
+
+priv fn read_envelope(source: str, rows: [Row], first: u64, forwarded: bool) -> Option<Heading> {
     let h = Heading { body: first, format: 3 }
     let opening = line(source, rows[first]).to_owned()
     let named = opening.ends_with(":") && opening.len() <= 120 && !opening.contains(".") &&
@@ -17,13 +21,16 @@ priv fn header_block(source: str, rows: [Row], first: u64) -> Option<Heading> {
     }
     let list: u32 = 0
     let continued: u64 = 0
+    let fields: u64 = 0
+    let led = false
+    let outlook = false
     let field_start = h.body
     for i in field_start..std.num.min(rows.len() - 1, field_start + 24) {
         if i >= field_start + 8 + continued { break }
         if rows[i].opaque || rows[i].level != rows[first].level { break }
         if rows[i].stop - rows[i].content > 1600 { break }
         let text = header_field(line(source, rows[i]))
-        if text.is_empty() { list = 0; continue }
+        if text.is_empty() || (text.contains("`") && plain_line(text).is_empty()) { list = 0; continue }
         if text.starts_with("[") && text.contains("](") {
             let close = text.find("](") ?? break
             let end = text.find("):") ?? break
@@ -37,7 +44,7 @@ priv fn header_block(source: str, rows: [Row], first: u64) -> Option<Heading> {
             let prev = line(source, rows[i - 1]).trim_view()
             if !text.contains("@") && !text.ends_with(",") && !text.ends_with(";") && !prev.ends_with(",") && (!prev.ends_with(";") || prev.ends_with("&gt;")) { break }
             if list == 1 { h.recipient.push(" "); h.recipient.push(text) }
-            else { h.cc.push(" "); h.cc.push(text) }
+            else if list == 2 { h.cc.push(" "); h.cc.push(text) }
             h.body = i + 1
             continued += 1
             continue
@@ -46,28 +53,54 @@ priv fn header_block(source: str, rows: [Row], first: u64) -> Option<Heading> {
         if sep >= text.len() || sep > 80 { break }
         let key = text[0..sep].trim().replace("\\", "")
         let value = text[sep + 1..text.len()].trim_view()
-        // Unmarked Outlook history begins at the sender field. A pasted
-        // date followed by a mailbox is not an envelope on its own.
-        if !banner && i == field_start && rows[first].level == 0 && !word(FROM_WORDS, key) { return .None }
+        let sender = word(FROM_WORDS, key)
+        if fields == 0 { led = sender }
         if word(FORMFIELD_WORDS, key) { form = true }
-        if word(FROM_WORDS, key) {
+        if sender {
             if !h.sender.is_empty() { break }
             h.sender = header_text(value)
-        } else if word(DATE_WORDS, key) { h.date = value.to_owned() }
-        else if word(RECIPIENT_WORDS, key) { h.recipient = value.to_owned(); list = 1 }
-        else if word(SUBJECT_WORDS, key) {
-            h.subject = value.to_owned()
+        } else if word(DATE_WORDS, key) {
+            if h.date.is_empty() { h.date = value.to_owned() }
+            if led && continued == 0 { outlook = true }
+        } else if word(RECIPIENT_WORDS, key) {
+            if h.recipient.is_empty() { h.recipient = value.to_owned(); list = 1 }
+            else { list = 3 }
+        } else if word(SUBJECT_WORDS, key) {
+            if h.subject.is_empty() { h.subject = value.to_owned() }
             let prefix = value.find(":") ?? value.len()
             if prefix < value.len() && word(FORWARD_WORDS, value[0..prefix]) && (!word(REPLY_WORDS, value[0..prefix]) || word(LABELLEDFORWARD_WORDS, "${key}:${value[0..prefix]}")) {
                 h.forward = true
             }
-        } else if word(COPY_WORDS, key) { h.cc = value.to_owned(); list = 2 }
-        else if !word(PRIORITY_WORDS, key) { break }
+        } else if word(COPY_WORDS, key) {
+            if h.cc.is_empty() { h.cc = value.to_owned(); list = 2 }
+            else { list = 3 }
+        } else if !word(PRIORITY_WORDS, key) { break }
+        fields += 1
         h.body = i + 1
     }
     if !h.sender.is_empty() && !h.date.is_empty() &&
         (h.sender.contains("@") || !h.subject.is_empty() || banner) &&
-        (digit(h.date) || (!form && (h.sender.contains("@") || word(WEEKDAY_WORDS, h.date)))) { return .Some(move h) }
+        (digit(h.date) || (!form && (h.sender.contains("@") || word(WEEKDAY_WORDS, h.date)))) {
+        // Outlook history begins with a sender and reaches the date without
+        // leaving its labelled fields. A pasted envelope also permits a
+        // different order or wrapped recipients, but stays visible.
+        if rows[first].level == 0 && !h.forward && (!outlook || first == 0) {
+            let pasted = earlier_envelope(source, rows, field_start, field_start+1)
+            if pasted || forwarded { h.forward = true }
+            else if !outlook { return .None }
+        }
+        if outlook && forwarded && rows[first].level == 0 && !h.forward {
+            for j in first-std.num.min(first,3)..first {
+                if rows[j].intro != 0 && forward_intro(line(source,rows[j]).trim_view()) { h.forward = true; break }
+            }
+        }
+        return .Some(move h)
+    }
+    if banner && !rule && !h.forward {
+        let start = field_start
+        while start < rows.len()-1 && rows[start].blank { start += 1 }
+        h.forward = start < rows.len()-1 && earlier_envelope(source,rows,start,start+1)
+    }
     if banner && h.forward { return .Some(Heading { body: first + 1, format: 2, forward: true }) }
     .None
 }
@@ -91,11 +124,20 @@ priv fn introductions(source: str, mut doc: Document) {
             i+2 < n && doc.rows[i+1].blank && doc.rows[i+2].level == row.level {
             found = attribution(label,i+1)
         }
-        if found is .None && (colon || label.starts_with("--")) { found = header_block(source, doc.rows, i) }
+        if found is .None && (colon || label.starts_with("--")) {
+            let forwarded = !doc.headers.is_empty() && doc.headers[doc.headers.len()-1].forward
+            found = read_envelope(source, doc.rows, i, forwarded)
+        }
         if found is .Some(h) {
             let body = h.body
-            if i == 0 && row.level == 0 && h.format == 3 && h.sender.contains("@") && !h.subject.is_empty() && digit(h.date) {
-                h.forward = true
+            if !h.forward && h.format == 3 && row.level == 0 && i > 0 {
+                let start = prior_sender_start(source,doc.rows,i,body)
+                if start < i {
+                    let before = start
+                    while before > 0 && doc.rows[before-1].blank { before -= 1 }
+                    if before == 0 { i = body; continue }
+                    for j in start..i { doc.rows[j].kind = 2 }
+                }
             }
             doc.headers.push(h)
             doc.rows[i].intro = doc.headers.len()
@@ -109,12 +151,20 @@ priv fn history(mut doc: Document, earlier: bool) {
     let thread = false
     let rest = false
     let body = false
+    let gap: u64 = 0
     let i: u64 = 0
     while i < n {
         let row = doc.rows[i]
         if row.intro != 0 {
             let h = doc.headers[row.intro - 1]
-            if h.forward && !rest && (!thread || row.level == 0) { break }
+            // Forwarded content stays visible. Keep scanning for independent
+            // attribution plus quotation evidence later in the message.
+            if h.forward && !rest && (!thread || row.level == 0) {
+                i = std.num.max(i + 1, h.body)
+                gap = i
+                body = true
+                continue
+            }
             if h.format == 3 && row.level == 0 && !body && !earlier { break }
             let below = h.body
             while below < n && doc.rows[below].blank { below += 1 }
@@ -123,14 +173,20 @@ priv fn history(mut doc: Document, earlier: bool) {
             if h.format == 3 && row.level == 0 { rest = true }
             thread = true
         }
-        if !row.blank { body = true }
         if rest || (thread && (row.level > 0 || row.intro != 0)) { doc.rows[i].kind = 2 }
+        if !row.blank {
+            // Gaps between quotes stay in history. A neighbouring authored
+            // line keeps the blank on its own side instead.
+            if gap < i && doc.rows[i].kind == 2 && (gap == 0 || doc.rows[gap-1].kind == 2) {
+                for j in gap..i { doc.rows[j].kind = 2 }
+            }
+            gap = i + 1
+            body = true
+        }
         i += 1
     }
-    let last = n
-    while last > 0 && doc.rows[last - 1].blank { last -= 1 }
-    if last > 0 && doc.rows[last - 1].kind == 2 {
-        for k in last..n { doc.rows[k].kind = 2 }
+    if i == n && gap > 0 && gap < n && doc.rows[gap-1].kind == 2 {
+        for j in gap..n { doc.rows[j].kind = 2 }
     }
 }
 

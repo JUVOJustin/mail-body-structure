@@ -333,7 +333,7 @@ priv fn card_reason(rows: [str], above: [str], owned: bool) -> str {
             let row = if i < above.len() { above[i].trim() } else { rows[i-above.len()].trim() }
             if count == 0 && row.is_empty() { continue }
             if count == 0 && closing_kind(plain_line(row)) == 0 { break }
-            if count == 1 && !personal_name(plain_line(row)) { break }
+            if count == 1 && (row.starts_with(">") || !personal_name(plain_line(row))) { break }
             if count == 2 && !row.is_empty() { break }
             if count > 2 && !row.is_empty() && !notice(row) { closing = true; break }
             count += 1

@@ -30,8 +30,10 @@ import {
   relayMailbox,
   contactPhoneLabel,
   contactMailLabel,
+  roleLabel,
   addressLabel,
   academicTitle,
+  courtesyTitle,
   logoWord,
   streetSuffix,
   socialHeading,
@@ -51,6 +53,9 @@ import {
   processingPersonalData,
   addressee,
   disclaimerHeading,
+  disclaimerSentenceStart,
+  prohibition,
+  unauthorised,
   unauthorisedThirdParty,
   requestWord,
   obligationWord,
@@ -94,6 +99,7 @@ import {
   statusWord,
   seasonWish,
   teamNoun,
+  supportNoun,
   event,
   eventChange,
   meetingJoin,
@@ -104,6 +110,7 @@ import {
   attentionHeading,
   relocationWord,
 } from "../../dist/lexicon/speech.js";
+import { layoutTables } from "./layout-tables.mjs";
 import { noticeTables, programs } from "./notices.mjs";
 
 const terms = (item) => Object.values(item.terms).filter(Array.isArray).flat();
@@ -163,6 +170,7 @@ if (!referralEnding) {
 }
 
 const data = {
+  ...layoutTables,
   referralJa: words([referralEnding.groups.ja]),
   referralZh: words([referralEnding.groups.zh]),
   taxNumberLabel: words(
@@ -238,11 +246,21 @@ const data = {
   relayMailbox,
   conjunction: headers.nameConjunction,
   academicTitle,
+  courtesyTitle,
   particle: headers.nameParticle,
   phoneLabel: contactPhoneLabel,
   contactMailLabel,
+  roleLabel,
   addressLabel,
   teamNoun,
+  supportNoun,
+  englishThanks: words(thanks.terms.en),
+  closingLead: words(
+    [closing, looseClosing, closingAbbreviation, thanks, farewell]
+      .flatMap(terms)
+      .flatMap((value) => expand(value.split(" \\p{")[0]))
+      .map((value) => value.split(" ")[0])
+  ),
   abbreviation: closingAbbreviation,
   place: closingPlacePreposition,
   capital: shareCapital,
@@ -271,6 +289,11 @@ const data = {
   platformLink: clients.appPlatformPreposition,
   platform: words(
     terms(clients.appPlatform).map((x) => x.replace("(?: \\d+)?", ""))
+  ),
+  versionedPlatform: words(
+    terms(clients.appPlatform)
+      .filter((x) => x.endsWith("(?: \\d+)?"))
+      .map((x) => x.replace("(?: \\d+)?", ""))
   ),
   brand: words(
     terms(clients.deviceBrand).filter((x) => !x.includes("\\p{Lu}"))
@@ -323,20 +346,45 @@ const data = {
   thanks,
 };
 
+const clientTerms = new Set([
+  ...Object.values(clients),
+  data.mobileLead,
+  data.closingLead,
+  data.mobileTurkish,
+  sentMessageLead,
+]);
+
 const tables = Object.entries(data).map(([name, item]) => {
   const values = [
     ...new Set(
       terms(item)
         .flatMap(expand)
-        .flatMap((v) =>
-          item === closing
-            ? [v.toLowerCase(), v.toLowerCase().normalize("NFD")]
-            : [v.toLowerCase()]
-        )
+        .flatMap((v) => {
+          if (item === data.platform || item === data.versionedPlatform) {
+            return [v];
+          }
+
+          if (item === clients.getAppVerb) {
+            const initial = v.charAt(0).toLowerCase() + v.slice(1);
+
+            return [v, initial, v.normalize("NFD"), initial.normalize("NFD")];
+          }
+
+          const lower = v.toLowerCase();
+
+          return item === closing || clientTerms.has(item)
+            ? [lower, lower.normalize("NFD")]
+            : [lower];
+        })
     ),
   ].toSorted();
 
-  if (item === closing || item === thanks) {
+  if (
+    item === closing ||
+    item === thanks ||
+    name === "mobileLead" ||
+    name === "closingLead"
+  ) {
     const groups = Object.groupBy(values, (term) => Buffer.byteLength(term));
     const max = Math.max(...Object.keys(groups).map(Number));
     const offsets = [0];
@@ -480,6 +528,28 @@ tables.push(
   programs("calendar", [monthName, monthAbbreviation].flatMap(terms)),
   programs("below", terms(belowWord)),
   programs(
+    "layoutClause",
+    terms(disclaimerSentenceStart).map((text) =>
+      text.replace("(?= )", "").replace("(?: \\p{L}+){0,3}", "")
+    )
+  ),
+  programs(
+    "layoutTerm",
+    [confidentiality, addressee, unauthorised, prohibition]
+      .flatMap(terms)
+      .map((term) => `${term}\\p{L}*`)
+  ),
+  programs(
+    "officerDe",
+    officerLabel.terms.de.map((x) => x.replace("[:*/]", "[:/]"))
+  ),
+  programs(
+    "postalSeat",
+    terms(corporateSeat).filter(
+      (term) => !corporateSeat.terms.de.includes(term)
+    )
+  ),
+  programs(
     "officer",
     terms(officerLabel).map((x) => x.replace("[:*/]", "[:/]"))
   ),
@@ -500,16 +570,71 @@ tables.push(
   ),
   programs("credentials", terms(credentialLabel)),
   programs("refLabels", terms(typedReferenceLabel)),
+  programs("germanClosing", closing.terms.de),
+  programs("looseGermanClosing", looseClosing.terms.de),
   ...noticeTables(),
   ...[looseClosing, farewell, determiner].map((item) =>
     programs(item.name, terms(item))
   )
 );
 
-const koreanClosing = readFileSync(
+const signatureLexicon = readFileSync(
   new URL("../../src/signature-lexicon.ts", import.meta.url),
   "utf-8"
-).match(
+);
+
+const joinWords = signatureLexicon.match(
+  /const joinerMark = .*?\(\?:(?<words>[\p{L}|]+)\)/u
+);
+
+if (!joinWords) {
+  throw new Error("Missing compound closing joiners");
+}
+
+tables.push(`priv const CLOSING_JOINERS: str = "|${joinWords.groups.words}|"`);
+
+const deviceInflection = signatureLexicon.match(
+  /const deviceWordsOf = [\s\S]*?\(\?:(?<letters>[a-z|]+)\)\\b/u
+);
+
+const compoundNoun = signatureLexicon.match(
+  /const namesDevice = [\s\S]*?\\p\{L\}\(\?:(?<suffixes>[\p{L}|]+)\)\$/u
+);
+
+if (!compoundNoun || !deviceInflection) {
+  throw new Error("Missing device noun grammar");
+}
+
+const endings = compoundNoun.groups.suffixes.split("|");
+
+tables.push(
+  `priv const DEVICE_ENDINGS: [str; ${endings.length}] = ${JSON.stringify(endings)}`,
+  `priv const DEVICE_INFLECTION: str = "${deviceInflection.groups.letters.replaceAll("|", "")}"`
+);
+
+const clientCase = signatureLexicon.match(
+  /const turkishSent = [^\n]+?\\p\{Ll\}\*(?<ending>\p{Ll}+) /u
+);
+
+if (!clientCase) {
+  throw new Error("Missing Turkish client case ending");
+}
+
+tables.push(`priv const CLIENT_CASE: str = "${clientCase.groups.ending}"`);
+
+const titleConnector = signatureLexicon.match(
+  /const titleConnector =\s*\/\^\(\?:&\|\\\+\|(?<words>[\p{L}|]+)\)\$/u
+);
+
+if (!titleConnector) {
+  throw new Error("Missing title connectors");
+}
+
+tables.push(
+  `priv const TITLECONNECTOR_WORDS: str = "|&|+|${titleConnector.groups.words}|"`
+);
+
+const koreanClosing = signatureLexicon.match(
   /const koreanClosing = [^\n]*\(\?:(?<suffixes>[\p{Script=Hangul}|]+)\)/u
 );
 

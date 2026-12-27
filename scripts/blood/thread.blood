@@ -134,17 +134,28 @@ priv fn old_anchors(source: str, rows: [Row], first: u64, matches: [u64]) -> boo
 
 // Match full earlier messages as ordered subsequences. Keep unmatched lines
 // visible. A sender, several matching rows and a complete copy must agree.
-priv fn refine(source: str, mut doc: Document, thread: std.json.Cursor) {
+priv fn refine(source: str, mut doc: Document, thread: std.json.Cursor, raw: [u8], table: [u8]) {
     let at = thread.u64_or("at", 0) ?? return
     let index = thread.field("index") ?? return
-    let messages = index.field("messages") ?? return
+    let keys = Set.new<u32>()
+    let filtered = !table.is_empty() && opening_filter(source, doc, table, at, mut keys)
+    let messages = if filtered { std.json.Cursor.new("[]") } else { index.field("messages") ?? return }
     let n = doc.rows.len() - 1
     let work: u64 = 0
     let oldest = at-std.num.min(at, 8)
     let choices: Vec<CopyAlignment> = []
     for _ in 0..doc.headers.len() { choices.push(CopyAlignment {}) }
     for position in 0..at {
-        let prior = (messages.next_elem() ?? .None) ?? break
+        let prior = if filtered {
+            let offset = position*RECORD_BYTES
+            let first = std.bytes.load_u32_le(table,offset+8)
+            let second = std.bytes.load_u32_le(table,offset+12)
+            if first != 0 && second != 0 && !keys.contains(first) && !keys.contains(second) { continue }
+            let start = std.bytes.load_u32_le(table,offset).to_u64()
+            let end = std.bytes.load_u32_le(table,offset+4).to_u64()
+            if start >= end || end > raw.len() { return }
+            std.json.Cursor.new(raw[start..end])
+        } else { (messages.next_elem() ?? .None) ?? break }
         // Identity can refer to any earlier mail, but only the most recent
         // eight mails can establish an inline reply by whole-copy alignment.
         if position == oldest { work = 0 }
