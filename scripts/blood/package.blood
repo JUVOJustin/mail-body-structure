@@ -1,0 +1,6 @@
+Package {
+    name: "mail"
+    src: "."
+    caps: []
+    ffi: Ffi { symbols: ["mail_*"] }
+}

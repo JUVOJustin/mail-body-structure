@@ -1,0 +1,141 @@
+namespace mail
+
+// Parse the v1 wire format directly. Offsets always index the original UTF-16
+// body. The caller supplies one output word per directive byte (an upper bound).
+@derive(Copy)
+priv struct Cursor {
+    at: u64 = 0
+    used: u64 = 0
+}
+
+@derive(Copy)
+priv struct Invalid {}
+
+priv fn take(data: [u8], mut c: Cursor, token: str) -> bool {
+    if c.at + token.len() > data.len() { return false }
+    for i in 0..token.len() {
+        if data[c.at + i] != token.byte(i) { return false }
+    }
+    c.at += token.len()
+    true
+}
+
+priv fn number(data: [u8], mut c: Cursor, limit: u64) -> u64 fails { Invalid } {
+    let start = c.at
+    let value: u64 = 0
+    while c.at < data.len() && data[c.at] >= '0' && data[c.at] <= '9' {
+        value = value * 10 + (data[c.at] - '0').to_u64()
+        if value > limit { fail Invalid {} }
+        c.at += 1
+    }
+    if c.at == start { fail Invalid {} }
+    value
+}
+
+priv fn boundary(text: [u16], at: u64) -> bool {
+    at == 0 || text[at - 1] == 10 ||
+        (text[at - 1] == 13 && (at == text.len() || text[at] != 10))
+}
+
+priv fn evidence(data: [u8], mut c: Cursor) -> u32 fails { Invalid } {
+    if take(data, mut c, "layout") { return 1 }
+    if take(data, mut c, "position") { return 2 }
+    if take(data, mut c, "recurring") { return 3 }
+    if take(data, mut c, "sender") { return 4 }
+    fail Invalid {}
+}
+
+priv fn header(data: [u8], mut c: Cursor) -> u32 fails { Invalid } {
+    if take(data, mut c, "attribution:") { return 1 }
+    if take(data, mut c, "banner:") { return 2 }
+    if take(data, mut c, "header:") { return 3 }
+    fail Invalid {}
+}
+
+// Tags 1..3 introduce sections, 4 opens a nested mail and 5 closes it.
+// Each recursive call must cover exactly the range after the mail header.
+priv fn read(text: [u16], data: [u8], mut c: Cursor, mut out: [u32],
+             from: u64, limit: u64, depth: u64) fails { Invalid } {
+    if depth > 32 { fail Invalid {} }
+    let at = from
+    while c.at < data.len() {
+        if !take(data, mut c, "\n:::") { fail Invalid {} }
+        if depth > 0 && (c.at == data.len() || data[c.at] == 10) {
+            if at != limit { fail Invalid {} }
+            out[c.used] = 5
+            c.used += 1
+            return
+        }
+        let kind: u32 = if take(data, mut c, "message{end=") { 1 }
+            else if take(data, mut c, "history{end=") { 2 }
+            else if take(data, mut c, "signature{end=") { 3 }
+            else { fail Invalid {} }
+        let end = number(data, mut c, limit)?
+        if end < at { fail Invalid {} }
+        if kind != 1 && (!boundary(text, at) || (end < text.len() && !boundary(text, end))) {
+            fail Invalid {}
+        }
+        let proof: u32 = if kind == 3 && take(data, mut c, " evidence=") {
+            evidence(data, mut c)?
+        } else { 0 }
+        if !take(data, mut c, "}") { fail Invalid {} }
+        out[c.used] = kind
+        out[c.used + 1] = end.to_u32()
+        out[c.used + 2] = proof
+        c.used += 3
+
+        let previous = at
+        let nested = false
+        while take(data, mut c, "\n:::mail{start=") {
+            let start = number(data, mut c, end)?
+            if kind == 3 || start < at || ((kind == 2 || nested) && start != previous) ||
+                !boundary(text, start) || !take(data, mut c, " end=") { fail Invalid {} }
+            let stop = number(data, mut c, end)?
+            if stop < start || !take(data, mut c, " quoteDepth=") { fail Invalid {} }
+            let level = number(data, mut c, text.len())?
+            let format: u32 = 0
+            let head = start
+            let body = start
+            if take(data, mut c, " header=") {
+                format = header(data, mut c)?
+                head = number(data, mut c, stop)?
+                if head < start || !take(data, mut c, ":") { fail Invalid {} }
+                body = number(data, mut c, stop)?
+                if body < head || (body < text.len() && !boundary(text, body)) { fail Invalid {} }
+            }
+            let more = take(data, mut c, " continues=true")
+            if !take(data, mut c, "}") { fail Invalid {} }
+            out[c.used] = 4
+            out[c.used + 1] = start.to_u32()
+            out[c.used + 2] = stop.to_u32()
+            out[c.used + 3] = level.to_u32()
+            out[c.used + 4] = format
+            out[c.used + 5] = head.to_u32()
+            out[c.used + 6] = body.to_u32()
+            out[c.used + 7] = if more { 1 } else { 0 }
+            c.used += 8
+            read(text, data, mut c, mut out, body, stop, depth + 1)?
+            nested = true
+            previous = stop
+        }
+        if nested && previous != end { fail Invalid {} }
+        at = end
+    }
+    if depth != 0 || at != limit { fail Invalid {} }
+}
+
+@export("mail_stored")
+pub fn stored(text: [u16], data: [u8], mut out: [u32]) -> u32 {
+    let c = Cursor {}
+    if out.len() < data.len() || !take(data, mut c, ":::mail-body{version=1}") { return 0 }
+    try {
+        read(text, data, mut c, mut out, 0, text.len(), 0)?
+        c.used.to_u32() + 1
+    } catch { Invalid {} => 0 }
+}
+
+test "reject a signature boundary inside CRLF" {
+    let text: [u16; 2] = [13, 10]
+    let out: [u32; 100] = [0; 100]
+    assert stored(text, ":::mail-body{version=1}\n:::message{end=1}\n:::signature{end=2}", mut out) == 0
+}

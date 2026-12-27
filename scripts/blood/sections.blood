@@ -1,0 +1,51 @@
+namespace mail
+
+// With no row metadata, emit (content end, next start) for each line break.
+// The caller slices the original JS string, including any unpaired surrogates.
+priv fn lines(text: [u16], mut out: [u32]) -> u32 {
+    let i: u64 = 0
+    let used: u64 = 0
+    while i < text.len() {
+        let c = text[i]
+        i += 1
+        if c != 10 && c != 13 { continue }
+        out[used] = (i - 1).to_u32()
+        if c == 13 && i < text.len() && text[i] == 10 { i += 1 }
+        out[used + 1] = i.to_u32()
+        used += 2
+    }
+    used.to_u32()
+}
+
+// Mirror sectionsFromLines. Each row has a kind, evidence and an explicit break.
+// Return runs as (first row, exclusive end row, evidence).
+@export("mail_sections")
+pub fn sections(text: [u16], rows: [u8], mut out: [u32]) -> u32 {
+    if rows.is_empty() { return lines(text, mut out) }
+    let count = rows.len() / 3
+    let first: u64 = 0
+    let evidence: u8 = 0
+    let used: u64 = 0
+    for i in 1..=count {
+        if evidence == 0 { evidence = rows[3 * (i - 1) + 1] }
+        if i < count && rows[3 * i] == rows[3 * first] {
+            let next = rows[3 * i + 1]
+            let weaker = next != 0 && (evidence == 0 || (evidence == 2 && next != evidence))
+            if rows[3 * i] != 3 || (!weaker && rows[3 * i + 2] == 0) { continue }
+        }
+        out[used] = first.to_u32()
+        out[used + 1] = i.to_u32()
+        out[used + 2] = evidence.to_u32()
+        used += 3
+        first = i
+        evidence = 0
+    }
+    used.to_u32()
+}
+
+test "CRLF and separate terminators retain exact offsets" {
+    let text: [u16; 5] = [13, 10, 65, 13, 13]
+    let out: [u32; 6] = [0; 6]
+    assert lines(text, mut out) == 6
+    assert out[1] == 2 && out[2] == 3 && out[5] == 5
+}
