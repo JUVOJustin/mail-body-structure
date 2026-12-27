@@ -13,7 +13,9 @@ import "./catalog.mjs";
 
 mkdirSync("dist", { recursive: true });
 
-const root = pathUtils.resolve("../../dist/blood");
+const root = pathUtils.resolve(
+  "../../node_modules/.cache/mail-body-structure/blood"
+);
 
 mkdirSync(root, { recursive: true });
 
