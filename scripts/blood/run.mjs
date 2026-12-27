@@ -139,12 +139,7 @@ const local = async (entry, cases, n, expected) => {
     const check = await post(cases);
     assert.deepEqual(check.value, expected);
 
-    const lengths = expected.map(
-      (result) =>
-        result.document?.children.length ??
-        result.children?.length ??
-        result.length
-    );
+    const lengths = expected.map((result) => JSON.stringify(result).length);
 
     assert.equal(first.value, lengths[0]);
     const sum = lengths.reduce((a, b) => a + b, 0) * n;

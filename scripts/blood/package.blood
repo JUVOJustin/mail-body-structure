@@ -3,4 +3,5 @@ Package {
     src: "."
     caps: []
     ffi: Ffi { symbols: ["mail_*"] }
+    deps: [Dep { name: "html", source: .Blood }, Dep { name: "md", source: .Blood }]
 }

@@ -1,0 +1,142 @@
+namespace mail
+
+// Validate the section tree while serializing. The same UTF-16 index and
+// line-boundary check are used by the reader and writer.
+priv struct Problem {
+    reason: str
+}
+
+// JSON nesting grows four levels per quoted mail. For the maximum mail
+// depth, keep the first layer of child arrays in separate JSON documents so
+// the standard library can enforce its own 128-container limit on each.
+priv fn separate(parts: [u8]) -> str fails { Problem } {
+    let source = std.text.from_utf8_slice(parts) ?? fail Problem { reason: "Invalid UTF-8" }
+    let marker = "\"children\":["
+    let out = std.bytes.Bytes.with_capacity(source.len())
+    let at: u64 = 0
+    while at < source.len() {
+        let start = source.find_from(marker, at) ?? break
+        let first = start + marker.len() - 1
+        out.push_str(source[at..first])
+        let depth: u64 = 1
+        let quoted = false
+        let i = first + 1
+        while i < source.len() && depth > 0 {
+            let b = source.byte(i)
+            if b == 34 { quoted = !quoted }
+            else if quoted && b == 92 { i += 1 }
+            else if !quoted && b == 91 { depth += 1 }
+            else if !quoted && b == 93 { depth -= 1 }
+            i += 1
+        }
+        if depth != 0 { fail Problem { reason: "Unclosed children" } }
+        std.json.push_str(mut out, source[first..i])
+        at = i
+    }
+    out.push_str(source[at..source.len()])
+    out.to_str() ?? fail Problem { reason: "Invalid JSON" }
+}
+
+priv fn write_tree(text: Body, parts: std.json.Cursor, from: u64, limit: u64, depth: u64, mut lines: str) fails { Problem, std.json.Bad } {
+    if depth > 32 { fail Problem { reason: "Quoted mail exceeds depth 32" } }
+    let at = from
+    let list = parts
+    while list.next_elem()? is .Some(section) {
+        let start = section.u64_or("start", text.size + 1)?
+        let stop = section.field("end")?.as_i64()?
+        let kind = section.str_or("type", "")?
+        if start != at {
+            fail Problem { reason: "A mail section starts at ${start} where ${at} was expected" }
+        }
+        if stop < 0 || stop.to_u64() < at || stop.to_u64() > text.size {
+            fail Problem { reason: "A mail section ends at ${stop}, outside ${at} to ${text.size}" }
+        }
+        let end = stop.to_u64()
+        if section.field("value")?.as_str()? != text.value[pos(text, at)..pos(text, end)] {
+            fail Problem { reason: "The value of the mail section from ${at} to ${end} differs from that range of the source" }
+        }
+        if kind != "message" && !boundary(text, at) {
+            fail Problem { reason: "A ${kind} section must start at a line boundary, not at ${at}" }
+        }
+        if kind != "message" && end < text.size && !boundary(text, end) {
+            fail Problem { reason: "A ${kind} section must end at a line boundary or the end of the source, not at ${end}" }
+        }
+        let label = if kind == "quote" { "history" } else { kind.clone() }
+        lines.push("\n:::${label}{end=${end}")
+        let proof = section.str_or("signatureEvidence", "")?
+        if !proof.is_empty() { lines.push(" evidence=${proof}") }
+        lines.push("}")
+        if (try section.field("quoted")) is .Ok(nested) {
+            let children = nested
+            let previous = at
+            let forward = kind == "message"
+            let first = true
+            while children.next_elem()? is .Some(mail) {
+                let left = mail.field("start")?.as_u64()?
+                let right = mail.field("end")?.as_u64()?
+                let origin = mail.str_or("kind", "")?
+                if first && forward {
+                    if left < at { fail Problem { reason: "The forwarded mail from ${left} starts before its message section at ${at}" } }
+                    previous = left
+                }
+                first = false
+                if (origin == "forward") != forward {
+                    fail Problem { reason: "The quoted mail from ${left} to ${right} is of kind ${origin} in a ${kind} section" }
+                }
+                let level = mail.field("quoteDepth")?.as_u64()?
+                lines.push("\n:::mail{start=${left} end=${right} quoteDepth=${level}")
+                let head = left
+                let body = left
+                if (try mail.field("header")) is .Ok(h) {
+                    head = h.field("start")?.as_u64()?
+                    body = h.field("end")?.as_u64()?
+                    let format = h.str_or("format", "")?
+                    lines.push(" header=${format}:${head}:${body}")
+                }
+                if left != previous || head < left || body < head || body > right || right > end ||
+                    !boundary(text, left) || (body < text.size && !boundary(text, body)) ||
+                    mail.field("value")?.as_str()? != text.value[pos(text, left)..pos(text, right)] {
+                    fail Problem { reason: "The quoted mail from ${left} to ${right} does not continue its section at ${previous} with the text of that range" }
+                }
+                if mail.bool_or("continues", false)? { lines.push(" continues=true") }
+                lines.push("}")
+                let items = mail.field("children")?
+                if depth == 0 {
+                    let child = items.as_str()?
+                    write_tree(text, std.json.Cursor.new(child), body, right, depth + 1, mut lines)?
+                } else {
+                    write_tree(text, items, body, right, depth + 1, mut lines)?
+                }
+                lines.push("\n:::")
+                previous = right
+            }
+            if (previous != end && !(forward && first)) || kind == "signature" {
+                fail Problem { reason: "The quoted mails of the ${kind} section from ${at} to ${end} end at ${previous}" }
+            }
+        }
+        at = end
+    }
+    if at != limit {
+        let label = if from == 0 && limit == text.size { "source" } else { "quoted mail" }
+        fail Problem { reason: "The mail sections end at ${at}, before the end of the ${label} at ${limit}" }
+    }
+}
+
+priv fn serialize(source: str, parts: [u8], mut out: std.bytes.Bytes) {
+    let text = indexed(source)
+    let lines = ":::mail-body{version=1}"
+    let problem = try {
+        let json = separate(parts)?
+        write_tree(text, std.json.Cursor.new(json), 0, text.size, 0, mut lines)?
+        ""
+    } catch {
+        Problem { reason } => reason
+        std.json.Bad { .. } => "Invalid section data"
+    }
+    if problem.is_empty() { std.json.push_str(mut out, lines) }
+    else {
+        out.push_str("{\"error\":")
+        std.json.push_str(mut out, problem)
+        out.push_str("}")
+    }
+}

@@ -20,6 +20,13 @@ const verify = async (target) => {
   const read = await parser("stored", target);
   const parse = await parser("text", target);
 
+  const writer = await parser("write", target === "wasm" ? "stand" : target);
+
+  const compactBlood = await parser(
+    "compact",
+    target === "wasm" ? "stand" : target
+  );
+
   const check = (body, directives) => {
     const expected = readMailDirectives(body, directives);
     const actual = read(body, directives);
@@ -54,7 +61,17 @@ const verify = async (target) => {
         } else {
           const body = actual.text ?? args[0];
           const sections = (actual.document ?? actual).children;
-          const restored = check(body, writeMailDirectives(body, sections));
+          const serialized = writer(body, sections);
+          assert.equal(serialized, writeMailDirectives(body, sections));
+
+          if (scenario === "text") {
+            assert.equal(
+              compactBlood(...args),
+              compactMailText(body, sections)
+            );
+          }
+
+          const restored = check(body, serialized);
           assert.equal(
             compactMailText(body, restored),
             compactMailText(body, sections)
@@ -87,6 +104,8 @@ const verify = async (target) => {
   ]) {
     const { children } = parse(body);
 
+    assert.equal(compactBlood(body), compact, name);
+
     for (const parts of [
       children,
       check(body, writeMailDirectives(body, children)),
@@ -104,6 +123,7 @@ const verify = async (target) => {
     }
   }
 
+  check("👋", `${version}\n:::message{end=1}\n:::message{end=2}`);
   assert.ok(check("x", nested(32)));
   assert.equal(check("x", nested(33)), undefined);
   assert.deepEqual(check("", version), []);
@@ -139,4 +159,4 @@ const verify = async (target) => {
   );
 };
 
-await Promise.all(["native", "wasm"].map(verify));
+await Promise.all(["native", "wasm", "stand"].map(verify));

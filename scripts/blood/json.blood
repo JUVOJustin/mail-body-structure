@@ -1,0 +1,192 @@
+namespace mail
+
+// Output stays in Blood, including values, nested mails and optional fields.
+priv fn prop(mut out: std.bytes.Bytes, key: str, value: str) {
+    if !value.is_empty() {
+        out.push_str(",\"")
+        out.push_str(key)
+        out.push_str("\":")
+        std.json.push_str(mut out, value)
+    }
+}
+
+priv fn bounds(mut out: std.bytes.Bytes, start: u64, end: u64) {
+    out.push_str(",\"start\":")
+    out.push_u64(start)
+    out.push_str(",\"end\":")
+    out.push_u64(end)
+}
+
+priv fn part(mut out: std.bytes.Bytes, kind: u32, start: u64, end: u64, text: str, proof: u32) {
+    out.push_str("{\"type\":\"")
+    out.push_str(if kind == 1 { "message" } else if kind == 2 { "quote" } else if kind == 3 { "signature" } else { "mail" })
+    out.push_str("\"")
+    bounds(mut out, start, end)
+    out.push_str(",\"value\":")
+    std.json.push_str(mut out, text)
+    if proof != 0 {
+        prop(mut out, "signatureEvidence", match proof {
+            1 => "layout"
+            2 => "position"
+            3 => "recurring"
+            _ => "sender"
+        })
+    }
+}
+
+priv fn mail_fields(mut out: std.bytes.Bytes, forward: bool, depth: u64, level: u64, more: bool) {
+    prop(mut out, "kind", if forward { "forward" } else { "history" })
+    out.push_str(",\"depth\":")
+    out.push_u64(depth)
+    out.push_str(",\"quoteDepth\":")
+    out.push_u64(level)
+    if more { out.push_str(",\"continues\":true") }
+}
+
+priv fn open_header(mut out: std.bytes.Bytes, format: u32, start: u64, end: u64) {
+    out.push_str(",\"header\":{\"format\":\"")
+    out.push_str(if format == 1 { "attribution" } else if format == 2 { "banner" } else { "header" })
+    out.push_str("\"")
+    bounds(mut out, start, end)
+}
+
+priv fn sender(mut out: std.bytes.Bytes, raw: str) {
+    if raw.is_empty() || raw.len() > 400 { return }
+    let left = raw.find("<") ?? raw.len()
+    let right = raw.rfind(">") ?? 0
+    let name = ""
+    let address = ""
+    if left < right {
+        name = raw[0..left].trim()
+        address = raw[left + 1..right].trim()
+    } else if raw.contains("@") { address = raw.clone() }
+    else { name = raw.clone() }
+    let valid = address.contains("@") && address.contains(".") && !address.contains(" ")
+    if !valid && name.len() < 2 { return }
+    out.push_str(",\"from\":{")
+    if name.len() >= 2 {
+        out.push_str("\"name\":")
+        std.json.push_str(mut out, name.trim_matches("\""))
+        if valid { out.push_str(",") }
+    }
+    if valid {
+        out.push_str("\"mailbox\":")
+        std.json.push_str(mut out, std.text.lower(address))
+    }
+    out.push_str("}")
+}
+
+priv fn emit_part(source: str, rows: [Row], first: u64, end: u64, kind: u32, proof: u32, mut out: std.bytes.Bytes) {
+    part(mut out, kind, rows[first].unit, rows[end].unit, source[rows[first].start..rows[end].start], proof)
+}
+
+priv fn emit_mail(source: str, doc: Document, first: u64, end: u64, depth: u64, more: bool, mut out: std.bytes.Bytes) {
+    let rows = doc.rows.view_of()
+    let id = rows[first].intro
+    let body = first
+    let forward = false
+    emit_part(source, rows, first, end, 4, 0, mut out)
+    if id != 0 {
+        let h = doc.headers[id - 1]
+        body = std.num.min(h.body, end)
+        forward = h.forward
+        open_header(mut out, h.format, rows[first].unit, rows[body].unit)
+        sender(mut out, h.sender)
+        prop(mut out, "date", h.date)
+        prop(mut out, "to", h.recipient)
+        prop(mut out, "cc", h.cc)
+        prop(mut out, "subject", h.subject)
+        out.push_str("}")
+    }
+    let start = body
+    while start < end && rows[start].blank { start += 1 }
+    let level = if start < end { rows[start].level } else { rows[first].level }
+    mail_fields(mut out, forward, depth, level, more)
+    out.push_str(",\"children\":[")
+    let next = start
+    let signature = end
+    while next < end {
+        let row = rows[next]
+        if row.intro != 0 || row.level > level { break }
+        if !row.opaque && source[row.content..row.stop] == "-- " { signature = next }
+        if signature != end && authored(line(source, row)) { signature = end }
+        next += 1
+    }
+    let message_end = std.num.min(signature, next)
+    if message_end > body {
+        emit_part(source, rows, body, message_end, 1, 0, mut out)
+        out.push_str("}")
+    }
+    if signature < next {
+        if message_end > body { out.push_str(",") }
+        emit_part(source, rows, signature, next, 3, 0, mut out)
+        out.push_str("}")
+    }
+    if next < end {
+        if next > body { out.push_str(",") }
+        emit_part(source, rows, next, end, 2, 0, mut out)
+        if depth < doc.limit {
+            out.push_str(",\"quoted\":[")
+            emit_mail(source, doc, next, end, depth + 1, false, mut out)
+            out.push_str("]")
+        }
+        out.push_str("}")
+    }
+    out.push_str("]}")
+}
+
+priv fn document(source: str, doc: Document, links: Links, mut out: std.bytes.Bytes) {
+    out.push_str("{\"type\":\"document\",\"children\":[")
+    let rows = doc.rows.view_of()
+    let n = rows.len() - 1
+    let at: u64 = 0
+    let quoted = false
+    while at < n {
+        let kind = rows[at].kind
+        let end = at + 1
+        let forward = n
+        while end < n && rows[end].kind == kind && rows[end].proof == rows[at].proof { end += 1 }
+        if kind == 1 {
+            for i in at..end {
+                if rows[i].intro != 0 && doc.headers[rows[i].intro - 1].forward {
+                    forward = i
+                    break
+                }
+            }
+        }
+        if at != 0 { out.push_str(",") }
+        emit_part(source, rows, at, end, kind, rows[at].proof, mut out)
+        if doc.limit != 0 && (kind == 2 || forward < end) {
+            out.push_str(",\"quoted\":[")
+            emit_mail(source, doc, if kind == 2 { at } else { forward }, end, 1, quoted && rows[at].intro == 0, mut out)
+            out.push_str("]")
+            quoted = kind == 2
+        }
+        out.push_str("}")
+        at = end
+    }
+    if !links.mentions.is_empty() {
+        out.push_str("],\"mentions\":[")
+        out.push_str(links.mentions)
+    }
+    out.push_str("]}")
+}
+
+priv fn compact(source: str, doc: Document, mut out: std.bytes.Bytes) {
+    let rows = doc.rows.view_of()
+    let n = rows.len() - 1
+    let start: u64 = 0
+    let hidden = false
+    let result = ""
+    for i in 0..=n {
+        if i < n && (rows[i].kind == 1 || rows[i].proof == 1 || rows[i].proof >= 3) { continue }
+        if i < n { hidden = true }
+        while start < i && rows[start].blank { start += 1 }
+        if start < i {
+            if !result.is_empty() { result.push("\n\n") }
+            result.push(source[rows[start].start..rows[i].start].trim_end_view())
+        }
+        start = i + 1
+    }
+    if hidden { std.json.push_str(mut out, result) } else { out.push_str("null") }
+}

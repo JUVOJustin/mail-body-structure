@@ -1,0 +1,78 @@
+namespace mail
+
+// Match full earlier messages as ordered subsequences. Keep unmatched lines
+// visible. A sender, several matching rows and a complete copy must agree.
+priv fn refine(source: str, mut doc: Document, thread: std.json.Cursor) {
+    let at = thread.u64_or("at", 0) ?? return
+    let index = thread.field("index") ?? return
+    let messages = index.field("messages") ?? return
+    let n = doc.rows.len() - 1
+    let work: u64 = 0
+    for _ in 0..std.num.min(at, 128) {
+        let prior = (messages.next_elem() ?? .None) ?? return
+        let sender = std.text.lower(prior.str_or("from", "") ?? "")
+        if !sender.contains("@") { continue }
+        let body = prior.str_or("body", "") ?? continue
+        if body.is_empty() || body.len() > 262144 { continue }
+        let before = rows_of(body)
+        for i in 0..n {
+            work += 1
+            if work > 262144 { return }
+            if doc.rows[i].intro == 0 || doc.rows[i].kind != 2 { continue }
+            let h = doc.headers[doc.rows[i].intro - 1]
+            if h.format != 3 || h.forward { continue }
+            let from = std.text.lower(h.sender)
+            if from != sender && !from.contains("<${sender}>") && !from.contains("&lt;${sender}&gt;") { continue }
+            let matched: Vec<u64> = []
+            let k = h.body
+            let complete = true
+            for old in before {
+                if old.blank { continue }
+                let value = line(body, old).trim_view()
+                let found = false
+                while k < n && doc.rows[k].intro == 0 && doc.rows[k].kind == 2 {
+                    work += 1
+                    if work > 262144 { return }
+                    if line(source, doc.rows[k]).trim_view() == value {
+                        matched.push(k)
+                        k += 1
+                        found = true
+                        break
+                    }
+                    k += 1
+                }
+                if !found { complete = false; break }
+            }
+            if !complete || matched.len() < 2 { continue }
+            let m: u64 = 0
+            let added = false
+            for j in h.body..k {
+                if m < matched.len() && j == matched[m] {
+                    m += 1
+                    added = false
+                } else {
+                    if !doc.rows[j].blank { added = true }
+                    if added { doc.rows[j].kind = 1 }
+                }
+            }
+        }
+    }
+}
+
+test "original inline answer between matching lines is visible" {
+    let opts = "{\"thread\":{\"at\":1,\"index\":{\"messages\":[{\"from\":\"a@dock.example\",\"body\":\"First\\nLast\"}]}}}"
+    let doc = analyze("Now\nFrom: a@dock.example\nSent: Friday\nFirst\nCorrected.\nLast", opts, [])
+    assert doc.rows[3].kind == 2 && doc.rows[4].kind == 1 && doc.rows[5].kind == 2
+}
+
+test "invariant earlier copy has blank rows and CRLF" {
+    let opts = "{\"thread\":{\"at\":1,\"index\":{\"messages\":[{\"from\":\"a@dock.example\",\"body\":\"Here\\n\\nThere\"}]}}}"
+    let doc = analyze("From: a@dock.example\r\nSent: Friday\r\nHere\r\nYes.\r\nThere", opts, [])
+    assert doc.rows[2].kind == 2 && doc.rows[3].kind == 1 && doc.rows[4].kind == 2
+}
+
+test "counterexample a single shared greeting cannot establish a copy" {
+    let opts = "{\"thread\":{\"at\":1,\"index\":{\"messages\":[{\"from\":\"a@dock.example\",\"body\":\"Hello\\nElsewhere\"}]}}}"
+    let doc = analyze("From: a@dock.example\nSent: Friday\nHello\nEarlier.\nLast", opts, [])
+    assert doc.rows[2].kind == 2 && doc.rows[3].kind == 2
+}

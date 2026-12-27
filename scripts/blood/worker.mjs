@@ -7,8 +7,8 @@ export const worker = (parse) => ({
     const { cases, repeats } = await request.json();
 
     if (!repeats) {
-      return Response.json(
-        cases.map(([body, options]) => parse(body, options))
+      return new Response(
+        `[${cases.map(([body, options]) => parse(body, options)).join(",")}]`
       );
     }
 
@@ -16,12 +16,7 @@ export const worker = (parse) => ({
 
     for (let i = 0; i < repeats; i += 1) {
       for (const [body, options] of cases) {
-        const result = parse(body, options);
-        count +=
-          result?.document?.children?.length ??
-          result?.children?.length ??
-          result?.length ??
-          0;
+        count += parse(body, options).length;
       }
     }
 

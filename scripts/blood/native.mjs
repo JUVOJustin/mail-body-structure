@@ -3,42 +3,37 @@ import { createRequire } from "node:module";
 
 import { wasm } from "./bridge.mjs";
 
-export const load = (target, name) => {
-  const base = `${import.meta.dirname}/dist/mail`;
+export const load = (target) => {
+  const dir = `${import.meta.dirname}/dist`;
 
-  if (target === "wasm") {
-    return wasm(
-      new WebAssembly.Module(readFileSync(`${base}.wasm`)),
-      `mail_${name}`
-    );
+  if (target !== "native") {
+    return wasm(new WebAssembly.Module(readFileSync(`${dir}/${target}.wasm`)));
   }
 
-  const library = createRequire(import.meta.url)("koffi").load(`${base}.so`);
-
-  const call = library.func(
-    `uint32_t mail_${name}(void *, size_t, void *, size_t, void *, size_t)`
+  const library = createRequire(import.meta.url)("koffi").load(
+    `${dir}/mail.so`
   );
 
-  let text = new Uint16Array();
-  let out = new Uint32Array();
+  const call = library.func(
+    "uint32_t mail_parse(uint32_t, void *, size_t, void *, size_t, void *, size_t)"
+  );
 
-  return (source, data, words) => {
-    if (text.length < source.length) {
-      text = new Uint16Array(source.length);
+  let out = Buffer.alloc(4096);
+
+  return (kind, source, options) => {
+    const a = Buffer.from(source);
+    const b = Buffer.from(options);
+    let n = call(kind, a, a.length, b, b.length, out, out.length);
+
+    if (n > out.length) {
+      out = Buffer.alloc(n);
+      n = call(kind, a, a.length, b, b.length, out, out.length);
     }
 
-    if (out.length < words) {
-      out = new Uint32Array(words);
+    if (!n || n > out.length) {
+      throw new Error("Invalid native output length");
     }
 
-    for (let i = 0; i < source.length; i += 1) {
-      // oxlint-disable-next-line unicorn/prefer-code-point -- offsets count UTF-16 code units
-      text[i] = source.charCodeAt(i);
-    }
-
-    return {
-      count: call(text, source.length, data, data.length, out, words),
-      out,
-    };
+    return out.subarray(0, n);
   };
 };

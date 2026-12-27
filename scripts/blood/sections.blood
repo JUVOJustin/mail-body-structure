@@ -1,51 +1,441 @@
 namespace mail
 
-// With no row metadata, emit (content end, next start) for each line break.
-// The caller slices the original JS string, including any unpaired surrogates.
-priv fn lines(text: [u16], mut out: [u32]) -> u32 {
-    let i: u64 = 0
-    let used: u64 = 0
-    while i < text.len() {
-        let c = text[i]
-        i += 1
-        if c != 10 && c != 13 { continue }
-        out[used] = (i - 1).to_u32()
-        if c == 13 && i < text.len() && text[i] == 10 { i += 1 }
-        out[used + 1] = i.to_u32()
-        used += 2
-    }
-    used.to_u32()
+@derive(Copy)
+priv struct Row {
+    start: u64
+    stop: u64
+    unit: u64
+    content: u64
+    level: u64
+    opaque: bool
+    blank: bool
+    kind: u32 = 1
+    proof: u32 = 0
+    intro: u64 = 0
 }
 
-// Mirror sectionsFromLines. Each row has a kind, evidence and an explicit break.
-// Return runs as (first row, exclusive end row, evidence).
-@export("mail_sections")
-pub fn sections(text: [u16], rows: [u8], mut out: [u32]) -> u32 {
-    if rows.is_empty() { return lines(text, mut out) }
-    let count = rows.len() / 3
-    let first: u64 = 0
-    let evidence: u8 = 0
-    let used: u64 = 0
-    for i in 1..=count {
-        if evidence == 0 { evidence = rows[3 * (i - 1) + 1] }
-        if i < count && rows[3 * i] == rows[3 * first] {
-            let next = rows[3 * i + 1]
-            let weaker = next != 0 && (evidence == 0 || (evidence == 2 && next != evidence))
-            if rows[3 * i] != 3 || (!weaker && rows[3 * i + 2] == 0) { continue }
+priv struct Heading {
+    body: u64
+    format: u32
+    forward: bool = false
+    sender: str = ""
+    date: str = ""
+    recipient: str = ""
+    cc: str = ""
+    subject: str = ""
+}
+
+@derive(Copy)
+priv struct Range {
+    first: u64
+    end: u64
+    kind: u32
+    origin: u32
+}
+
+priv struct Document {
+    rows: Vec<Row> = []
+    headers: Vec<Heading> = []
+    limit: u64 = 8
+}
+
+priv fn word(table: str, candidate: str) -> bool {
+    !candidate.is_empty() && candidate.len() <= 160 && !candidate.contains("|") &&
+        table.contains("|${std.text.lower(candidate)}|")
+}
+
+priv fn digit(s: str) -> bool {
+    for i in 0..s.len() {
+        if std.text.is_ascii_digit(s.byte(i)) { return true }
+    }
+    false
+}
+
+// A sentinel carries the exact end in both encodings. Keep row slices borrowed.
+priv fn rows_of(source: str) -> Vec<Row> {
+    let rows = Vec.with_capacity<Row>(32)
+    let at: u64 = 0
+    let unit: u64 = 0
+    let fence: u8 = 0
+    let width: u64 = 0
+    while at < source.len() || rows.is_empty() {
+        let start = at
+        let first = unit
+        while at < source.len() {
+            let b = source.byte(at)
+            if b == 10 || b == 13 { break }
+            if b < 128 || b >= 192 { unit += 1 }
+            if b >= 240 { unit += 1 }
+            at += 1
         }
-        out[used] = first.to_u32()
-        out[used + 1] = i.to_u32()
-        out[used + 2] = evidence.to_u32()
-        used += 3
-        first = i
-        evidence = 0
+        let stop = at
+        if at < source.len() {
+            if source.byte(at) == 13 && at + 1 < source.len() && source.byte(at + 1) == 10 { at += 1 }
+            at += 1
+            unit += at - stop
+        }
+        let content = start
+        while content < stop && content - start < 3 && source.byte(content) == ' ' { content += 1 }
+        let opaque = fence != 0
+        if content < stop && (source.byte(content) == 96 || source.byte(content) == '~') {
+            let c = source.byte(content)
+            let end = content
+            while end < stop && source.byte(end) == c { end += 1 }
+            if fence == 0 && end - content >= 3 {
+                fence = c
+                width = end - content
+                opaque = true
+            } else if c == fence && end - content >= width && source[end..stop].trim_view().is_empty() {
+                fence = 0
+            }
+        }
+        let level: u64 = 0
+        while !opaque && content < stop && source.byte(content) == '>' {
+            level += 1
+            content += 1
+            if content < stop && source.byte(content) == ' ' { content += 1 }
+        }
+        let blank = source[start..stop].trim_view().is_empty()
+        rows.push(Row { start, stop, unit: first, content, level, opaque, blank })
     }
-    used.to_u32()
+    rows.push(Row { start: at, stop: at, unit, content: at, level: 0, opaque: true, blank: true })
+    rows
 }
 
-test "CRLF and separate terminators retain exact offsets" {
-    let text: [u16; 5] = [13, 10, 65, 13, 13]
-    let out: [u32; 6] = [0; 6]
-    assert lines(text, mut out) == 6
-    assert out[1] == 2 && out[2] == 3 && out[5] == 5
+priv fn line(source: str, row: Row) -> view str {
+    source[row.content..row.stop]
+}
+
+priv struct Attribution {
+    opener: str
+    verb: str
+    stamped: bool
+}
+
+priv fn attribution(row: str, body: u64) -> Option<Heading> {
+    if !row.ends_with(":") || row.len() > 800 { return .None }
+    let raw = row[0..row.len() - 1].trim_end_view()
+    let lower = std.text.lower(raw)
+    if lower.len() != raw.len() { return .None }
+    if lower.starts_with(PREFIX) {
+        if (try lower.find(INFIX)) is .Ok(i) {
+            if i > PREFIX.len() && i + INFIX.len() < raw.len() {
+                let date = raw[PREFIX.len()..i].trim()
+                return .Some(Heading { body, format: 1, sender: raw[i + INFIX.len()..raw.len()].trim(), date: if digit(date) { date.clone() } else { "" } })
+            }
+        }
+    }
+    if (try lower.find(REVERSE)) is .Ok(i) {
+        if i > 0 && i + REVERSE.len() < raw.len() {
+            return .Some(Heading { body, format: 1, sender: raw[0..i].trim(), date: raw[i + REVERSE.len()..raw.len()].trim() })
+        }
+    }
+    for pair in PAIRS {
+        if lower.len() <= pair.opener.len() + pair.verb.len() ||
+            !lower.starts_with(pair.opener) || !lower.ends_with(pair.verb) { continue }
+        let middle = raw[pair.opener.len()..raw.len() - pair.verb.len()].trim_view()
+        if pair.stamped && !(middle.contains(":") && digit(middle)) { continue }
+        let comma = middle.rfind(",") ?? middle.len()
+        let date = if comma < middle.len() && digit(middle[0..comma]) { middle[0..comma].trim() } else { "" }
+        let who = if comma < middle.len() { middle[comma + 1..middle.len()].trim() } else { middle.to_owned() }
+        if !who.is_empty() { return .Some(Heading { body, format: 1, sender: move who, date: move date }) }
+    }
+    .None
+}
+
+priv fn header_block(source: str, rows: [Row], first: u64) -> Option<Heading> {
+    let h = Heading { body: first, format: 3 }
+    let opening = line(source, rows[first]).to_owned()
+    let banner = opening.starts_with("--") && opening.ends_with("--")
+    if banner {
+        let label = opening.trim_matches("-").trim()
+        h.forward = word(FORWARDED_WORDS, label)
+        if !h.forward && !word(ORIGINAL_WORDS, label) { return .None }
+        h.body += 1
+    }
+    let field_start = h.body
+    for i in field_start..std.num.min(rows.len() - 1, field_start + 8) {
+        if rows[i].opaque || rows[i].level != rows[first].level { break }
+        let text = line(source, rows[i]).to_owned().replace("：", ":").replace("**", "")
+        if text.is_empty() { continue }
+        let sep = text.find(":") ?? text.len()
+        if sep >= text.len() || sep > 80 { break }
+        let key = text[0..sep].trim_view()
+        let value = text[sep + 1..text.len()].trim_view()
+        if word(FROM_WORDS, key) {
+            if !h.sender.is_empty() { break }
+            h.sender = value.to_owned()
+        } else if word(DATE_WORDS, key) { h.date = value.to_owned() }
+        else if word(RECIPIENT_WORDS, key) { h.recipient = value.to_owned() }
+        else if word(SUBJECT_WORDS, key) {
+            h.subject = value.to_owned()
+            let prefix = value.find(":") ?? value.len()
+            if prefix < value.len() && word(FORWARD_WORDS, value[0..prefix]) && !word(REPLY_WORDS, value[0..prefix]) {
+                h.forward = true
+            }
+        } else if word(COPY_WORDS, key) { h.cc = value.to_owned() }
+        else if !word(PRIORITY_WORDS, key) { break }
+        h.body = i + 1
+    }
+    if !h.sender.is_empty() && !h.date.is_empty() &&
+        (h.sender.contains("@") || !h.subject.is_empty() || banner) &&
+        (digit(h.date) || h.sender.contains("@")) { return .Some(move h) }
+    if banner && h.forward { return .Some(Heading { body: first + 1, format: 2, forward: true }) }
+    .None
+}
+
+priv fn introductions(source: str, mut doc: Document) {
+    let n = doc.rows.len() - 1
+    let i: u64 = 0
+    while i < n {
+        let row = doc.rows[i]
+        let label = line(source, row)
+        if row.opaque || row.blank || label.len() > 1200 || !(label.contains(":") || label.contains("：") || label.starts_with("---")) {
+            i += 1
+            continue
+        }
+        let next = i + 1
+        while next < n && doc.rows[next].blank { next += 1 }
+        let found = if next < n && (doc.rows[next].level > row.level || (row.level > 0 && doc.rows[next].level == row.level && digit(label) && label.contains("@"))) && label.ends_with(":") {
+            attribution(label, i + 1)
+        } else { header_block(source, doc.rows, i) }
+        if found is .Some(h) {
+            let body = h.body
+            doc.headers.push(h)
+            doc.rows[i].intro = doc.headers.len()
+            i = body
+        } else { i += 1 }
+    }
+}
+
+priv fn history(mut doc: Document) {
+    let n = doc.rows.len() - 1
+    let thread = false
+    let rest = false
+    let i: u64 = 0
+    while i < n {
+        let row = doc.rows[i]
+        if row.intro != 0 {
+            let h = doc.headers[row.intro - 1]
+            if h.forward { break }
+            if h.format == 3 && row.level == 0 { rest = true }
+            thread = true
+        }
+        if rest || (thread && (row.level > 0 || row.intro != 0)) { doc.rows[i].kind = 2 }
+        i += 1
+    }
+    let last = n
+    while last > 0 && doc.rows[last - 1].blank { last -= 1 }
+    if last > 0 && doc.rows[last - 1].kind == 2 {
+        for k in last..n { doc.rows[k].kind = 2 }
+    }
+}
+
+priv fn authored(text: str) -> bool {
+    text.ends_with("?") || text.ends_with("？") || text.ends_with("!") ||
+        (text.ends_with(".") && text.contains(" ") && !text.contains("@")) ||
+        (text.len() > 100 && !text.contains("://"))
+}
+
+priv fn signoff(text: str) -> bool {
+    if text.is_empty() || text.len() > 160 { return false }
+    let name = text.trim_matches(",").trim()
+    word(CLOSING_WORDS, name) || word(THANKS_WORDS, name)
+}
+
+priv fn telephone(text: str) -> bool {
+    if text.len() > 100 || text.contains("@") { return false }
+    let digits: u64 = 0
+    for i in 0..text.len() {
+        let c = text.byte(i)
+        if std.text.is_ascii_digit(c) { digits += 1 }
+        else if digits != 0 && std.text.is_ascii_alpha(c) { return false }
+    }
+    digits >= 7 && digits <= 18
+}
+
+priv fn has_term(table: str, text: str) -> bool {
+    for term in table.split("|") {
+        if !term.is_empty() && text.contains(term) { return true }
+    }
+    false
+}
+
+priv fn notice(text: str) -> bool {
+    if text.len() > 4096 || text.contains("?") || text.contains("!") { return false }
+    let lower = std.text.lower(text)
+    has_term(CONFIDENTIALITY_WORDS, lower) &&
+        (has_term(ADDRESSEE_WORDS, lower) || has_term(DISCLAIMERHEADING_WORDS, lower))
+}
+
+priv fn speech(value: str) -> bool {
+    if value.len() > 320 { return true }
+    let space = value.find(" ") ?? value.len()
+    let first = value[0..space]
+    word(FIRSTPERSON_WORDS, first) || word(LEADIN_WORDS, first) ||
+        (space < value.len() && value[0..space].contains(".") && value[0..space].ends_with(":"))
+}
+
+priv fn signatures(source: str, mut doc: Document, owner: str, layout: bool) {
+    let n = doc.rows.len() - 1
+    let i: u64 = 0
+    while i < n {
+        let row = doc.rows[i]
+        if row.intro != 0 && doc.headers[row.intro - 1].forward { break }
+        if row.opaque || row.kind != 1 || row.level != 0 || row.blank {
+            i += 1
+            continue
+        }
+        let text = line(source, row)
+        let explicit = source[row.start..row.stop] == "-- "
+        let bare = text == "--"
+        let possible = i > 0 && signoff(text)
+        if !explicit && !possible && !bare { i += 1; continue }
+        let end = i + 1
+        let contact = false
+        let phone = false
+        let mailbox = false
+        let identity = false
+        let details = false
+        let stop = n
+        while end < n && end - i <= 64 {
+            let child = doc.rows[end]
+            if child.opaque || child.level > 0 || child.kind != 1 || child.intro != 0 { break }
+            let value = line(source, child)
+            if child.blank { end += 1; continue }
+            if value.starts_with("___") || value.starts_with("---") || value.starts_with("-- ") { break }
+            let number = telephone(value)
+            let after_card = (mailbox || phone || (explicit && identity)) && doc.rows[end - 1].blank
+            if !number && (after_card || authored(value) || value.len() > 80 || speech(value)) {
+                if mailbox && phone && notice(value) { stop = end; end += 1 }
+                break
+            }
+            if value.contains("@") && !value.contains(" ") {
+                mailbox = true
+                contact = !owner.is_empty() && std.text.lower(value) == owner
+            } else if number { phone = true }
+            else if !identity && !digit(value) && !value.contains(":") && value.len() <= 64 {
+                identity = value.contains(" ") || explicit
+            } else { details = true }
+            end += 1
+        }
+        let at_boundary = end == n || doc.rows[end].kind == 2 || doc.rows[end].intro != 0
+        let certain = explicit || (bare && at_boundary && (identity || mailbox || phone)) ||
+            (possible && identity && phone && mailbox && (contact || details))
+        let inferred = possible && layout && identity && (phone || contact || (at_boundary && !details && !mailbox))
+        if certain || inferred {
+            for j in i..end {
+                doc.rows[j].kind = 3
+                if j >= stop { doc.rows[j].proof = 2 }
+                else if !certain { doc.rows[j].proof = 1 }
+            }
+            i = end
+        } else { i += 1 }
+    }
+}
+
+test "protected rows have no quote depth and CRLF offsets count UTF-16" {
+    let rows = rows_of("👋\r\n```\n> x\n```")
+    assert rows[1].unit == 4 && rows[2].opaque && rows[2].level == 0
+}
+
+priv fn analyze(source: str, options: [u8], ranges: [Range]) -> Document {
+    let doc = Document { rows: rows_of(source) }
+    let owner = ""
+    let layout = true
+    let supplied: Vec<Range> = []
+    if !options.is_empty() {
+        let opts = std.json.Cursor.new(options)
+        owner = std.text.lower(opts.str_or("from", "") ?? "")
+        if (try opts.field("thread")) is .Ok(thread) {
+            if owner.is_empty() { owner = std.text.lower(thread.str_or("from", "") ?? "") }
+        }
+        layout = opts.bool_or("layout", true) ?? true
+        if (try opts.field("protectedLines")) is .Ok(lines_in) {
+            let lines = lines_in
+            while (lines.next_elem() ?? .None) is .Some(pair_in) {
+                let pair = pair_in
+                let start_in = (pair.next_elem() ?? .None) ?? continue
+                let start = start_in.as_u64() ?? continue
+                let end = (pair.next_elem() ?? .None) ?? continue
+                for j in start..std.num.min(doc.rows.len() - 1, end.as_u64() ?? 0) {
+                    doc.rows[j].opaque = true
+                    doc.rows[j].level = 0
+                }
+            }
+        }
+        if (try opts.field("structure")) is .Ok(data) {
+            if (data.u64_or("version", 0) ?? 0) == 1 && (data.str_or("checksum", "") ?? "") == checksum(source) {
+                if (try data.field("ranges")) is .Ok(list_in) {
+                    let list = list_in
+                    while (list.next_elem() ?? .None) is .Some(r) {
+                        let first = r.u64_or("start", doc.rows.len()) ?? doc.rows.len()
+                        let end = r.u64_or("end", 0) ?? 0
+                        let label = r.str_or("kind", "") ?? ""
+                        let kind: u32 = match label { "history" => 2, "signature" => 3, "forward" => 1, _ => 0 }
+                        if first < end && end < doc.rows.len() && kind != 0 {
+                            supplied.push(Range { first, end, kind, origin: 0 })
+                        }
+                    }
+                }
+            }
+        }
+        if (try opts.field("history")) is .Ok(config) {
+            let nested = config.bool_or("nested", true) ?? true
+            let cap = config.u64_or("maxDepth", 8) ?? 8
+            doc.limit = if nested { std.num.clamp(cap, 1, 32) } else { 0 }
+        }
+    }
+    introductions(source, mut doc)
+    history(mut doc)
+    for r in ranges { supplied.push(r) }
+    for r in supplied {
+        let intro = doc.rows[r.first].intro
+        let forward = intro != 0 && doc.headers[intro - 1].forward
+        for i in r.first..std.num.min(doc.rows.len() - 1, r.end) {
+            doc.rows[i].kind = if forward { 1 } else { r.kind }
+        }
+    }
+    if !options.is_empty() && !doc.headers.is_empty() {
+        let config = std.json.Cursor.new(options)
+        if (try config.field("thread")) is .Ok(thread) { refine(source, mut doc, thread) }
+    }
+    signatures(source, mut doc, owner, layout)
+    doc
+}
+
+test "inline answers resume after the last quote marker" {
+    let doc = analyze("Now.\nOn Monday, Kim wrote:\n> Earlier\nStill here.", "", [])
+    assert doc.rows[0].kind == 1 && doc.rows[1].kind == 2
+    assert doc.rows[2].kind == 2 && doc.rows[3].kind == 1
+}
+
+test "original sender card combines signoff identity mailbox and phone" {
+    let doc = analyze("Now.\n\nBest regards,\nMira Example\nPhone: +44 20 7946 0101\nmira@dock.example", "{\"from\":\"mira@dock.example\"}", [])
+    assert doc.rows[0].kind == 1 && doc.rows[2].kind == 3 && doc.rows[5].proof == 0
+}
+
+test "invariant sender card accepts reversed contact order and CRLF" {
+    let doc = analyze("Now.\r\n\r\nKind regards\r\nAda Doe\r\nada@dock.example\r\n+44 20 7946 0102", "{\"from\":\"ada@dock.example\"}", [])
+    assert doc.rows[0].kind == 1 && doc.rows[2].kind == 3 && doc.rows[5].proof == 0
+}
+
+test "counterexample authored question after signoff stays visible" {
+    let doc = analyze("Now.\n\nKind regards,\nCan we talk tomorrow?", "", [])
+    assert doc.rows[2].kind == 1 && doc.rows[3].kind == 1
+}
+
+test "original reply requires a quote after the attribution" {
+    let doc = analyze("Today.\nOn Monday, Kim wrote:\n> Earlier", "", [])
+    assert doc.rows[1].kind == 2 && doc.rows[2].kind == 2
+}
+
+test "invariant German date before sender" {
+    let doc = analyze("Heute.\r\nAm 5.3.2025 schrieb Sam Doe:\r\n> Hallo.", "", [])
+    assert doc.rows[1].kind == 2 && doc.headers[0].sender == "Sam Doe"
+}
+
+test "counterexample attribution followed by unquoted typing" {
+    let doc = analyze("Today.\nOn Monday, Kim wrote:\nI will revise the example.", "", [])
+    assert doc.rows[1].kind == 1 && doc.rows[2].kind == 1
 }

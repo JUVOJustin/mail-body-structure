@@ -1,99 +1,109 @@
 import { execFileSync } from "node:child_process";
-import { cpSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import {
+  copyFileSync,
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+  writeFileSync,
+} from "node:fs";
+import pathUtils from "node:path";
+
+import "./catalog.mjs";
 
 mkdirSync("dist", { recursive: true });
 
-const replace = (file, first, next, replacement) => {
-  const code = readFileSync(file, "utf-8");
-  const start = code.indexOf(first);
-  const end = code.indexOf(next, start);
-
-  if (start === -1 || end === -1) {
-    throw new Error(`Recheck the benchmark substitution in ${file}`);
-  }
-
-  writeFileSync(
-    file,
-    `${code.slice(0, start)}${replacement}\n${code.slice(end)}`
-  );
-};
-
-for (const ext of ["wasm", "so"]) {
+const build = (output, target, cwd = ".") => {
   execFileSync(
     "blood",
     [
       "build",
-      "mail.sections",
+      "mail.parse",
       "--release",
       "--emit",
       "cdylib",
-      ...(ext === "wasm" ? ["--target", "wasm32"] : []),
+      "--opt",
+      "3",
+      ...(target ? ["--target", target] : []),
       "-o",
-      `dist/mail.${ext}`,
+      pathUtils.resolve("dist", output),
     ],
-    { stdio: "inherit" }
+    {
+      cwd,
+      stdio: "inherit",
+      env: {
+        ...process.env,
+        BLOOD_DB: cwd === "." ? process.env.BLOOD_DB : undefined,
+      },
+    }
+  );
+};
+
+const entries = [
+  ["text", 1, "index", "parseEmailBody"],
+  ["html", 2, "html", "parseHtmlEmailBody"],
+  ["stored", 3, "index", "readMailDirectives"],
+];
+
+if (!process.argv[2]) {
+  build("mail.so");
+  build("stand.wasm", "wasm32");
+  build("wasi.wasm", "wasm32-wasi");
+  const wasi = new WebAssembly.Module(readFileSync("dist/wasi.wasm"));
+  process.stdout.write(
+    `${JSON.stringify({ imports: WebAssembly.Module.imports(wasi), exports: WebAssembly.Module.exports(wasi) })}\n`
   );
 }
 
-for (const target of ["worker", "wasm", "native"]) {
-  const dir = `dist/${target}`;
-  cpSync("../../dist", dir, { recursive: true });
-
-  for (const name of ["sections", "stored"]) {
-    const load =
-      target === "worker"
-        ? `import binary from "../mail.wasm";
-         import { wasm } from "../../bridge.mjs";
-         export const invoke = wasm(binary, "mail_${name}");`
-        : `import { load } from "../../native.mjs";
-         export const invoke = load("${target}", "${name}");`;
-
-    writeFileSync(`${dir}/${name}.mjs`, load);
+for (const [name, kind, file, api] of entries) {
+  if (process.argv[2] && process.argv[2] !== name) {
+    continue;
   }
 
-  const imports = 'import { invoke } from "./sections.mjs";';
-  replace(
-    `${dir}/structure.js`,
-    "export const sourceLines =",
-    "export const textChecksum =",
-    `${imports}
-     import { split } from "../../bridge.mjs";
-     export const sourceLines = split(invoke);`
-  );
-  replace(
-    `${dir}/parse-sections.js`,
-    "const sectionsFromLines =",
-    "const outlookHeaderLines =",
-    `${imports}
-     import { group } from "../../bridge.mjs";
-     const sectionsFromLines = group(invoke, withoutBlankSignatures);`
-  );
-  writeFileSync(
-    `${dir}/combined.mjs`,
-    'export * from "./index.js"; export { readMailDirectives } from "./reader.mjs";'
-  );
-  writeFileSync(
-    `${dir}/reader.mjs`,
-    'import { reader } from "../../bridge.mjs"; import { invoke } from "./stored.mjs"; export const readMailDirectives = reader(invoke);'
-  );
-}
+  const cwd = pathUtils.resolve("../../dist/blood", name);
+  mkdirSync(cwd, { recursive: true });
 
-for (const [scenario, fn, entry] of [
-  ["text", "parseEmailBody", "index.js"],
-  ["html", "parseHtmlEmailBody", "html.js"],
-  ["stored", "readMailDirectives", "index.js"],
-]) {
-  for (const variant of ["js", "blood"]) {
-    const file =
-      variant === "js"
-        ? `../../../dist/${entry}`
-        : `./worker/${scenario === "stored" ? "reader.mjs" : entry}`;
+  for (const path of readdirSync(".")) {
+    if (path.endsWith(".blood") || path === "package.lock") {
+      copyFileSync(path, pathUtils.resolve(cwd, path));
+    }
+  }
 
-    writeFileSync(
-      `dist/${scenario}-${variant}.mjs`,
-      `import { ${fn} } from "${file}";
-       import { worker } from "../worker.mjs";
-       export default worker(${fn});`
+  const source = readFileSync("entry.blood", "utf-8").replace(
+    "let op = kind",
+    `let op: u32 = ${kind}`
+  );
+
+  writeFileSync(pathUtils.resolve(cwd, "entry.blood"), source);
+  build(`${name}-raw.wasm`, "wasm32", cwd);
+
+  for (const opt of ["O3", "Oz"]) {
+    execFileSync(
+      "wasm-opt",
+      [
+        `-${opt}`,
+        "--enable-simd",
+        "--enable-bulk-memory",
+        "--enable-nontrapping-float-to-int",
+        "--enable-sign-ext",
+        `dist/${name}-raw.wasm`,
+        "-o",
+        `dist/${name}-${opt}.wasm`,
+      ],
+      { stdio: "inherit" }
     );
   }
+
+  writeFileSync(
+    `dist/${name}-js.mjs`,
+    `import { ${api} as parse } from "../../../dist/${file}.js";
+import { worker } from "../worker.mjs";
+export default worker((body, args) => JSON.stringify(parse(body, args)));`
+  );
+  writeFileSync(
+    `dist/${name}-blood.mjs`,
+    `import binary from "./${name}-Oz.wasm";
+import { wasm, transport } from "../bridge.mjs";
+import { worker } from "../worker.mjs";
+export default worker(transport(wasm(binary), ${kind}));`
+  );
 }

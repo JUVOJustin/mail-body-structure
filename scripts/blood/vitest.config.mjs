@@ -1,17 +1,10 @@
-import base from "../../vitest.config.ts";
+import { defineConfig } from "vitest/config";
 
-const target = process.env.BLOOD_TARGET ?? "wasm";
-const dir = `${import.meta.dirname}/dist/${target}`;
-
-export default {
-  ...base,
+export default defineConfig({
   resolve: {
-    alias: [
-      { find: "../src/index.ts", replacement: `${dir}/combined.mjs` },
-      {
-        find: /^\.\.\/src\/(?<module>html|body|body\/html|body\/text|body\/markdown|mentions)\.ts$/u,
-        replacement: `${dir}/$1.js`,
-      },
-    ],
+    alias: { "../src/index.ts": `${import.meta.dirname}/reader-check.mjs` },
   },
-};
+  test: {
+    include: ["scripts/blood/parity.mjs", "test/directives.test.ts"],
+  },
+});

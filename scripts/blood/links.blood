@@ -1,0 +1,141 @@
+namespace mail
+
+priv struct Links {
+    mentions: str = ""
+    warnings: str = ""
+}
+
+priv fn units(s: str) -> u64 {
+    let count: u64 = 0
+    for ch in s.chars() { count += if ch >= 65536 { 2 } else { 1 } }
+    count
+}
+
+priv fn mention(mut links: Links, label: str, start: u64, href: str, marked: str) {
+    if label.is_empty() || label.contains("\n") || href.contains(" ") || href.contains("\\") { return }
+    let prefixed = (label.starts_with("@") || label.starts_with("+")) && label.len() > 1
+    if !prefixed && marked.is_empty() { return }
+    let out = std.bytes.Bytes.new()
+    out.push_str("{\"label\":")
+    std.json.push_str(mut out, label)
+    bounds(mut out, start, start + units(label))
+    out.push_str(",\"target\":{")
+    if std.text.ascii_lower_str(href).starts_with("mailto:") {
+        if !marked.is_empty() || href.contains("?") || href.contains("#") { return }
+        let address = ""
+        std.url.decode_segment(href[7..href.len()], mut address) ?? return
+        let sep = address.find("@") ?? return
+        if sep == 0 || sep > 64 || address.len() > 254 || address.contains("..") || address.starts_with(".") ||
+            address.byte(sep - 1) == '.' { return }
+        let domain = address[sep + 1..address.len()].clone()
+        if !domain.contains(".") || domain.contains("@") { return }
+        for item in domain.split(".") {
+            if item.is_empty() || item.len() > 63 || item.starts_with("-") || item.ends_with("-") { return }
+            for c in item.chars() {
+                if c < 128 && c != 45 && !std.text.is_ascii_alpha(c.to_u8()) && !std.text.is_ascii_digit(c.to_u8()) { return }
+            }
+        }
+        let visible = label[1..label.len()]
+        if address.contains(" ") || (visible.contains("@") && std.text.lower(visible) != std.text.lower(address)) { return }
+        out.push_str("\"kind\":\"mailbox\"")
+        prop(mut out, "address", address)
+    } else {
+        let id = marked.clone()
+        let origin = ""
+        if !href.is_empty() {
+            let hash = href.find("#user/profile/") ?? return
+            id = href[hash + 14..href.len()].clone()
+            if !marked.is_empty() && marked != id { return }
+            if hash > 1 {
+                let url = std.url.parse_view(href) ?? return
+                if !url.userinfo.is_empty() || url.path != "/" || url.query is .Some(_) ||
+                    (url.scheme != "https" && url.scheme != "http") { return }
+                origin = std.text.ascii_lower_str(href[0..hash].clone().trim_matches("/"))
+            } else if hash == 1 && !href.starts_with("/") { return }
+        }
+        if id.is_empty() || id.starts_with("0") { return }
+        for i in 0..id.len() { if !std.text.is_ascii_digit(id.byte(i)) { return } }
+        out.push_str("\"kind\":\"zammad-user\"")
+        prop(mut out, "userId", id)
+        if origin.is_empty() { out.push_str(",\"origin\":null") } else { prop(mut out, "origin", origin) }
+    }
+    out.push_str("}}")
+    if !links.mentions.is_empty() { links.mentions.push(",") }
+    links.mentions.push(out.to_str() ?? return)
+}
+
+priv fn comparable(host: str) -> view str {
+    if host.starts_with("www.") { host[4..host.len()] } else { host[0..host.len()] }
+}
+
+priv fn web(s: str) -> bool { s.starts_with("https://") || s.starts_with("http://") }
+
+priv fn warning(mut links: Links, label: str, href: str) {
+    if !label.contains(".") || !web(std.text.ascii_lower_str(href)) { return }
+    let address = std.text.ascii_lower_str(label)
+    let absolute = if web(address) { address.clone() } else { "https://${address}" }
+    let shown = std.url.parse_view(absolute) ?? return
+    let dest = std.url.parse_view(href) ?? return
+    if !shown.userinfo.is_empty() || shown.host.is_empty() || dest.host.is_empty() { return }
+    let a = shown.host.to_owned().trim_matches(".")
+    let b = std.text.ascii_lower_str(dest.host.to_owned().trim_matches("."))
+    let redirect = ""
+    if comparable(a) == comparable(b) {
+        let query = dest.query ?? return
+        let at: u64 = 0
+        while at < query.len() {
+            let param = std.url.next_param(query, mut at) ?? break
+            match std.text.ascii_lower_str(param.key) {
+                "url" | "target" | "dest" | "destination" | "next" | "redirect" | "redirect_url" | "redirecturl" => {}
+                _ => continue
+            }
+            let target = std.text.ascii_lower_str(param.value)
+            if !web(target) && !target.starts_with("//") { continue }
+            let next = std.url.parse_view(target) ?? continue
+            if !next.host.is_empty() && comparable(next.host) != comparable(a) {
+                redirect = next.host.to_owned()
+                break
+            }
+        }
+        if redirect.is_empty() { return }
+    }
+    let out = std.bytes.Bytes.new()
+    out.push_str("{\"reason\":")
+    std.json.push_str(mut out, if redirect.is_empty() { "host-mismatch" } else { "redirect-target" })
+    prop(mut out, "displayedHost", a)
+    prop(mut out, "targetHost", b)
+    prop(mut out, "redirectHost", redirect)
+    out.push_str("}")
+    if !links.warnings.is_empty() { links.warnings.push(",") }
+    links.warnings.push(out.to_str() ?? return)
+}
+
+priv fn plain_links(source: str, doc: Document) -> Links {
+    let links = Links {}
+    if !source.contains("<") { return links }
+    for row in doc.rows {
+        if row.opaque { continue }
+        let text = source[row.start..row.stop]
+        let at: u64 = 0
+        while at < text.len() {
+            let open = text.find_from("<", at) ?? break
+            let end = text.find_from(">", open) ?? break
+            let left = text[at..open].rfind("@") ?? open
+            let start = at + left
+            if start < open && open - start <= 512 && (start == 0 || whitespace(text.byte(start - 1))) {
+                mention(mut links, text[start..open].trim_end_view(), row.unit + units(text[0..start]), text[open + 1..end], "")
+            }
+            at = end + 1
+        }
+    }
+    links
+}
+
+test "mailbox mention is bound to the label, not a second address" {
+    let links = Links {}
+    mention(mut links, "@A", 0, "mailto:ada%40dock.example", "")
+    assert links.mentions.contains("ada@dock.example")
+    let n = links.mentions.len()
+    mention(mut links, "@b@dock.example", 0, "mailto:ada@dock.example", "")
+    assert links.mentions.len() == n
+}

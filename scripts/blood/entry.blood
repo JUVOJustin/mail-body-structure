@@ -1,0 +1,54 @@
+namespace mail
+
+priv fn render_html(source: str, options: [u8], mut out: std.bytes.Bytes) {
+    let p = project(source)
+    let doc = analyze(p.text, options, p.ranges)
+    for i in 0..p.ranges.len() {
+        let first = p.ranges[i].first
+        if first >= doc.rows.len() { continue }
+        let intro = doc.rows[first].intro
+        if intro != 0 && doc.headers[intro - 1].forward { p.ranges[i].kind = 1 }
+    }
+    out.push_str("{\"document\":")
+    document(p.text, doc, p.links, mut out)
+    out.push_str(",\"structure\":")
+    structure(p, mut out)
+    out.push_str(",\"text\":")
+    std.json.push_str(mut out, p.text)
+    out.push_str(",\"mentions\":[")
+    out.push_str(p.links.mentions)
+    out.push_str("],\"linkWarnings\":[")
+    out.push_str(p.links.warnings)
+    out.push_str("]}")
+}
+
+// One ABI for native and Worker hosts. A short output buffer reports the exact
+// required length. Callers retry only when a response exceeds their scratch.
+@export("mail_parse")
+pub fn parse(kind: u32, bytes: [u8], options: [u8], mut dest: [u8]) -> u32 {
+    let op = kind
+    let source = std.text.from_utf8_slice(bytes) ?? return 0
+    let out = std.bytes.Bytes.with_capacity(512 + source.len() * 2)
+    if op == 2 { render_html(source, options, mut out) }
+    else if op == 3 { snapshot(source, options, mut out) }
+    else if op == 6 { serialize(source, options, mut out) }
+    else if op == 5 { render_html(md.to_html_with(source, md.Options.gfm()), options, mut out) }
+    else {
+        let doc = analyze(source, options, [])
+        if op == 1 { document(source, doc, plain_links(source, doc), mut out) }
+        else if op == 4 { compact(source, doc, mut out) }
+        else { return 0 }
+    }
+    let result = out.view_of()
+    if result.len() <= dest.len() {
+        for i in 0..result.len() { dest[i] = result[i] }
+    }
+    result.len().to_u32()
+}
+
+test "text adapter emits a document" {
+    let out: [u8; 1024] = [0; 1024]
+    let used = parse(1, "Hi", "", mut out)
+    assert used > 0 && used < 1024
+    assert std.text.from_utf8_slice(out[0..used.to_u64()])?.contains("\"type\":\"document\"")
+}
