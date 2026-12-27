@@ -60,6 +60,10 @@ priv fn service_tail(source: str, mut doc: Document, owner: str) {
     if n < 4 || doc.rows[n - 1].kind != 1 || doc.rows[n - 1].opaque || doc.rows[n - 1].level > 0 { return }
     let last = n - 1
     let tail = line(source, doc.rows[last]).trim_view()
+    if !owner.is_empty() {
+        if company_rule(tail) { register_prefix(source, mut doc, n); return }
+        if tail.starts_with("www.") || postal_locality(tail) { spaced_address(source, mut doc, owner, n, !tail.starts_with("www.")); return }
+    }
     if tail.contains("?") { team_help(source, mut doc, last); return }
     let promotion = tail.contains(" www.") && !tail.ends_with(".") && tail.len() < 240
     let heading = last

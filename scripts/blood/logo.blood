@@ -166,6 +166,11 @@ priv fn fold_logo(source: str, mut doc: Document, owner: str, options: [u8]) {
         if doc.layout && !owner.is_empty() { ruled_card(source, mut doc, owner) }
     }
     if !images { return }
+    if source.contains("mailto:") {
+        profile_card(source, mut doc, owner)
+        if doc.layout && !owner.is_empty() && source.contains("](tel:") { linked_company(source, mut doc, owner, options) }
+    }
+    if !owner.is_empty() && source.contains(" // ") { joined_office(source, mut doc, owner) }
     let n = doc.rows.len() - 1
     let end = n
     while end > 0 && doc.rows[end - 1].kind == 2 { end -= 1 }

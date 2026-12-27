@@ -1,0 +1,203 @@
+namespace mail
+
+priv fn linked_brand(text: str, site: str) -> bool {
+    if !text.starts_with("[![") || !text.ends_with(")") { return false }
+    let cut = text.find(")](") ?? return false
+    if cut + 4 >= text.len() || !small_graphic(text[1..cut + 1]) { return false }
+    let url = std.url.parse_view(text[cut + 3..text.len() - 1]) ?? return false
+    url.userinfo.is_empty() && comparable(url.host) == site
+}
+
+// An office announcement between a sign-off and a linked company card
+// remains visible. Repetition authenticates only the company and contacts.
+priv fn linked_company(source: str, mut doc: Document, owner: str, options: [u8]) {
+    let n = doc.rows.len() - 1
+    let firm = n
+    let first = n
+    let stop = n + 1
+    let address = false
+    let channels: u32 = 0
+    let site = ""
+    for i in n - std.num.min(n, 60)..n {
+        let row = doc.rows[i]
+        if !notice_row(row) || row.stop - row.start > 700 { firm = n; channels = 0; continue }
+        if row.blank { continue }
+        let v = line(source, row).trim_view()
+        if company(v) && !v.contains(":") && !v.contains("?") && !digit(v) {
+            firm = i; channels = 0; address = false; site = ""; continue
+        }
+        if firm == n { continue }
+        if v.ends_with(":") && word(ADDRESSLABEL_WORDS, v[0..v.len() - 1]) { address = true; continue }
+        if address {
+            let at = v.find(" | ") ?? return
+            if !numbered_street(v[0..at]) || !postal_locality(v[at + 3..v.len()]) { return }
+            address = false
+            stop = i + 1
+            continue
+        }
+        if stop <= n { break }
+        if v.starts_with("[") { site = social_site(std.text.lower(v), owner); if site.is_empty() { return }; continue }
+        if v.contains("](mailto:") && linked_channel(v, true) == owner_address(owner) { channels |= 1 }
+        else if v.contains("](tel:") && !linked_channel(v, false).is_empty() { channels |= 2 }
+        else { return }
+    }
+    if firm >= n || stop > n || site.is_empty() || channels != 3 || address { return }
+    let icon = social_previous(doc.rows, firm)
+    if icon == firm || !linked_brand(line(source, doc.rows[icon]).trim_view(), site) { return }
+    first = icon
+    let tag = social_previous(doc.rows, icon)
+    if tag_label(line(source, doc.rows[tag]).trim_view()) { first = tag }
+    let gap = social_previous(doc.rows, first)
+    let name = social_previous(doc.rows, gap)
+    let signed = social_previous(doc.rows, name)
+    if signed >= name || name >= gap || gap >= first || signed == 0 || first - signed > 16 { return }
+    let announcement = line(source, doc.rows[gap]).trim_view()
+    if !announcement.starts_with("**") || !digit(announcement) || !signoff(line(source, doc.rows[signed]).trim_view()) ||
+        !personal_name(line(source, doc.rows[name]).trim_view()) { return }
+    for i in signed..firm {
+        if !notice_row(doc.rows[i]) || (!doc.rows[i].blank && i != signed && i != name && i != gap && i != first && i != icon) { return }
+    }
+    let known = false
+    if (try std.json.Cursor.new(options).field("thread")) is .Ok(thread) {
+        let sample = source[doc.rows[signed].start..doc.rows[stop - 1].stop]
+        known = earlier_campaign(source, sample, thread, owner)
+    }
+    if !known {
+        let news = false
+        for i in stop..n {
+            if !notice_row(doc.rows[i]) { return }
+            if doc.rows[i].blank { continue }
+            let v = line(source, doc.rows[i]).trim_view()
+            if v.len() > 360 || !v.contains("](http") || !v.contains(site) || v.contains("?") { return }
+            let plain = std.text.lower(client_label(v))
+            if notice_request(plain) || notice_contains(plain, MARKETINGCORRECTION, false) { return }
+            if campaign_row(v) == 1 { news = true }
+            else if !news || notice_contains(plain, FIRSTPERSON, false) { return }
+        }
+        stop = n
+    }
+    for i in signed..name + 1 { doc.rows[i].kind = 3; doc.rows[i].proof = if known { 3 } else { 1 } }
+    for i in (if known { firm } else { first })..stop {
+        doc.rows[i].kind = 3
+        doc.rows[i].proof = if known { 4 } else { 1 }
+    }
+}
+
+test "original linked small logo belongs to the shown homepage" {
+    assert linked_brand("[![](cid:seal \"size=160x80\")](https://www.elm.example/)", "elm.example")
+}
+
+test "invariant named logo with a different secure destination" {
+    assert linked_brand("[![Logo](cid:seal)](https://www.pier.example/team)", "pier.example")
+}
+
+test "counterexample a large image or mismatched destination is not branding" {
+    assert !linked_brand("[![](cid:seal \"size=900x780\")](https://www.elm.example/)", "elm.example")
+    assert !linked_brand("[![Logo](cid:seal)](https://elsewhere.example)", "elm.example")
+}
+
+// A linked postal card can be followed by a detached company panel. The
+// register, social links and logo corroborate the panel, not the gap above.
+priv fn company_panel(source: str, rows: [Row], first: u64, n: u64, domain: str) -> bool {
+    let image = false
+    let heading = false
+    let icons = false
+    let registry = false
+    for i in first..n {
+        let row = rows[i]
+        if !notice_row(row) || row.stop - row.start > 1800 { return false }
+        if row.blank { continue }
+        let v = line(source, row).trim_view()
+        if v.contains("?") { return false }
+        if inline_image(v) && linked_site(v, domain) { image = true; continue }
+        if image && campaign_row(v) == 3 { heading = true; continue }
+        if heading && illustrated_links(v) && linked_site(v, domain) { icons = true; continue }
+        if !icons { return false }
+        let lower = std.text.lower(v)
+        if registry && (notice(v) || (linked_site(v, domain) && notice_contains(lower, DATAPROTECTIONLAW, false))) { continue }
+        if notice_request(lower) || !v.contains(" | ") { return false }
+        let number = false
+        let company_name = false
+        let postal = false
+        for item in v.to_owned().split(" | ") {
+            let field = item.trim_view()
+            if company(field) { company_name = true }
+            if postal_locality(field) { postal = true }
+            if registered_number(std.text.lower(field)) { number = true }
+        }
+        if !number || !company_name || !postal { return false }
+        registry = true
+    }
+    registry
+}
+
+priv fn signed_links(source: str, mut doc: Document, first: u64, mail: u64, end: u64, domain: str) -> bool {
+    if mail - first < 4 || doc.rows[first].proof != 1 || mail + 2 >= end { return false }
+    let signed = first
+    let firm = false
+    let phone = false
+    let credentials = false
+    for i in first+1..mail {
+        let row = doc.rows[i]
+        if row.blank { continue }
+        if row.kind != 3 || row.proof != 1 || row.stop - row.start > 180 { return false }
+        let value = line(source, row).trim_view()
+        if company(value) { firm = true }
+        if telephone(value) && phone_label(value) { phone = true }
+        if value.contains("., ") && value.ends_with(".") { credentials = true; signed = i+1 }
+    }
+    if !firm || !phone { return false }
+    let home = mail+1
+    while home < end && doc.rows[home].blank { home += 1 }
+    if home == end || !company_site(line(source, doc.rows[home]).trim_view(), domain, false) { return false }
+    let tail = home+1
+    while tail < end && doc.rows[tail].blank { tail += 1 }
+    if tail == end { return false }
+    let address = false
+    let labelled = false
+    let last = tail
+    let image = end
+    for i in tail..end {
+        let row = doc.rows[i]
+        if !notice_row(row) || row.stop - row.start > 900 { return false }
+        if row.blank { continue }
+        let v = line(source, row).trim_view()
+        if inline_image(v) { image = i; break }
+        if v.ends_with(":") && v.len() < 80 && (word(ADDRESSLABEL_WORDS, v[0..v.len()-1]) || has_address(std.text.lower(v))) { labelled = true; continue }
+        if (try v.find(" | ")) is .Ok(cut) {
+            if numbered_street(v[0..cut]) && postal_locality(v[cut+3..v.len()]) { address = true; last = i+1; continue }
+        }
+        if !address || !v.starts_with("**") || !v.ends_with("**") { return false }
+    }
+    if image < end && !company_panel(source, doc.rows, image, end, domain) { return false }
+    if image == end && (!address || last != end) { return false }
+    let gap = address && image > last && image < end
+    if gap {
+        while signed < mail && doc.rows[signed].blank { signed += 1 }
+        if !credentials { return false }
+    } else { signed = first }
+    for i in signed..end {
+        if gap && i >= last && i < image { continue }
+        doc.rows[i].kind = 3
+        doc.rows[i].proof = if gap { if i < last { 4 } else { 1 } } else if address && i >= tail {
+            if labelled { 1 } else { 2 }
+        } else { 0 }
+    }
+    true
+}
+
+test "original labelled visitor address follows an owned contact and web link" {
+    let source = "Updated.\n\nKind regards\n\nIra Wood\n\nElm Ltd\n\nTel: 020 5555 0111\n\nEmail: [ira@elm.example](mailto:ira@elm.example)\n\n[www.elm.example](https://www.elm.example)\n\nVisiting address:\n\nMill Road 4 | 12345 Sand Bay"
+    let doc = analyze(source, "{\"from\":\"ira@elm.example\"}", [])
+    assert doc.rows[0].kind == 1 && doc.rows[2].kind == 3 && doc.rows[2].proof == 0 && doc.rows[16].proof == 1
+}
+
+test "invariant a same domain social panel confirms office details" {
+    let v = "![](https://elm.example/img.png)\nFollow us:\n[![Icon](https://elm.example/f.png)](https://social.example/elm) [![Icon](https://elm.example/i.png)](https://news.example/elm)\nElm Ltd | 12345 Sand Bay | HRB 4321"
+    assert company_panel(v, rows_of(v), 0, 4, "elm.example")
+}
+
+test "counterexample authored sentence after a social panel stays visible" {
+    let v = "![](https://elm.example/img.png)\nFollow us:\n[![Icon](https://elm.example/f.png)](https://social.example/elm) [![Icon](https://elm.example/i.png)](https://news.example/elm)\nPlease confirm the address."
+    assert !company_panel(v, rows_of(v), 0, 4, "elm.example")
+}

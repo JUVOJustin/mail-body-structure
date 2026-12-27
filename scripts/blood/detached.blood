@@ -1,0 +1,222 @@
+namespace mail
+
+// A detached fragment has to be judged in the context of both the contact
+// block and the following paragraph. Keep new instructions visible. The
+// existence of an address does not turn a delivery request into legal text.
+priv fn detached_fields(source: str, mut doc: Document, owner: str) {
+    let n = doc.rows.len() - 1
+    if n < 4 || owner.is_empty() { return }
+    let low = n - std.num.min(n, 32)
+    let address = owner_address(owner)
+    let separator = address.find("@") ?? return
+    let domain = address[separator + 1..address.len()]
+    if domain.is_empty() { return }
+    let phone = n
+    let postal = n
+    let mail = n
+    let site = n
+    let graphic = n
+    let name = n
+    let closing = n
+    for i in low..n {
+        let row = doc.rows[i]
+        if row.opaque || row.level != 0 || row.kind == 2 || row.intro != 0 { return }
+        if row.blank { continue }
+        let v = line(source, row)
+        if v.len() > 512 { continue }
+        if v == address { mail = i }
+        else if v == "www.${domain}" || v == "https://${domain}" { site = i; break }
+        else if v.starts_with("![") && inline_image(v) { graphic = i }
+        else if postal_locality(v) { postal = i }
+        else if telephone(v) && phone_label(v) { phone = i }
+        else if row.kind == 3 && closing_kind(v) != 0 { closing = i }
+        else if personal_name(v) && v.contains(" ") && same_mailbox(v, address[0..separator]) { name = i }
+    }
+    if phone == n || name >= phone || name == low || !doc.rows[name - 1].blank && closing == n { return }
+    if mail < n && site == n && closing < name && doc.rows[phone].proof == 1 {
+        let after = std.num.max(phone, mail) + 1
+        if after < n && doc.rows[after].blank {
+            let item = after
+            while item < n && doc.rows[item].blank { item += 1 }
+            if item + 1 == n && digit(line(source, doc.rows[item])) && tail_fragment(line(source, doc.rows[item])) {
+                for j in after..n { doc.rows[j].kind = 3; doc.rows[j].proof = 1 }
+            }
+        }
+        return
+    }
+    if site == n || phone > site { return }
+    let after = site + 1
+    while after < n && doc.rows[after].blank { after += 1 }
+    if after == n { return }
+    let next = line(source, doc.rows[after])
+    if mail < site && after > site + 1 && after + 1 == n {
+        let original = line(source, doc.rows[phone])
+        if telephone(next) && phone_label(next) && !next.starts_with(original[0..original.find(" ") ?? original.len()]) && doc.rows[site].proof == 1 && !next.contains("?") {
+            for j in site + 1..n { doc.rows[j].kind = 3; doc.rows[j].proof = 1 }
+        } else if next.len() <= 48 && !next.contains(":") && !digit(next) && !next.contains("@") && !next.contains("/") &&
+            !next.contains("?") && !authored(next) && !signoff(next) && doc.rows[site].proof != 1 {
+            let first = std.num.min(closing, name)
+            if first > low && doc.rows[first - 1].blank {
+                for j in first..site + 1 { doc.rows[j].kind = 3; doc.rows[j].proof = 4 }
+            }
+        }
+        return
+    }
+    if postal >= phone || !doc.rows[name - 1].blank || mail != n { return }
+    if graphic < name && !small_graphic(line(source, doc.rows[graphic])) && registered_number(std.text.lower(next)) {
+        let first = std.num.min(closing, graphic)
+        for j in first..name { doc.rows[j].kind = 1; doc.rows[j].proof = 0 }
+        for j in name..n { doc.rows[j].kind = 3; doc.rows[j].proof = 1 }
+        return
+    }
+    if closing >= name || doc.rows[site].proof != 1 || next.len() > 320 { return }
+    let lower = std.text.lower(next)
+    if after == site + 1 {
+        let label = next.find(":") ?? next.len()
+        if (next.starts_with("https://") && !next.contains(domain) && next[8..next.len()].contains("/")) ||
+           (next.contains(" | ") && company(next[0..next.find(" | ") ?? next.len()])) ||
+           (label < next.len() && notice_exact(std.text.lower(next[0..label]), OFFICER) && !legal_row(next)) {
+            doc.rows[after].kind = 1
+            doc.rows[after].proof = 0
+        } else if next.contains(":") && digit(next) && !legal_row(next) && !telephone(next) && !next.contains("://") &&
+            (notice_contains(lower, REFLABELS, false) || compound_reference(next[0..label])) {
+            for j in closing..n { doc.rows[j].kind = 1; doc.rows[j].proof = 0 }
+        }
+        return
+    }
+    let ending = line(source, doc.rows[n - 1])
+    if ending.len() > 512 || ending.contains("?") { return }
+    let linked = notice(ending) || legal_row(ending) || postal_locality(ending)
+    let roster = after + 1 < n
+    for j in after..n {
+        let v = line(source, doc.rows[j])
+        if v.len() > 512 || v.contains("?") || v.contains("!") || v.contains("://") { return }
+        let sep = v.find(" – ") ?? v.len()
+        if !personal_name(v[0..sep]) { roster = false }
+    }
+    if !linked && !roster { return }
+    for j in site + 1..n { doc.rows[j].kind = 3; doc.rows[j].proof = 1 }
+}
+
+priv fn compound_reference(label: str) -> bool {
+    if label.len() > 80 { return false }
+    let lower = std.text.lower(label)
+    for i in 1..lower.len() {
+        if lower.byte(i) >= 128 && lower.byte(i) < 192 { continue }
+        if notice_exact(lower[0..i], REFLABELS) && notice_exact(lower[i..lower.len()], NUMBERWORD) { return true }
+    }
+    false
+}
+
+// A repeated supplier address does not belong to the author. A personal
+// closing or the author's own name followed by a department can still
+// identify the boundary. Keep contact details from an embedded letter.
+priv fn peer_contact(source: str, mut doc: Document, index: std.json.Cursor,
+    at: u64, author: str, mailbox: str, n: u64) -> bool {
+    if n < 4 || source.len() > 32768 { return false }
+    let end = line(source, doc.rows[n - 1])
+    if end.len() > 320 { return false }
+    let person = author[0..author.find(" ") ?? author.len()]
+    let lo = n - std.num.min(n, 12)
+    if telephone(end) && phone_label(end) {
+        let address = line(source, doc.rows[n - 2])
+        let split = address.find("@") ?? return false
+        if address == mailbox || address.contains(" ") || split == 0 { return false }
+        let role = word(ROLEMAILBOX_WORDS, address[0..split])
+        for i in lo..n - 2 {
+            if doc.rows[i].blank { continue }
+            let v = line(source, doc.rows[i])
+            if v.len() > 160 || doc.rows[i].opaque || doc.rows[i].level > 0 { continue }
+            if v.starts_with("${author} // ") && role && i > 0 && signoff(line(source, doc.rows[i - 1])) {
+                if peer_suffix(source, doc.rows, i - 1, index, at, mailbox, author) {
+                    for j in i - 1..n { doc.rows[j].kind = 3; doc.rows[j].proof = 3 }
+                    return true
+                }
+            }
+            if i == 0 || closing_kind(v) == 0 && !named_salutation(v, author) { continue }
+            if !doc.rows[i - 1].blank && !personal_name(line(source, doc.rows[i - 1])) &&
+                personal_name(line(source, doc.rows[i + 1])) && same_mailbox(line(source, doc.rows[i + 1]), address[0..split]) {
+                for j in i..n { doc.rows[j].kind = 1; doc.rows[j].proof = 0 }
+                return true
+            }
+            if v.ends_with(" ${person}") && named_salutation(v, author) && doc.rows[i + 1].blank {
+                for j in i..n { doc.rows[j].kind = 3; doc.rows[j].proof = 1 }
+                return true
+            }
+        }
+    }
+    if end.starts_with("[") && end.contains("](https://") && end.ends_with(")") && telephone(line(source, doc.rows[n - 2])) {
+        let brand = line(source, doc.rows[n - 3])
+        if !personal_name(brand) || !doc.rows[n - 4].blank { return false }
+        let site = mailbox.find("@") ?? return false
+        if !end.contains("](https://${mailbox[site + 1..mailbox.len()]}/") { return false }
+        let peers = index.field("messages") ?? return false
+        for k in 0..at {
+            let peer = (peers.next_elem() ?? .None) ?? break
+            if (peer.str_or("author", "") ?? "") != author || logo_mailbox(peer.str_or("from", "") ?? "") != mailbox { continue }
+            let before = peer.str_or("body", "") ?? continue
+            if before.len() <= 32768 && before.contains("-- \n${brand}\n") && before.trim_view().ends_with(end) {
+                for j in n - 3..n { doc.rows[j].kind = 3; doc.rows[j].proof = 1 }
+                return true
+            }
+        }
+    }
+    false
+}
+
+priv fn peer_suffix(source: str, rows: [Row], at_row: u64, index: std.json.Cursor, at: u64,
+    mailbox: str, author: str) -> bool {
+    let peers = index.field("messages") ?? return false
+    let tail = source[rows[at_row].start..source.len()].trim_view()
+    if tail.len() > 4096 { return false }
+    for k in 0..at + 16 {
+        let peer = (peers.next_elem() ?? .None) ?? break
+        if k == at || (peer.str_or("author", "") ?? "") != author || logo_mailbox(peer.str_or("from", "") ?? "") != mailbox { continue }
+        let before = peer.str_or("body", "") ?? continue
+        if source != before && before.len() <= 32768 && before.trim_view().ends_with(tail) { return true }
+    }
+    false
+}
+
+priv fn joined_footer(source: str, mut doc: Document, index: std.json.Cursor,
+    at: u64, author: str, mailbox: str, end: u64) -> bool {
+    if end < 6 || !source.contains(" | ") || source.len() > 32768 { return false }
+    let lo = end - std.num.min(end, 32)
+    let begin = end
+    for i in lo..end {
+        let row = doc.rows[i]
+        if row.opaque || row.level > 0 || row.intro != 0 || row.kind == 2 { return false }
+        let v = line(source, row)
+        if signoff(v) { begin = i }
+        if i <= begin || i + 3 >= end || !v.contains(mailbox) || !v.contains(" | ") || !v.contains("www.") ||
+            !telephone(line(source, doc.rows[i + 1])) || !doc.rows[i + 2].blank { continue }
+        let note = i + 3
+        let text = line(source, doc.rows[note])
+        if text.len() > 120 || text.contains("?") { continue }
+        let lower = std.text.lower(text)
+        let subject = has_term(CONFIDENTIALITY_WORDS, lower) && !notice_contains(lower, PRINTEDMAIL, false) && text.ends_with(".")
+        let person = personal_name(text) && note + 3 == end && line(source, doc.rows[note + 1]).contains("@") &&
+            telephone(line(source, doc.rows[note + 2]))
+        let interrupted = note + 2 == end && notice_request(lower) && legal_row(line(source, doc.rows[note + 1]))
+        if !subject && !person && !interrupted { continue }
+        let stop = if subject { note + 1 } else { end }
+        let prefix = source[doc.rows[begin].start..doc.rows[stop].start].trim_view()
+        let peers = index.field("messages") ?? return false
+        for k in 0..at {
+            let peer = (peers.next_elem() ?? .None) ?? return false
+            if (peer.str_or("author", "") ?? "") != author || logo_mailbox(peer.str_or("from", "") ?? "") != mailbox { continue }
+            let old = peer.str_or("body", "") ?? continue
+            if old.len() > 32768 || !old.contains(prefix) { continue }
+            for j in begin..stop {
+                if doc.rows[j].level > 0 || doc.rows[j].opaque || doc.rows[j].intro != 0 || doc.rows[j].kind == 2 { return false }
+            }
+            if interrupted {
+                for j in begin..i + 2 { doc.rows[j].kind = 3; doc.rows[j].proof = 1 }
+            } else {
+                for j in begin..stop { doc.rows[j].kind = 3; doc.rows[j].proof = if j < note { 0 } else { 1 } }
+            }
+            return true
+        }
+    }
+    false
+}

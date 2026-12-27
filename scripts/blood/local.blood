@@ -1,0 +1,161 @@
+namespace mail
+
+// Contact numbers may share a row. A label with an order or other
+// non-contact field must not lend its digits to a neighbouring phone.
+priv fn contact_numbers(v: str) -> u64 {
+    let count: u64 = 0
+    for part in v.replace(" / ", ", ").split(", ") {
+        let field = part.trim_view()
+        if graphic_contact(field, "") != 2 || !phone_label(field) { return 0 }
+        count += 1
+    }
+    count
+}
+
+priv fn hangul_identity(v: str) -> bool {
+    let split = v.find(" ") ?? return false
+    if split < 6 || split > 18 || split + 7 != v.len() { return false }
+    for ch in v.chars() { if ch != 32 && (ch < 0xac00 || ch > 0xd7a3) { return false } }
+    true
+}
+
+priv fn east_notice(v: str) -> u32 {
+    if v.len() > 900 || v.contains("？") || v.contains("?") { return 0 }
+    let split = v.find("：") ?? return 0
+    if !notice_exact(v[0..split], LEGALNOTICEHEADING) || !v.ends_with("。") { return 0 }
+    if has_term(CJKFRAME_WORDS, v) && has_term(CJKRECIPIENT_WORDS, v) &&
+        (has_term(CJKMISTAKE_WORDS, v) || has_term(CONFIDENTIALITY_WORDS, v)) { return 2 }
+    if v.len() < 80 && !v.contains("，") && !v.contains("、") { return 1 }
+    0
+}
+
+priv fn localized_closing(v: str) -> bool {
+    if v.len() > 120 || v.is_empty() || v.byte(0) < 128 { return false }
+    let value = v.trim().trim_matches("。").trim_matches("،")
+    signoff(value)
+}
+
+// Scripts without capitalization use an intact contact paragraph and
+// independent phone, mailbox, and owner or address evidence instead.
+priv fn local_card(source: str, mut doc: Document, owner: str) {
+    let end = doc.rows.len() - 1
+    if end < 5 || !notice_row(doc.rows[end - 1]) { return }
+    let limit = end - std.num.min(end, 14)
+    let mail = end
+    let phone = end
+    let linked = end
+    for i in limit..end {
+        let row = doc.rows[i]
+        if !notice_row(row) || row.blank || row.stop - row.start > 512 { continue }
+        let v = line(source, row).trim_view()
+        if v.contains("@") && !v.contains(" ") && !v.contains("/") { mail = i }
+        if web(v) && !v.contains(" ") { linked = i }
+    }
+    if mail == end { return }
+    let first = mail
+    while first > limit && !doc.rows[first - 1].blank { first -= 1 }
+    if first == limit || first == mail { return }
+    let lead = line(source, doc.rows[first]).trim_view()
+    if lead.is_empty() || lead.len() > 100 { return }
+    let prior = social_previous(doc.rows, first)
+    if prior == first { return }
+    let above = line(source, doc.rows[prior]).trim_view()
+    if above.ends_with(":") || above.ends_with("：") || card_question(above) { return }
+    // A conventional company and a labelled phone/fax pair are enough
+    // for layout evidence when signed by the mailbox owner.
+    if lead.byte(0) < 128 {
+        if mail + 1 != end || first + 3 != mail || !personal_name(lead) || !signoff(above) ||
+            !company(line(source, doc.rows[first + 1])) || owner.is_empty() || owner_address(owner) != line(source, doc.rows[mail]).trim_view() { return }
+        let number = line(source, doc.rows[mail - 1]).trim_view()
+        if number.len() > 200 || !number.contains(", ") || contact_numbers(std.text.lower(number)) < 2 { return }
+        for i in prior..end { if !notice_row(doc.rows[i]) { return } }
+        for i in prior..end { doc.rows[i].kind = 3; doc.rows[i].proof = 1 }
+        return
+    }
+    let mailbox = contact_normalize(line(source, doc.rows[mail]))
+    let colon = mailbox.find(":") ?? mailbox.len()
+    if colon < mailbox.len() && !word(CONTACTMAILLABEL_WORDS, mailbox[0..colon]) { return }
+    let address = if colon < mailbox.len() { mailbox[colon + 1..mailbox.len()].trim_view() } else { mailbox.trim_view() }
+    let at = address.find("@") ?? return
+    if at == 0 || !address[at + 1..address.len()].contains(".") || (!owner.is_empty() && address != owner_address(owner)) { return }
+    let name = first
+    let closing = localized_closing(lead)
+    if closing { name += 1 }
+    else if localized_closing(above) {
+        closing = true
+        first = prior
+        while first > limit && localized_closing(line(source, doc.rows[first - 1]).trim_view()) { first -= 1 }
+    }
+    if name >= mail || first == 0 { return }
+    let identity = line(source, doc.rows[name]).trim_view()
+    if !graphic_name(identity) || identity.byte(0) < 128 { return }
+    let postal = false
+    let organization = false
+    let legal = false
+    let stop = name + 1
+    while stop < end && !doc.rows[stop].blank {
+        let row = doc.rows[stop]
+        let i = stop
+        stop += 1
+        if row.stop - row.start > 400 { return }
+        if i == mail { continue }
+        let v = line(source, row).trim_view()
+        if v.contains("？") || v.contains("?") || v.contains("。") || v.contains("!") { return }
+        if i == linked {
+            let url = std.url.parse_view(v) ?? return
+            if !url.userinfo.is_empty() || comparable(url.host) != address[at + 1..address.len()] { return }
+        } else if digit(v) {
+            let label = v.find("：") ?? v.len()
+            if v.starts_with("〒") || word(ADDRESSLABEL_WORDS, v[0..label]) { postal = true }
+            else if contact_numbers(contact_normalize(v)) != 0 { phone = i }
+            else { return }
+        } else if notice_exact(v, LEGALNOTICEHEADING) { legal = true }
+        else if i < mail && graphic_name(v.trim().replace(" | ", " ")) { organization = true }
+        else { return }
+    }
+    if phone == end || mail >= stop { return }
+    let signed = closing && first == name - 1
+    let confirmed = hangul_identity(identity) && legal
+    if !confirmed && (!organization || (!closing && owner.is_empty() && (!postal || linked >= stop))) { return }
+    let proof: u32 = if confirmed || signed { 0 } else if !owner.is_empty() && !closing && !postal { 4 } else { 1 }
+    let rest = stop
+    while rest < end && doc.rows[rest].blank { rest += 1 }
+    let notice: u32 = 0
+    if rest + 1 == end && notice_row(doc.rows[rest]) { notice = east_notice(line(source, doc.rows[rest]).trim_view()) }
+    let finish = if notice > 0 { end } else { stop }
+    for i in first..finish { if !notice_row(doc.rows[i]) { return } }
+    for i in first..finish {
+        doc.rows[i].kind = 3
+        doc.rows[i].proof = if i >= rest && proof == 0 { notice } else { proof }
+    }
+}
+
+test "original sender identity in an uncased script" {
+    let source = "新しい資料を送りました。\n\n南田 葵\n販売企画室\naoi@elm.example\n+81 3 5555 0140"
+    let doc = analyze(source, "{\"from\":\"aoi@elm.example\"}", [])
+    assert doc.rows[0].kind == 1 && doc.rows[2].kind == 3 && doc.rows[5].proof == 4
+}
+
+test "invariant Chinese contact labels and scoped footer" {
+    let source = "资料已发送。\r\n\r\n顺祝商祺\r\n李伟\r\n青山信息有限公司\r\n电话：+86 10 5555 0123\r\n邮箱：li@elm.example\r\n\r\n保密声明：本邮件仅限指定收件人阅读，如误收请通知。"
+    let doc = analyze(source, "{\"from\":\"li@elm.example\"}", [])
+    assert doc.rows[0].kind == 1 && doc.rows[2].kind == 3 && doc.rows[6].proof == 0 && doc.rows[8].proof == 2
+}
+
+test "counterexample forwarded contact details for another mailbox stay visible" {
+    let source = "新しい資料を送りました。\n\n南田 葵\n販売企画室\naoi@elm.example\n+81 3 5555 0140"
+    let doc = analyze(source, "{\"from\":\"studio@elm.example\"}", [])
+    assert doc.rows[0].kind == 1 && doc.rows[2].kind == 1 && doc.rows[5].kind == 1
+}
+
+test "original labelled phone and fax share the same line" {
+    assert contact_numbers("tel.: +49 210 555 0186, fax: +49 210 555 0199") == 2
+}
+
+test "invariant slash separated local numbers" {
+    assert contact_numbers("tel: 03-5555-0142 / fax: 03-5555-0171") == 2
+}
+
+test "counterexample an order number is not another channel" {
+    assert contact_numbers("tel: 03-5555-0142, order: 123456789") == 0
+}

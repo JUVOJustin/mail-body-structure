@@ -81,6 +81,7 @@ priv fn linked_card(source: str, mut doc: Document, owner: str) {
         if tag || tier == 1 || tier == 2 { break }
     }
     if !doc.rows[first-1].blank || (!tag && closing_kind(line(source, doc.rows[first])) == 0) { return }
+    if !tag && address == sender && signed_links(source, mut doc, first, mail, end, domain) { return }
     let image = false
     let name = false
     let phone = false

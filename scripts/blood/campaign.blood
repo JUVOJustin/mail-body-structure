@@ -46,30 +46,35 @@ priv fn repeated_campaign(source: str, mut doc: Document, thread: std.json.Curso
         finish = cursor
     }
     if finish == start { return }
-    let at = thread.u64_or("at", 0) ?? return
-    if at == 0 || at > 1024 { return }
-    let messages = (thread.field("index") ?? return).field("messages") ?? return
     let sample = source[doc.rows[card].start..doc.rows[finish - 1].stop]
+    if !earlier_campaign(source, sample, thread, owner) { return }
+    let first = start
+    while first < finish && doc.rows[first].blank { doc.rows[first].kind = 3; first += 1 }
+    for i in first..(if authored { finish } else { end }) {
+        doc.rows[i].kind = 3
+        doc.rows[i].proof = 1
+    }
+}
+
+priv fn earlier_campaign(source: str, sample: str, thread: std.json.Cursor, owner: str) -> bool {
+    let at = thread.u64_or("at", 0) ?? return false
+    if at == 0 || at > 1024 { return false }
+    let messages = (thread.field("index") ?? return false).field("messages") ?? return false
     let seen: u64 = 0
     for _ in 0..at {
-        let earlier = (messages.next_elem() ?? .None) ?? return
+        let earlier = (messages.next_elem() ?? .None) ?? return false
         if logo_mailbox(earlier.str_or("from", "") ?? "") != owner_address(owner) { continue }
         seen += 1
-        if seen > 8 { return }
+        if seen > 8 { return false }
         let body = earlier.str_or("body", "") ?? continue
         if body.len() > 262144 || body.is_empty() || source.contains(body.trim_view()) { continue }
         let found = body.find(sample) ?? continue
         if found == 0 || body.byte(found - 1) != 10 { continue }
         let after = found + sample.len()
         if after < body.len() && body.byte(after) != 10 && body.byte(after) != 13 { continue }
-        let first = start
-        while first < finish && doc.rows[first].blank { doc.rows[first].kind = 3; first += 1 }
-        for i in first..(if authored { finish } else { end }) {
-            doc.rows[i].kind = 3
-            doc.rows[i].proof = 1
-        }
-        return
+        return true
     }
+    false
 }
 
 test "original recurring announcement between owned signature and history" {

@@ -26,6 +26,8 @@ pub fn parse(kind: u32, bytes: [u8], options: [u8], mut dest: [u8]) -> u32 {
     if op == 2 { render_html(source, options, mut out) }
     else if op == 3 { snapshot(source, options, mut out) }
     else if op == 6 { serialize(source, options, mut out) }
+    else if op == 7 { annotate(source, options, mut out) }
+    else if op == 8 { strip_annotations(source, mut out) }
     else if op == 5 { render_html(md.to_html_with(source, md.Options.gfm()), options, mut out) }
     else {
         let doc = analyze(source, options, [])

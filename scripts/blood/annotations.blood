@@ -1,0 +1,261 @@
+namespace mail
+
+// Top-level directive fences must exceed every run already in the body,
+// including fences indented by up to three spaces in CommonMark.
+priv fn longest_run(source: str) -> u64 {
+    let at: u64 = 0
+    let best: u64 = 0
+    while at < source.len() {
+        let start = source.find_from(":::", at) ?? break
+        at = start + 3
+        while at < source.len() && source.byte(at) == ':' { at += 1 }
+        let left = start
+        while left > 0 && start-left < 3 && source.byte(left-1) == 32 { left -= 1 }
+        if left == 0 || source.byte(left-1) == 10 || source.byte(left-1) == 13 {
+            best = std.num.max(best, at-start)
+        }
+    }
+    best
+}
+
+priv fn annotation_kind(rest: str) -> u32 {
+    if rest == "message" { return 1 }
+    if rest == "history" { return 2 }
+    if rest == "signature" || rest == "signature{evidence=\"sender\"}" ||
+        rest == "signature{evidence=\"position\"}" || rest == "signature{evidence=\"layout\"}" ||
+        rest == "signature{evidence=\"recurring\"}" { return 3 }
+    if rest == "mail" { return 4 }
+    if rest == "mail{kind=\"forward\"}" { return 5 }
+    if !rest.starts_with("mail{from=\"") { return 0 }
+    let end = rest.find_from("\"", 11) ?? return 0
+    match rest[end..rest.len()] {
+        "\"}" => 4
+        "\" kind=\"forward\"}" => 5
+        _ => 0
+    }
+}
+
+priv fn inside(parent: u32, kind: u32) -> bool {
+    if parent == 0 { return kind == 1 || kind == 2 || kind == 3 || kind == 5 }
+    if parent == 2 { return kind == 4 }
+    (parent == 4 || parent == 5) && (kind == 2 || kind == 3)
+}
+
+// Read exactly one fence width per nesting level. On any invalid block the
+// caller rolls back this level, leaving its complete original bytes intact.
+// History accepts nested mails only if they cover its entire content.
+priv fn read_fences(s: str, width: u64, parent: u32, level: u64, mut out: std.bytes.Bytes) -> bool {
+    if width < 3 || level > 96 || parent == 1 || parent == 3 { return false }
+    let pos: u64 = 0
+    let copied: u64 = 0
+    let opened: u64 = 0
+    let kind: u32 = 0
+    while pos < s.len() {
+        let start = s.find_from(":::", pos) ?? break
+        pos = start+3
+        while pos < s.len() && s.byte(pos) == ':' { pos += 1 }
+        if pos-start != width { continue }
+        let left = start
+        while left > 0 && start-left < 3 && s.byte(left-1) == 32 { left -= 1 }
+        if left > 0 && s.byte(left-1) != 10 && s.byte(left-1) != 13 { continue }
+        if left != start { return false }
+        let end = pos
+        while end < s.len() && s.byte(end) != 10 && s.byte(end) != 13 { end += 1 }
+        let final = end == s.len()
+        if !final && s.byte(end) != 10 { return false }
+        if kind == 0 {
+            kind = annotation_kind(s[pos..end])
+            if final || !inside(parent, kind) || (parent == 2 && copied != start) { return false }
+            out.push_str(s[copied..start])
+            opened = end+1
+        } else {
+            if end != pos { return false }
+            let stop = start
+            if final {
+                if stop == opened || s.byte(stop-1) != 10 || (stop > opened+1 && s.byte(stop-2) == 13) { return false }
+                stop -= 1
+            }
+            let checkpoint = out.len()
+            if !read_fences(s[opened..stop], width-1, kind, level+1, mut out) {
+                out.truncate(checkpoint)
+                out.push_str(s[opened..stop])
+            }
+            kind = 0
+            copied = if final { end } else { end+1 }
+        }
+        pos = end+1
+    }
+    if kind != 0 || (parent == 2 && (copied == 0 || copied != s.len())) { return false }
+    out.push_str(s[copied..s.len()])
+    true
+}
+
+priv fn strip_annotations(source: str, mut out: std.bytes.Bytes) {
+    let width = longest_run(source)
+    if width >= 3 {
+        let stripped = std.bytes.Bytes.with_capacity(source.len())
+        if read_fences(source, width, 0, 0, mut stripped) {
+            std.json.push_str(mut out, std.text.from_utf8_slice(stripped.view_of()) ?? source)
+            return
+        }
+    }
+    std.json.push_str(mut out, source)
+}
+
+priv struct Fence {
+    at: u64
+    label: str
+}
+
+// Keep just the insertion points. No nested copy of the message text is
+// necessary, and the omission option applies only to entire top-level parts.
+priv struct TreeWriter {
+    lines: str = ":::mail-body{version=1}"
+    annotate: bool = false
+    separated: bool = false
+    omit: bool = false
+    nested: bool = true
+    hidden: bool = false
+    skipped: u64 = 0
+    plain: str = ""
+    marks: Vec<Fence> = []
+    level: u64 = 0
+    max: u64 = 0
+}
+
+priv fn fence(mut w: TreeWriter, at: u64, label: str) {
+    if w.hidden { return }
+    w.marks.push(Fence { at: at-w.skipped, label: label.clone() })
+    if label.is_empty() { w.level -= 1 }
+    else { w.level += 1; w.max = std.num.max(w.level, w.max) }
+}
+
+priv fn annotation_label(sender: str, forward: bool) -> str {
+    let name = sender.replace("\0", "")
+    if name.is_empty() || name.contains("\"") || name.contains("\r") || name.contains("\n") {
+        return if forward { "mail{kind=\"forward\"}" } else { "mail" }
+    }
+    let suffix = if forward { " kind=\"forward\"" } else { "" }
+    "mail{from=\"${name}\"${suffix}}"
+}
+
+priv fn render_marks(source: str, marks: [Fence], width: u64) -> str fails { Problem } {
+    let result = ""
+    let level: u64 = 0
+    let start: u64 = 0
+    for i in 0..marks.len() {
+        let mark = marks[i]
+        result.push(source[start..mark.at])
+        if mark.label.is_empty() {
+            level -= 1
+            let terminated = result.ends_with("\n") || result.ends_with("\r")
+            if !terminated {
+                if mark.at != source.len() || marks.len()-i != level+1 { fail Problem { reason: "A history, signature or forwarded mail without a final line ending must end the source" } }
+                result.push("\n")
+            }
+            for _ in level..width { result.push(":") }
+            if terminated { result.push("\n") }
+        } else {
+            for _ in level..width { result.push(":") }
+            result.push(mark.label)
+            result.push("\n")
+            level += 1
+        }
+        start = mark.at
+    }
+    result.push(source[start..source.len()])
+    result
+}
+
+priv fn annotations(source: str, mut w: TreeWriter) -> str fails { Problem } {
+    let run = longest_run(source)
+    if w.marks.is_empty() {
+        if run < 3 { return source.clone() }
+        w.hidden = false
+        w.skipped = 0
+        fence(mut w, 0, "message")
+        fence(mut w, source.len(), "")
+    }
+    let width = std.num.max(3, run+1)+w.max-1
+    let result = render_marks(source, w.marks, width)?
+    if run >= 3 {
+        let stripped = std.bytes.Bytes.with_capacity(source.len())
+        if !read_fences(result, width, 0, 0, mut stripped) || (std.text.from_utf8_slice(stripped.view_of()) ?? "") != source {
+            return render_marks(source, w.marks, width+1)?
+        }
+    }
+    result
+}
+
+priv fn annotate(source: str, parts: [u8], mut out: std.bytes.Bytes) {
+    let text = indexed(source)
+    let w = TreeWriter { annotate: true }
+    let problem = try {
+        let json = separate(parts)?
+        w.separated = !json.is_empty()
+        let options = if w.separated { std.json.Cursor.new(json) } else { std.json.Cursor.new(parts) }
+        w.nested = options.bool_or("nested", true)?
+        w.omit = options.bool_or("omitHidden", false)?
+        write_tree(text, options.field("sections")?, 0, text.size, 0, mut w)?
+        let result = if w.omit {
+            let kept = move w.plain
+            w.plain = ""
+            annotations(kept, mut w)?
+        } else { annotations(source, mut w)? }
+        std.json.push_str(mut out, result)
+        ""
+    } catch {
+        Problem { reason } => reason
+        std.json.Bad { .. } => "Invalid section data"
+    }
+    if !problem.is_empty() {
+        out.push_str("{\"error\":")
+        std.json.push_str(mut out, problem)
+        out.push_str("}")
+    }
+}
+
+
+test "original annotated history without a trailing newline round trips" {
+    let source = "Now.\nOld"
+    let data = "{\"sections\":[{\"type\":\"message\",\"start\":0,\"end\":5,\"value\":\"Now.\\n\"},{\"type\":\"quote\",\"start\":5,\"end\":8,\"value\":\"Old\"}]}"
+    let out = std.bytes.Bytes.new()
+    annotate(source, data, mut out)
+    assert out.to_str()? == "\"Now.\\n:::history\\nOld\\n:::\""
+    let plain = std.bytes.Bytes.new()
+    strip_annotations("Now.\n:::history\nOld\n:::", mut plain)
+    assert plain.to_str()? == "\"Now.\\nOld\""
+}
+
+test "invariant omitted history retains existing literal directives" {
+    let source = ":::history\r\nOld"
+    let data = "{\"omitHidden\":true,\"sections\":[{\"type\":\"message\",\"start\":0,\"end\":12,\"value\":\":::history\\r\\n\"},{\"type\":\"quote\",\"start\":12,\"end\":15,\"value\":\"Old\"}]}"
+    let out = std.bytes.Bytes.new()
+    annotate(source, data, mut out)
+    assert out.to_str()? == "\"::::message\\n:::history\\r\\n::::\\n\""
+}
+
+test "counterexample malformed coverage is refused even when hidden" {
+    let data = "{\"omitHidden\":true,\"sections\":[{\"type\":\"quote\",\"start\":0,\"end\":2,\"value\":\"XX\"}]}"
+    let out = std.bytes.Bytes.new()
+    annotate("Hi", data, mut out)
+    assert out.to_str()?.contains("differs from that range")
+}
+
+test "original strip nested history with a mail and signature" {
+    let out = std.bytes.Bytes.new()
+    strip_annotations(":::::history\n::::mail{from=\"Sam\"}\nHi\n:::signature\nSam\n:::\n::::\n:::::\n", mut out)
+    assert out.to_str()? == "\"Hi\\nSam\\n\""
+}
+
+test "invariant forward with no final LF and a CRLF body" {
+    let out = std.bytes.Bytes.new()
+    strip_annotations("Note\r\n:::mail{kind=\"forward\"}\nEarlier\n:::", mut out)
+    assert out.to_str()? == "\"Note\\r\\nEarlier\""
+}
+
+test "counterexample an incomplete inner fence remains in the history" {
+    let out = std.bytes.Bytes.new()
+    strip_annotations("::::history\n:::mail\nEarlier\n::::\n", mut out)
+    assert out.to_str()? == "\":::mail\\nEarlier\\n\""
+}

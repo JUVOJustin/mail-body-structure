@@ -107,6 +107,10 @@ priv fn register_tail(source: str, mut doc: Document) {
     for i in start..n {
         let row = doc.rows[i]
         if row.opaque || row.kind == 2 || row.intro != 0 || row.level != 0 { card = n; last = n; continue }
+        if row.kind == 3 && (row.proof <= 1 || row.proof == 4) && i + 1 < n &&
+            (row.blank || doc.rows[i + 1].blank) && notice_row(doc.rows[i + 1]) {
+            positioned_notice(source, mut doc, i + 1, n, row.proof)
+        }
         if row.kind == 3 && row.proof == 0 { card = i }
         if row.kind == 3 && row.proof == 2 { last = i }
     }

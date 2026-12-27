@@ -173,9 +173,9 @@ priv fn repeated_closing(source: str, mut doc: Document, index: std.json.Cursor,
     for i in start..end - 1 {
         if i == 0 || !doc.rows[i - 1].blank || doc.rows[i].blank { continue }
         let lead = line(source, doc.rows[i])
-        if closing_kind(lead) != 1 { continue }
+        if closing_kind(lead) != 1 && !signoff(lead) { continue }
         let who = line(source, doc.rows[i + 1])
-        if !personal_name(who) { continue }
+        if !personal_name(who) && who != author { continue }
         let next = i + 2
         while next < end && doc.rows[next].blank { next += 1 }
         if next + 1 < end { continue }
@@ -192,12 +192,28 @@ priv fn repeated_closing(source: str, mut doc: Document, index: std.json.Cursor,
             if k == at || (peer.str_or("author", "") ?? "") != author { continue }
             if !mailbox.is_empty() && logo_mailbox(peer.str_or("from", "") ?? "") != mailbox { continue }
             let body = peer.str_or("body", "") ?? continue
-            if body.len() > 262144 || body == source || !body.trim_view().ends_with(suffix) { continue }
+            if body.len() > 262144 || body == source { continue }
+            if k < at && !mailbox.is_empty() && (hint_note(who) || personal_name(who)) && extra.is_empty() &&
+                body.contains("\n\n${suffix}\n\n") && (body.contains("\n-- ") || body.contains("\n> ")) {
+                for j in i..end { doc.rows[j].kind = 3; doc.rows[j].proof = 0 }
+                return
+            }
+            if !body.trim_view().ends_with(suffix) { continue }
             let cut = body.trim_view().len() - suffix.len()
             if cut < 2 || body.trim_view().byte(cut - 1) != 10 { continue }
             let question = extra.ends_with("?")
             let titled = who.starts_with("${author} ") && next == i + 2 && personal_name(extra)
             if k > at && !titled { continue }
+            if who == author && !extra.is_empty() && mailbox.is_empty() {
+                let before = body.trim_view()[0..cut].trim_view()
+                let declared = before.ends_with("--") && !authored(extra)
+                for j in i..end {
+                    if !declared && j >= i + 2 { break }
+                    doc.rows[j].kind = 3
+                    doc.rows[j].proof = if declared { 0 } else { 1 }
+                }
+                return
+            }
             if !extra.is_empty() && !titled && !question && (authored(extra) || extra.contains("/") || extra.contains("!")) { continue }
             for j in i..end {
                 if question && j >= i + 2 { break }

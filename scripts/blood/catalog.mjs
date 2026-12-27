@@ -29,6 +29,8 @@ import {
   formMailLabel,
   relayMailbox,
   contactPhoneLabel,
+  contactMailLabel,
+  addressLabel,
   academicTitle,
   logoWord,
   streetSuffix,
@@ -42,6 +44,9 @@ import {
 import * as headers from "../../dist/lexicon/headers.js";
 import {
   confidentiality,
+  misdelivery,
+  intendedRecipient,
+  thisMessage,
   privacyWord,
   processingPersonalData,
   addressee,
@@ -142,6 +147,12 @@ const processing = terms(processingPersonalData).map((pattern) =>
 );
 
 const data = {
+  cjkFrame: words([...thisMessage.terms.ja, ...thisMessage.terms.zh]),
+  cjkRecipient: words([
+    ...intendedRecipient.terms.ja,
+    ...intendedRecipient.terms.zh,
+  ]),
+  cjkMistake: words([...misdelivery.terms.ja, ...misdelivery.terms.zh]),
   logoWord,
   officerAuthority,
   registerJurisdiction,
@@ -178,6 +189,8 @@ const data = {
   academicTitle,
   particle: headers.nameParticle,
   phoneLabel: contactPhoneLabel,
+  contactMailLabel,
+  addressLabel,
   teamNoun,
   abbreviation: closingAbbreviation,
   place: closingPlacePreposition,

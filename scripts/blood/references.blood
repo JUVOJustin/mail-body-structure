@@ -1,0 +1,83 @@
+namespace mail
+
+priv fn body_tag(tag: str) -> bool {
+    match tag {
+        "p" | "div" | "br" | "hr" | "blockquote" | "signature" |
+        "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "strong" | "em" | "s" | "u" |
+        "ul" | "ol" | "li" | "pre" | "code" | "a" | "img" | "table" | "caption" |
+        "thead" | "tbody" | "tfoot" | "tr" | "th" | "td" | "sub" | "sup" => true
+        _ => false
+    }
+}
+
+priv fn safe_reference(value: str, kind: u32) -> str {
+    if value.is_empty() { return "" }
+    for ch in value.chars() {
+        if ch <= 32 || (ch >= 127 && ch <= 160) || ch == 92 || ch == 60 || ch == 62 ||
+           ch == 5760 || (ch >= 8192 && ch <= 8202) || ch == 8232 || ch == 8233 ||
+           ch == 8239 || ch == 8287 || ch == 12288 || ch == 65279 { return "" }
+    }
+    let at = value.find(":") ?? return ""
+    if at + 1 == value.len() { return "" }
+    let scheme = std.text.ascii_lower_str(value[0..at].clone())
+    if scheme == "http" || scheme == "https" {
+        if !value[at + 1..value.len()].starts_with("//") { return "" }
+        let url = std.url.parse_view(value) ?? return ""
+        if url.host.is_empty() || !url.userinfo.is_empty() { return "" }
+    } else if kind == 1 && (scheme == "mailto" || scheme == "tel") {
+        if value.contains("%0a") || value.contains("%0A") || value.contains("%0d") || value.contains("%0D") { return "" }
+    } else if kind == 2 && scheme == "cid" {
+        if value.contains("?") || value.contains("#") { return "" }
+    } else if kind == 3 && scheme == "mid" {
+        let split = value.find("@") ?? return ""
+        if split <= at + 1 || split + 1 == value.len() || value[split + 1..value.len()].contains("@") ||
+            value.contains("/") || value.contains("?") || value.contains("#") { return "" }
+    } else { return "" }
+    value.clone()
+}
+
+priv fn safe_link(value: str) -> str { safe_reference(value, 1) }
+priv fn safe_image(value: str) -> str { safe_reference(value, 2) }
+priv fn safe_quote_source(value: str) -> str { safe_reference(value, 3) }
+
+priv fn safe_dimension(value: str) -> str {
+    let v = value.trim_view()
+    let percent = v.ends_with("%")
+    let pixels = v.len() >= 2 && std.text.eq_ignore_ascii_case(v[v.floor_char_boundary(v.len() - 2)..v.len()], "px")
+    let end = v.len() - if percent { 1 } else if pixels { 2 } else { 0 }
+    if end == 0 { return "" }
+    let n: u64 = 0
+    for i in 0..end {
+        let c = v.byte(i)
+        if percent && c == '.' && i != 0 && i + 1 < end {
+            let stop = i
+            for j in i + 1..end {
+                if !std.text.is_ascii_digit(v.byte(j)) { return "" }
+                if v.byte(j) != '0' { stop = j + 1 }
+            }
+            if stop == i { return "${n}%" }
+            if n == 100 { return "" }
+            return "${n}${v[i..stop]}%"
+        }
+        if !std.text.is_ascii_digit(c) { return "" }
+        n = n * 10 + (c - 48).to_u64()
+        if n > 65535 || (percent && n > 100) { return "" }
+    }
+    if percent { "${n}%" } else { "${n}" }
+}
+
+test "renderable references retain the original value" {
+    assert safe_link("https://example.test/a?b=1&c=2") == "https://example.test/a?b=1&c=2"
+    assert safe_image("cid:abc") == "cid:abc"
+    assert safe_quote_source("mid:abc@host") == "mid:abc@host"
+}
+
+test "image dimensions normalize decimals and pixel units" {
+    assert safe_dimension(" 075.50% ") == "75.5%" && safe_dimension("003PX") == "3"
+    assert safe_dimension("100.01%") == "" && safe_dimension("65536") == ""
+}
+
+test "invalid or misplaced references are removed" {
+    assert safe_link("mailto:a@b.test%0A") == "" && safe_image("mailto:a@b.test") == ""
+    assert safe_quote_source("mid:@host") == "" && safe_link("https://user@host/") == ""
+}

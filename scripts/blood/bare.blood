@@ -61,7 +61,7 @@ priv fn bare_card(source: str, mut doc: Document, owner: str) {
         }
         if authored(v) { break }
         if digit(v) {
-            if v.contains(", ") { joined = true }
+            if v.contains(", ") { joined = true; if std.text.is_ascii_digit(v.byte(0)) && v.len() >= 12 { postal = true } }
             if postal_locality(v) { postal = true }
             continue
         }
@@ -101,10 +101,12 @@ priv fn bare_card(source: str, mut doc: Document, owner: str) {
         if v.ends_with(",") && personal_name(v[0..v.len() - 1]) { finish += 2 }
     }
     let name = line(source, doc.rows[identity]).trim_view()
+    if heading == name && above > limit + 1 && doc.rows[above - 2].blank { first = above - 1 }
+    let cited = above == identity && heading.starts_with("${name} ") && authored(heading)
     let spelled = !dotted || std.text.eq_fold(name[0..name.find(" ") ?? name.len()], mailbox[0..mail_at])
     for j in first..finish {
         doc.rows[j].kind = 3
-        doc.rows[j].proof = if matched && !joined && spelled { 4 } else { 1 }
+        doc.rows[j].proof = if matched && !cited && !joined && spelled { 4 } else { 1 }
     }
 }
 

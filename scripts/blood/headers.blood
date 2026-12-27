@@ -15,12 +15,15 @@ priv fn header_block(source: str, rows: [Row], first: u64) -> Option<Heading> {
         if !rule && !h.forward && !word(ORIGINAL_WORDS, label) { return .None }
         h.body += 1
     }
+    let list: u32 = 0
+    let continued: u64 = 0
     let field_start = h.body
-    for i in field_start..std.num.min(rows.len() - 1, field_start + 8) {
+    for i in field_start..std.num.min(rows.len() - 1, field_start + 24) {
+        if i >= field_start + 8 + continued { break }
         if rows[i].opaque || rows[i].level != rows[first].level { break }
         if rows[i].stop - rows[i].content > 1600 { break }
         let text = header_field(line(source, rows[i]))
-        if text.is_empty() { continue }
+        if text.is_empty() { list = 0; continue }
         if text.starts_with("[") && text.contains("](") {
             let close = text.find("](") ?? break
             let end = text.find("):") ?? break
@@ -28,6 +31,18 @@ priv fn header_block(source: str, rows: [Row], first: u64) -> Option<Heading> {
             text = "${text[1..close]}${text[end+1..text.len()]}"
         }
         let sep = text.find(":") ?? text.len()
+        // Recipient lists wrap across rows ending in punctuation or
+        // containing another mailbox. A blank always ends the list.
+        if list != 0 && continued < 8 && (sep >= text.len() || sep > 80) {
+            let prev = line(source, rows[i - 1]).trim_view()
+            if !text.contains("@") && !text.ends_with(",") && !text.ends_with(";") && !prev.ends_with(",") && (!prev.ends_with(";") || prev.ends_with("&gt;")) { break }
+            if list == 1 { h.recipient.push(" "); h.recipient.push(text) }
+            else { h.cc.push(" "); h.cc.push(text) }
+            h.body = i + 1
+            continued += 1
+            continue
+        }
+        list = 0
         if sep >= text.len() || sep > 80 { break }
         let key = text[0..sep].trim().replace("\\", "")
         let value = text[sep + 1..text.len()].trim_view()
@@ -36,14 +51,14 @@ priv fn header_block(source: str, rows: [Row], first: u64) -> Option<Heading> {
             if !h.sender.is_empty() { break }
             h.sender = header_text(value)
         } else if word(DATE_WORDS, key) { h.date = value.to_owned() }
-        else if word(RECIPIENT_WORDS, key) { h.recipient = value.to_owned() }
+        else if word(RECIPIENT_WORDS, key) { h.recipient = value.to_owned(); list = 1 }
         else if word(SUBJECT_WORDS, key) {
             h.subject = value.to_owned()
             let prefix = value.find(":") ?? value.len()
             if prefix < value.len() && word(FORWARD_WORDS, value[0..prefix]) && (!word(REPLY_WORDS, value[0..prefix]) || word(LABELLEDFORWARD_WORDS, "${key}:${value[0..prefix]}")) {
                 h.forward = true
             }
-        } else if word(COPY_WORDS, key) { h.cc = value.to_owned() }
+        } else if word(COPY_WORDS, key) { h.cc = value.to_owned(); list = 2 }
         else if !word(PRIORITY_WORDS, key) { break }
         h.body = i + 1
     }
@@ -290,4 +305,22 @@ test "invariant bold and localized fields retain the displayed copied address" {
 test "counterexample a recipient alone is not a mail header" {
     let doc = analyze("Update.\nTo: Lee &lt;lee@example.org>\nMore.", "", [])
     assert doc.headers.is_empty() && doc.rows[1].kind == 1
+}
+
+test "original addressed header joins wrapped recipient rows" {
+    let source = "From: Ari <ari@bay.example>\nSent: Monday\nTo: sam@elm.example,\nalex@elm.example\n\nReady."
+    let doc = analyze(source, "", [])
+    assert doc.headers[0].recipient == "sam@elm.example, alex@elm.example" && doc.headers[0].body == 4
+}
+
+test "invariant wrapped copy recipients use semicolons and CRLF" {
+    let source = "From: Ari <ari@bay.example>\r\nSent: Monday\r\nCc: sam@elm.example;\r\nalex@elm.example\r\n\r\nReady."
+    let doc = analyze(source, "", [])
+    assert doc.headers[0].cc == "sam@elm.example; alex@elm.example" && doc.headers[0].body == 4
+}
+
+test "counterexample blank paragraph separates typed addresses" {
+    let source = "From: Ari <ari@bay.example>\nSent: Monday\nTo: sam@elm.example\n\nPlease contact alex@elm.example."
+    let doc = analyze(source, "", [])
+    assert doc.headers[0].recipient == "sam@elm.example" && doc.headers[0].body == 3
 }

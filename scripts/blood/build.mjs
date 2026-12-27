@@ -71,6 +71,7 @@ const optimize = (input, output, passes) => {
       "--enable-bulk-memory",
       "--enable-nontrapping-float-to-int",
       "--enable-sign-ext",
+      "--one-caller-inline-max-function-size=128",
       ...passes,
       `dist/${input}.wasm`,
       "-o",

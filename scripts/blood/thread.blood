@@ -215,20 +215,47 @@ priv fn marked_copy(source: str, mut doc: Document, body: str, before: [Row], me
     let n = doc.rows.len() - 1
     let i: u64 = 0
     let continued = false
+    let count = before.len() - 1
+    let after = count
     while i < n {
         let row = doc.rows[i]
         if row.kind == 2 { continued = true }
         if row.level == 0 || row.kind != 1 || row.opaque || row.stop - row.content > 2048 { i += 1; continue }
         let text = line(source, row).trim_view()
-        if text.len() < 12 { i += 1; continue }
+        if text.len() < 12 {
+            // A short signed continuation needs a previously matched passage
+            // in this mail and a complete, contiguous copy of its ending.
+            while after < count && before[after].blank { after += 1 }
+            if after+1 < count && count-after <= 16 && signoff(text) {
+                let old = after
+                let here = i
+                while old < count && here < n && doc.rows[here].level == row.level &&
+                    !doc.rows[here].opaque && doc.rows[here].kind == 1 &&
+                    line(source, doc.rows[here]).trim_view() == line(body, before[old]).trim_view() {
+                    old += 1
+                    here += 1
+                }
+                if old == count && personal_name(line(source, doc.rows[here-1]).trim_view()) &&
+                    (here == n || doc.rows[here].level != row.level) {
+                    for j in i..here { doc.rows[j].kind = 2 }
+                    after = old
+                    i = here
+                    continue
+                }
+            }
+            i += 1
+            continue
+        }
         let top: u64 = 0
         let hit = false
-        for old in before {
+        for idx in 0..count {
+            let old = before[idx]
             if old.blank { continue }
             work += 1
             if work > 262144 { return }
             if std.text.eq_fold(text, line(body, old).trim_view()) {
                 hit = true
+                after = idx + 1
                 break
             }
             top += 1
@@ -302,4 +329,22 @@ test "counterexample unstructured additions before and after the same copy stay 
     let options = "{\"thread\":{\"at\":1,\"index\":{\"messages\":[{\"from\":\"lee@bay.example\",\"body\":\"Order a crate.\\nDeliver Friday.\"}]}}}"
     let doc = analyze(source, options, [])
     assert doc.rows[3].kind == 1 && doc.rows[4].kind == 2 && doc.rows[6].kind == 1
+}
+
+test "original signed continuation of a previously matched request" {
+    let opts = "{\"thread\":{\"at\":1,\"index\":{\"messages\":[{\"id\":\"past\",\"body\":\"Would Friday afternoon work for the group?\\n\\nThanks\\nSam\"}]}}}"
+    let doc = analyze("> Would Friday afternoon work for the group?\nYes.\n> Thanks\n> Sam\nAna", opts, [])
+    assert doc.rows[0].kind == 2 && doc.rows[1].kind == 1 && doc.rows[2].kind == 2 && doc.rows[3].kind == 2 && doc.rows[4].kind == 1
+}
+
+test "invariant localized signed continuation and CRLF" {
+    let opts = "{\"thread\":{\"at\":1,\"index\":{\"messages\":[{\"id\":\"past\",\"body\":\"Passt euch der erste Dienstag im Mai?\\nDanke\\nJo\"}]}}}"
+    let doc = analyze("> Passt euch der erste Dienstag im Mai?\r\nJa.\r\n> Danke\r\n> Jo", opts, [])
+    assert doc.rows[0].kind == 2 && doc.rows[1].kind == 1 && doc.rows[2].kind == 2 && doc.rows[3].kind == 2
+}
+
+test "counterexample a changed signer's name cannot extend the prior copy" {
+    let opts = "{\"thread\":{\"at\":1,\"index\":{\"messages\":[{\"id\":\"past\",\"body\":\"Would Friday afternoon work for the group?\\n\\nThanks\\nSam\"}]}}}"
+    let doc = analyze("> Would Friday afternoon work for the group?\nYes.\n> Thanks\n> Kim", opts, [])
+    assert doc.rows[0].kind == 2 && doc.rows[1].kind == 1 && doc.rows[2].kind == 1 && doc.rows[3].kind == 1
 }

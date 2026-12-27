@@ -128,7 +128,18 @@ priv fn emit_own(source: str, doc: Document, first: u64, end: u64, owner: str, m
         closing_kind(line(source, body.rows[n - 2])) == 3 && !line(source, body.rows[n - 1]).contains(" ") {
         for i in n - 2..n { body.rows[i].kind = 1; body.rows[i].proof = 0 }
     }
-    if doc.layout { linked_card(source, mut body, owner) }
+    if doc.layout {
+        linked_card(source, mut body, owner)
+        if n >= 8 { inner_brand(source, mut body) }
+        if n >= 4 && source[rows[first].start..rows[end].start].contains("•") {
+            for i in 0..n-3 {
+                if body.rows[i].opaque || body.rows[i + 1].opaque || body.rows[i].blank || body.rows[i + 1].blank { continue }
+                if !signoff(line(source, body.rows[i]).trim_view()) || !team_label(line(source, body.rows[i + 1])) { continue }
+                let stop = department_stop(source, body.rows, i, n, true)
+                for j in i..stop { body.rows[j].kind = 3; body.rows[j].proof = 1 }
+            }
+        }
+    }
     if doc.layout && body.rows[n - 1].kind == 1 {
         let closing = closing_at(source, rows, if more && first > 0 { first - 1 } else { first }, end)
         if closing == end { closing = expanded_contact(source, rows, first, end) }
@@ -361,4 +372,19 @@ test "invariant shallower marker after a double quote and CRLF" {
 test "counterexample equal markers belong to one nested message" {
     let text = test_nested("Now.\nOn May 2, Kim wrote:\n> Start\n> Earlier\n> Corrected.")
     assert !text.contains("\"depth\":2")
+}
+
+test "original quoted team with a bullet separated address" {
+    let v = "Regards,\nThe Elm Team\nElm Ltd • Port Lane 11\n12345 Harbor • <https://elm.example/>"
+    assert department_stop(v, rows_of(v), 0, 4, true) == 4
+}
+
+test "invariant quoted team stops at another greeting" {
+    let v = "Regards,\r\nThe Elm Team\r\n\r\nElm Ltd • Port Lane 11\r\n12345 Harbor • <https://elm.example/>\r\n\r\nDear Alex,"
+    assert department_stop(v, rows_of(v), 0, 7, true) == 5
+}
+
+test "counterexample no quoted team extension across a question" {
+    let v = "Regards,\nThe Elm Team\nElm Ltd • Port Lane 11\nDid you move?\n12345 Harbor • <https://elm.example/>"
+    assert department_stop(v, rows_of(v), 0, 5, true) == 0
 }

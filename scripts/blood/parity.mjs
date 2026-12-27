@@ -121,9 +121,9 @@ const suites = import.meta.glob(
 for (const [file, { cases }] of Object.entries(suites)) {
   const [group] = file.split("/").at(-1).split(".");
 
-  for (let i = 0; i < cases.length; i += 100) {
+  for (let i = 0; i < cases.length; i += 25) {
     test(`${group} ${i}`, () => {
-      for (const item of cases.slice(i, i + 100)) {
+      for (const item of cases.slice(i, i + 25)) {
         const opts = optionsOf(item);
         compare(
           group,

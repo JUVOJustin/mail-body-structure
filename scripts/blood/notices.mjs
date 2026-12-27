@@ -1,6 +1,7 @@
 import { Buffer } from "node:buffer";
 
 import { anyOf } from "../../dist/lexicon/catalog.js";
+import { messageReferenceLabel } from "../../dist/lexicon/company.js";
 import { academicTitle } from "../../dist/lexicon/contact.js";
 import * as legal from "../../dist/lexicon/legal.js";
 import * as notices from "../../dist/lexicon/notices.js";
@@ -133,6 +134,10 @@ const terms = (item) => Object.values(item.terms).filter(Array.isArray).flat();
 
 const concepts = [
   academicTitle,
+  legal.thisMessage,
+  legal.personalOpinion,
+  legal.misdeliveryRemedy,
+  legal.meantFor,
   legal.mistake,
   legal.misdeliveryAction,
   legal.privacyHeading,
@@ -154,6 +159,7 @@ const concepts = [
   notices.machineGenerated,
   notices.newsletter,
   notices.subscriptionReason,
+  notices.reasonClause,
   notices.unsubscribe,
   notices.whyReceived,
   notices.salutation,
@@ -169,6 +175,28 @@ export const noticeTables = () => {
       terms(legal.transmissionRisk)
         .filter((term) => !term.includes(" ") && !term.includes(".{"))
         .map((term) => `${term}*`)
+    ),
+    programs(
+      "prohibited",
+      terms(legal.prohibition).filter((term) => !term.includes("{"))
+    ),
+    programs(
+      "termsAcronym",
+      terms(legal.termsReference).flatMap(
+        (term) => term.match(/\b[A-Z]{2,}[a-z]*\b/gu) ?? []
+      )
+    ),
+    programs(
+      "deliveryError",
+      terms(legal.misdelivery)
+        .filter((term) => !term.includes("{0,"))
+        .map((term) => term.replace("(?<!\\p{L})", ""))
+    ),
+    programs(
+      "messageReference",
+      terms(messageReferenceLabel).map((term) =>
+        term.replace("(?<!\\p{L})", "")
+      )
     ),
     programs("printedMail", [
       ...terms(legal.thisMessage),

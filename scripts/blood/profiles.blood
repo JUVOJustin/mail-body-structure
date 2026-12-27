@@ -1,0 +1,305 @@
+namespace mail
+
+// A profile strip must consist entirely of independently linked labels.
+// Standalone action links later in the mail are never included in the strip.
+priv fn profile_strip(value: str) -> bool {
+    if value.len() > 900 { return false }
+    let networks = false
+    let links: u64 = 0
+    for part in value.split("|") {
+        let v = part.trim().trim_matches("\\").trim()
+        if !v.starts_with("[") || !v.ends_with(")") { return false }
+        let cut = v.find("](") ?? return false
+        if cut < 2 || cut > 60 || cut + 3 >= v.len() { return false }
+        let label = v[1..cut]
+        let url = v[cut + 2..v.len() - 1].clone().trim_matches("<").trim_matches(">")
+        if !web(url) || url.contains(" ") || label.contains(" ") || label.contains("?") { return false }
+        if notice_exact(std.text.lower(label), SOCIALNETWORK) { networks = true }
+        links += 1
+    }
+    links >= 2 && networks
+}
+
+priv fn profile_target(text: str, mail: bool) -> str {
+    let v = std.text.lower(text)
+    let colon = v.find(":") ?? return ""
+    if colon == 0 || colon > 48 || !v.ends_with(")") { return "" }
+    let field = v[colon + 1..v.len()].trim_view()
+    if !field.starts_with("[") { return "" }
+    let cut = field.find("](") ?? return ""
+    if cut <= 1 || cut + 3 >= field.len() { return "" }
+    let label = field[1..cut]
+    let url = field[cut + 2..field.len() - 1].clone().trim_matches("<").trim_matches(">")
+    if label.contains(" ") || !label.contains(".") || label.contains("/") { return "" }
+    if mail {
+        if !word(FORMMAILLABEL_WORDS, v[0..colon]) || !label.contains("@") || url != "mailto:${label}" { return "" }
+        return label.clone()
+    }
+    if !notice_exact(v[0..colon], CONTACTWEBLABEL) || !web(url) { return "" }
+    let parsed = std.url.parse_view(url) ?? return ""
+    if label != parsed.host || !parsed.userinfo.is_empty() { return "" }
+    comparable(label).to_owned()
+}
+
+priv fn numbered_street(value: str) -> bool {
+    if value.len() > 120 || !digit(value) || !value.contains(" ") || authored(value) || speech(value) ||
+        value.contains(":") || value.contains("?") || notice_request(std.text.lower(value)) { return false }
+    let at = value.rfind(" ") ?? return false
+    digit(value[at + 1..value.len()]) && title_word(value)
+}
+
+priv fn profile_card(source: str, mut doc: Document, owner: str) {
+    let end = doc.rows.len() - 1
+    while end > 0 && doc.rows[end - 1].kind == 2 { end -= 1 }
+    if end < 7 { return }
+    let image = end
+    let split = end
+    let last = end
+    for i in end - std.num.min(end, 36)..end {
+        let row = doc.rows[i]
+        if !notice_row(row) || row.stop - row.start > 900 { image = end; split = end; continue }
+        if row.blank { continue }
+        let raw = line(source, row).trim_view()
+        if inline_image(raw) { image = i; split = end; continue }
+        if image == end { continue }
+        if split != end {
+            if !profile_strip(raw) { return }
+            last = i
+            break
+        }
+        if raw.ends_with(":") && campaign_row(raw) == 3 { split = i }
+    }
+    if last == end || image == 0 { return }
+    let prior = social_previous(doc.rows, image)
+    if prior == image || line(source, doc.rows[prior]).trim_view().ends_with(":") { return }
+    let name = split
+    let person = false
+    let street = false
+    let place = false
+    let phone = false
+    let email = ""
+    let site = ""
+    for i in image + 1..split {
+        let row = doc.rows[i]
+        if row.blank { continue }
+        let v = line(source, row).trim_view()
+        if v.contains("?") || v.contains("？") { return }
+        if v.contains("](") {
+            if v.contains("@") { email = profile_target(v, true); if email.is_empty() { return } }
+            else { site = profile_target(v, false); if site.is_empty() { return } }
+        } else if telephone(v) && phone_label(v) { phone = true }
+        else if postal_locality(v) { place = true }
+        else if numbered_street(v) { street = true }
+        else if !phone && email.is_empty() && site.is_empty() && graphic_name(v.trim().trim_matches("*")) {
+            if name == split { name = i; person = v.contains(" ") }
+        } else { return }
+    }
+    if !phone || !place || !street || !person || site.is_empty() || !email.ends_with("@${site}") { return }
+    let sender = email == owner_address(owner)
+    if !sender && (!doc.layout || end == doc.rows.len() - 1) { return }
+    let first = if sender { image } else { name }
+    let stop = last + 1
+    while stop < end && doc.rows[stop].blank { stop += 1 }
+    if stop < end { stop = last + 1 }
+    for i in first..stop {
+        doc.rows[i].kind = 3
+        doc.rows[i].proof = if sender { 4 } else { 1 }
+    }
+}
+
+test "original profile strip includes only linked network labels" {
+    assert profile_strip("[LinkedIn](<https://links.example/feed>) \\| [Video](<https://links.example/channel>)")
+}
+
+test "invariant contact display text agrees with the link" {
+    assert profile_target("Email: [Rowan@Birch.example](<mailto:rowan@birch.example>)", true) == "rowan@birch.example"
+    assert profile_target("Website: [www.Birch.example](https://www.birch.example)", false) == "birch.example"
+}
+
+test "counterexample action links and changed mailboxes veto the card" {
+    assert !profile_strip("[LinkedIn](https://links.example/feed) | [Upload file](https://files.example)")
+    assert profile_target("Email: [Rowan@Birch.example](mailto:sales@birch.example)", true).is_empty()
+}
+
+// A multi-column footer needs an identity, company address or registration,
+// a mailbox and a matching site. A company domain alone gives layout evidence.
+priv fn joined_office(source: str, mut doc: Document, owner: str) {
+    let n = doc.rows.len() - 1
+    let at = owner_address(owner).find("@") ?? return
+    let address = owner_address(owner)
+    let domain = address[at + 1..address.len()]
+    if !domain.contains(".") { return }
+    let signed = n
+    let contact = n
+    let image = n
+    let limit = n + 1
+    for i in n - std.num.min(n, 36)..n {
+        let row = doc.rows[i]
+        if !notice_row(row) || row.stop - row.start > 512 { signed = n; contact = n; image = n; continue }
+        if row.blank { continue }
+        let v = line(source, row).trim_view()
+        if signoff(v) { signed = i; contact = n; image = n }
+        else if signed < n && v.contains("@") && v.contains(" // ") { contact = i }
+        else if contact < n && inline_image(v) { image = i }
+        else if image < n && policy_line(v) { limit = i + 1; break }
+    }
+    if limit > n { return }
+    if signed == 0 || contact < signed + 2 || image < contact + 2 { return }
+    let above = social_previous(doc.rows, signed)
+    if above == signed || line(source, doc.rows[above]).trim_view().ends_with(":") { return }
+    let assigned = false
+    let matched = false
+    let home = false
+    let phone = false
+    let contacts = std.text.lower(line(source, doc.rows[contact]))
+    for raw in contacts.split(" // ") {
+        let item = raw.trim_view()
+        if item.ends_with("@${domain}") && !item.contains(" ") && !item.contains("/") {
+            assigned = true
+            matched = item == address
+        } else if web(item) {
+            let url = std.url.parse_view(item) ?? return
+            if !url.userinfo.is_empty() || comparable(url.host) != domain { return }
+            home = true
+        } else if telephone(item) && phone_label(item) { phone = true }
+        else { return }
+    }
+    if !assigned || !home || (!matched && (!doc.layout || !phone || limit != n)) { return }
+    let registration = false
+    let seat = false
+    let organization = false
+    let postal = false
+    let name = ""
+    let named = false
+    for i in signed + 1..image {
+        if i == contact || doc.rows[i].blank { continue }
+        let v = line(source, doc.rows[i]).trim().trim_matches("*")
+        let lower = std.text.lower(v)
+        if v.contains("?") || notice_request(lower) || notice_contains(lower, MARKETINGCORRECTION, false) || speech(v) { return }
+        if i > contact {
+            if notice_contains(lower, CORPORATESEAT, true) && v.contains(":") && !authored(v) { seat = true }
+            else if registered_number(lower) { registration = true }
+            else { return }
+        } else if name.is_empty() {
+            if !personal_name(v) { return }
+            name = v
+        } else if (try v.find(" // ")) is .Ok(cut) {
+            let first = v[0..cut].clone().trim_matches("*")
+            let rest = v[cut + 4..v.len()]
+            if first.starts_with("${name} ") && personal_name(first) && graphic_name(rest) { named = true }
+            else if numbered_street(first) && district_locality(rest) { postal = true }
+            else { return }
+        } else if line(source, doc.rows[i]).starts_with("*") && v.len() < 90 {
+            if company(v) || personal_name(v) { organization = true }
+            else if !organization || !v.ends_with(".") || notice_contains(lower, FIRSTPERSON, false) { return }
+        } else { return }
+    }
+    if !organization || !seat || !named || (!registration && !(phone && postal)) { return }
+    for i in signed..limit {
+        doc.rows[i].kind = 3
+        doc.rows[i].proof = if matched { 0 } else { 1 }
+    }
+}
+
+test "original signed office and registered number precede an authored request" {
+    let v = "Attached.\n\nRegards,\nAlex\n**Elm Studio Ltd**\n**Alex Bell** // Design\nalex@elm.example // https://elm.example\nRegistered office: Dune Bay\nVAT ID: GB123456\n![Logo](cid:logo)\nPlease see our [Privacy Policy](https://elm.example/privacy).\n\nWill you be there?"
+    let doc = analyze(v, "{\"from\":\"alex@elm.example\"}", [])
+    assert doc.rows[0].kind == 1 && doc.rows[2].kind == 3 && doc.rows[10].kind == 3 && doc.rows[12].kind == 1
+}
+
+test "invariant office street and postcode provide independent postal evidence" {
+    assert numbered_street("Dune Lane 4")
+    assert postal_locality("98701 West Harbor")
+}
+
+test "counterexample request with a postal code is not an address" {
+    assert !numbered_street("Please supply zip code 98701")
+}
+
+priv fn district_locality(v: str) -> bool {
+    if postal_locality(v) { return true }
+    let cut = v.find(" (") ?? return false
+    cut + 3 < v.len() && v.ends_with(")") && postal_locality(v[0..cut]) && personal_name(v[cut + 2..v.len() - 1])
+}
+
+// A repeated corporate heading above an inline correction confirms the
+// heading only. Keep the whole correction, including the registration number.
+priv fn register_prefix(source: str, mut doc: Document, end: u64) {
+    let first = end
+    while first > 0 && end - first < 18 && doc.rows[first - 1].kind == 1 {
+        first -= 1
+        let r = doc.rows[first]
+        if r.opaque || r.intro != 0 || r.level != 0 { return }
+    }
+    if first == 0 || doc.rows[first - 1].kind != 3 || doc.rows[first - 1].proof != 4 { return }
+    let rule = first
+    while rule < end && doc.rows[rule].blank { rule += 1 }
+    if rule + 3 >= end || !company_rule(line(source, doc.rows[rule])) { return }
+    let heading = line(source, doc.rows[rule + 1]).trim().trim_matches("*")
+    if !company(heading) { return }
+    let row = line(source, doc.rows[rule + 2]).trim_view()
+    if row.len() > 400 { return }
+    let cut = row.find(". ") ?? return
+    let field = std.text.lower(row[0..cut])
+    let note = std.text.lower(row[cut + 2..row.len()])
+    let label = field.find(":") ?? field.len()
+    if !digit(field) || (!registered_number(field) && !legal_row(field) && !word(REGISTERNUMBERLABEL_WORDS, field[0..label])) ||
+        (!notice_request(note) && !notice_contains(note, MARKETINGCORRECTION, false)) { return }
+    let i = first
+    while i > 0 && first - i < 32 && doc.rows[i - 1].kind == 3 && doc.rows[i - 1].proof == 4 {
+        i -= 1
+        if line(source, doc.rows[i]).trim_view() != heading { continue }
+        for j in first..rule + 2 { doc.rows[j].kind = 3; doc.rows[j].proof = 4 }
+        return
+    }
+}
+
+priv fn spaced_address(source: str, mut doc: Document, owner: str, end: u64, trailing: bool) {
+    let locality = if trailing { end - 1 } else { end }
+    let site = if trailing { end } else { end - 1 }
+    if !trailing {
+        let mailbox = social_previous(doc.rows, site)
+        let phone = social_previous(doc.rows, mailbox)
+        locality = social_previous(doc.rows, phone)
+        if locality >= phone || !postal_locality(line(source, doc.rows[locality])) { return }
+    }
+    let street = social_previous(doc.rows, locality)
+    let firm = social_previous(doc.rows, street)
+    if firm >= street || !company(line(source, doc.rows[firm])) || !numbered_street(line(source, doc.rows[street])) { return }
+    if trailing { site = social_previous(doc.rows, firm) }
+    let homepage = line(source, doc.rows[site]).trim_view()
+    let mailbox = social_previous(doc.rows, site)
+    let phone = social_previous(doc.rows, mailbox)
+    if !homepage.starts_with("www.") || owner_address(owner) != line(source, doc.rows[mailbox]).trim_view() ||
+        !owner_address(owner).ends_with("@${comparable(homepage)}") ||
+        !telephone(line(source, doc.rows[phone])) || !phone_label(line(source, doc.rows[phone])) { return }
+    if trailing {
+        if doc.rows[site].kind != 3 || doc.rows[site].proof != 0 { return }
+        for i in site + 1..end { if !notice_row(doc.rows[i]) { return } }
+        for i in site + 1..end { doc.rows[i].kind = 3; doc.rows[i].proof = if i < firm { 0 } else { 2 } }
+    } else {
+        let name = social_previous(doc.rows, firm)
+        if name == 0 || name >= firm || !personal_name(line(source, doc.rows[name])) { return }
+        let prior = social_previous(doc.rows, name)
+        if prior >= name { return }
+        let above = line(source, doc.rows[prior]).trim_view()
+        if above.ends_with(":") || signoff(above) || card_question(above) || above.len() > 240 ||
+            has_term(REFERRAL_WORDS, std.text.lower(above)) || has_term(DELIVERY_WORDS, std.text.lower(above)) { return }
+        for i in name..end { if !notice_row(doc.rows[i]) { return } }
+        for i in name..end { doc.rows[i].kind = 3; doc.rows[i].proof = 4 }
+    }
+}
+
+test "original detached address follows signed mailbox and homepage" {
+    let v = "Attached.\n\nBest regards,\n\nAlex Hall\n\nTel. +1 202 555 0134\n\nalex@elm.example\n\nwww.elm.example\n\nElm Studio Ltd\nPort Street 5\n12345 Sand Bay"
+    let doc = analyze(v, "{\"from\":\"alex@elm.example\"}", [])
+    assert doc.rows[0].kind == 1 && doc.rows[2].kind == 3 && doc.rows[12].proof == 2
+}
+
+test "invariant district in parentheses follows a postal locality" {
+    assert district_locality("98701 West Harbor (Central Square)")
+}
+
+test "counterexample authored qualification vetoes the postal locality" {
+    assert !district_locality("98701 West Harbor (Please confirm the date)")
+}

@@ -62,9 +62,9 @@ priv fn confirmed_rows(source: str, mut doc: Document, first: u64, name: u64, en
     while until < end && doc.rows[until].blank { until += 1 }
     if until < end {
         let next = line(source, doc.rows[until]).trim_view()
-        if next.contains(":") && digit(next) && !legal_row(next) && !next.contains("](") &&
+        if next.contains(":") && digit(next) && !telephone(next) && !legal_row(next) && !next.contains("](") &&
             !next.contains("://") && !next.starts_with("[") { return false }
-        if next.contains(": ") && !legal_row(next) && !next.contains("](") && !next.starts_with("[") { return false }
+        if next.contains(": ") && !telephone(next) && !legal_row(next) && !next.contains("](") && !next.starts_with("[") { return false }
         if card_objection(next) && !next.starts_with("https://") && !registered_number(std.text.lower(next)) {
             if (next.contains(":") && digit(next)) || next.contains("](") { return false }
         }
@@ -75,7 +75,14 @@ priv fn confirmed_rows(source: str, mut doc: Document, first: u64, name: u64, en
     }
     let previous: u32 = 0
     for j in first..until {
-        if j >= name && !doc.rows[j].blank { previous = seen[j - name] }
+        if j >= name && !doc.rows[j].blank {
+            previous = seen[j - name]
+            if previous == 0 && until < end && postal_locality(line(source, doc.rows[j])) {
+                for k in until..end {
+                    if line(source, doc.rows[k]) == line(source, doc.rows[j]) { previous = 1; break }
+                }
+            }
+        }
         doc.rows[j].kind = 3
         doc.rows[j].proof = previous
     }
@@ -93,7 +100,7 @@ priv fn confirmed_rows(source: str, mut doc: Document, first: u64, name: u64, en
             if path.contains("/") && !path.ends_with("/") { doc.rows[j].kind = 1; doc.rows[j].proof = 0; break }
         }
         doc.rows[j].kind = 3
-        doc.rows[j].proof = if inline_image(value) || value.starts_with("<") ||
+        doc.rows[j].proof = if inline_image(value) || profile_row(std.text.lower(value), false) || value.starts_with("<") ||
             (value.starts_with("[") && (value.contains("]:") || value.contains(".") && value.ends_with("]"))) { 3 } else { 1 }
     }
     true
@@ -270,4 +277,79 @@ priv fn same_domain_card(source: str, mut doc: Document, first: u64, last: u64, 
         doc.rows[first + j].proof = if line(source, doc.rows[first + j]) == line(old, rows[before + j]) { 0 } else { 1 }
     }
     true
+}
+
+// A reply may reuse part of an address block to answer a question. Even
+// exact rows stay visible unless a closing corroborates the card boundary.
+priv fn partial_address(source: str, mut doc: Document, index: std.json.Cursor,
+    at: u64, mailbox: str, author: str, end: u64) -> bool {
+    if at == 0 || mailbox.is_empty() || end < 3 || source.len() > 32768 { return false }
+    let lower = end - std.num.min(end, 12)
+    let last = line(source, doc.rows[end - 1])
+    if !postal_locality(last) && !telephone(last) && last != author { return false }
+    let peers = index.field("messages") ?? return false
+    for k in 0..at {
+        let peer = (peers.next_elem() ?? .None) ?? break
+        if k + 32 < at || (peer.str_or("author", "") ?? "") != author ||
+            logo_mailbox(peer.str_or("from", "") ?? "") != mailbox { continue }
+        let body = peer.str_or("body", "") ?? continue
+        if body.len() > 32768 || body == source || !body.contains(last) || !body.contains(author) { continue }
+        let rows = rows_of(body)
+        let n = rows.len() - 1
+        let min = n - std.num.min(n, 32)
+        for j in min..n {
+            if rows[j].opaque || rows[j].level > 0 || line(body, rows[j]) != author || j == min || !rows[j - 1].blank { continue }
+            let old = j
+            while old > min && rows[old - 1].blank { old -= 1 }
+            if old == min { continue }
+            let prior = line(body, rows[old - 1])
+            if word(CONTENTHEADING_WORDS, prior) || prior.ends_with(":") { continue }
+            let locality = false
+            let phone = false
+            let site = false
+            let finish = j + 1
+            while finish < n && !rows[finish].blank && !rows[finish].opaque && rows[finish].level == 0 {
+                let v = line(body, rows[finish])
+                if v.len() > 200 || authored(v) { break }
+                if telephone(v) && phone_label(v) { phone = true }
+                else if postal_locality(v) { locality = true }
+                else if v.starts_with("www.") && site_match(v, mailbox[(mailbox.find("@") ?? return false) + 1..mailbox.len()]) { site = true }
+                finish += 1
+            }
+            if !locality || !site || !phone { continue }
+            let start = end
+            let count: u64 = 0
+            let address = false
+            let channel = false
+            while start > lower {
+                let row = doc.rows[start - 1]
+                if row.opaque || row.level != 0 || row.intro != 0 || row.kind != 1 { break }
+                if row.blank { start -= 1; continue }
+                let v = line(source, row)
+                let matched = for p in j..finish { if v == line(body, rows[p]) { break true } } else { false }
+                if !matched { break }
+                if postal_locality(v) { address = true }
+                if telephone(v) || v.starts_with("www.") { channel = true }
+                count += 1
+                start -= 1
+            }
+            if count >= finish - j || start == lower || (address && count < 3) ||
+                (!address && !(last == author && count > 1 && channel)) { continue }
+            let heading = line(source, doc.rows[start - 1])
+            if heading.ends_with(":") || word(CONTENTHEADING_WORDS, heading) { continue }
+            while start < end && doc.rows[start].blank { start += 1 }
+            let known = heading == prior && heading.ends_with(",")
+            let signed = signoff(heading)
+            if (signed || (heading == prior && personal_name(heading))) && start > lower {
+                let lead = start
+                while lead > lower && doc.rows[lead - 1].blank { lead -= 1 }
+                if lead > lower + 1 {
+                    for r in lead - 1..start { doc.rows[r].kind = 3; doc.rows[r].proof = 1 }
+                }
+            }
+            for r in start..end { doc.rows[r].kind = 3; doc.rows[r].proof = if signed || known { 0 } else { 1 } }
+            return true
+        }
+    }
+    false
 }
