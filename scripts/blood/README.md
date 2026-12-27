@@ -150,15 +150,69 @@ The [shared tokenizer](htmltokens/README.md) comes from the experimental Blood w
 
 ### Moving general HTML processing to the sibling package
 
-The optional probe parsed all 124 synthetic client messages with the sibling Blood AST API. All 124 trees could be constructed. The generic `astToText(tree).content` matched `htmlMailText` exactly 0 times. Ten differed only in whitespace. The generic `astToMarkdown` matched the release's HTML-to-Markdown conversion 6 times. These measure different output contracts. For example, web text can flatten a forwarded message header into a single line and omit the quote prefix. Mail offsets and stored section boundaries depend on those distinctions.
+**Why the outputs differed.** The web renderer flattens visible text, including mail header lines, and does not add the mail projection's quote prefixes. Its Markdown renderer has different spacing and link rules. Comparing these generic exports with the released mail outputs gave 0 exact text matches and 6 exact Markdown matches across 124 synthetic client messages. Ten text differences involved only whitespace.
 
-The [optional HTML comparison](html-ast-comparison.mjs) uses Node 24 to supply the precompiled Wasm import that Wrangler normally provides. After building the sibling experiment, run `node scripts/blood/html-ast-comparison.mjs /path/to/html-parser/bench/dist/index.js` from this repository. Two local builds gave the same counts, with parser.wasm SHA-256 `0e1a15184fa0ddf9ffc710652c2cf4a832f7ec6d70802eeb1bd9f79b75fdbd5b` and `55827803e88e9919afcb13b5d08016c221ec0533234a3cd98c57968db03b1548`. This comparison adds no runtime dependency.
+The [controlled comparison](html-ast-comparison.mjs) changes just the tree supplied to the release. A [diagnostic adapter](ast-adapter.mjs) converts preorder nodes into fresh parent/child links for each projection. It uses HTML element names, decoded values and ordered attributes. It does not repair malformed input, insert missing table groups or infer foreign namespaces. This JavaScript adapter runs only in the comparison. The mail rules and renderers are identical on both sides.
 
-The sibling's native `scanner.parse_ast` already exposes typed nodes with subtree end indices. It owns decoded strings and needs a base URL. Its node indices do not identify positions in the original HTML. For mail, expose the underlying traversal as a dependency in the same Wasm module. A caller that needs one view should be able to consume events directly. Reserve an optional node index for ancestor and sibling queries or several outputs from one parse.
+With the sibling's default AST, 124/124 matched for stored text, structure, direct sections with warnings and mentions, rendered text and mail Markdown. The rich documents and rendered HTML matched in 121/124. All three differences came from the same structural distinction. Given `<table><tr><td>A</td></tr></table>`, parse5 supplies a `tbody` parent for the row. The default sibling AST makes the row a direct child. Both forms render the same cell text. The common walker emits the implied element with an empty source span and an implicit close. This preserves the editable hierarchy without manufacturing input bytes.
 
-1. **HTML package** — provide fragment and document modes with open, text and close events, borrowed UTF-8 source spans, decoded text and attributes, and explicit or implied ends. Centralize void elements, raw text, malformed comments, leading newlines, entity decoding and bounded recovery on truncated input. Allow relative URLs and `cid:` references to reach the caller unchanged. Move the generic cases in `mail_token` there first.
-2. **Mail package** — use tag ancestry, client classes, styles, sender and thread evidence to annotate those events before projection. Preserve authored replies, code, forwards, signature evidence and link warnings. Track UTF-16 offsets in the projected text separately from source byte spans. Keep mail-specific formatting, and let the existing line adapter supply plain text.
-3. **Migration checks** — compare each projection, structure, stored reopen, compact view, rich document and rendering against the release. Include deep nesting, broken tags, entities, emoji, preformatted text, inline replies and literal markup. Measure the linked module's size, startup, memory and long-thread time before replacing either consumer. Passing a JSON tree between two Wasm modules would add serialization and another instance.
+The sibling parser now offers `implicitTbody: true` for the tree API. Enabling it in the diagnostic matched 124/124 across all seven comparisons. The flag leaves the default web AST unchanged. The diagnostic prints the web Wasm SHA-256, which was `dadeed0d3439ac841be2ab94739913936f5bbfdd4c441c462afd9a44560f3687` for this run. This check covers the client corpus, not every malformed HTML fragment.
+
+**Which package owns a rule.** Generic tokenization, entity decoding, nesting, void tags, implied elements and malformed tag recovery belong in the HTML library. It accepts a fragment without a base URL or web content selection. Mail-specific rules operate on that structure before rendering. An attribution can support folding a following client quotation. A quotation following an authored table cannot retroactively make the table history. Client classes, inline replies, signatures, sender evidence, warnings and stored offsets stay here.
+
+### Trying the shared Blood walker
+
+The optional [consumer](walker.blood.in) implements two hooks into the same Blood event API. Section requests use a stack of mail styles. Editable documents and conversion use a stack of import frames. Each operation runs its own walk. Both consume events inside one Wasm instance.
+
+1. For an open event, inherit the parent's state, inspect the tag and original attribute slice, then save the state needed on close. A synthetic open has no attribute slice. Voids also have a matching close.
+2. For text, consume `value` once. The Walker already decoded character references. Keep raw UTF-8 byte ranges for client evidence and original links. Compute public UTF-16 offsets on the resulting mail text.
+3. For a close event, finalize the corresponding frame, including an implied end. An unmatched end cannot pop the active quotation. Discard partial state if the walker reports failure and retry from the original source with the existing Blood traversal. The default depth limit is 1,024 elements.
+
+The rich consumer also handles an implied paragraph end inside a formatting element. For example, in `<p><s><div>Correction</div></s>`, the walker implicitly closes both the strike and paragraph at the start of the div. The consumer restores the innermost active mark at that boundary. An explicit `</s>` before the div ends the mark. A struck correction must stay visible even when the text matches a recurring signature.
+
+The host passes the source and options to `mail_parse` and receives the serialized result via `env.mail_result`, the only import. Add a custom mail rule to the Blood consumer and rebuild. No JS function runs per element. No JSON tree crosses between two Wasm modules. The sibling walker accepts chunks, but the mail consumer supplies a complete message because bounded lookahead and source ranges still need it. The bridge is synchronous.
+
+The `walker` profile builds complete events with raw values and decoded attributes. The `ranges` profile skips these fields, retaining the byte offsets and decoded text. Both use the same mail logic. The host lends the message to Blood, so even the range profile makes one owned input copy for the walker. It reads selected attributes from the source as needed.
+
+The streaming walker emits text in pieces of up to 64 KiB. Splitting a run used to produce two editable text nodes and could split a CRLF pair. The HTML package keeps CRLF together. The streaming consumer joins adjacent text events before normalizing whitespace and retains the next non-text event. The range profile now yields complete text runs directly. A real tag still separates the text from a correction.
+
+The integration used `bench/htmlwalk` and `bench/htmltokens` together from local html-parser commit `8120a0bc24f1afda0023dc166957991a1cc53521`. This commit contains the Blood packages. The optional AST comparison uses a separate experimental web build with the new tree option. The default build still uses the [existing traversal](token-walk.blood) and requires no sibling repository. The optional target stages `htmlwalk` and `htmltokens` together in the build cache. The upstream commit was local at test time. Pin both to the same revision once published. Use the same toolchain as below and build the sibling Wasm package for the AST comparison.
+
+```sh
+cd scripts/blood
+bench=/path/to/html-parser/bench
+node html-ast-comparison.mjs "$bench/dist/index.js"
+node html-ast-comparison.mjs "$bench/dist/index.js" --implicit-tbody
+node build.mjs full
+for mode in walker ranges; do
+  node build.mjs "$mode" "$bench"
+  node walker-worker.mjs "$mode"
+done
+bash boat.sh --walker
+cd ../..
+for mode in walker ranges; do
+  for suite in html public rich vitest; do
+    BLOOD_TARGET=stand BLOOD_STAND=$mode-compact pnpm exec vitest run --testTimeout=180000 --maxWorkers=2 --config scripts/blood/$suite.config.mjs
+  done
+done
+```
+
+The [Wrangler check](walker-worker.mjs) asserts that the module imports only the result callback. Each profile matched 508/508 Worker outputs across 124 client messages and three long text cases. The check compares direct sections and HTML, Markdown and text conversions. It separately compares 127/127 editable documents in Wasm against the release. Each profile passed 1,010 Blood tests.
+
+### HTML traversal benchmark
+
+The [isolated Boat run](boat.sh) used a fresh four-vCPU AMD EPYC 9255 VM, Node 24.21.0 and Wrangler 4.177.0. The [runner](run.mjs) rotates four full Workers over eight rounds. It compares all 14 results to JS before timing warm batches. Each of the six HTML examples and a 120-level reply chain goes through both section detection and direct Markdown conversion. The first request contains a single short message. Each warm sample is the median of five POSTs after warmup, with ten repeats per POST. Active startup is measured separately. RSS includes workerd.
+
+The table reports the median of eight fresh processes per build. [All 32 samples](walker-samples.csv) include the first request and dry-run upload sizes. No Worker was deployed. The earlier mixed-workload tables use [02a00f4](https://github.com/JUVOJustin/mail-body-structure/commit/02a00f4b032fd101b0b4cf7e0e9822b190d01cc7) on another VM and should be compared only within that run.
+
+| Full Worker | Active startup ms | First POST ms | Warm µs/call | RSS MiB | Gzip KiB |
+| --- | --: | --: | --: | --: | --: |
+| JS 0.15.0 · parse5 | 57.95 | 90.59 | 723.55 | 187.87 | 193.28 |
+| Blood compact · tokenizer | 15.15 | 39.74 | 467.98 | 214.93 | 751.44 |
+| Blood compact · walker | 13.70 | 43.50 | 498.57 | 216.46 | 760.19 |
+| Blood compact · ranges | 15.00 | 41.02 | 471.54 | 215.71 | 759.76 |
+
+For complete messages, the ranges profile is the best candidate for moving HTML traversal out of the mail package. Its median warm call was 34.8% shorter than JS and 0.8% longer than the existing Blood tokenizer. It added 8.32 KiB gzip and 0.78 MiB process RSS to that tokenizer. Compared with JS it used 27.84 MiB more RSS and 566.48 KiB more gzip. The three Wasm timing ranges overlap, so the small differences between them do not establish a speed advantage. Keep the existing default while the sibling packages are unpublished and the local recovery path is still required.
 
 ### Mail boundary decisions
 

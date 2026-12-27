@@ -592,7 +592,7 @@ priv fn project_html(src: str, options: [u8]) -> Projection {
     project_mode(src,options,true,false,[])
 }
 
-priv fn project_mode(src: str, options: [u8], read_links: bool, bare: bool, ignored: Vec<u64>) -> Projection {
+priv fn token_project(src: str, options: [u8], read_links: bool, bare: bool, ignored: Vec<u64>) -> Projection {
     let stack: Vec<Frame> = []
     let style = Style {}
     let p = Projection { text: std.text.with_capacity(std.num.min(src.len(), 65536)), read_links, bare, ignored: ignored.clone() }

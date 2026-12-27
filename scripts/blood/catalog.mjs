@@ -1,4 +1,4 @@
-import { readFileSync, writeFileSync } from "node:fs";
+import { readFileSync, renameSync, writeFileSync } from "node:fs";
 
 import * as clients from "../../dist/lexicon/clients.js";
 import {
@@ -646,4 +646,8 @@ tables.push(
   `priv const KOREAN_CLOSING: str = "|${koreanClosing.groups.suffixes}|"`
 );
 
-writeFileSync("catalog.blood", `namespace mail\n\n${tables.join("\n")}\n`);
+const temporary = `catalog.blood.${process.pid}.tmp`;
+
+writeFileSync(temporary, `namespace mail\n\n${tables.join("\n")}\n`);
+
+renameSync(temporary, "catalog.blood");

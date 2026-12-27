@@ -5,6 +5,7 @@ import {
   mkdirSync,
   readFileSync,
   readdirSync,
+  rmSync,
   writeFileSync,
 } from "node:fs";
 import pathUtils from "node:path";
@@ -23,18 +24,31 @@ const sources = readdirSync(".")
   .filter((file) => file.endsWith(".blood") || file === "package.lock")
   .map((file) => [file, readFileSync(file, "utf-8")]);
 
-const workerPackage = readFileSync("package.blood", "utf-8").replace(
-  'symbols: ["mail_*"]',
-  'symbols: ["mail_*"], common: Link { ld_flags: ["--allow-undefined"] }'
-);
-
 const workerOutput = readFileSync("destination.wasm.blood.in", "utf-8");
 
 const stage = (name) => {
   const dir = pathUtils.join(root, name);
   mkdirSync(dir, { recursive: true });
 
-  cpSync("htmltokens", pathUtils.join(dir, "htmltokens"), { recursive: true });
+  const walker = name === "walker" || name === "ranges";
+
+  if (walker && !process.argv[3]) {
+    throw new Error(
+      "Usage: node build.mjs walker|ranges /path/to/html-parser/bench"
+    );
+  }
+
+  const bench = walker ? pathUtils.resolve(process.argv[3]) : ".";
+
+  for (const dep of walker ? ["htmltokens", "htmlwalk"] : ["htmltokens"]) {
+    const to = pathUtils.join(dir, dep);
+
+    if (walker) {
+      rmSync(to, { recursive: true, force: true });
+    }
+
+    cpSync(pathUtils.join(bench, dep), to, { recursive: true });
+  }
 
   for (const file of readdirSync(dir)) {
     if (file.endsWith(".blood") && !sources.some(([path]) => file === path)) {
@@ -54,6 +68,45 @@ const stage = (name) => {
     writeFileSync(pathUtils.join(dir, file), code);
   }
 
+  if (walker) {
+    const consumer = readFileSync("walker.blood.in", "utf-8");
+
+    const mode = "RANGE_MODE: bool = true";
+
+    if (!consumer.includes(mode)) {
+      throw new Error("Missing walker profile selector");
+    }
+
+    writeFileSync(
+      pathUtils.join(dir, "token-walk.blood"),
+      name === "ranges"
+        ? consumer
+        : consumer.replace(mode, "RANGE_MODE: bool = false")
+    );
+
+    const workspace = pathUtils.join(dir, "workspace.blood");
+    const manifest = pathUtils.join(dir, "package.blood");
+    writeFileSync(
+      workspace,
+      readFileSync(workspace, "utf-8").replace(
+        "members: [",
+        'members: ["htmlwalk",'
+      )
+    );
+    writeFileSync(
+      manifest,
+      readFileSync(manifest, "utf-8").replace(
+        "deps: [",
+        'deps: [Dep { name: "htmlwalk" },'
+      )
+    );
+    execFileSync("blood", ["test"], {
+      cwd: dir,
+      stdio: "inherit",
+      env: { ...process.env, BLOOD_DB: undefined },
+    });
+  }
+
   if (name !== "all") {
     const entry = pathUtils.join(dir, "entry.blood");
 
@@ -68,7 +121,14 @@ const stage = (name) => {
 
     writeFileSync(entry, replacement);
     writeFileSync(pathUtils.join(dir, "destination.blood"), workerOutput);
-    writeFileSync(pathUtils.join(dir, "package.blood"), workerPackage);
+    const manifest = pathUtils.join(dir, "package.blood");
+
+    const workerPackage = readFileSync(manifest, "utf-8").replace(
+      'symbols: ["mail_*"]',
+      'symbols: ["mail_*"], common: Link { ld_flags: ["--allow-undefined"] }'
+    );
+
+    writeFileSync(manifest, workerPackage);
   }
 
   return dir;
@@ -197,4 +257,10 @@ export default worker((body, args) => JSON.stringify(parse(body, args)));`
 if (!process.argv[2] || ["full", "balanced"].includes(process.argv[2])) {
   compact("balanced", stage("balanced"));
   wasmWorker("full-balanced", "balanced-compact", 0);
+}
+
+if (["walker", "ranges"].includes(process.argv[2])) {
+  const name = process.argv.at(2);
+  compact(name, stage(name));
+  wasmWorker(`full-${name}`, `${name}-compact`, 0);
 }

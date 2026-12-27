@@ -196,6 +196,30 @@ const rounds = Number(process.argv[2] ?? 7);
 const selected = process.argv.at(3);
 const results = {};
 const inputs = await corpus();
+const walker = selected === "walker";
+
+if (walker) {
+  const sources = [...inputs.html];
+
+  const history = Array.from(
+    { length: 120 },
+    (_, i) => `<blockquote type="cite"><p>Earlier reply ${i} &amp; details.</p>`
+  ).join("");
+
+  sources.push([`<p>Ready?</p>${history}${"</blockquote>".repeat(120)}`]);
+
+  inputs.walker = sources.flatMap(([body, args]) => [
+    [body, { id: 2, module: "html", method: "parseHtmlEmailBody", args }],
+    [
+      body,
+      {
+        id: 18,
+        module: "convert",
+        args: { ...args, input: "html", output: "markdown" },
+      },
+    ],
+  ]);
+}
 
 if (selected && !Object.hasOwn(inputs, selected)) {
   throw new RangeError("Unknown scenario");
@@ -208,7 +232,7 @@ for (const [scenario, cases] of Object.entries(inputs)) {
     continue;
   }
 
-  const parse = await parser(scenario, "js");
+  const parse = await parser(walker ? "full" : scenario, "js");
 
   const serialized = JSON.stringify(
     cases.map(([body, arg]) => parse(body, arg))
@@ -216,9 +240,14 @@ for (const [scenario, cases] of Object.entries(inputs)) {
 
   const expected = JSON.parse(serialized);
 
-  const entries = ["js", "blood", "compact"].map(
-    (kind) => `dist/${scenario}-${kind}.mjs`
-  );
+  const entries = walker
+    ? [
+        "dist/full-js.mjs",
+        "dist/full-compact.mjs",
+        "dist/full-walker.mjs",
+        "dist/full-ranges.mjs",
+      ]
+    : ["js", "blood", "compact"].map((kind) => `dist/${scenario}-${kind}.mjs`);
 
   if (scenario === "full") {
     entries.push("dist/full-balanced.mjs");
@@ -234,7 +263,13 @@ for (const [scenario, cases] of Object.entries(inputs)) {
 
   for (let i = 0; i < rounds; i += 1) {
     for (const entry of entries) {
-      const sample = await local(entry, cases, repeats[scenario], expected);
+      const sample = await local(
+        entry,
+        cases,
+        walker ? 10 : repeats[scenario],
+        expected
+      );
+
       sample.active = startup(entry);
       results[entry].samples.push(sample);
       process.stderr.write(`${entry} ${JSON.stringify(sample)}\n`);

@@ -86,6 +86,10 @@ priv fn html_hidden(attrs: str, css: str) -> bool {
     false
 }
 
+priv fn active_mark(tag: str) -> u32 {
+    match tag { "strong" => 1, "em" => 2, "s" => 3, "u" => 4, _ => 0 }
+}
+
 // Each nibble holds an inherited style, in first application order.
 priv fn html_mark(mark: u32) -> str {
     match mark { 1 => "strong", 2 => "em", 3 => "s", 4 => "u", _ => "" }
@@ -163,7 +167,41 @@ priv fn html_append(mut nodes: Vec<Imported>, raw: str, frame: HtmlFrame, decode
     nodes.push(Imported { value, parent: frame.node, after: nodes.len() + 1, marks: frame.marks, literal: frame.literal })
 }
 
-priv fn import_html(src: str) -> Vec<Imported> {
+// The traversal supplies element boundaries. Mail owns visibility,
+// evidence and the mapping into the editable document.
+priv fn import_open(src: str, raw: str, first: u64, pos: u64, end: u64,
+    parent: HtmlFrame, mut nodes: Vec<Imported>) -> HtmlFrame {
+    let frame = parent
+    frame.implied = false
+    frame.first = first
+    frame.attrs = pos
+    let attrs = src[pos..end]
+    let css = std.text.ascii_lower_str(attr(attrs, "style").to_owned())
+    frame.hidden = frame.hidden || html_omit(raw) || (!attrs.is_empty() && html_hidden(attrs,css))
+    if !frame.hidden {
+        let tag = html_tag(raw)
+        if !attrs.is_empty() && signature_marker(attrs, attr(attrs,"class"), attr(attrs,"id")) {
+            if raw == "table" {
+                let section = nodes.len()
+                nodes.push(Imported { tag: "signature", parent: frame.node })
+                frame.node = section
+            } else { tag = "signature" }
+        }
+        frame.pre = frame.pre || tag == "pre"
+        frame.literal = frame.literal || frame.pre || tag == "code"
+        frame.marks = html_styles(css,tag,frame.marks)
+        if !tag.is_empty() {
+            let index = nodes.len()
+            if tag == "a" { frame.anchor = index }
+            nodes.push(Imported { tag, attrs: pos, end, parent: frame.node, after: index+1, literal: frame.literal })
+            frame.node = index
+        }
+    }
+    if frame.anchor != 0 && (frame.hidden || frame.literal) { nodes[frame.anchor].opaque = true }
+    frame
+}
+
+priv fn token_import(src: str) -> Vec<Imported> {
     let budget = src.len()
     let frames: Vec<HtmlFrame> = [HtmlFrame {}]
     let nodes: Vec<Imported> = [Imported { tag: "document" }]
@@ -200,11 +238,8 @@ priv fn import_html(src: str) -> Vec<Imported> {
         if keep < frames.len() {
             if html_name(src,frames[keep],"p") {
                 for j in keep+1..frames.len() {
-                    let tag = nodes[frames[j].node].tag
-                    if tag == "strong" { resume = 1 }
-                    else if tag == "em" { resume = 2 }
-                    else if tag == "s" { resume = 3 }
-                    else if tag == "u" { resume = 4 }
+                    let mark = active_mark(nodes[frames[j].node].tag)
+                    if mark != 0 { resume = mark }
                 }
             }
             html_pop(mut nodes, mut frames, keep)
@@ -218,33 +253,8 @@ priv fn import_html(src: str) -> Vec<Imported> {
             frame.implied = true
             frames.push(frame)
         }
-        frame.implied = false
-        frame.first = first
-        frame.attrs = pos
-        let attrs = src[pos..end]
-        let css = std.text.ascii_lower_str(attr(attrs, "style").to_owned())
-        frame.hidden = frame.hidden || html_omit(raw) || (!attrs.is_empty() && html_hidden(attrs,css))
-        if !frame.hidden {
-            let tag = html_tag(raw)
-            if !attrs.is_empty() && signature_marker(attrs, attr(attrs,"class"), attr(attrs,"id")) {
-                if raw == "table" {
-                    let section = nodes.len()
-                    nodes.push(Imported { tag: "signature", parent: frame.node })
-                    frame.node = section
-                } else { tag = "signature" }
-            }
-            frame.pre = frame.pre || tag == "pre"
-            frame.literal = frame.literal || frame.pre || tag == "code"
-            if raw == "pre" { skip_first_newline(mut cursor,src) }
-            frame.marks = html_styles(css,tag,frame.marks)
-            if !tag.is_empty() {
-                let index = nodes.len()
-                if tag == "a" { frame.anchor = index }
-                nodes.push(Imported { tag, attrs: pos, end, parent: frame.node, after: index+1, literal: frame.literal })
-                frame.node = index
-            }
-        }
-        if frame.anchor != 0 && (frame.hidden || frame.literal) { nodes[frame.anchor].opaque = true }
+        frame = import_open(src,raw,first,pos,end,frame,mut nodes)
+        if raw == "pre" && !frame.hidden { skip_first_newline(mut cursor,src) }
         if !html_void(raw) { frames.push(frame) }
     }
     html_pop(mut nodes, mut frames, 1)

@@ -6,7 +6,12 @@ trap 'rm -rf -- "$d"' EXIT
 mkdir -p "$d/dist" "$d/scripts/blood/dist"
 cp -r dist/*.js dist/{lexicon,body} "$d/dist/"
 cp scripts/blood/{cases,stress,memory,optimize,convert-reference,full-reference,full-transport,bridge,native,run,node,report,worker,verify}.mjs "$d/scripts/blood/"
-cp scripts/blood/dist/{stand.wasm,mail.so,full-balanced.mjs,*-raw.wasm,*-z.wasm,*-Oz.wasm,*-O3.wasm,*-compact.wasm,*-js.mjs,*-blood.mjs,*-compact.mjs} "$d/scripts/blood/dist/"
+if [[ "${1:-}" == --walker ]]; then
+  cp scripts/blood/dist/{full-walker.mjs,full-ranges.mjs,ranges-compact.wasm,full-compact.mjs,full-js.mjs,full-compact.wasm,walker-compact.wasm} "$d/scripts/blood/dist/"
+  touch "$d/walker"
+else
+  cp scripts/blood/dist/{stand.wasm,mail.so,full-balanced.mjs,*-raw.wasm,*-z.wasm,*-Oz.wasm,*-O3.wasm,*-compact.wasm,*-js.mjs,*-blood.mjs,*-compact.mjs} "$d/scripts/blood/dist/"
+fi
 if [[ "${1:-}" == --compare ]]; then
   mkdir -p "$d/scripts/blood/dist/prev"
   cp scripts/blood/dist/prev/full-compact.wasm "$d/scripts/blood/dist/prev/"
@@ -25,6 +30,14 @@ export PATH="$PWD/node_modules/.bin:$PATH"
 node -v
 wrangler --version
 cd scripts/blood
+if [[ -f ../../walker ]]; then
+  node run.mjs 8 walker 2>&1
+  echo BEGINWALKER
+  cat dist/local-walker.json
+  echo
+  echo ENDWALKER
+  exit 0
+fi
 node verify.mjs
 node run.mjs 7 2>&1
 node node.mjs 7
