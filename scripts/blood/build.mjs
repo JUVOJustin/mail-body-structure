@@ -1,5 +1,6 @@
 import { execFileSync } from "node:child_process";
 import {
+  cpSync,
   unlinkSync,
   mkdirSync,
   readFileSync,
@@ -20,9 +21,18 @@ const sources = readdirSync(".")
   .filter((file) => file.endsWith(".blood") || file === "package.lock")
   .map((file) => [file, readFileSync(file, "utf-8")]);
 
+const workerPackage = readFileSync("package.blood", "utf-8").replace(
+  'symbols: ["mail_*"]',
+  'symbols: ["mail_*"], common: Link { ld_flags: ["--allow-undefined"] }'
+);
+
+const workerOutput = readFileSync("destination.wasm.blood.in", "utf-8");
+
 const stage = (name) => {
   const dir = pathUtils.join(root, name);
   mkdirSync(dir, { recursive: true });
+
+  cpSync("htmltokens", pathUtils.join(dir, "htmltokens"), { recursive: true });
 
   for (const file of readdirSync(dir)) {
     if (file.endsWith(".blood") && !sources.some(([path]) => file === path)) {
@@ -32,6 +42,23 @@ const stage = (name) => {
 
   for (const [file, source] of sources) {
     writeFileSync(pathUtils.join(dir, file), source);
+  }
+
+  if (name !== "all") {
+    const entry = pathUtils.join(dir, "entry.blood");
+
+    const replacement = readFileSync(entry, "utf-8").replace(
+      "deliver(result, mut dest)",
+      "provide { ResultSink } { ResultSink.emit(result) }"
+    );
+
+    if (!replacement.includes("ResultSink.emit")) {
+      throw new Error("Missing Wasm output binding");
+    }
+
+    writeFileSync(entry, replacement);
+    writeFileSync(pathUtils.join(dir, "destination.blood"), workerOutput);
+    writeFileSync(pathUtils.join(dir, "package.blood"), workerPackage);
   }
 
   return dir;
@@ -85,12 +112,14 @@ const entries = [
   ["text", 1, "index", "parseEmailBody"],
   ["html", 2, "html", "parseHtmlEmailBody"],
   ["stored", 3, "index", "readMailDirectives"],
+  ["convert", 18, "convert-reference", "convert"],
+  ["full", 0, "full-reference", "full"],
 ];
 
 if (!process.argv[2]) {
   const base = stage("all");
   build("mail.so", undefined, base);
-  build("stand.wasm", "wasm32", base);
+  build("stand.wasm", "wasm32", stage("wasm"));
   build("wasi.wasm", "wasm32-wasi", base);
   const wasi = new WebAssembly.Module(readFileSync("dist/wasi.wasm"));
   process.stdout.write(
@@ -108,11 +137,11 @@ for (const [name, kind, file, api] of entries) {
 
   const source = entry.replace("let op = kind", `let op: u32 = ${kind}`);
 
-  if (source === entry) {
+  if (kind && source === entry) {
     throw new Error(`Could not specialize the Blood entry point for ${name}`);
   }
 
-  writeFileSync(pathUtils.resolve(cwd, "entry.blood"), source);
+  writeFileSync(pathUtils.resolve(cwd, "entry.blood"), kind ? source : entry);
   build(`${name}-raw.wasm`, "wasm32", cwd);
 
   for (const opt of ["O3", "Oz"]) {
@@ -131,7 +160,7 @@ for (const [name, kind, file, api] of entries) {
 
   writeFileSync(
     `dist/${name}-js.mjs`,
-    `import { ${api} as parse } from "../../../dist/${file}.js";
+    `import { ${api} as parse } from "${!kind || name === "convert" ? `../${file}.mjs` : `../../../dist/${file}.js`}";
 import { worker } from "../worker.mjs";
 export default worker((body, args) => JSON.stringify(parse(body, args)));`
   );
@@ -145,7 +174,7 @@ export default worker((body, args) => JSON.stringify(parse(body, args)));`
       `import binary from "./${name}-${suffix}.wasm";
 import { wasm, transport } from "../bridge.mjs";
 import { worker } from "../worker.mjs";
-export default worker(transport(wasm(binary), ${kind}));`
+${kind ? `export default worker(transport(wasm(binary), ${kind}));` : 'import {route} from "../full-transport.mjs";\nexport default worker(route(wasm(binary),transport));'}`
     );
   }
 }

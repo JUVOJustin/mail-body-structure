@@ -1,0 +1,283 @@
+namespace mail
+
+// Keep source-node boundaries while projecting the trailing siblings. A
+// detection inside a child cannot split a link, a data table or a code sample.
+priv struct HtmlFooter {
+    text: str = ""
+    starts: Vec<u64> = []
+    floor: u64 = 0
+    strike: bool = false
+    image: u64 = 0
+}
+
+priv fn html_icon(value: str) -> bool {
+    match value {
+        "☎" | "☏" | "✉" | "📞" | "📱" | "📧" | "🌐" => true
+        _ => false
+    }
+}
+
+priv fn footer_row(src: str, nodes: [Imported], i: u64) -> bool {
+    let count: u64 = 0
+    let j = i+1
+    while j < nodes[i].after {
+        let n = nodes[j]
+        if n.tag == "td" {
+            let image = n.after == j+2 && nodes[j+1].tag == "img"
+            if !image {
+                if count == 0 && n.after == j+2 && html_icon(contact_normalize(nodes[j+1].value.trim_view())) { return true }
+                count += 1
+            }
+        }
+        j = n.after
+    }
+    if count <= 1 { return true }
+    let table = nodes[i].parent
+    if table != 0 && nodes[table].tag != "table" { table = nodes[table].parent }
+    table != 0 && nodes[table].tag == "table" && presentation(nodes,table,src[nodes[table].attrs..nodes[table].end])
+}
+
+priv fn footer_chunk(src: str, nodes: [Imported], i: u64, mut f: HtmlFooter, exact: bool) -> bool {
+    let end = nodes[i].after
+    let j = i
+    let depth: u64 = 0
+    while j < end {
+        let n = nodes[j]
+        if n.wrap != 0 || depth > 32 || n.value.len() > 8192 { return false }
+        let next = j+1
+        let tag = n.tag
+        match tag {
+            "signature" | "blockquote" | "pre" | "code" | "caption" | "thead" | "th" | "ol" | "ul" => return false
+            "tr" => if !footer_row(src,nodes,j) { return false }
+            "hr" => f.text.push("\n────\n")
+            "br" => f.text.push("\n")
+            "s" => f.strike = true
+            "img" => {
+                if exact { return false }
+                let attrs = src[n.attrs..n.end]
+                if !safe_image(attr(attrs,"src").to_owned()).is_empty() {
+                    f.image = f.text.len()+1
+                    let css = std.text.ascii_lower_str(attr(attrs,"style").to_owned())
+                    let w = html_size(attrs,css,"width")
+                    let h = html_size(attrs,css,"height")
+                    if !w.is_empty() && !h.is_empty() && !w.ends_with("%") && !h.ends_with("%") {
+                        f.text.push("![image](cid:image#size=${w}x${h})")
+                    } else { f.text.push("![image](cid:image)") }
+                }
+            }
+            "a" => {
+                let target = safe_link(html.decode_entities(attr(src[n.attrs..n.end],"href").to_owned()))
+                let label = ""
+                for k in j+1..n.after {
+                    if html_block(nodes[k].tag) || nodes[k].literal || (exact && nodes[k].tag == "img") { return false }
+                    label.push(nodes[k].value)
+                    if label.len() > 8192 { return false }
+                }
+                let href = std.text.ascii_lower_str(target)
+                if exact { f.text.push("[${label}](${target})") }
+                else if href.starts_with("mailto:") && href.contains("@") && !href.contains("?") { f.text.push(target[7..target.len()]) }
+                else if href.starts_with("tel:") && telephone(target[4..target.len()]) { f.text.push(target[4..target.len()]) }
+                else if web(href) { f.text.push(target) }
+                else { f.text.push(label) }
+                next = n.after
+            }
+            "" => {
+                let marks = n.marks
+                while marks > 0 {
+                    if (marks & 15) == 3 { f.strike = true }
+                    marks = marks >> 4
+                }
+                f.text.push(n.value)
+            }
+            _ => {}
+        }
+        if tag != "br" && tag != "hr" && html_block(tag) {
+            if !f.text.is_empty() && !f.text.ends_with("\n") { f.text.push("\n") }
+        }
+        if next < n.after { depth += 1 }
+        else {
+            let ancestor = j
+            while ancestor > i {
+                ancestor = nodes[ancestor].parent
+                if nodes[ancestor].after != next { break }
+                if depth > 0 { depth -= 1 }
+                if html_block(nodes[ancestor].tag) && !f.text.ends_with("\n") { f.text.push("\n") }
+            }
+        }
+        j = next
+    }
+    true
+}
+
+priv fn html_confirmed(src: str, nodes: [Imported], first: u64, end: u64, thread: std.json.Cursor, owner: str) -> bool {
+    if owner.is_empty() || (try thread.field("confirmedFooters")).is_err() { return false }
+    let f = HtmlFooter {}
+    let i = first
+    while i < end {
+        if !footer_chunk(src,nodes,i,mut f,true) || f.text.len() > 16384 || f.strike { return false }
+        i = nodes[i].after
+    }
+    confirmed_html_text(f.text.trim(),thread,owner)
+}
+
+priv fn confirmed_html_text(reference: str, thread: std.json.Cursor, owner: str) -> bool {
+    if owner.is_empty() || (try thread.field("confirmedFooters")).is_err() { return false }
+    let at = thread.u64_or("at",0) ?? return false
+    let index = thread.field("index") ?? return false
+    let messages = index.field("messages") ?? return false
+    let count: u64 = 0
+    for s in reference.split("\n") { if !s.trim_view().is_empty() { count += 1 } }
+    if count < 3 || count > 24 { return false }
+    for _ in 0..std.num.min(at,128) {
+        let prior = (messages.next_elem() ?? .None) ?? break
+        if !std.text.eq_fold(owner_address(prior.str_or("from","") ?? ""),owner) { continue }
+        let body = prior.str_or("body","") ?? continue
+        let marker = body.rfind("\n-- \n") ?? continue
+        if marker == 0 || body[0..marker].trim_view().ends_with(":") { continue }
+        if body[marker+5..body.len()].trim_view() == reference { return true }
+    }
+    false
+}
+
+priv fn html_card(text: str, rows: [Row], first: u64, end: u64, owner: str, layout: bool, local_site: u64) -> u32 {
+    if first == 0 || end-first < 4 || end-first > 24 { return 0 }
+    let previous = social_previous(rows,first)
+    if previous >= first { return 0 }
+    let prior = line(text,rows[previous]).trim_view()
+    if prior.ends_with(":") || prior.ends_with("：") || card_question(prior) || has_term(REFERRAL_WORDS,std.text.lower(prior)) { return 0 }
+    let rule = graphic_rule(line(text,rows[first]))
+    if !rule && closing_kind(line(text,rows[first]).trim_view()) != 1 { return 0 }
+    let channels: u32 = 0
+    let identity = false
+    for j in first+1..end {
+        let value = line(text,rows[j]).trim_view()
+        if value.is_empty() || inline_image(value) { continue }
+        if j == local_site { channels = channels | 4; continue }
+        let normalized = contact_normalize(value)
+        let code = graphic_contact(normalized,owner)
+        if code != 0 { channels = channels | code; continue }
+        if html_icon(normalized) { continue }
+        if channels != 0 || authored(value) || speech(value) || value.contains("@") || digit(value) { return 0 }
+        let sep = value.find("|") ?? value.len()
+        if graphic_name(value[0..sep].trim_view()) || company(value) { identity = true }
+        else { return 0 }
+    }
+    if !identity || (channels != 3 && channels != 6 && channels != 7) { return 0 }
+    if !rule && (channels & 1) != 0 { return 5 }
+    if !owner.is_empty() && (channels & 1) != 0 { return 4 }
+    if layout { 1 } else { 0 }
+}
+
+priv fn html_footer(src: str, mut nodes: Vec<Imported>, options: [u8]) {
+    if !src.contains("@") && !src.contains("://") && !src.contains("www.") && !src.contains("＠") && !src.contains("&") { return }
+    let parent: u64 = 0
+    let split = false
+    let start: u64 = 0
+    let end: u64 = 0
+    while true {
+        let i = parent+1
+        start = 0
+        end = 0
+        while i < nodes[parent].after {
+            let n = nodes[i]
+            if n.divider { break }
+            if !html_blank(n) && !n.history && n.before == 0 {
+                if start == 0 { start = i }
+                end = n.after
+            }
+            i = n.after
+        }
+        if start == 0 || nodes[start].wrap != 0 { return }
+        if split || nodes[start].after != end { break }
+        if nodes[start].tag == "p" { split = true }
+        else if nodes[start].tag != "div" { break }
+        parent = start
+    }
+    let siblings: Vec<u64> = []
+    let i = start
+    while i < end {
+        if nodes[i].wrap != 0 || nodes[i].tag == "signature" { return }
+        siblings.push(i)
+        i = nodes[i].after
+    }
+    let f = HtmlFooter {}
+    let low = siblings.len()-std.num.min(siblings.len(),128)
+    if end-siblings[low] > 1024 { return }
+    for j in low..siblings.len() {
+        let index = siblings[j]
+        if !f.text.is_empty() && !f.text.ends_with("\n\n") && html_block(nodes[index].tag) && nodes[index].tag != "br" { f.text.push("\n") }
+        f.starts.push(f.text.len())
+        if !footer_chunk(src,nodes,index,mut f,false) {
+            f.text.push("\n")
+            f.floor = f.text.len()
+        }
+        if f.text.len() > 65536 { return }
+    }
+    let text = f.text.trim_end_view()
+    if text.is_empty() || f.floor >= text.len() { return }
+    let opts = std.json.Cursor.new(options)
+    let owner = std.text.lower(owner_address(opts.str_or("from","") ?? "").to_owned())
+    if (try opts.field("thread")) is .Ok(thread) {
+        if owner.is_empty() { owner = std.text.lower(owner_address(thread.str_or("from","") ?? "").to_owned()) }
+    }
+    let doc = analyze(text, options, [])
+    let n = doc.rows.len()-1
+    let first = n
+    let proof: u32 = 0
+    while first > 0 && doc.rows[first-1].kind == 3 {
+        first -= 1
+        proof = doc.rows[first].proof
+    }
+    let floor = n-std.num.min(n,24)
+    for row in floor..n {
+        if row > first { break }
+        if doc.rows[row].start < f.floor { continue }
+        let candidate = html_card(text,doc.rows,row,n,owner,doc.layout,n)
+        if candidate == 0 { continue }
+        first = row
+        proof = if candidate == 5 { 0 } else { candidate }
+        break
+    }
+    if first == n || doc.rows[first].start < f.floor { return }
+    let offset = doc.rows[first].start
+    let index: u64 = 0
+    for j in 0..f.starts.len() {
+        let pos = f.starts[j]
+        if pos > offset { break }
+        if text[pos..offset].trim_view().is_empty() { index = siblings[j+low] }
+    }
+    if index == 0 || (split && index == start) { return }
+    if f.strike && proof == 0 { proof = 1 }
+    if (try opts.field("thread")) is .Ok(thread) {
+        // Matching text alone cannot confirm a newly inserted image.
+        if f.image > offset && proof == 0 { proof = 1 }
+        if html_confirmed(src,nodes,index,end,thread,owner) { proof = 0 }
+    }
+    nodes[index].wrap = end
+    nodes[index].proof = proof
+    nodes[index].split = split
+}
+
+test "rich html contact links corroborate a ruled sender card" {
+    let source = "<p>The sample is ready.</p><hr><p>Tori Lane | Designer</p><p><a href='mailto:tori@dock.test'>Mail</a><br><a href='tel:+12025550129'>Call</a></p>"
+    let out = std.bytes.Bytes.new()
+    rich_html(source,"{\"from\":\"tori@dock.test\"}",mut out)
+    let json = out.to_str() ?? ""
+    assert json.contains("\"signatureEvidence\":\"sender\"") && json.contains("The sample is ready.")
+}
+
+test "rich html a table can keep the card structure and sender evidence" {
+    let source = "<p>All set.</p><hr><div>Tori Lane | Designer</div><table><tr><td>☎<td><a href='tel:+12025550129'>Call</a><tr><td>✉<td><a href='mailto:tori@dock.test'>Mail</a></table>"
+    let out = std.bytes.Bytes.new()
+    rich_html(source,"{\"from\":\"tori@dock.test\"}",mut out)
+    let json = out.to_str() ?? ""
+    assert json.contains("\"signatureEvidence\":\"sender\"") && json.contains("\"tag\":\"tbody\"")
+}
+
+test "rich html introduced contact details remain authored" {
+    let source = "<p>Contact this person:</p><hr><p>Tori Lane | Designer</p><p><a href='mailto:tori@dock.test'>Mail</a><br><a href='tel:+12025550129'>Call</a></p>"
+    let out = std.bytes.Bytes.new()
+    rich_html(source,"{\"from\":\"tori@dock.test\"}",mut out)
+    let json = out.to_str() ?? ""
+    assert !json.contains("\"tag\":\"signature\"") && json.contains("Contact this person:")
+}

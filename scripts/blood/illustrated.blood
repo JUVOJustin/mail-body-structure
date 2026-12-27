@@ -75,21 +75,18 @@ priv fn illustrated_legal(source: str, rows: [Row], first: u64, end: u64) -> boo
 
 priv fn illustrated_peer(source: str, rows: [Row], first: u64, end: u64, thread: std.json.Cursor) -> u32 {
     let at = thread.u64_or("at", 0) ?? return 0
-    if at > 1024 { return 0 }
     let sender = thread.str_or("from", "") ?? return 0
+    if sender.is_empty() { return 0 }
     let index = thread.field("index") ?? return 0
-    let messages = index.field("messages") ?? return 0
     let key = thread_image(index, at)
     let legal = source[rows[first].start..rows[end].start].trim_view()
     let evidence: u32 = 0
-    let seen: u64 = 0
-    for k in 0..at + 32 {
-        let item = (messages.next_elem() ?? .None) ?? break
-        if k == at || sender.is_empty() || logo_mailbox(item.str_or("from", "") ?? "") != sender { continue }
+    for candidate in sender_peers(index,at,sender,false) {
+        let k = candidate.at
+        let records = candidate.records
+        let item = (records.next_elem() ?? .None) ?? continue
         let body = item.str_or("body", "") ?? continue
         if body.len() > 262144 || body == source { continue }
-        seen += 1
-        if seen > 8 { break }
         if !body.contains(legal) { continue }
         if k < at {
             if !key.is_empty() && key == thread_image(index, k) { return 3 }
@@ -148,7 +145,7 @@ priv fn listed_people(text: str) -> bool {
     let count: u64 = 0
     for part in text.split(" ") {
         if part.is_empty() { continue }
-        let name = part.clone().trim_matches(",").trim_matches(".")
+        let name = part.trim_matches(",").trim_matches(".")
         if !personal_name(name) { return false }
         count += 1
         if count > 36 { return false }

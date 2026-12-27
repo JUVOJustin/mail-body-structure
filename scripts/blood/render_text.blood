@@ -1,0 +1,130 @@
+namespace mail
+
+priv fn block_tag(v: str) -> bool {
+    match v {
+        "p" | "div" | "hr" | "blockquote" | "signature" | "ul" | "ol" | "li" |
+        "pre" | "table" | "caption" => true
+        _ => heading_level(v) > 0
+    }
+}
+
+priv fn append_block(mut result: str, part: str, sep: str) {
+    if part.is_empty() { return }
+    if !result.is_empty() { result.push(sep) }
+    result.push(part)
+}
+
+priv fn rendered_children(nodes: [RenderNode], i: u64, sep: str, html: bool) -> str {
+    let end = nodes[i].end
+    let at = i + 1
+    let result = ""
+    let pending = ""
+    let block = false
+    while at < end {
+        let n = nodes[at]
+        if html { result.push(n.rendered) }
+        else if block_tag(n.tag) {
+            if !pending.trim_view().is_empty() { append_block(mut result, std.text.trim_end_view(pending), sep) }
+            pending = ""
+            block = true
+            append_block(mut result, n.rendered, sep)
+        } else { pending.push(n.rendered) }
+        at = n.end
+    }
+    if html { return result }
+    if !block { return pending }
+    if !pending.trim_view().is_empty() { append_block(mut result, std.text.trim_start_view(pending), sep) }
+    result
+}
+
+priv fn render_lines(content: str, prefix: str, quote: bool) -> str {
+    let result = ""
+    let start: u64 = 0
+    while start <= content.len() {
+        let end = content.find_from("\n", start) ?? content.len()
+        if start > 0 { result.push("\n") }
+        if quote {
+            result.push(if start == end || content.byte(start) == '>' { ">" } else { "> " })
+        } else if start > 0 && start != end { result.push(prefix) }
+        result.push(content[start..end])
+        start = end + 1
+    }
+    result
+}
+
+priv fn render_signature(content: str, attrs: std.json.Cursor) -> str {
+    if render_kept(attrs) { return content.clone() }
+    let from: u64 = 0
+    let start: u64 = 0
+    while start < content.len() {
+        let end = content.find_from("\n", start) ?? content.len()
+        let row = std.text.trim_end_view(content[start..end])
+        if row == "--" { from = std.num.min(end + 1, content.len()) }
+        else if !row.is_empty() { break }
+        start = end + 1
+    }
+    if from > 0 && from < content.len() && content.byte(from) == 10 { from += 1 }
+    let rest = content[from..content.len()]
+    if rest.trim_view().is_empty() { "" } else { "-- \n${rest}" }
+}
+
+priv fn render_list(nodes: [RenderNode], i: u64, a: std.json.Cursor, md: bool) -> str {
+    let next = a.i64_or("start", 1) ?? 1
+    if next < -2147483648 || next > 2147483647 { next = 1 }
+    let result = ""
+    let at = i + 1
+    while at < nodes[i].end {
+        if nodes[at].tag == "li" {
+            let prefix = if nodes[i].tag == "ol" { "${next}. " } else { "- " }
+            let body = rendered_children(nodes, at, "\n", false)
+            if md { body = body.trim() }
+            if !result.is_empty() { result.push("\n") }
+            result.push(prefix)
+            result.push(render_lines(body, std.text.repeat(" ", prefix.len()), false))
+            next += 1
+        }
+        at = nodes[at].end
+    }
+    result
+}
+
+priv fn render_plain_link(a: std.json.Cursor, content: str) -> str {
+    let href = render_href(a)
+    if href.is_empty() { return content.clone() }
+    let mail = href.len() >= 7 && std.text.eq_ignore_ascii_case(href[0..href.floor_char_boundary(7)], "mailto:")
+    let target = href[if mail { 7 } else { 0 }..href.len()]
+    if content.is_empty() || content == href || content == target { return target.clone() }
+    "${content} <${target}>"
+}
+
+priv fn render_one(nodes: [RenderNode], i: u64, format: str) -> str {
+    let node = nodes[i]
+    let html = format == "html"
+    let markdown = format == "markdown"
+    if node.text {
+        if html { return html_escape(node.value) }
+        if markdown { return md_escape(node.value) }
+        return node.value.clone()
+    }
+    let tag = node.tag
+    if i == 0 { return rendered_children(nodes, i, "\n\n", html) }
+    if !body_tag(tag) { return "" }
+    let attrs = std.json.Cursor.new(node.attributes)
+    if html { return html_element(tag, attrs, rendered_children(nodes, i, "", true)) }
+    if tag == "ol" || tag == "ul" { return render_list(nodes, i, attrs, markdown) }
+    if tag == "table" { return render_table(nodes, i, attrs, markdown) }
+    if tag == "img" {
+        let src = safe_image(attrs.str_or("src", "") ?? "")
+        if markdown { return md_image(src, attrs.str_or("alt", "") ?? "") }
+        return render_image_alt(attrs, src)
+    }
+    if tag == "br" { return if markdown { "  \n" } else { "\n" } }
+    if tag == "hr" { return "---" }
+    let level = heading_level(tag)
+    let content = rendered_children(nodes, i, if markdown && level > 0 { " " } else { "\n\n" }, false)
+    if tag == "signature" { return render_signature(content, attrs) }
+    if tag == "blockquote" { return render_lines(content, "", true) }
+    if markdown { return md_render_inline(nodes, i, attrs, content, level) }
+    if tag == "a" { return render_plain_link(attrs, content) }
+    content
+}

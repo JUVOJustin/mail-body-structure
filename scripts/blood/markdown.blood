@@ -1,0 +1,165 @@
+namespace mail
+
+priv fn md_cell(bytes: [u8], align: md.Align, head: bool, mut parser: md.Inlines, mut r: Rich, mut out: std.bytes.Bytes) {
+    rich_open(mut r, mut out, if head { "th" } else { "td" })
+    md_inlines(bytes, mut parser, mut r, mut out, true, false)
+    let attrs = if head { "\"scope\":\"col\"" } else { "" }
+    let alignment = match align { .Left => "left", .Center => "center", .Right => "right", .None => "" }
+    if !alignment.is_empty() {
+        if head { attrs.push(",") }
+        attrs.push("\"align\":\"${alignment}\"")
+    }
+    rich_close(mut r, mut out, attrs)
+}
+
+priv fn md_table(text: [u8], columns: [md.TableColumn], body: u64,
+                 mut parser: md.Inlines, mut r: Rich, mut out: std.bytes.Bytes) {
+    rich_open(mut r, mut out, "table")
+    rich_open(mut r, mut out, "thead")
+    rich_open(mut r, mut out, "tr")
+    for col in columns { md_cell(col.cell.slice(text), col.align, true, mut parser, mut r, mut out) }
+    rich_close(mut r, mut out, "")
+    rich_close(mut r, mut out, "")
+    if body < text.len() {
+        rich_open(mut r, mut out, "tbody")
+        let at = body
+        let cells: Vec<md.Span> = []
+        while at < text.len() {
+            let end = std.bytes.find_byte(text, at, text.len(), 10)
+            let row = text[at..end]
+            cells.clear()
+            md.split_table_row(row, mut cells)
+            rich_open(mut r, mut out, "tr")
+            for j in 0..columns.len() {
+                let b = if j < cells.len() { cells[j].slice(row) } else { row[0..0] }
+                md_cell(b, columns[j].align, false, mut parser, mut r, mut out)
+            }
+            rich_close(mut r, mut out, "")
+            at = end+1
+        }
+        rich_close(mut r, mut out, "")
+    }
+    rich_close(mut r, mut out, "")
+}
+
+priv fn md_blocks(batch: md.Batch, source: str, mut parser: md.Inlines, mut r: Rich, mut out: std.bytes.Bytes) {
+    for i in 0..batch.events.len() {
+        let ev = batch.events[i]
+        let origin = batch.sources[i]
+        if r.signing && r.depth == 1 && ev is .Quote { .. } {
+            rich_close(mut r, mut out, rich_proof(r.proof))
+            r.signing = false
+        }
+        if r.depth == 0 && origin.start == r.foot {
+            rich_open(mut r, mut out, "signature")
+            r.signing = true
+            r.foot = source.len()+1
+        }
+        match ev {
+            .Para { text, .. } => {
+                let tight = md.is_tight_para(batch.events, i)
+                let bytes = text.slice(batch.text)
+                let start: u64 = 0
+                if r.explicit && r.signing && r.depth == 1 {
+                    r.explicit = false
+                    rich_text(mut r, mut out, "-- ")
+                    rich_void(mut r, mut out, "br")
+                    start = std.num.min(bytes.len(), std.bytes.find_byte(bytes, 0, bytes.len(), 10)+1)
+                    if start == bytes.len() { continue }
+                }
+                if !tight { rich_open(mut r, mut out, "p") }
+                let last = batch.source_span(text).end
+                let trailing = !tight && last < source.len() && source.byte(last) == ' '
+                md_inlines(bytes[start..bytes.len()], mut parser, mut r, mut out, false, trailing)
+                if !tight { rich_close(mut r, mut out, ""); rich_text(mut r, mut out, " ") }
+            }
+            .Heading { level, text } => {
+                rich_open(mut r, mut out, "h${level}")
+                md_inlines(text.slice(batch.text), mut parser, mut r, mut out, false, false)
+                rich_close(mut r, mut out, "")
+                rich_text(mut r, mut out, " ")
+            }
+            .Quote { count } => {
+                for _ in 0..count {
+                    rich_open(mut r, mut out, "blockquote")
+                    rich_text(mut r, mut out, " ")
+                }
+            }
+            .EndQuote { count } => {
+                for _ in 0..count { rich_close(mut r, mut out, ""); rich_text(mut r, mut out, " ") }
+            }
+            .Item { kind, position, task } => {
+                if position is .First { .. } {
+                    if kind is .Ordered { start } {
+                        let attrs = if start != 1 { "\"start\":${start}" } else { "" }
+                        rich_open_attrs(mut r, mut out, "ol", attrs)
+                    } else { rich_open(mut r, mut out, "ul") }
+                }
+                rich_open(mut r, mut out, "li")
+                if task is .Checked { rich_text(mut r, mut out, "[x] ") }
+                if task is .Unchecked { rich_text(mut r, mut out, "[ ] ") }
+            }
+            .EndItem => rich_close(mut r, mut out, "")
+            .EndList { count, .. } => {
+                for _ in 0..count {
+                    rich_close(mut r, mut out, "")
+                    rich_close(mut r, mut out, "")
+                    rich_text(mut r, mut out, " ")
+                }
+            }
+            .Code { text, .. } => {
+                rich_open(mut r, mut out, "pre")
+                rich_open(mut r, mut out, "code")
+                let raw = std.text.from_utf8_lossy(text.slice(batch.text))
+                let indented = origin.start >= 4 && source[0..origin.start].ends_with("    ") || source[origin.start..origin.end].starts_with("    ") || source[origin.start..origin.end].starts_with("\t")
+                if !raw.is_empty() && (!raw.ends_with("\n") || (indented && source.ends_with("\n"))) { raw.push("\n") }
+                rich_text(mut r, mut out, raw)
+                rich_close(mut r, mut out, "")
+                rich_close(mut r, mut out, "")
+                rich_text(mut r, mut out, " ")
+            }
+            .Rule => { rich_void(mut r, mut out, "hr"); rich_text(mut r, mut out, " ") }
+            .Table { text, layout } => {
+                md_table(text.slice(batch.text), batch.columns[layout.start..layout.end], layout.body, mut parser, mut r, mut out)
+                rich_text(mut r, mut out, " ")
+            }
+            .Raw { text } => {
+                let raw = std.text.from_utf8_lossy(text.slice(batch.text))
+                let clean = ""
+                clean.push(raw.trim_end_view())
+                let folded = rich_collapse(clean)
+                rich_text(mut r, mut out, folded)
+            }
+        }
+    }
+}
+
+priv fn markdown_events(source: str, limited: bool, options: [u8], mut out: std.bytes.Bytes) {
+    let r = Rich { foot: source.len()+1, limited }
+    let config = std.json.Cursor.new(options)
+    r.remove = (config.str_or("suspiciousLinks", "") ?? "") == "remove"
+    md_footer(source, options, mut r)
+    out.push_str("{\"type\":\"document\",\"children\":[")
+    md.parse_events(source, .Gfm) { batch, mut parser =>
+        md_blocks(batch, source, mut parser, mut r, mut out)
+    }
+    if r.signing {
+        if !r.explicit && out.len() >= 28 {
+            let trailer = ",{\"type\":\"text\",\"value\":\" \"}"
+            let bytes = out.view_of()
+            let trim = std.text.from_utf8_slice(bytes[bytes.len()-trailer.len()..bytes.len()]) ?? ""
+            if trim == trailer {
+                out.truncate(out.len()-trailer.len())
+                rich_close(mut r, mut out, rich_proof(r.proof))
+                rich_text(mut r, mut out, " ")
+            } else { rich_close(mut r, mut out, rich_proof(r.proof)) }
+        } else { rich_close(mut r, mut out, rich_proof(r.proof)) }
+    }
+    out.push_str("]}")
+}
+
+priv fn markdown_body(source: str, options: [u8], mut out: std.bytes.Bytes) {
+    let bounded = md_bounded(source)
+    if bounded.is_empty() { markdown_events(source, false, options, mut out) }
+    else { markdown_events(bounded, true, options, mut out) }
+}

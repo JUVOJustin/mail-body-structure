@@ -1,0 +1,7 @@
+namespace mail
+
+// Native callers own the destination. A short buffer returns the required
+// length without a partial result. Workers use a borrowed result instead.
+priv fn deliver(result: [u8], mut dest: [u8]) {
+    if result.len() <= dest.len() { let _ = std.slice.copy_bytes(mut dest, result) }
+}

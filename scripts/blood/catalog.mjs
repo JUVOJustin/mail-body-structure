@@ -1,4 +1,4 @@
-import { writeFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 
 import * as clients from "../../dist/lexicon/clients.js";
 import {
@@ -52,6 +52,7 @@ import {
   addressee,
   disclaimerHeading,
   unauthorisedThirdParty,
+  requestWord,
   obligationWord,
   correctionWord,
 } from "../../dist/lexicon/legal.js";
@@ -62,6 +63,8 @@ import {
 } from "../../dist/lexicon/notices.js";
 import {
   registrationSentence,
+  registerChange,
+  newOrOld,
   registerWord,
   registerJurisdiction,
   shareCapital,
@@ -69,6 +72,7 @@ import {
   registerCode,
   registerNumberLabel,
   taxIdLabel,
+  taxNumberLabel,
   registerCourt,
   registeredOffice as corporateSeat,
 } from "../../dist/lexicon/register.js";
@@ -76,6 +80,7 @@ import {
   firstPerson,
   leadIn,
   belowWord,
+  yourDeterminer,
   referralLead,
   referral,
   determiner,
@@ -146,7 +151,53 @@ const processing = terms(processingPersonalData).map((pattern) =>
     .map((value) => value.trim())
 );
 
+const referralEnding = readFileSync(
+  new URL("../../src/signature-evidence.ts", import.meta.url),
+  "utf-8"
+).match(
+  /const referral = \[[^\]]+\n\s*\/(?<ja>[^\n]+?)\[.+?\$\|(?<zh>[^\n]+?)\[.+?\$\/u,/u
+);
+
+if (!referralEnding) {
+  throw new Error("Missing CJK referral endings");
+}
+
 const data = {
+  referralJa: words([referralEnding.groups.ja]),
+  referralZh: words([referralEnding.groups.zh]),
+  taxNumberLabel: words(
+    terms(taxNumberLabel).map((value) => value.replace("[\\s-]?", "[- ]?"))
+  ),
+  yourDeterminer,
+  referralPhrase: referral,
+  requestCjk: words(
+    [...requestWord.terms.ja, ...requestWord.terms.zh].flatMap((value) =>
+      value.startsWith("(?<!") ? [] : [value]
+    )
+  ),
+  requestJa: words(
+    requestWord.terms.ja
+      .filter((value) => value.startsWith("(?<!"))
+      .map((value) => value.slice(value.indexOf(")") + 1))
+  ),
+  requestZh: words(
+    requestWord.terms.zh
+      .filter((value) => value.startsWith("(?<!"))
+      .map((value) => value.slice(value.indexOf(")") + 1))
+  ),
+  requestKo: words(
+    requestWord.terms.ko.map((value) => value.replace("\\p{L}*", ""))
+  ),
+  requestJaExcluded: words(
+    requestWord.terms.ja
+      .filter((value) => value.startsWith("(?<!"))
+      .flatMap((value) => value.slice(4, value.indexOf(")")).split("|"))
+  ),
+  requestZhExcluded: words(
+    requestWord.terms.zh
+      .filter((value) => value.startsWith("(?<!"))
+      .map((value) => value.slice(4, value.indexOf(")")))
+  ),
   cjkFrame: words([...thisMessage.terms.ja, ...thisMessage.terms.zh]),
   cjkRecipient: words([
     ...intendedRecipient.terms.ja,
@@ -285,6 +336,24 @@ const tables = Object.entries(data).map(([name, item]) => {
     ),
   ].toSorted();
 
+  if (item === closing || item === thanks) {
+    const groups = Object.groupBy(values, (term) => Buffer.byteLength(term));
+    const max = Math.max(...Object.keys(groups).map(Number));
+    const offsets = [0];
+    let entries = "";
+
+    for (let size = 1; size <= max; size += 1) {
+      entries += (groups[size] ?? [])
+        .toSorted((a, b) => Buffer.compare(Buffer.from(a), Buffer.from(b)))
+        .join("");
+      offsets.push(Buffer.byteLength(entries));
+    }
+
+    const key = name.toUpperCase();
+
+    return `priv const ${key}_INDEX: [u16; ${offsets.length}] = [${offsets.join(", ")}]\npriv const ${key}_WORDS: str = "${entries}"`;
+  }
+
   return `priv const ${name.toUpperCase()}_WORDS: str = "|${values.join("|")}|"`;
 });
 
@@ -293,12 +362,37 @@ for (const item of [
   officeLabel,
   numberWord,
   registrationSentence,
+  registerChange,
+  newOrOld,
   registerWord,
 ]) {
   tables.push(programs(item.name, terms(item)));
 }
 
 tables.push(
+  programs(
+    "recipientRestriction",
+    terms(intendedRecipient).map(
+      (term) => `${term.replace("(?<!\\p{L})", "")}*`
+    )
+  ),
+  programs(
+    "polishTopic",
+    confidentiality.terms.pl.map((term) => `${term}*`)
+  ),
+  programs(
+    "confidentialTopic",
+    terms(confidentiality).map((term) => `${term}*`)
+  ),
+  programs(
+    "englishDelivery",
+    misdelivery.terms.en.map((term) =>
+      term.replace(
+        "(?: [\\p{L}\\p{N}_-]+){0,2}",
+        "(?: \\p{L}+(?:-\\p{L}+)?)?(?: \\p{L}+(?:-\\p{L}+)?)?"
+      )
+    )
+  ),
   programs("registerLead", [registerTerm, registerCourt].flatMap(terms)),
   programs("mobileApology", terms(clients.mobileApology))
 );
@@ -410,6 +504,21 @@ tables.push(
   ...[looseClosing, farewell, determiner].map((item) =>
     programs(item.name, terms(item))
   )
+);
+
+const koreanClosing = readFileSync(
+  new URL("../../src/signature-lexicon.ts", import.meta.url),
+  "utf-8"
+).match(
+  /const koreanClosing = [^\n]*\(\?:(?<suffixes>[\p{Script=Hangul}|]+)\)/u
+);
+
+if (!koreanClosing) {
+  throw new Error("Missing named Korean closing suffixes");
+}
+
+tables.push(
+  `priv const KOREAN_CLOSING: str = "|${koreanClosing.groups.suffixes}|"`
 );
 
 writeFileSync("catalog.blood", `namespace mail\n\n${tables.join("\n")}\n`);

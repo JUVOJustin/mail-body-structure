@@ -1,0 +1,224 @@
+namespace mail
+
+// A flat, pre-order tree supports the full 256-level public document limit
+// without asking the JSON decoder to descend through 512 containers. Each
+// child range ends at the next sibling. Validation happens before selection.
+priv struct RenderNode {
+    tag: str = ""
+    value: str = ""
+    attributes: str = ""
+    text: bool = false
+    end: u64 = 0
+    depth: u64 = 0
+    start: u64 = 0
+    stop: u64 = 0
+    rendered: str = ""
+    selected: bool = false
+    replaced: bool = false
+}
+
+priv struct RenderTree {
+    nodes: Vec<RenderNode> = []
+    pos: u64 = 0
+    format: str = ""
+}
+
+priv fn consume(data: [u8], mut tree: RenderTree, token: u8) -> bool {
+    while tree.pos < data.len() && whitespace(data[tree.pos]) { tree.pos += 1 }
+    if tree.pos >= data.len() || data[tree.pos] != token { return false }
+    tree.pos += 1
+    true
+}
+
+priv fn read_node(data: [u8], mut tree: RenderTree, depth: u64) fails { Problem, std.json.Bad } {
+    let bad = if depth == 0 { "Expected a mail body document with children" } else { "Expected a mail body element with children" }
+    if depth > 257 { fail Problem { reason: "Mail body nesting limit exceeded" } }
+    if !consume(data, mut tree, '{') { fail Problem { reason: bad } }
+    let index = tree.nodes.len()
+    let node = RenderNode { depth, start: tree.pos - 1 }
+    tree.nodes.push(RenderNode {})
+    let kind = ""
+    let children = false
+    let has_text = false
+    while !consume(data, mut tree, '}') {
+        let field = std.json.Pull.new(data[tree.pos..data.len()])
+        let key = field.read_str()?
+        tree.pos += field.offset()
+        if !consume(data, mut tree, ':') { fail Problem { reason: bad } }
+        if key == "children" {
+            if children || !consume(data, mut tree, '[') { fail Problem { reason: bad } }
+            children = true
+            while !consume(data, mut tree, ']') {
+                read_node(data, mut tree, depth + 1)?
+                if !consume(data, mut tree, ',') {
+                    if !consume(data, mut tree, ']') { fail Problem { reason: bad } }
+                    break
+                }
+            }
+        } else {
+            let item = std.json.Pull.new(data[tree.pos..data.len()])
+            let raw = item.read_raw()?
+            let v = std.json.Cursor.new(raw)
+            match key {
+                "type" => { kind = v.as_str() ?? "" }
+                "tag" => { node.tag = v.as_str() ?? "" }
+                "value" => { if (try v.as_str()) is .Ok(s) { node.value = s; has_text = true } }
+                "attributes" => { node.attributes = std.text.from_utf8_slice(raw) ?? "{}" }
+                _ => {}
+            }
+            tree.pos += item.offset()
+        }
+        if !consume(data, mut tree, ',') {
+            if !consume(data, mut tree, '}') { fail Problem { reason: bad } }
+            break
+        }
+    }
+    node.end = tree.nodes.len()
+    node.stop = tree.pos
+    node.text = kind == "text"
+    if depth == 0 {
+        if kind != "document" || !children { fail Problem { reason: bad } }
+    } else if node.text {
+        if !has_text { fail Problem { reason: "Expected a text node with a string value" } }
+        node.tag = ""
+    } else if kind != "element" || !children { fail Problem { reason: bad } }
+    else if depth > 256 { fail Problem { reason: "Mail body nesting limit exceeded" } }
+    tree.nodes[index] = node
+}
+
+priv fn render_kept(attrs: std.json.Cursor) -> bool {
+    match attrs.str_or("signatureEvidence", "") ?? "" {
+        "sender" | "layout" | "recurring" => true
+        _ => false
+    }
+}
+
+priv fn quote_tree(source: str, mut tree: RenderTree, options: std.json.Cursor, mut out: std.bytes.Bytes) fails { Problem } {
+    let signatures = options.bool_or("includeSignatures", false) ?? false
+    let quotes = options.bool_or("includeQuotes", true) ?? true
+    let any = false
+    let i = tree.nodes.len()
+    while i > 1 {
+        i -= 1
+        let n = tree.nodes[i]
+        if n.tag == "signature" && !signatures && !render_kept(std.json.Cursor.new(n.attributes)) { continue }
+        if n.tag == "blockquote" && !quotes { continue }
+        let j = i + 1
+        while j < n.end && !tree.nodes[j].selected { j = tree.nodes[j].end }
+        if i + 1 < n.end && j == n.end { continue }
+        if n.depth == 1 && (!n.text || !n.value.trim_view().is_empty()) { any = true }
+        tree.nodes[i].selected = true
+    }
+    let result = std.bytes.Bytes.new()
+    result.push_str("{\"type\":\"document\",\"children\":[")
+    if any {
+        result.push_str("{\"type\":\"element\",\"tag\":\"blockquote\",\"attributes\":{\"replyHistory\":true},\"children\":[")
+        let level: u64 = 1
+        let comma = false
+        while i < tree.nodes.len() {
+            let n = tree.nodes[i]
+            if !n.selected { i = n.end; continue }
+            while level > n.depth { result.push_str("]}"); level -= 1; comma = true }
+            if comma { result.push_str(",") }
+            if n.text {
+                result.push_str(source[n.start..n.stop])
+                comma = true
+            } else {
+                if n.depth >= 256 { fail Problem { reason: "Mail body nesting limit exceeded" } }
+                result.push_str("{\"type\":\"element\",\"tag\":")
+                std.json.push_str(mut result, n.tag)
+                if !n.attributes.is_empty() {
+                    result.push_str(",\"attributes\":")
+                    result.push_str(n.attributes)
+                }
+                result.push_str(",\"children\":[")
+                level += 1
+                comma = false
+            }
+            i += 1
+        }
+        while level > 0 { result.push_str("]}"); level -= 1 }
+    }
+    result.push_str("]}")
+    out.push_str(result.to_str() ?? "")
+}
+
+priv fn process_tree(source: str, options: [u8], op: u32, mut out: std.bytes.Bytes) fails { Problem, std.json.Bad } {
+    let opts = std.json.Cursor.new(options)
+    let tree = RenderTree { format: opts.str_or("format", "html") ?? "html" }
+    read_node(source, mut tree, 0)?
+    if op == 13 { quote_tree(source, mut tree, opts, mut out)?; return }
+    if tree.format != "html" && tree.format != "text" && tree.format != "markdown" {
+        fail Problem { reason: "Unsupported mail body output format" }
+    }
+    let root = opts.u64_or("root", 0) ?? 0
+    if root >= tree.nodes.len() { fail Problem { reason: "Invalid render root" } }
+    let end = tree.nodes[root].end
+    // A caller-supplied callback is optional. Only suspend for a host call
+    // when an element has no response. A replacement bypasses its subtree.
+    if (try opts.field("responses")) is .Ok(items) {
+        let responses = items
+        while responses.next_elem()? is .Some(item) {
+            let at = item.u64_or("request", 0) ?? 0
+            if at <= root || at >= end { continue }
+            tree.nodes[at].selected = true
+            if (try item.field("replacement")) is .Ok(value) {
+                tree.nodes[at].replaced = true
+                tree.nodes[at].rendered = value.as_str() ?? ""
+            }
+        }
+        let j = root + 1
+        while j < end {
+            let n = tree.nodes[j]
+            if n.replaced { j = n.end; continue }
+            if !n.text && !n.selected {
+                out.push_str("{\"request\":")
+                out.push_u64(j)
+                prop(mut out, "format", tree.format)
+                out.push_str(",\"node\":")
+                out.push_str(source[n.start..n.stop])
+                out.push_str("}")
+                return
+            }
+            j += 1
+        }
+    }
+    render_nodes(mut tree, root, opts.bool_or("children", false) ?? false, mut out)
+}
+
+priv fn render_nodes(mut tree: RenderTree, root: u64, children: bool, mut out: std.bytes.Bytes) {
+    let at = tree.nodes[root].end
+    while at > root {
+        at -= 1
+        if tree.nodes[at].replaced { continue }
+        let result = if children && at == root { rendered_children(tree.nodes, at, "\n\n", tree.format == "html") }
+            else { render_one(tree.nodes, at, tree.format) }
+        tree.nodes[at].rendered = result
+        // Text lists and tables consume their own item/cell children. All
+        // other nodes can release their direct children's temporary strings.
+        let tag = tree.nodes[at].tag
+        if tree.format != "html" && (tag == "li" || tag == "td" || tag == "th") { continue }
+        let j = at + 1
+        while j < tree.nodes[at].end {
+            tree.nodes[j].rendered = ""
+            j = tree.nodes[j].end
+        }
+    }
+    if tree.format == "markdown" && root == 0 { std.json.push_str(mut out, tree.nodes[0].rendered.trim_view()) }
+    else { std.json.push_str(mut out, tree.nodes[root].rendered) }
+}
+
+priv fn render_tree(source: str, options: [u8], op: u32, mut out: std.bytes.Bytes) {
+    let problem = try {
+        process_tree(source, options, op, mut out)?
+        ""
+    } catch {
+        Problem { reason } => reason
+        std.json.Bad { .. } => "Invalid body JSON"
+    }
+    if !problem.is_empty() {
+        out.push_str("{\"error\":")
+        std.json.push_str(mut out, problem)
+        out.push_str("}")
+    }
+}

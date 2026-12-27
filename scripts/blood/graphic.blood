@@ -99,7 +99,7 @@ priv fn graphic_card(source: str, mut doc: Document, owner: str) {
     if !branded && signed == 0 { return }
     let name = start + 1
     if signed > 0 && small_graphic(line(source, doc.rows[name]).trim_view()) { name += 1; branded = true }
-    if branded && owner.is_empty() { return }
+    if branded && owner.is_empty() && (!doc.layout || !graphic_rule(first) || !authored(above)) { return }
     let value = line(source, doc.rows[name]).trim().replace("**", "").replace("│", "|").replace("｜", "|").replace("·", "|")
     let bar = value.find("|") ?? value.len()
     if !graphic_name(value[0..bar].trim_view()) { return }
@@ -121,7 +121,7 @@ priv fn graphic_card(source: str, mut doc: Document, owner: str) {
     if !branded && !complete && (!doc.layout || (channels & 4) == 0) { return }
     for i in start..end {
         doc.rows[i].kind = 3
-        doc.rows[i].proof = if branded { 4 } else if complete { 0 } else { 1 }
+        doc.rows[i].proof = if branded { if owner.is_empty() { 1 } else { 4 } } else if complete { 0 } else { 1 }
     }
 }
 

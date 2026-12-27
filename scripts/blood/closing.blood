@@ -24,7 +24,7 @@ priv fn closing_at(source: str, rows: [Row], first: u64, end: u64) -> u64 {
     let value = line(source, rows[last - 1]).trim_view()
     if value.len() > 160 { return end }
     if (try value.rfind(",")) is .Ok(at) {
-        if word(CLOSING_WORDS, value[0..at].trim_view()) && personal_name(value[at + 1..value.len()].trim_view()) {
+        if indexed_word(CLOSING_WORDS, CLOSING_INDEX, value[0..at].trim_view()) && personal_name(value[at + 1..value.len()].trim_view()) {
             return last - 1
         }
     }
@@ -33,7 +33,7 @@ priv fn closing_at(source: str, rows: [Row], first: u64, end: u64) -> u64 {
     while prev > first && line(source, rows[prev - 1]).trim_view().is_empty() { prev -= 1 }
     if prev > first + 1 && !rows[prev - 1].opaque {
         let lead = line(source, rows[prev - 1]).trim()
-        if word(CLOSING_WORDS, lead.trim_matches(",")) { return prev - 1 }
+        if indexed_word(CLOSING_WORDS, CLOSING_INDEX, lead.trim_matches(",")) { return prev - 1 }
     }
     end
 }
@@ -67,16 +67,16 @@ priv fn single_closing(text: str) -> u32 {
     let raw = text[0..stop].trim().trim_matches("،").trim_matches("。").trim_matches("！").trim_matches("।").trim_matches("、").trim_matches("，")
     if raw.is_empty() { return 0 }
     let label = std.text.lower(raw)
-    if CLOSING_WORDS.contains("|${label}|") { return 1 }
+    if indexed_lower(CLOSING_WORDS, CLOSING_INDEX, label) { return 1 }
     if word(ABBREVIATION_WORDS, label.trim_matches(".")) || notice_exact(label, LOOSECLOSING) { return 2 }
     let clean = label.trim_matches("!")
-    if word(THANKS_WORDS, clean) { return 3 }
+    if indexed_lower(THANKS_WORDS, THANKS_INDEX, clean) { return 3 }
     if notice_exact(clean, FAREWELL) { return 4 }
     if !label.contains(" ") { return 0 }
     for prep in PLACE_WORDS.split("|") {
         if prep.is_empty() { continue }
         let at = label.find(" ${prep} ") ?? continue
-        if at == 0 || !word(CLOSING_WORDS, label[0..at]) { continue }
+        if at == 0 || !indexed_word(CLOSING_WORDS, CLOSING_INDEX, label[0..at]) { continue }
         let pos = at + prep.len() + 2
         let place = label[pos..label.len()]
         let space = place.find(" ") ?? place.len()
@@ -223,4 +223,27 @@ priv fn repeated_closing(source: str, mut doc: Document, index: std.json.Cursor,
             return
         }
     }
+}
+
+// Within a byte-length bucket every entry has the same width. An exact
+// lookup compares borrowed UTF-8 bytes and needs no separator or scratch.
+priv fn indexed_lower(words: str, offsets: [u16], key: str) -> bool {
+    let width = key.len()
+    if width == 0 || width >= offsets.len() { return false }
+    let left = offsets[width - 1].to_u64()
+    let right = offsets[width].to_u64()
+    while left < right {
+        let middle = left + (right - left) / (width * 2) * width
+        match std.text.cmp(key, words[middle..middle + width]) {
+            .Less => { right = middle }
+            .Greater => { left = middle + width }
+            _ => return true
+        }
+    }
+    false
+}
+
+priv fn indexed_word(words: str, offsets: [u16], key: str) -> bool {
+    if key.is_empty() || key.len() > 160 { return false }
+    indexed_lower(words, offsets, std.text.lower(key))
 }

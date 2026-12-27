@@ -1,0 +1,254 @@
+namespace mail
+
+// A preorder list with exclusive subtree ends. Anonymous inline wrappers only
+// need a frame: even a very deep span chain emits one node for its text.
+priv struct Imported {
+    tag: str = ""
+    value: str = ""
+    attrs: u64 = 0
+    end: u64 = 0
+    after: u64 = 0
+    parent: u64 = 0
+    marks: u32 = 0
+    literal: bool = false
+    history: bool = false
+    divider: bool = false
+    opaque: bool = false
+    before: u64 = 0
+    wrap: u64 = 0
+    proof: u32 = 0
+    split: bool = false
+}
+
+@derive(Copy)
+priv struct HtmlFrame {
+    first: u64 = 0
+    attrs: u64 = 0
+    node: u64 = 0
+    anchor: u64 = 0
+    marks: u32 = 0
+    hidden: bool = false
+    pre: bool = false
+    literal: bool = false
+    implied: bool = false
+}
+
+priv fn html_tag(tag: str) -> str {
+    match tag {
+        "b" => "strong"
+        "i" => "em"
+        "del" | "strike" => "s"
+        "ins" => "u"
+        "article" | "section" | "header" | "footer" | "main" | "address" => "div"
+        "signature" => ""
+        _ => if body_tag(tag) { tag.clone() } else { "" }
+    }
+}
+
+priv fn html_block(tag: str) -> bool {
+    match tag {
+        "br" | "hr" | "signature" | "pre" | "td" | "th" | "caption" | "table" | "ul" | "ol" => true
+        _ => block(tag)
+    }
+}
+
+priv fn html_omit(tag: str) -> bool {
+    match tag {
+        "script" | "style" | "head" | "title" | "template" | "iframe" | "object" |
+        "embed" | "noscript" | "textarea" | "select" | "svg" | "math" => true
+        _ => false
+    }
+}
+
+priv fn css_value(css: str, key: str) -> str {
+    let result = ""
+    for entry in css.split(";") {
+        let sep = entry.find(":") ?? continue
+        if entry[0..sep].trim_view() != key { continue }
+        let value = entry[sep+1..entry.len()].trim_view()
+        if value.ends_with("!important") { result = value[0..value.len()-10].trim() }
+        else { result = value.to_owned() }
+    }
+    result
+}
+
+priv fn html_hidden(attrs: str, css: str) -> bool {
+    if std.text.eq_ignore_ascii_case(attr(attrs, "aria-hidden"), "true") { return true }
+    if !css.is_empty() {
+        let visibility = css_value(css, "visibility")
+        if visibility == "hidden" || visibility == "collapse" || css_value(css, "mso-hide") == "all" { return true }
+        let display = css_value(css, "display")
+        if !display.is_empty() { return display == "none" }
+    }
+    if htmltokens.attribute(attrs,"hidden") is .Some(value) {
+        return !std.text.eq_ignore_ascii_case(value,"until-found")
+    }
+    false
+}
+
+// Each nibble holds an inherited style, in first application order.
+priv fn html_mark(mark: u32) -> str {
+    match mark { 1 => "strong", 2 => "em", 3 => "s", 4 => "u", _ => "" }
+}
+
+priv fn html_styles(css: str, tag: str, inherited: u32) -> u32 {
+    if css.is_empty() && inherited == 0 { return 0 }
+    let marks: u32 = 0
+    let shift: u32 = 0
+    let bits = inherited
+    while bits != 0 {
+        let mark = bits & 15
+        bits = bits >> 4
+        if html_mark(mark) != tag { marks = marks | (mark << shift); shift += 4 }
+    }
+    if css.is_empty() { return marks }
+    let weight = css_value(css, "font-weight")
+    let style = css_value(css, "font-style")
+    let deco = css_value(css, "text-decoration-line")
+    if deco.is_empty() { deco = css_value(css, "text-decoration") }
+    for i in 1..5 {
+        let m = i.to_u32()
+        if html_mark(m) == tag { continue }
+        let active = match m {
+            1 => weight == "bold" || weight == "bolder" || weight == "600" || weight == "700" || weight == "800" || weight == "900"
+            2 => style == "italic" || style == "oblique"
+            3 => classed(deco, "line-through")
+            _ => classed(deco, "underline")
+        }
+        if !active { continue }
+        bits = marks
+        while bits != 0 && (bits & 15) != m { bits = bits >> 4 }
+        if bits == 0 { marks = marks | (m << shift); shift += 4 }
+    }
+    marks
+}
+
+priv fn html_pop(mut nodes: Vec<Imported>, mut frames: Vec<HtmlFrame>, keep: u64) {
+    let end = nodes.len()
+    while frames.len() > keep {
+        let top = frames.pop() ?? break
+        let outer = frames[frames.len()-1].node
+        if top.node != outer {
+            nodes[top.node].after = end
+            if nodes[top.node].parent != outer { nodes[nodes[top.node].parent].after = end }
+        }
+    }
+}
+
+priv fn html_name(src: str, frame: HtmlFrame, tag: str) -> bool {
+    if frame.implied { return tag == "tbody" }
+    std.text.eq_ignore_ascii_case(src[frame.first..frame.attrs], tag)
+}
+
+priv fn auto_end(src: str, frames: [HtmlFrame], tag: str) -> u64 {
+    let k = frames.len()
+    let kind = auto_kind(tag)
+    if kind == 0 { return k }
+    while k > 1 && frames.len()-k < 64 {
+        k -= 1
+        let frame = frames[k]
+        let action = if frame.implied { auto_action(kind,"tbody") } else { auto_action(kind,src[frame.first..frame.attrs]) }
+        if action == 1 { return k }
+        if action == 2 { break }
+    }
+    frames.len()
+}
+
+priv fn html_append(mut nodes: Vec<Imported>, raw: str, frame: HtmlFrame, decode: bool) {
+    if frame.hidden || raw.is_empty() { return }
+    let value = if decode && raw.contains("&") { html.decode_entities(raw) } else { raw.clone() }
+    if frame.pre {
+        if value.contains("\r") { value = value.replace("\r\n","\n").replace("\r","\n") }
+    } else { value = rich_collapse(value) }
+    nodes.push(Imported { value, parent: frame.node, after: nodes.len() + 1, marks: frame.marks, literal: frame.literal })
+}
+
+priv fn import_html(src: str) -> Vec<Imported> {
+    let budget = src.len()
+    let frames: Vec<HtmlFrame> = [HtmlFrame {}]
+    let nodes: Vec<Imported> = [Imported { tag: "document" }]
+    let cursor = htmltokens.Cursor {}
+    let scanned: u64 = 0
+    while cursor.at < src.len() {
+        let t = mail_token(mut cursor,src,mut scanned) ?? break
+        if t.kind == htmltokens.TEXT {
+            html_append(mut nodes,src[t.start..t.end].clone(),frames[frames.len()-1],cursor.raw.is_empty())
+            continue
+        }
+        if t.kind == htmltokens.INCOMPLETE { break }
+        if t.kind == htmltokens.DECL { continue }
+        let close = t.kind == htmltokens.CLOSE
+        let first = t.start
+        let pos = t.end
+        let end = t.after-1
+        let raw = std.text.ascii_lower_str(src[first..pos].clone())
+        if close {
+            let k = frames.len()
+            let found = false
+            while k > 1 && frames.len()-k <= budget {
+                k -= 1
+                if html_name(src, frames[k], raw) { html_pop(mut nodes, mut frames, k); found = true; break }
+            }
+            if !found { budget -= std.num.min(budget,frames.len()-k) }
+            if !found && raw == "p" && !frames[frames.len()-1].hidden {
+                nodes.push(Imported { tag: "p", parent: frames[frames.len()-1].node, after: nodes.len()+1 })
+            }
+            continue
+        }
+        let keep = auto_end(src, frames, raw)
+        let resume: u32 = 0
+        if keep < frames.len() {
+            if html_name(src,frames[keep],"p") {
+                for j in keep+1..frames.len() {
+                    let tag = nodes[frames[j].node].tag
+                    if tag == "strong" { resume = 1 }
+                    else if tag == "em" { resume = 2 }
+                    else if tag == "s" { resume = 3 }
+                    else if tag == "u" { resume = 4 }
+                }
+            }
+            html_pop(mut nodes, mut frames, keep)
+        }
+        let frame = frames[frames.len()-1]
+        if resume != 0 { frame.marks = resume }
+        if raw == "tr" && !frame.hidden && nodes[frame.node].tag == "table" {
+            let rowgroup = nodes.len()
+            nodes.push(Imported { tag: "tbody", parent: frame.node })
+            frame.node = rowgroup
+            frame.implied = true
+            frames.push(frame)
+        }
+        frame.implied = false
+        frame.first = first
+        frame.attrs = pos
+        let attrs = src[pos..end]
+        let css = std.text.ascii_lower_str(attr(attrs, "style").to_owned())
+        frame.hidden = frame.hidden || html_omit(raw) || (!attrs.is_empty() && html_hidden(attrs,css))
+        if !frame.hidden {
+            let tag = html_tag(raw)
+            if !attrs.is_empty() && signature_marker(attrs, attr(attrs,"class"), attr(attrs,"id")) {
+                if raw == "table" {
+                    let section = nodes.len()
+                    nodes.push(Imported { tag: "signature", parent: frame.node })
+                    frame.node = section
+                } else { tag = "signature" }
+            }
+            frame.pre = frame.pre || tag == "pre"
+            frame.literal = frame.literal || frame.pre || tag == "code"
+            if raw == "pre" { skip_first_newline(mut cursor,src) }
+            frame.marks = html_styles(css,tag,frame.marks)
+            if !tag.is_empty() {
+                let index = nodes.len()
+                if tag == "a" { frame.anchor = index }
+                nodes.push(Imported { tag, attrs: pos, end, parent: frame.node, after: index+1, literal: frame.literal })
+                frame.node = index
+            }
+        }
+        if frame.anchor != 0 && (frame.hidden || frame.literal) { nodes[frame.anchor].opaque = true }
+        if !html_void(raw) { frames.push(frame) }
+    }
+    html_pop(mut nodes, mut frames, 1)
+    let stop = nodes.len()
+    nodes[0].after = stop
+    nodes
+}

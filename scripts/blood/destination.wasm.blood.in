@@ -1,0 +1,7 @@
+namespace mail
+
+// The host decodes this view synchronously, before Blood releases the buffer.
+// No ownership crosses the ABI and a large result never requires a reparse.
+priv extern service ResultSink {
+    fn emit(value: [u8]) = "mail_result"
+}

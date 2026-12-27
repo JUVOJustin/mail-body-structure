@@ -1,0 +1,148 @@
+namespace mail
+
+@derive(Copy)
+priv struct Span {
+    next: u64
+    until: u64
+}
+
+priv struct TableState {
+    rows: u64 = 0
+    reserved: Map<u64, Span> = Map.new<u64, Span>()
+    result: str = ""
+    layout: bool
+    markdown: bool
+    width: u64 = 1
+}
+
+priv fn table_label(rows: u64, cols: u64) -> str {
+    if rows == 1 && cols == 1 { return "" }
+    let label = " ["
+    if rows == 0 { label.push("remaining rows") }
+    else if rows > 1 { label.push("${rows} rows") }
+    if cols > 1 {
+        if rows != 1 { label.push(", ") }
+        label.push("${cols} columns")
+    }
+    label.push("]")
+    label
+}
+
+priv fn cell_content(text: str, md: bool) -> str {
+    let v = text.trim()
+    let result = ""
+    let from: u64 = 0
+    while from < v.len() {
+        let start = v.find_from("\n", from) ?? break
+        let part = v[from..start]
+        if md { result.push(std.text.trim_end_view(part)) } else { result.push(part) }
+        result.push(if md { " " } else { " / " })
+        from = start + 1
+        while from < v.len() && (v.byte(from) == 10 || (md && whitespace(v.byte(from)))) { from += 1 }
+    }
+    result.push(v[from..v.len()])
+    if md { result.replace("|", "\\|") } else { result }
+}
+
+priv fn render_row(nodes: [RenderNode], i: u64, mut table: TableState) {
+    let row = ""
+    let alignment = ""
+    let at = i + 1
+    let column: u64 = 0
+    let written: u64 = 0
+    while at < nodes[i].end {
+        let cell = at
+        at = nodes[at].end
+        if nodes[cell].tag != "th" && nodes[cell].tag != "td" { continue }
+        let content = rendered_children(nodes, cell, "\n\n", false)
+        if table.layout {
+            append_block(mut table.result, content.trim_view(), "\n\n")
+            continue
+        }
+        let a = std.json.Cursor.new(nodes[cell].attributes)
+        if table.markdown {
+            row.push("| ")
+            row.push(cell_content(content, true))
+            row.push(" ")
+            if table.rows == 0 {
+                alignment.push(match a.str_or("align", "") ?? "" {
+                    "left" => "| :--- ", "right" => "| ---: ", "center" => "| :---: ", _ => "| --- "
+                })
+            }
+            column += 1
+            continue
+        }
+        while table.reserved.lookup(column) is .Some(span) {
+            if table.rows >= span.until { break }
+            column = span.next
+        }
+        let gap = column - written
+        if written > 0 { row.push(" | ") }
+        if gap > 8 { row.push("[${gap} empty columns] | ") }
+        else { row.push(std.text.repeat(" | ", gap)) }
+        let cols = a.u64_or("colSpan", 1) ?? 1
+        let rows = a.u64_or("rowSpan", 1) ?? 1
+        if rows > 65534 { rows = 1 }
+        if cols > 1000 || cols == 0 { cols = 1 }
+        row.push(cell_content(content, false))
+        row.push(table_label(rows, cols))
+        written = column + 1
+        if rows != 1 {
+            table.reserved.insert(column, Span { next: column + cols, until: if rows == 0 { nodes.len() } else { table.rows + rows } })
+        }
+        column += cols
+    }
+    if table.markdown && !table.layout {
+        while column < table.width {
+            row.push("|  ")
+            if table.rows == 0 { alignment.push("| --- ") }
+            column += 1
+        }
+        row.push("|")
+        if table.rows == 0 { row.push("\n"); row.push(alignment); row.push("|") }
+    }
+    append_block(mut table.result, row, "\n")
+    table.rows += 1
+}
+
+priv fn render_table(nodes: [RenderNode], i: u64, a: std.json.Cursor, md: bool) -> str {
+    let table = TableState { layout: (a.str_or("role", "") ?? "") == "presentation", markdown: md }
+    let caption = ""
+    if md {
+        let j = i + 1
+        while j < nodes[i].end {
+            let tag = nodes[j].tag
+            if tag == "thead" || tag == "tbody" || tag == "tfoot" { j += 1; continue }
+            if tag == "caption" { caption = md_escape(md_raw(nodes, j).trim()) }
+            if tag == "tr" && !table.layout {
+                let width: u64 = 0
+                let cell = j + 1
+                while cell < nodes[j].end {
+                    if nodes[cell].tag == "td" || nodes[cell].tag == "th" { width += 1 }
+                    cell = nodes[cell].end
+                }
+                table.width = std.num.max(width, table.width)
+            }
+            j = nodes[j].end
+        }
+    }
+    let j = i + 1
+    while j < nodes[i].end {
+        let tag = nodes[j].tag
+        if tag == "tr" { render_row(nodes, j, mut table) }
+        else if tag == "caption" && !md { append_block(mut table.result, nodes[j].rendered, if table.layout { "\n\n" } else { "\n" }) }
+        else if tag == "thead" || tag == "tbody" || tag == "tfoot" {
+            table.reserved = Map.new<u64, Span>()
+            let row = j + 1
+            while row < nodes[j].end {
+                if nodes[row].tag == "tr" { render_row(nodes, row, mut table) }
+                row = nodes[row].end
+            }
+            table.reserved = Map.new<u64, Span>()
+        }
+        j = nodes[j].end
+    }
+    if caption.is_empty() { return table.result }
+    append_block(mut caption, table.result, "\n\n")
+    caption
+}

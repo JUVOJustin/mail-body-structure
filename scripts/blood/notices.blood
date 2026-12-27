@@ -118,8 +118,13 @@ priv fn notice_protected(s: str) -> bool {
         notice_contains(s, CHANGEREQUEST, false) || notice_contains(s, EXAMPLEFRAMING, false)
 }
 
+priv fn automated_statement(s: str) -> bool {
+    notice_contains(s, AUTOMATEDNOTICE, true) ||
+        (notice_contains(s, MACHINEGENERATED, false) && notice_contains(s, PRINTEDMAIL, false))
+}
+
 priv fn automated_notice(lower: str) -> bool {
-    if !notice_contains(lower, AUTOMATEDNOTICE, true) || notice_protected(lower) || notice_contains(lower, FIRSTPERSON, false) { return false }
+    if !automated_statement(lower) || notice_protected(lower) || notice_contains(lower, FIRSTPERSON, false) { return false }
     let no_reply = false
     let at: u64 = 0
     while at < lower.len() {
@@ -130,7 +135,7 @@ priv fn automated_notice(lower: str) -> bool {
         if sentence.is_empty() { continue }
         if sentence.contains(";") || sentence.ends_with(":") { return false }
         if notice_contains(sentence, NOREPLYREQUEST, false) { no_reply = true }
-        else if !notice_contains(sentence, AUTOMATEDNOTICE, true) { return false }
+        else if !automated_statement(sentence) { return false }
     }
     no_reply
 }
@@ -216,7 +221,7 @@ priv fn template_notice(s: str) -> bool {
         at = end + 1
         if piece.is_empty() { continue }
         if notice_exact(piece, PRINTNOTICE) { printed = true }
-        else if !word(THANKS_WORDS, piece) { return false }
+        else if !indexed_word(THANKS_WORDS, THANKS_INDEX, piece) { return false }
     }
     printed
 }
@@ -310,7 +315,7 @@ priv fn notice_thanks(s: str) -> bool {
     if s.len() > 80 { return false }
     let i = s.len()
     while i > 0 && (s.byte(i - 1) == '.' || s.byte(i - 1) == '!' || s.byte(i - 1) == '*') { i -= 1 }
-    word(THANKS_WORDS, s[0..i])
+    indexed_word(THANKS_WORDS, THANKS_INDEX, s[0..i])
 }
 
 priv fn disclaimer_sentences(s: str) -> bool {
@@ -322,7 +327,7 @@ priv fn disclaimer_sentences(s: str) -> bool {
         let part = s[at..end]
         if notice_contains(part, FIRSTPERSON, true) { return false }
         if notice_request(part) {
-            if !notice_contains(part, MISDELIVERYREMEDY, false) || !notice_contains(part, THISMESSAGE, false) { return false }
+            if !misdelivery(part) && (!notice_contains(part, MISDELIVERYREMEDY, false) || !notice_contains(part, THISMESSAGE, false)) { return false }
         } else if !has_term(CONFIDENTIALITY_WORDS, part) && !has_term(ADDRESSEE_WORDS, part) &&
             !notice_contains(part, MISTAKE, false) && !notice_contains(part, MISDELIVERYACTION, false) &&
             !notice_thanks(part) {
@@ -678,6 +683,7 @@ priv fn fold_notices(source: str, mut doc: Document, owner: str) {
     let n = doc.rows.len() - 1
     let end = notice_blank_start(doc.rows.view_of(), n)
     if end < 2 { return }
+    if doc.layout && owner.is_empty() && service_contacts(source,mut doc,end) { return }
     if doc.layout && doc.rows[end - 1].proof == 1 { notice_before_card(source, mut doc, end); return }
     if !notice_row(doc.rows[end - 1]) { return }
     let start = notice_paragraph(doc.rows.view_of(), end)
@@ -1167,4 +1173,80 @@ test "counterexample unrelated portal in a service explanation" {
     let source = "Shared.\n\nRiver Ltd, 4 Oak Road, Hamburg 20095\nYou received this message because [tom@harbor.example](mailto:tom@harbor.example) shared a file. [Leave](https://account.else.example/settings)\n\n[River Workspace](https://app.river.example/)"
     let doc = analyze(source, "{\"from\":\"notify@river.example\"}", [])
     assert doc.rows[2].kind == 1 && doc.rows[3].kind == 1 && doc.rows[5].kind == 1
+}
+
+test "original short no-reply explanation followed by a framed misdelivery notice" {
+    let doc = analyze("Update.\n\nAutomated message. Do not reply.\n\n*** Confidential email for the intended recipient. Notify the sender in case of error. ***","",[])
+    assert doc.rows[0].kind == 1 && doc.rows[2].kind == 3 && doc.rows[2].proof == 1
+    assert doc.rows[4].kind == 3 && doc.rows[4].proof == 0
+}
+
+test "invariant short automation notice and disclaimer retain their evidence across CRLF" {
+    let doc = analyze("Done.\r\n\r\nAutomated email. Do not reply.\r\n\r\n*** Confidential message for the intended recipient. Notify the sender in case of error. ***","",[])
+    assert doc.rows[0].kind == 1 && doc.rows[2].kind == 3 && doc.rows[2].proof == 1
+    assert doc.rows[4].kind == 3 && doc.rows[4].proof == 0
+}
+
+test "counterexample authored question in a framed legal example" {
+    let doc = analyze("Draft.\n\nAutomated message. Do not reply.\n\n*** Confidential email for the intended recipient. Should I notify the sender in case of error? ***","",[])
+    assert doc.rows[0].kind == 1 && doc.rows[2].kind == 1 && doc.rows[4].kind == 1
+}
+
+// A brand above a company may belong to a different service. In a
+// senderless notification only the legal entity and its contact rows
+// corroborate one another unless the name also identifies the site.
+priv fn service_contacts(source: str, mut doc: Document, end: u64) -> bool {
+    let phone = false
+    let site = ""
+    let i = end
+    while i > 0 && end-i < 12 {
+        let row = doc.rows[i-1]
+        if row.opaque || row.kind == 2 || row.intro != 0 || row.level != 0 || row.stop-row.start > 200 { return false }
+        let text = line(source,row).trim_view()
+        if telephone(text) && phone_label(text) { phone = true }
+        else if text.starts_with("www.") && !text.contains(" ") && !text.contains("/") { site = std.text.lower(text) }
+        else { break }
+        i -= 1
+    }
+    if !phone || site.is_empty() || i < 4 { return false }
+    let company_row = i-1
+    let title = company_row-1
+    let company_name = line(source,doc.rows[company_row]).trim_view()
+    if !company(company_name) || notice_request(std.text.lower(company_name)) || speech(company_name) { return false }
+    let brand = line(source,doc.rows[title]).trim_view()
+    if !personal_name(brand) || brand.len() > 80 { return false }
+    let split = company_name.find(" ") ?? company_name.len()
+    if split >= 3 && site.contains(std.text.lower(company_name[0..split])) { return false }
+    let before = notice_blank_start(doc.rows.view_of(),title)
+    let start = before
+    while start > 0 && before-start < 12 && !doc.rows[start-1].blank { start -= 1 }
+    if start == before || start == 0 || doc.rows[before].start-doc.rows[start].start > 1024 { return false }
+    if !automated_notice(notice_text(source,doc.rows.view_of(),start,before)) { return false }
+    let above = notice_blank_start(doc.rows.view_of(),start)
+    let head = if above > 1 && signoff(line(source,doc.rows[above-1])) { above-1 } else { start }
+    for j in head..i {
+        let row = doc.rows[j]
+        if row.opaque || row.level != 0 || row.intro != 0 || row.kind == 2 || (row.kind == 3 && row.proof != 1) { return false }
+    }
+    for j in head..end {
+        doc.rows[j].kind = if j >= company_row { 3 } else { 1 }
+        doc.rows[j].proof = if j >= company_row { 1 } else { 0 }
+        doc.rows[j].boundary = false
+    }
+    true
+}
+
+test "original separate brand without sender leaves only company contacts in layout" {
+    let doc = analyze("Ready.\n\nRegards,\n\nThis is an automatically generated notification.\nPlease do not reply to this email.\n\nHarbor Alerts\nQuarry Ltd.\nTel. +49 30 5550188\nwww.harbor.example","",[])
+    assert doc.rows[2].kind == 1 && doc.rows[7].kind == 1 && doc.rows[8].proof == 1 && doc.rows[10].kind == 3
+}
+
+test "invariant adjacent notice and reversed contact channels" {
+    let doc = analyze("Now.\r\n\r\nRegards,\r\n\r\nAutomated message. Do not reply.\r\nHarbor Alerts\r\nQuarry Ltd.\r\nwww.harbor.example\r\nPhone: +49 30 5550188","",[])
+    assert doc.rows[2].kind == 1 && doc.rows[5].kind == 1 && doc.rows[6].proof == 1 && doc.rows[8].kind == 3
+}
+
+test "counterexample an authored request to call a company is not a contact card" {
+    let doc = analyze("Ready.\n\nRegards,\n\nAutomated message. Do not reply.\n\nPlease call Harbor Ltd.\nTel. +49 30 5550188\nwww.harbor.example","",[])
+    assert doc.rows[2].kind == 1 && doc.rows[6].kind == 1 && doc.rows[8].kind == 1
 }

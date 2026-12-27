@@ -1,0 +1,138 @@
+namespace mail
+
+// With no complete copy, require earlier correspondence to anchor at
+// least half of the substantive rows. Short greetings cannot establish
+// the match. Unmatched long answers stay visible inside such a copy.
+priv fn partial_history(source: str, mut doc: Document, first: u64, index: std.json.Cursor, at: u64) {
+    let n = doc.rows.len()-1
+    if at == 0 || first >= n || n-first > 512 || source.len()-doc.rows[first].start > 65536 { return }
+    let prior = Set.new<str>()
+    let rows = index.field("lines") ?? return
+    let size: u64 = 0
+    for _ in 0..at {
+        let entry = (rows.next_elem() ?? .None) ?? break
+        let lines = entry
+        while (lines.next_elem() ?? .None) is .Some(item) {
+            let key = item.as_str() ?? continue
+            size += key.len()+1
+            if size > 524288 { return }
+            if !key.is_empty() { let _ = prior.insert(key.clone()) }
+        }
+    }
+    let known: Vec<bool> = []
+    let positions: Vec<u64> = []
+    for i in first..n {
+        let row = doc.rows[i]
+        if row.opaque || row.intro != 0 || row.level != 0 || row.kind != 2 { return }
+        if row.blank { continue }
+        let text = line(source,row).trim_view()
+        let key = line_key(text)
+        let seen = prior.contains(key)
+        known.push(seen)
+        positions.push(i)
+    }
+    let candidate: u64 = 0
+    let matched: u64 = 0
+    for j in 0..positions.len() {
+        let i = positions[j]
+        let text = line(source,doc.rows[i]).trim_view()
+        let key = line_key(text)
+        if !known[j] {
+            let joined = key.clone()
+            for k in j+1..std.num.min(j+4,positions.len()) {
+                if known[k] || positions[k] != i+k-j { break }
+                joined.push(" ")
+                joined.push(line_key(line(source,doc.rows[positions[k]])))
+                if prior.contains(joined) {
+                    for r in j..k+1 { known[r] = true }
+                    break
+                }
+            }
+        }
+        if units(key) >= 12 && !inline_image(text) {
+            candidate += 1
+            if known[j] { matched += 1 }
+        }
+    }
+    if matched == 0 || matched*2 < candidate { return }
+    doc.unmatched = first
+    for j in 0..positions.len() {
+        let i = positions[j]
+        if known[j] { continue }
+        let text = line(source,doc.rows[i]).trim_view()
+        let between = j > 0 && j+1 < known.len() && known[j-1] && known[j+1]
+        let reply = if inline_image(text) { j > 0 && doc.rows[positions[j-1]].kind == 1 }
+            else { between || units(line_key(text)) >= 12 }
+        if reply {
+            doc.rows[i].kind = 1
+            if j > 0 && doc.rows[positions[j-1]].kind == 1 {
+                for k in positions[j-1]+1..i { doc.rows[k].kind = 1 }
+            }
+        }
+    }
+}
+
+test "original partial history separates an unmatched long reply" {
+    let source = "Updated.\nFrom: Kim Lake <kim@dock.example>\nSent: Friday\nThe red chairs are reserved.\nWe will be attending."
+    let doc = analyze(source,"{\"thread\":{\"at\":1,\"index\":{\"lines\":[[\"the red chairs are reserved.\",\"what about tomorrow?\"]],\"messages\":[{\"body\":\"The red chairs are reserved.\\nWhat about tomorrow?\"}]}}}",[])
+    assert doc.unmatched == 3 && doc.rows[3].kind == 2 && doc.rows[4].kind == 1
+}
+
+test "invariant wrapped copy and adjacent known lines protect a short insertion" {
+    let source = "Updated.\r\nFrom: Lee <lee@dock.example>\r\nSent: Monday\r\nThe red chairs\r\nare reserved.\r\nYes.\r\nWhat about tomorrow?"
+    let doc = analyze(source,"{\"thread\":{\"at\":1,\"index\":{\"lines\":[[\"the red chairs are reserved.\",\"what about tomorrow?\"]],\"messages\":[{\"body\":\"The red chairs are reserved.\\nWhat about tomorrow?\"}]}}}",[])
+    assert doc.rows[3].kind == 2 && doc.rows[4].kind == 2 && doc.rows[5].kind == 1 && doc.rows[6].kind == 2
+}
+
+test "counterexample shared greeting alone cannot anchor an inline answer" {
+    let source = "Updated.\nFrom: Kim Lake <kim@dock.example>\nSent: Friday\nHi.\nWhat about tomorrow?"
+    let doc = analyze(source,"{\"thread\":{\"at\":1,\"index\":{\"lines\":[[\"hi.\",\"how about lunch?\"]],\"messages\":[{\"body\":\"Hi.\\nHow about lunch?\"}]}}}",[])
+    assert doc.unmatched == 0 && doc.rows[3].kind == 2 && doc.rows[4].kind == 2
+}
+
+// A released reply can shorten the quoted passage. Identify it again
+// against the new boundary, subject to the same sender and work limits.
+priv fn identify_partial(source: str, mut doc: Document, thread: std.json.Cursor) {
+    if doc.limit == 0 || doc.unmatched == 0 || doc.headers.is_empty() { return }
+    let h = doc.headers[0]
+    let owner = reply_owner(header_text(h.sender))
+    let at = thread.u64_or("at",0) ?? return
+    let index = thread.field("index") ?? return
+    let stream = index.field("messages") ?? return
+    let work: u64 = 0
+    let best: u64 = 0
+    let id = ""
+    for _ in 0..at {
+        let prior = (stream.next_elem() ?? .None) ?? break
+        let sender = std.text.lower(prior.str_or("from","") ?? "")
+        if !owner.is_empty() && !sender.is_empty() && owner != sender { continue }
+        let body = prior.str_or("body","") ?? continue
+        if body.is_empty() || body.len() > 262144 { continue }
+        if work >= 262144 { break }
+        let score = copy_score(source,doc.rows,h,owner,body,rows_of(body),mut work)
+        if score > best {
+            best = score
+            id = prior.str_or("id","") ?? ""
+        }
+    }
+    doc.headers[0].copy_size = best
+    doc.headers[0].message_id = id
+}
+
+test "original short unconfirmed tail after two indexed rows stays quoted" {
+    let source = "Updated.\nFrom: Kim Lake <kim@dock.example>\nSent: Friday\nThe red chairs are reserved.\nWhat about tomorrow?\nold row 1\nold row 2"
+    let doc = analyze(source,"{\"thread\":{\"at\":1,\"index\":{\"lines\":[[\"the red chairs are reserved.\",\"what about tomorrow?\"]],\"messages\":[{\"from\":\"kim@dock.example\",\"body\":\"The red chairs are reserved.\\nWhat about tomorrow?\"}]}}}",[])
+    assert doc.rows[0].kind == 1 && doc.rows[5].kind == 2 && doc.rows[6].kind == 2
+}
+
+test "invariant short tail separated by a blank from partial history" {
+    let source = "Updated.\r\nFrom: Kim Lake <kim@dock.example>\r\nSent: Monday\r\nThe red chairs are reserved.\r\nWhat about tomorrow?\r\n\r\narchived"
+    let doc = analyze(source,"{\"thread\":{\"at\":1,\"index\":{\"lines\":[[\"the red chairs are reserved.\",\"what about tomorrow?\"]],\"messages\":[{\"from\":\"kim@dock.example\",\"body\":\"The red chairs are reserved.\\nWhat about tomorrow?\"}]}}}",[])
+    assert doc.rows[0].kind == 1 && doc.rows[6].kind == 2
+}
+
+test "counterexample a substantial answer following two copied lines remains visible" {
+    let source = "Updated.\nFrom: Kim Lake <kim@dock.example>\nSent: Friday\nThe red chairs are reserved.\nWhat about tomorrow?\nTomorrow works for me!"
+    let doc = analyze(source,"{\"thread\":{\"at\":1,\"index\":{\"lines\":[[\"the red chairs are reserved.\",\"what about tomorrow?\"]],\"messages\":[{\"from\":\"kim@dock.example\",\"body\":\"The red chairs are reserved.\\nWhat about tomorrow?\"}]}}}",[])
+    assert doc.rows[3].kind == 2 && doc.rows[4].kind == 2 && doc.rows[5].kind == 1
+}

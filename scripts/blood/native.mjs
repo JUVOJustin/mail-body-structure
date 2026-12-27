@@ -15,7 +15,8 @@ const fit = (buffer, value) => {
     : Buffer.alloc(2 ** Math.ceil(Math.log2(bytes)));
 };
 
-export const load = (target) => {
+export const load = (name) => {
+  const target = name === "stand" ? (process.env.BLOOD_STAND ?? name) : name;
   const dir = `${import.meta.dirname}/dist`;
 
   if (target !== "native") {
@@ -51,6 +52,6 @@ export const load = (target) => {
       throw new Error("Invalid native output length");
     }
 
-    return out.subarray(0, n);
+    return out.toString("utf-8", 0, n);
   };
 };

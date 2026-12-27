@@ -3,8 +3,14 @@ namespace mail
 // Compare bounded same-author tails. Different text above the match is
 // essential: copies of one message provide no independent evidence.
 priv fn recurring(source: str, mut doc: Document, thread: std.json.Cursor, owner: str) {
+    let end = doc.rows.len() - 1
+    for i in 0..end {
+        if doc.rows[i].kind == 2 || doc.rows[i].intro != 0 { end = i; break }
+    }
+    // A reply with only a short lead-in before history has no room for
+    // an identity and its independent corroborating fields.
+    if end < 3 { return }
     let at = thread.u64_or("at", 0) ?? return
-    if at > 1024 { return }
     let index = thread.field("index") ?? return
     let current = index.field("messages") ?? return
     for _ in 0..at { let _skip = (current.next_elem() ?? .None) ?? return }
@@ -13,10 +19,6 @@ priv fn recurring(source: str, mut doc: Document, thread: std.json.Cursor, owner
     if author.is_empty() || author.len() > 160 { return }
     let mailbox = logo_mailbox(message.str_or("from", "") ?? "")
     if !owner.is_empty() && !mailbox.is_empty() && owner_address(owner) != std.text.lower(mailbox) { return }
-    let end = doc.rows.len() - 1
-    for i in 0..end {
-        if doc.rows[i].kind == 2 || doc.rows[i].intro != 0 { end = i; break }
-    }
     let start = end - std.num.min(end, 120)
     let name = end
     for i in start..end {
@@ -87,10 +89,10 @@ priv fn recurring(source: str, mut doc: Document, thread: std.json.Cursor, owner
     let suffix_name = shared_component(author, above)
     let affiliation = company(above) || (!mailbox.is_empty() && name + 1 < last && above == line(source, doc.rows[name + 1]))
     let matching = ((suffix_name && personal_name(above)) || affiliation) && prev == first && !signed && !explicit
-    let peers = index.field("messages") ?? return
     let found = false
     let earlier = false
     let previous_mailbox = false
+    let marked_suffix = false
     let preceding = false
     let repeated_above = false
     let following = false
@@ -98,12 +100,11 @@ priv fn recurring(source: str, mut doc: Document, thread: std.json.Cursor, owner
     let previous_cards: u64 = 0
     let other_prefix = false
     let other_suffix = false
-    let count: u64 = 0
-    for k in 0..at + 129 {
-        let peer = (peers.next_elem() ?? .None) ?? break
-        if k == at || (peer.str_or("author", "") ?? "") != author { continue }
-        let peer_mail = logo_mailbox(peer.str_or("from", "") ?? "")
-        if !mailbox.is_empty() && !peer_mail.is_empty() && peer_mail != mailbox { continue }
+    for candidate in sender_peers(index,at,mailbox,false) {
+        let k = candidate.at
+        let records = candidate.records
+        let peer = (records.next_elem() ?? .None) ?? continue
+        let peer_mail = thread_address(peer.str_or("from", "") ?? "")
         let body = peer.str_or("body", "") ?? continue
         if body.is_empty() || body.len() > 262144 || body == source { continue }
         let copied = source.contains(body.trim_view())
@@ -121,8 +122,6 @@ priv fn recurring(source: str, mut doc: Document, thread: std.json.Cursor, owner
                 return
             }
         }
-        count += 1
-        if count > 8 { break }
         let tail = rows_of(body)
         let limit = tail.len() - 1
         let lo = limit - std.num.min(limit, 120)
@@ -176,7 +175,21 @@ priv fn recurring(source: str, mut doc: Document, thread: std.json.Cursor, owner
             while p < limit && tail[p].blank { p += 1 }
             if p < limit && line(body, tail[p]).trim_view() == extra {
                 following = true
-                if k < at { followed_before = true }
+                if k < at {
+                    followed_before = true
+                    if (try peer.field("structure")) is .Ok(markup) {
+                        if (markup.str_or("checksum","") ?? "") == checksum(body) {
+                            if (try markup.field("ranges")) is .Ok(ranges) {
+                                let blocks = ranges
+                                while (blocks.next_elem() ?? .None) is .Some(block) {
+                                    if (block.str_or("kind","") ?? "") == "signature" &&
+                                        (block.u64_or("start",limit) ?? limit) <= j &&
+                                        (block.u64_or("end",0) ?? 0) > p { marked_suffix = true }
+                                }
+                            }
+                        }
+                    }
+                }
                 if after + 1 < end && p + 1 < limit && signed && email && postal && extra.ends_with(":") && line(body, tail[p + 1]) == line(source, doc.rows[after + 1]) {
                     let hours = line(source, doc.rows[after + 1])
                     if hours.len() <= 100 && digit(hours) && hours.contains(":") && (hours.contains("–") || hours.contains("-")) && !hours.contains("?") {
@@ -220,7 +233,7 @@ priv fn recurring(source: str, mut doc: Document, thread: std.json.Cursor, owner
     }
     let lone = after + 1 == end
     let question = extra.ends_with("?") || extra.ends_with("？")
-    let gratitude = word(THANKS_WORDS, extra.trim_matches(","))
+    let gratitude = indexed_word(THANKS_WORDS, THANKS_INDEX, extra.trim_matches(","))
     let witnessed = previous_mailbox
     let statutory = extra.contains(" · ") || (extra.contains(": ") && !extra.starts_with("http")) || (extra.contains(" ") && (decimal_key(extra).len() >= 6 || (extra.len() <= 120 && registered_location(std.text.lower(extra)))))
     if after < end && following && ((statutory && legal_row(extra)) || notice(extra)) {
@@ -340,7 +353,7 @@ priv fn recurring(source: str, mut doc: Document, thread: std.json.Cursor, owner
         repeated_above && noun.len() >= 3 && !authored(above) && hint_note(above) &&
         ((mailbox.is_empty() && team_label(author) && author.contains(noun)) ||
         (domain < mailbox.len() && mailbox[domain + 1..mailbox.len()].contains(std.text.lower(noun))))
-    let proof: u32 = if heading_overlap { 1 } else if sender { 4 } else if certain || (registry && witnessed) { 0 } else if (question && (signed || postal)) || (signed && (authored(extra) || (short && !layout_tail))) { 1 } else { 3 }
+    let proof: u32 = if heading_overlap { 1 } else if marked_suffix && layout_tail && !explicit { 3 } else if sender { 4 } else if certain || (registry && witnessed) { 0 } else if (question && (signed || postal)) || (signed && (authored(extra) || (short && !layout_tail))) { 1 } else { 3 }
     let until = if layout_tail || after == end { after } else { last + 1 }
     for i in first..until {
         doc.rows[i].kind = 3

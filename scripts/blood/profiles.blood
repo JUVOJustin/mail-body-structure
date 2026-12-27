@@ -96,11 +96,18 @@ priv fn profile_card(source: str, mut doc: Document, owner: str) {
     }
     if !phone || !place || !street || !person || site.is_empty() || !email.ends_with("@${site}") { return }
     let sender = email == owner_address(owner)
-    if !sender && (!doc.layout || end == doc.rows.len() - 1) { return }
+    if !sender && (!doc.layout || (end == doc.rows.len() - 1 && !owner.is_empty())) { return }
     let first = if sender { image } else { name }
     let stop = last + 1
     while stop < end && doc.rows[stop].blank { stop += 1 }
-    if stop < end { stop = last + 1 }
+    if stop < end {
+        stop = last + 1
+        if owner.is_empty() {
+            let final = social_previous(doc.rows,end)
+            if final <= last || !line(source,doc.rows[final]).starts_with("[") || !line(source,doc.rows[final]).contains("](<http") { return }
+            stop = end
+        }
+    }
     for i in first..stop {
         doc.rows[i].kind = 3
         doc.rows[i].proof = if sender { 4 } else { 1 }
@@ -254,40 +261,60 @@ priv fn register_prefix(source: str, mut doc: Document, end: u64) {
     }
 }
 
-priv fn spaced_address(source: str, mut doc: Document, owner: str, end: u64, trailing: bool) {
-    let locality = if trailing { end - 1 } else { end }
-    let site = if trailing { end } else { end - 1 }
-    if !trailing {
-        let mailbox = social_previous(doc.rows, site)
-        let phone = social_previous(doc.rows, mailbox)
-        locality = social_previous(doc.rows, phone)
-        if locality >= phone || !postal_locality(line(source, doc.rows[locality])) { return }
+// A spaced card may put either the address or the contact channels first.
+// Collect evidence within one uninterrupted run. Unrecognized or quoted
+// content blocks the inference, regardless of the order of the fields.
+priv fn spaced_address(source: str, mut doc: Document, owner: str, end: u64) {
+    let sender = owner_address(owner)
+    let at = sender.find("@") ?? return
+    let domain = sender[at+1..sender.len()]
+    let name = end
+    let first_postal = end
+    let last_contact: u64 = 0
+    let mailbox = false
+    let phone = false
+    let website = false
+    let street = false
+    let locality = false
+    let firm = false
+    let spaced = false
+    let j = end
+    while j > 0 && end-j < 24 {
+        j -= 1
+        let row = doc.rows[j]
+        if row.opaque || row.intro != 0 || row.level != 0 || row.kind == 2 || row.stop-row.start > 200 { return }
+        if row.blank { spaced = true; continue }
+        let v = line(source,row).trim_view()
+        if v.contains("?") || v.contains("!") { return }
+        if std.text.eq_fold(sender,v) { mailbox = true }
+        else if v.starts_with("www.") && std.text.eq_fold(comparable(v),domain) { website = true }
+        else if telephone(v) && phone_label(v) { phone = true }
+        else if postal_locality(v) { locality = true; first_postal = j; continue }
+        else if numbered_street(v) { street = true; first_postal = j; continue }
+        else if company(v) && !authored(v) { firm = true; first_postal = j; continue }
+        else if personal_name(v) { name = j; break }
+        else { return }
+        last_contact = std.num.max(last_contact,j)
     }
-    let street = social_previous(doc.rows, locality)
-    let firm = social_previous(doc.rows, street)
-    if firm >= street || !company(line(source, doc.rows[firm])) || !numbered_street(line(source, doc.rows[street])) { return }
-    if trailing { site = social_previous(doc.rows, firm) }
-    let homepage = line(source, doc.rows[site]).trim_view()
-    let mailbox = social_previous(doc.rows, site)
-    let phone = social_previous(doc.rows, mailbox)
-    if !homepage.starts_with("www.") || owner_address(owner) != line(source, doc.rows[mailbox]).trim_view() ||
-        !owner_address(owner).ends_with("@${comparable(homepage)}") ||
-        !telephone(line(source, doc.rows[phone])) || !phone_label(line(source, doc.rows[phone])) { return }
-    if trailing {
-        if doc.rows[site].kind != 3 || doc.rows[site].proof != 0 { return }
-        for i in site + 1..end { if !notice_row(doc.rows[i]) { return } }
-        for i in site + 1..end { doc.rows[i].kind = 3; doc.rows[i].proof = if i < firm { 0 } else { 2 } }
-    } else {
-        let name = social_previous(doc.rows, firm)
-        if name == 0 || name >= firm || !personal_name(line(source, doc.rows[name])) { return }
-        let prior = social_previous(doc.rows, name)
-        if prior >= name { return }
-        let above = line(source, doc.rows[prior]).trim_view()
-        if above.ends_with(":") || signoff(above) || card_question(above) || above.len() > 240 ||
-            has_term(REFERRAL_WORDS, std.text.lower(above)) || has_term(DELIVERY_WORDS, std.text.lower(above)) { return }
-        for i in name..end { if !notice_row(doc.rows[i]) { return } }
-        for i in name..end { doc.rows[i].kind = 3; doc.rows[i].proof = 4 }
+    if !spaced || !mailbox || (!phone && !website) || name == end || name == 0 { return }
+    if !(street && locality) && !(firm && (street || locality)) { return }
+    let prior = social_previous(doc.rows,name)
+    if prior >= name { return }
+    let above = line(source,doc.rows[prior]).trim_view()
+    if above.ends_with(":") || card_question(above) || above.len() > 240 ||
+        has_term(REFERRAL_WORDS,std.text.lower(above)) || has_term(DELIVERY_WORDS,std.text.lower(above)) { return }
+    let signed = first_postal > last_contact && signoff(above) && doc.rows[last_contact].kind == 3 && doc.rows[last_contact].proof == 0
+    if signed {
+        for i in last_contact+1..end { if !notice_row(doc.rows[i]) { return } }
+        for i in last_contact+1..end {
+            doc.rows[i].kind = 3
+            doc.rows[i].proof = if i < first_postal { 0 } else if street && locality { 2 } else { 1 }
+        }
+        return
     }
+    if signoff(above) { return }
+    for i in name..end { if !notice_row(doc.rows[i]) { return } }
+    for i in name..end { doc.rows[i].kind = 3; doc.rows[i].proof = 4 }
 }
 
 test "original detached address follows signed mailbox and homepage" {
@@ -302,4 +329,22 @@ test "invariant district in parentheses follows a postal locality" {
 
 test "counterexample authored qualification vetoes the postal locality" {
     assert !district_locality("98701 West Harbor (Please confirm the date)")
+}
+
+test "original spaced address and sender channels prove the card" {
+    let source = "Attached.\n\nAlex Hall\n\nElm Studio Ltd\nPort Street 5\n12345 Sand Bay\n\nTel. +1 202 555 0134\n\nalex@elm.example\n\nwww.elm.example"
+    let doc = analyze(source,"{\"from\":\"alex@elm.example\"}",[])
+    assert doc.rows[0].kind == 1 && doc.rows[2].proof == 4 && doc.rows[12].kind == 3
+}
+
+test "invariant contact channels can end with the phone" {
+    let source = "Attached.\n\nAlex Hall\n\nElm Studio Ltd\nPort Street 5\n12345 Sand Bay\n\nwww.elm.example\n\nalex@elm.example\n\nTel. +1 202 555 0134"
+    let doc = analyze(source,"{\"from\":\"alex@elm.example\"}",[])
+    assert doc.rows[0].kind == 1 && doc.rows[2].proof == 4 && doc.rows[12].kind == 3
+}
+
+test "counterexample a request between channels rules out the spaced sender card" {
+    let source = "Attached.\n\nAlex Hall\n\nElm Studio Ltd\nPort Street 5\n12345 Sand Bay\n\nwww.elm.example\n\nIs this correct?\nalex@elm.example\n\nTel. +1 202 555 0134"
+    let doc = analyze(source,"{\"from\":\"alex@elm.example\"}",[])
+    assert doc.rows[0].kind == 1 && doc.rows[2].kind == 1 && doc.rows[10].kind == 1
 }

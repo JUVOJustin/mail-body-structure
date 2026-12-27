@@ -10,7 +10,14 @@ const median = (rows) =>
   rows.toSorted((a, b) => a - b)[Math.floor(rows.length / 2)];
 
 const port = 9898;
-const flags = ["--minify", "--compatibility-date", "2026-12-01"];
+
+const flags = [
+  "--name",
+  "mail-body-structure",
+  "--minify",
+  "--compatibility-date",
+  "2026-12-01",
+];
 
 const size = (entry) => {
   const log = execFileSync(

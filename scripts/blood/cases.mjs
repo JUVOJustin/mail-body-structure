@@ -1,3 +1,5 @@
+import { route } from "./full-transport.mjs";
+
 const reply = [
   "Hallo Leo,",
   "können wir am Freitag darüber sprechen?",
@@ -56,7 +58,16 @@ export const html = [
   ],
 ];
 
-export const repeats = { text: 30, html: 60, stored: 400 };
+export const repeats = {
+  text: 30,
+  html: 60,
+  stored: 400,
+  convert: 30,
+  full: 10,
+};
+
+const tagged = (cases, id, module, method) =>
+  cases.map(([source, args]) => [source, { id, module, method, args }]);
 
 export const corpus = async () => {
   const { parseEmailBody, writeMailDirectives } =
@@ -67,7 +78,25 @@ export const corpus = async () => {
     writeMailDirectives(body, parseEmailBody(body, options).children),
   ]);
 
-  return { text, html, stored };
+  const convert = [
+    ...html.map(([body, options]) => [
+      body,
+      { ...options, input: "html", output: "markdown" },
+    ]),
+    ...text.map(([body, options]) => [
+      body,
+      { ...options, input: "text", output: "markdown" },
+    ]),
+  ];
+
+  const full = [
+    ...tagged(text, 1, "mail", "parseEmailBody"),
+    ...tagged(html, 2, "html", "parseHtmlEmailBody"),
+    ...tagged(stored, 3, "mail", "readMailDirectives"),
+    ...tagged(convert, 18, "convert", "convert"),
+  ];
+
+  return { text, html, stored, convert, full };
 };
 
 export const parser = async (scenario, target, json = false) => {
@@ -75,15 +104,26 @@ export const parser = async (scenario, target, json = false) => {
     const { load } = await import("./native.mjs");
     const { transport } = await import("./bridge.mjs");
 
-    const raw = transport(
-      load(
-        { wasm: `${scenario}-Oz`, compact: `${scenario}-compact` }[target] ??
-          target
-      ),
-      { text: 1, html: 2, stored: 3, compact: 4, markdown: 5, write: 6 }[
-        scenario
-      ]
+    const invoke = load(
+      { wasm: `${scenario}-Oz`, compact: `${scenario}-compact` }[target] ??
+        target
     );
+
+    const raw =
+      scenario === "full"
+        ? route(invoke, transport)
+        : transport(
+            invoke,
+            {
+              text: 1,
+              html: 2,
+              stored: 3,
+              compact: 4,
+              markdown: 5,
+              write: 6,
+              convert: 18,
+            }[scenario]
+          );
 
     if (json) {
       return raw;
@@ -98,6 +138,18 @@ export const parser = async (scenario, target, json = false) => {
 
       return result ?? undefined;
     };
+  }
+
+  if (scenario === "full") {
+    const { full } = await import("./full-reference.mjs");
+
+    return json ? (...args) => JSON.stringify(full(...args)) : full;
+  }
+
+  if (scenario === "convert") {
+    const { convert } = await import("./convert-reference.mjs");
+
+    return json ? (...args) => JSON.stringify(convert(...args)) : convert;
   }
 
   const library =

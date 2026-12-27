@@ -3,25 +3,21 @@ import { isDeepStrictEqual } from "node:util";
 
 import { test, expect } from "vitest";
 
-import { parseHtmlEmailBody } from "../../dist/html.js";
 import {
-  createMailThreads,
+  htmlMailText,
+  htmlMailStructure,
+  parseHtmlEmailBody,
+} from "../../dist/html.js";
+import {
   parseEmailBody,
   writeMailDirectives,
   readMailDirectives,
   compactMailText,
 } from "../../dist/index.js";
-import { textChecksum } from "../../dist/structure.js";
 import { cases as clients } from "../../test/clients.fixture.ts";
-import { cases as nested } from "../../test/nested.fixture.ts";
-import {
-  bodyOf,
-  formatsOf,
-  optionsOf,
-  storedHtmlMarkdown,
-} from "../../test/sections.test-utils.ts";
 import { transport } from "./bridge.mjs";
 import { load } from "./native.mjs";
+import { synthetic } from "./synthetic.mjs";
 
 const invoke = load(process.env.BLOOD_TARGET === "native" ? "native" : "stand");
 
@@ -106,73 +102,7 @@ const compare = (group, id, body, options, rows = []) => {
   });
 };
 
-const suites = import.meta.glob(
-  [
-    "../../test/closings.fixture.ts",
-    "../../test/cards.fixture.ts",
-    "../../test/typed-text.fixture.ts",
-    "../../test/quotes.fixture.ts",
-    "../../test/threads.fixture.ts",
-    "../../test/lexicon-*.fixture.ts",
-  ],
-  { eager: true }
-);
-
-for (const [file, { cases }] of Object.entries(suites)) {
-  const [group] = file.split("/").at(-1).split(".");
-
-  for (let i = 0; i < cases.length; i += 25) {
-    test(`${group} ${i}`, () => {
-      for (const item of cases.slice(i, i + 25)) {
-        const opts = optionsOf(item);
-        compare(
-          group,
-          item.id,
-          bodyOf(item),
-          opts,
-          formatsOf(item).includes("text") ? item.rows : []
-        );
-      }
-    });
-  }
-}
-
-const structureOf = (body, ranges) => ({
-  version: 1,
-  checksum: textChecksum(body),
-  ranges,
-});
-
-test("nested", () => {
-  for (const item of nested) {
-    const body =
-      item.stored === undefined ? item.body : storedHtmlMarkdown(item.stored);
-
-    const options = { ...item.options };
-
-    if (item.structure) {
-      options.structure = structureOf(body, item.structure);
-    }
-
-    if (item.thread) {
-      const messages = item.thread.mails.map(({ structure, ...message }) => {
-        const messageBody = message.body ?? body;
-
-        return structure
-          ? {
-              ...message,
-              body: messageBody,
-              structure: structureOf(messageBody, structure),
-            }
-          : { ...message, body: messageBody };
-      });
-
-      options.thread = createMailThreads(messages).get(item.thread.at);
-    }
-
-    compare("nested", item.id, body, options);
-  }
-});
+synthetic(compare);
 
 test("clients", () => {
   for (const { id, html: source, subject } of clients) {
@@ -185,6 +115,41 @@ test("clients", () => {
       intact:
         actual.document.children.map((s) => s.value).join("") === actual.text,
     });
+  }
+});
+
+test("reopen HTML clients as saved plain text and as structured text", () => {
+  const project = call(15);
+
+  for (const { id, html: source, subject } of clients) {
+    const saved = project(source, { helper: "htmlMailText" });
+    const withRanges = project(source, {
+      helper: "htmlMailStructure",
+      subject,
+    });
+
+    expect(saved, id).toBe(htmlMailText(source));
+    expect(withRanges, id).toStrictEqual(
+      htmlMailStructure(source, { subject })
+    );
+
+    for (const [body, options] of [
+      [saved, {}],
+      [withRanges.text, { structure: withRanges.structure }],
+    ]) {
+      const expected = parseEmailBody(body, options);
+      const actual = text(body, options);
+
+      expect(actual, id).toStrictEqual(expected);
+      expect(compact(body, options), id).toBe(
+        compactMailText(body, expected.children) ?? null
+      );
+      expect(actual.children.map((part) => part.value).join(""), id).toBe(body);
+
+      for (const part of actual.children) {
+        expect(body.slice(part.start, part.end), id).toBe(part.value);
+      }
+    }
   }
 });
 

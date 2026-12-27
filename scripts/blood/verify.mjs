@@ -56,6 +56,10 @@ const verify = async (target) => {
         const actual = candidate(...args);
         assert.deepEqual(actual, expected);
 
+        if (scenario === "convert" || scenario === "full") {
+          continue;
+        }
+
         if (scenario === "stored") {
           for (let i = 0; i < args[1].length; i += 1) {
             check(args[0], args[1].slice(0, i));

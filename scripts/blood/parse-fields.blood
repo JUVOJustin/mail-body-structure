@@ -1,0 +1,50 @@
+namespace mail
+
+// A thread may be much larger than its current message. Save borrowed
+// cursors during one object walk instead of searching past the serialized
+// correspondence for each optional field.
+priv struct ParseFields {
+    sender: str = ""
+    layout: bool = true
+    thread: Option<std.json.Cursor> = .None
+    structure: Option<std.json.Cursor> = .None
+    history: Option<std.json.Cursor> = .None
+    protected: Option<std.json.Cursor> = .None
+}
+
+priv fn parse_fields(input: std.json.Cursor) -> ParseFields from {input} {
+    let data = ParseFields {}
+    let stream = input
+    while true {
+        let saved = stream
+        let field = (stream.next_field() ?? .None) ?? break
+        if std.json.key_eq(field.key_raw, "thread") { data.thread = .Some(saved) }
+        else if std.json.key_eq(field.key_raw, "from") { data.sender = std.text.lower(field.value.as_str() ?? "") }
+        else if std.json.key_eq(field.key_raw, "layout") { data.layout = field.value.as_bool() ?? true }
+        else if std.json.key_eq(field.key_raw, "protectedLines") { data.protected = .Some(saved) }
+        else if std.json.key_eq(field.key_raw, "structure") { data.structure = .Some(saved) }
+        else if std.json.key_eq(field.key_raw, "history") { data.history = .Some(saved) }
+    }
+    data
+}
+
+
+priv fn saved_option(mut cursor: std.json.Cursor) -> Option<std.json.Cursor> from {cursor} {
+    let field = (cursor.next_field() ?? .None) ?? return .None
+    .Some(field.value)
+}
+
+test "original history options after a thread survive the same object walk" {
+    let doc = analyze("Now.\n> Earlier.", "{\"thread\":{\"at\":0},\"protectedLines\":[[1,2]],\"history\":{\"nested\":false}}", [])
+    assert doc.limit == 0 && doc.rows[1].opaque && doc.rows[1].kind == 1
+}
+
+test "invariant protected lines and history before the thread" {
+    let doc = analyze("Here.\r\n> Sample.", "{\"history\":{\"nested\":false},\"protectedLines\":[[1,2]],\"thread\":{\"at\":0}}", [])
+    assert doc.limit == 0 && doc.rows[1].opaque && doc.rows[1].kind == 1
+}
+
+test "counterexample thread properties do not become parser options" {
+    let doc = analyze("Now.\n> Earlier.", "{\"thread\":{\"at\":0,\"protectedLines\":[[1,2]],\"history\":{\"nested\":false}}}", [])
+    assert doc.limit > 0 && !doc.rows[1].opaque && doc.rows[1].level == 1
+}

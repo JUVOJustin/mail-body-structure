@@ -58,14 +58,11 @@ priv fn repeated_campaign(source: str, mut doc: Document, thread: std.json.Curso
 
 priv fn earlier_campaign(source: str, sample: str, thread: std.json.Cursor, owner: str) -> bool {
     let at = thread.u64_or("at", 0) ?? return false
-    if at == 0 || at > 1024 { return false }
-    let messages = (thread.field("index") ?? return false).field("messages") ?? return false
-    let seen: u64 = 0
-    for _ in 0..at {
-        let earlier = (messages.next_elem() ?? .None) ?? return false
-        if logo_mailbox(earlier.str_or("from", "") ?? "") != owner_address(owner) { continue }
-        seen += 1
-        if seen > 8 { return false }
+    if at == 0 { return false }
+    let index = thread.field("index") ?? return false
+    for candidate in sender_peers(index,at,owner,true) {
+        let records = candidate.records
+        let earlier = (records.next_elem() ?? .None) ?? continue
         let body = earlier.str_or("body", "") ?? continue
         if body.len() > 262144 || body.is_empty() || source.contains(body.trim_view()) { continue }
         let found = body.find(sample) ?? continue

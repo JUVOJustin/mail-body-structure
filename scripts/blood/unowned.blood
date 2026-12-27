@@ -1,0 +1,328 @@
+namespace mail
+
+priv fn company_span(mut doc: Document, first: u64, end: u64, kind: u32, proof: u32) {
+    for i in first..end {
+        doc.rows[i].kind = kind
+        doc.rows[i].proof = proof
+        doc.rows[i].boundary = false
+    }
+}
+
+// Without the sender, a continuation containing additional names is not
+// evidence of ownership. Stop at the officer label only if the enclosed
+// register is complete. Interleaved writing leaves the whole record visible.
+priv fn unowned_record(source: str, mut doc: Document, first: u64, mail: u64, end: u64, n: u64) {
+    let open = end
+    let close = end
+    let objection = false
+    for i in mail+1..end {
+        let v = line(source,doc.rows[i]).trim_view()
+        if company_rule(v) {
+            if open == end { open = i }
+            else { close = i; break }
+        }
+        if v.contains("[![") || row_request(std.text.lower(v)) { objection = true }
+    }
+    if open == end || close == end || open+1 >= close { return }
+    let heading = line(source,doc.rows[open+1]).trim_view()
+    if heading.len() < 5 || !heading.starts_with("**") || !heading.ends_with("**") || !company(heading[2..heading.len()-2]) { return }
+    let stop = mail+1
+    if objection || close+1 < end {
+        stop = first
+    } else if open == mail+1 && register_complete(source,doc.rows.view_of(),open+1,close) {
+        stop = close
+        while stop > open+1 && officer_list(line(source,doc.rows[stop-1]),true) { stop -= 1 }
+    }
+    company_span(mut doc,first,stop,3,1)
+    company_span(mut doc,stop,end,1,0)
+    if stop > first && close+1 == end && end < n && doc.rows[end].kind == 2 &&
+        line(source,doc.rows[close]).starts_with("\\-") {
+        doc.rows[close].kind = 2
+        doc.rows[close].intro = doc.rows[end].intro
+        doc.rows[end].intro = 0
+    }
+}
+
+priv fn unowned_company(source: str, mut doc: Document) {
+    let n = doc.rows.len()-1
+    if n < 6 { return }
+    let tail = source[doc.rows[n-std.num.min(n,96)].start..source.len()]
+    if tail.len() > 32768 { return }
+    if !tail.contains("@") && !tail.contains("www.") && !tail.contains("](") && n > 24 { return }
+    let first = n
+    let unsigned = n
+    let mail = n
+    let phone = false
+    let last_mail = n
+    let site = n
+    let business = n
+    let end = n
+    for i in n-std.num.min(n,96)..n {
+        let row = doc.rows[i]
+        if row.kind == 2 || row.intro != 0 || row.level != 0 || row.opaque || row.proof > 1 {
+            end = i
+            break
+        }
+        if row.blank { continue }
+        let text = line(source,row).trim_view()
+        if text.len() > 1600 { return }
+        if text.contains("@") { last_mail = i }
+        if first == n {
+            if signoff(text) {
+                if row.kind == 3 { first = i } else if unsigned == n { unsigned = i }
+            }
+            if text.starts_with("www.") && unsigned < i { site = i }
+            continue
+        }
+        if mail == n && text.contains("@") { mail = i }
+        if !phone && digit(text) && telephone(text) && phone_label(text) { phone = true }
+        if business == n && company(text) { business = i }
+        if site == n && text.starts_with("www.") && !text.contains(" ") { site = i }
+    }
+    let closest = std.num.min(first,unsigned)
+    if closest < end { no_contact_close(source,mut doc,closest,n) }
+    if unsigned < last_mail && last_mail < end && tail.contains(" // ") && !tail.contains("](") &&
+        line(source,doc.rows[last_mail]).contains(" // ") { joined_links(source,mut doc,unsigned,last_mail,end) }
+    if tail.contains(" • ") && first < end && unsigned < first { team_reprise(source,mut doc,unsigned,first,end) }
+    if tail.contains("###") && unsigned < end { divided_register(source,mut doc,unsigned,end) }
+    if unsigned < end && tail.contains("@") && end == n { repeated_profile(source,mut doc,unsigned,end) }
+    if first < site && site < end && business == n && mail == n { absence_channels(source,mut doc,first,site,end) }
+    if first < mail && mail < end && business < mail && tail.contains(": www.") { delivery_location(source,mut doc,mail,end) }
+    if last_mail < end { senderless_channel(source,mut doc,closest,last_mail,end) }
+    else if end == n && site == n { telephone_tail(source,mut doc,end) }
+    if first >= end {
+        if tail.contains("**") && tail.contains(" | ") { registered_panel(source,mut doc,end) }
+        if unsigned < site && site < end && tail.contains(" | ") { registered_site(source,mut doc,unsigned,business,site,end) }
+        if tail.contains("://") { legal_heading_card(source,mut doc,end) }
+        return
+    }
+    if phone && site < end && tail.contains(" · ") { register_reply(source,mut doc,first,site,end) }
+    if site < end && site+1 < end { registered_site(source,mut doc,first,business,site,end) }
+    if first >= mail || mail >= end {
+        if tail.contains("![") { ruled_officers(source,mut doc,first,business,end) }
+        return
+    }
+    if phone && business < mail && tail.contains(": <http") { partner_projects(source,mut doc,first,business,mail,end) }
+    if phone && mail+1 < end && (tail.contains(":") || tail.contains(", ")) { signed_record(source,mut doc,first,mail,end) }
+    let address = line(source,doc.rows[mail]).trim_view()
+    if !phone || business >= end { return }
+    if address.starts_with("[") && address.contains("](<mailto:") && business < mail {
+        unowned_postal(source,mut doc,first,business,mail,end,n)
+    } else if site < end && !address.contains(" ") && !address.contains("[") {
+        unowned_campaign(source,mut doc,first,business,mail,site,end)
+        if business > site && business > mail { detached_address(source,mut doc,first,mail,site,business,end) }
+    } else if address.starts_with("[") && address.ends_with("]") && !address.contains("](") {
+        unowned_record(source,mut doc,first,mail,end,n)
+    }
+}
+
+// A logo separates the personal signoff from the company address. Only
+// join the legal block if the same name, registration and officers recur.
+priv fn unowned_postal(source: str, mut doc: Document, first: u64, business: u64, mail: u64, end: u64, n: u64) {
+    let logo = social_previous(doc.rows,business)
+    if logo <= first || logo >= business { return }
+    let image = line(source,doc.rows[logo]).trim_view()
+    if !image.starts_with("![") || !inline_image(image) { return }
+    let link = line(source,doc.rows[mail]).trim_view()
+    let close = link.find("](") ?? return
+    if close < 3 { return }
+    let address = link[1..close]
+    let at = address.find("@") ?? return
+    if !std.text.eq_fold(link,"[${address}](<mailto:${address}>)") { return }
+    let domain = address[at+1..address.len()]
+    let site = false
+    let street = false
+    for i in business+1..mail {
+        let v = line(source,doc.rows[i]).trim_view()
+        if company_site(v,domain,false) { site = true }
+        if numbered_street(v) { street = true }
+    }
+    if !site || !street { return }
+    let record = postal_record(source,doc.rows.view_of(),mail+1,n,domain,line(source,doc.rows[business]).trim_view())
+    let marker = end
+    for i in mail+1..end {
+        let v = line(source,doc.rows[i]).trim_view()
+        if signature_delimiter(v) { marker = i }
+        if record == mail+1 && !doc.rows[i].blank {
+            company_span(mut doc,first,end,1,0)
+            return
+        }
+    }
+    let gap = logo
+    while gap > first && doc.rows[gap-1].blank { gap -= 1 }
+    company_span(mut doc,gap,business,1,0)
+    company_span(mut doc,business,marker,3,1)
+    if marker < end { company_span(mut doc,marker,end,3,0) }
+}
+
+priv fn unowned_campaign(source: str, mut doc: Document, first: u64, business: u64, mail: u64, website: u64, end: u64) {
+    let fields = std.num.max(website,mail)
+    if fields+1 >= end { return }
+    let start = fields+1
+    while start < end && doc.rows[start].blank { start += 1 }
+    if start >= end { return }
+    let open = end
+    let close = end
+    let promo = end
+    let social = end
+    let group = end
+    let request = end
+    let policy = false
+    let issue = false
+    for i in start..end {
+        if doc.rows[i].blank { continue }
+        let v = line(source,doc.rows[i]).trim_view()
+        if company_rule(v) {
+            if open == end { open = i }
+            else { close = i }
+            continue
+        }
+        let kind = campaign_row(v)
+        if kind == 1 || kind == 2 { promo = std.num.min(promo,i) }
+        if kind == 3 { social = i }
+        if kind == 4 { group = i }
+        if close < i {
+            if policy_line(v) { policy = true }
+            else if notice_request(std.text.lower(v)) { request = i }
+            else { issue = true }
+        }
+        if v.contains("?") || v.contains("？") { issue = true }
+    }
+    if promo == end && open == end {
+        let line = line(source,doc.rows[start]).trim_view()
+        if start+1 == end && (post_script(std.text.lower(line)) || notice_request(std.text.lower(line))) {
+            company_span(mut doc,first,end,1,0)
+        }
+        return
+    }
+    if group < end || (promo < end && close == end) {
+        let last = if mail < business && first+1 < business && !doc.rows[first+1].blank { business } else { first }
+        company_span(mut doc,first,last,3,1)
+        company_span(mut doc,last,end,1,0)
+        if social < group && group+1 == end && social_previous(doc.rows,group) == social {
+            company_span(mut doc,social,end,3,1)
+        } else if close < request && request+1 == end && policy && !issue {
+            company_span(mut doc,close,request,3,1)
+        }
+        return
+    }
+    if close == end || issue || request < end || open+1 == close { return }
+    if open == start && open > fields+1 && doc.rows[fields].kind == 3 && doc.rows[fields].proof == 1 {
+        company_span(mut doc,fields+1,open,3,1)
+    }
+    let legal = false
+    let court = false
+    let directors = false
+    let seat = false
+    for i in open+1..close {
+        if doc.rows[i].blank { continue }
+        let v = line(source,doc.rows[i]).trim_view()
+        let lower = std.text.lower(v)
+        if v.to_owned().trim_matches("*") == line(source,doc.rows[business]).trim_view() { legal = true }
+        else if notice_contains(lower,CORPORATESEAT,true) { seat = true }
+        else if notice_contains(lower,OFFICER,true) && legal_row(v) { directors = true }
+        else if registered_number(lower) && !row_request(lower) && !notice_contains(lower,REGISTERCHANGE,false) { court = true }
+        else { return }
+    }
+    if !legal || !court || !directors { return }
+    if !seat && close+1 == end { company_span(mut doc,first,end,3,1); return }
+    if (!policy && close+1 != end) || !seat { return }
+    let boundary = if promo < open { fields+1 } else { open }
+    company_span(mut doc,first,end,3,1)
+    doc.rows[boundary].boundary = true
+}
+
+// A detached corporate address is supported by a street, locality and
+// company name. It cannot inherit the stronger proof of the contact block.
+priv fn detached_address(source: str, mut doc: Document, first: u64, mail: u64, site: u64, business: u64, end: u64) {
+    if mail >= business || site >= business || !doc.rows[business-1].blank { return }
+    let email = line(source,doc.rows[mail]).trim_view()
+    let at = email.find("@") ?? return
+    if !site_match(line(source,doc.rows[site]).trim_view(),email[at+1..email.len()]) { return }
+    let name = false
+    for i in first+1..business {
+        if doc.rows[i].blank { continue }
+        if doc.rows[i].kind != 3 { return }
+        let v = line(source,doc.rows[i]).trim_view()
+        if personal_name(v) && same_mailbox(v,email[0..at]) { name = true }
+    }
+    if !name { return }
+    let street = false
+    let place = false
+    for i in business+1..end {
+        if doc.rows[i].blank { continue }
+        let v = line(source,doc.rows[i]).trim_view()
+        if postal_locality(v) { place = true }
+        else if numbered_street(v) { street = true }
+        else { return }
+    }
+    if !street || !place { return }
+    company_span(mut doc,first,business,3,0)
+    company_span(mut doc,business,end,3,2)
+}
+
+test "senderless register stops before a continuation of titled names" {
+    let source = "Draft attached.\nRegards\nLea Moss\nOak Ltd\nTel: +44 20 1234 5678\n[lea@oak.example]\n---\n**Oak Ltd**\nCompany number 42160\nGeschäftsführung: Mila Lane\nDr. Eve Shore · Prof. Sam Lake\n---"
+    let doc = Document { rows: rows_of(source) }
+    unowned_record(source,mut doc,1,5,12,12)
+    assert doc.rows[1].proof == 1 && doc.rows[9].proof == 1 && doc.rows[10].kind == 1
+}
+
+test "senderless register accepts alternate separators and reordered legal details" {
+    let source = "Anbei.\r\nViele Grüße\r\nIda Meer\r\nUfer GmbH\r\nMobil: +49 40 234 6789\r\n[ida@example.eu]\r\n══════\r\n**Ufer GmbH**\r\nGeschäftsführung: Eva See\r\nHRB 42262\r\nDr. Peter Ufer\r\n══════"
+    let doc = Document { rows: rows_of(source) }
+    unowned_record(source,mut doc,1,5,12,12)
+    assert doc.rows[1].proof == 1 && doc.rows[9].proof == 1 && doc.rows[10].kind == 1
+}
+
+test "unnamed attendee before the director interrupts the register" {
+    let source = "See above.\nRegards\nMay Sea\nDock Ltd\nTel: +44 20 1234 5678\n[may@dock.example]\n---\n**Dock Ltd**\nHRB 42262\nDr. Eve Shore\nGeschäftsführung: Mila Lane\n---"
+    let doc = Document { rows: rows_of(source) }
+    unowned_record(source,mut doc,1,5,12,12)
+    assert doc.rows[5].proof == 1 && doc.rows[6].kind == 1 && doc.rows[10].kind == 1
+}
+
+test "repeated full name and phone confirm an escaped signature marker" {
+    let source = "Filed.\nRegards\nRia Moss\n\\--\nStudio Inc.\nRia Moss\nPhone: +44 20 1234 5678"
+    let doc = Document { rows: rows_of(source) }
+    escaped_contacts(source,mut doc,"",3,7)
+    assert doc.rows[1].proof == 1 && doc.rows[3].boundary && doc.rows[6].kind == 3
+}
+
+test "repeated name may omit a credential after an escaped marker" {
+    let source = "Done.\r\nBest regards\r\nTom Lane MSc\r\n\\--\r\nTom Lane\r\nTel: +44 20 1234 5678"
+    let doc = Document { rows: rows_of(source) }
+    escaped_contacts(source,mut doc,"",3,6)
+    assert doc.rows[1].proof == 1 && doc.rows[3].boundary && doc.rows[5].kind == 3
+}
+
+test "different people either side of an escaped marker remain visible" {
+    let source = "Contact details.\nRegards\nIra Hill\n\\--\nKim Lane\nPhone: +44 20 1234 5678"
+    let doc = Document { rows: rows_of(source) }
+    escaped_contacts(source,mut doc,"",3,6)
+    assert doc.rows[1].kind == 1 && doc.rows[3].kind == 1 && doc.rows[5].kind == 1
+}
+
+test "company address after matching contact fields gets independent evidence" {
+    let source = "Filed.\n\nBest regards\n\nEva Reed\n\nTel: +44 20 1234 5678\n\neva@elm.example\n\nwww.elm.example\n\nElm Ltd\nQuay Road 2\n12345 Northport"
+    let doc = Document { rows: rows_of(source) }
+    company_span(mut doc,2,11,3,1)
+    detached_address(source,mut doc,2,8,10,12,15)
+    assert doc.rows[2].proof == 0 && doc.rows[12].proof == 2 && doc.rows[14].proof == 2
+}
+
+test "company address supports alternate ordering of contact channels" {
+    let source = "Freigabe.\r\nViele Grüße\r\nTia Moss\r\nwww.hill.example\r\ntia@hill.example\r\nTel: +49 40 444 2222\r\n\r\nHill GmbH\r\nStraße 4\r\n54321 Sandstadt"
+    let doc = Document { rows: rows_of(source) }
+    company_span(mut doc,1,6,3,1)
+    detached_address(source,mut doc,1,4,3,7,10)
+    assert doc.rows[1].proof == 0 && doc.rows[7].proof == 2 && doc.rows[9].proof == 2
+}
+
+test "authored question after company address prevents independent folding" {
+    let source = "Sent.\nRegards\nAli Lee\nwww.pine.example\nali@pine.example\nTel: +49 40 444 2222\n\nPine Ltd\nQuay Road 5\n12345 Northport\nIs this still correct?"
+    let doc = Document { rows: rows_of(source) }
+    company_span(mut doc,1,6,3,1)
+    detached_address(source,mut doc,1,4,3,7,11)
+    assert doc.rows[1].proof == 1 && doc.rows[7].kind == 1 && doc.rows[10].kind == 1
+}

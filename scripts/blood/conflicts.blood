@@ -100,7 +100,7 @@ priv fn footer_between_channels(source: str, mut doc: Document, owner: str, at: 
 }
 
 priv fn escaped_contacts(source: str, mut doc: Document, owner: str, at: u64, n: u64) {
-    if at < 2 || at + 2 >= n || owner.is_empty() || !signoff(line(source, doc.rows[at - 2])) { return }
+    if at < 2 || at + 2 >= n || !signoff(line(source, doc.rows[at - 2])) { return }
     let short = line(source, doc.rows[at - 1])
     let stop = at + 1
     let name = ""
@@ -109,15 +109,18 @@ priv fn escaped_contacts(source: str, mut doc: Document, owner: str, at: u64, n:
         if row.opaque || row.intro != 0 || row.level != 0 || row.kind == 2 || row.blank { return }
         let v = line(source, row)
         if telephone(v) && phone_label(v) { break }
-        if v.len() > 80 || authored(v) { return }
-        let email = owner_address(owner)
-        if personal_name(v) && same_mailbox(v, email[0..email.find("@") ?? email.len()]) { name = v.trim() }
+        if v.len() > 80 || (authored(v) && !company(v)) { return }
+        if personal_name(v) {
+            let email = owner_address(owner)
+            let repeated = v.contains(" ") && (short == v || short.starts_with("${v} "))
+            if (owner.is_empty() && repeated) || same_mailbox(v, email[0..email.find("@") ?? email.len()]) { name = v.trim() }
+        }
         stop += 1
     }
     if name.is_empty() || stop >= n || stop - at > 12 || !short.starts_with(name) { return }
     for i in at - 2..stop + 1 {
         doc.rows[i].kind = 3
-        doc.rows[i].proof = if i < at && short == name { 1 } else { 0 }
+        doc.rows[i].proof = if i < at && (owner.is_empty() || short == name) { 1 } else { 0 }
     }
     doc.rows[at].boundary = true
 }
@@ -224,12 +227,17 @@ priv fn branch_office(source: str, mut doc: Document, owner: str, n: u64) {
     }
     if first >= phone || first == low || branch >= stop || !company_name { return }
     let v = line(source, doc.rows[branch])
-    if owner.is_empty() {
-        if stop == n || !disclaimer || !notice_contains(std.text.lower(v), CORPORATESEAT, true) { return }
-    } else if !(register && policy && line(source, doc.rows[site]).contains(" // ") && v.starts_with("*")) &&
-        !(disclaimer && notice_contains(std.text.lower(v), SOCIALNETWORK, true) && line(source, doc.rows[site]).contains(": www.")) { return }
+    let social = disclaimer && notice_contains(std.text.lower(v), SOCIALNETWORK, true) && line(source, doc.rows[site]).contains(": www.")
+    let regional = register && policy && line(source, doc.rows[site]).contains(" // ") && v.starts_with("*")
+    if owner.is_empty() && regional {
+        // A branch label and company address do not identify the writer.
+        company_span(mut doc,first,stop,1,0)
+        return
+    }
+    if !social && !regional && (!owner.is_empty() || stop == n || !disclaimer ||
+        !notice_contains(std.text.lower(v), CORPORATESEAT, true)) { return }
     for j in first..stop {
         doc.rows[j].kind = 3
-        doc.rows[j].proof = if j >= branch && !owner.is_empty() { 1 } else { 0 }
+        doc.rows[j].proof = if j >= branch && (social || !owner.is_empty()) { 1 } else { 0 }
     }
 }

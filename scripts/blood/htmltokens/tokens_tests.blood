@@ -1,0 +1,40 @@
+namespace htmltokens;
+
+test "cursor preserves UTF-8 byte ranges and raw values without allocations" {
+    let src = "☀<a hidden x='>' X='dup' title='&amp;'>ü</a><!-- y --><br/><p"
+    let c = Cursor {}
+    let first = c.next(src) ?? fail std.NotFound {}
+    assert(first.kind == TEXT && first.end == 3)
+    let link = c.next(src) ?? fail std.NotFound {}
+    assert(src[link.start..link.end] == "a")
+    let attrs = src[link.end..link.after-1]
+    assert(attribute(attrs,"X") == .Some(">"))
+    assert(attribute(attrs,"title") == .Some("&amp;"))
+    assert(attribute(attrs,"hidden") == .Some(""))
+    assert(attribute(attrs,"href").is_none())
+    for k in [TEXT,CLOSE,DECL,EMPTY,INCOMPLETE] {
+        let t = c.next(src) ?? fail std.NotFound {}
+        assert(t.kind == k)
+    }
+    assert(c.next(src).is_none())
+}
+
+test "cursor skips markup in raw text and always makes progress" {
+    let src = "<SCRIPT>x <b></scripted><!----></sCRipt>3 < 4 <"
+    let c = Cursor {}
+    for kind in [OPEN,TEXT,CLOSE,TEXT] {
+        let pos = c.at
+        let t = c.next(src) ?? fail std.NotFound {}
+        assert(t.kind == kind && t.after > pos)
+    }
+    assert(c.at == src.len())
+}
+
+test "tape limits bound attributes and preserve raw ranges" {
+    let out: Vec<u32> = []
+    assert(!tokenize("<b a=1 b=2>",mut out,true,8))
+    assert(out.len() <= 8)
+    out.clear()
+    assert(tokenize("<b a=1>",mut out,true,8))
+    assert(out.len() == 8)
+}

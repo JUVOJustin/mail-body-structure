@@ -13,6 +13,33 @@ priv fn inline_image(value: str) -> bool {
     value.starts_with("![") && value.contains("](") && value.ends_with(")")
 }
 
+priv fn copy_markup(value: str) -> bool {
+    let prev: u8 = 0
+    for i in 0..value.len() {
+        let c = value.byte(i)
+        if c >= 128 || c == 9 || c == 92 || c == 96 || c == '*' || c == '_' || c == '[' || c == '@' || (c == 32 && prev == 32) { return true }
+        prev = c
+    }
+    false
+}
+
+// A copy can cross a text/Markdown boundary. Compare the same canonical
+// labels as the public thread index while retaining original byte offsets.
+priv fn same_copy_line(current: str, earlier: str) -> bool {
+    if std.text.eq_fold(current, earlier) { return true }
+    if current.len() > 4096 || earlier.len() > 4096 { return false }
+    if !copy_markup(current) && !copy_markup(earlier) { return false }
+    let key = line_key(current)
+    !key.is_empty() && key == line_key(earlier)
+}
+
+priv struct CopyAlignment {
+    matched: Vec<u64> = []
+    end: u64 = 0
+    trusted: bool = false
+    position: u64 = 0
+}
+
 // The identity link and visibility decisions have different thresholds. A
 // matching opening can identify a copy, but only a complete match releases
 // inline edits. A short greeting or shared footer never identifies a copy.
@@ -40,7 +67,7 @@ priv fn copy_score(source: str, rows: [Row], header: Heading, owner: str, body: 
             work += 1
             let candidate = before[old]
             if candidate.blank { old += 1; continue }
-            if std.text.eq_fold(value, line(body, candidate).trim_view()) { break }
+            if same_copy_line(value, line(body, candidate).trim_view()) { break }
             if score != 0 || top == 1 { return if score >= 4 { score } else { 0 } }
             old += 1
             top += 1
@@ -86,6 +113,25 @@ priv fn release_edits(source: str, mut doc: Document, first: u64, end: u64, owne
     }
 }
 
+// For older history, a copied paragraph can still anchor an answer.
+// Require substantial known text on at least half the non-image rows.
+// A short shared greeting or an isolated closing cannot do so.
+priv fn old_anchors(source: str, rows: [Row], first: u64, matches: [u64]) -> bool {
+    let candidate: u64 = 0
+    let confirmed: u64 = 0
+    let at: u64 = 0
+    for i in first..std.num.min(rows.len()-1, first+512) {
+        let row = rows[i]
+        if row.kind != 2 || row.intro != 0 { break }
+        let text = line(source, row).trim_view()
+        if text.len() < 12 || inline_image(text) { continue }
+        candidate += 1
+        while at < matches.len() && matches[at] < i { at += 1 }
+        if at < matches.len() && matches[at] == i { confirmed += 1 }
+    }
+    confirmed > 0 && confirmed * 2 >= candidate
+}
+
 // Match full earlier messages as ordered subsequences. Keep unmatched lines
 // visible. A sender, several matching rows and a complete copy must agree.
 priv fn refine(source: str, mut doc: Document, thread: std.json.Cursor) {
@@ -94,8 +140,15 @@ priv fn refine(source: str, mut doc: Document, thread: std.json.Cursor) {
     let messages = index.field("messages") ?? return
     let n = doc.rows.len() - 1
     let work: u64 = 0
-    for _ in 0..std.num.min(at, 128) {
-        let prior = (messages.next_elem() ?? .None) ?? return
+    let oldest = at-std.num.min(at, 8)
+    let choices: Vec<CopyAlignment> = []
+    for _ in 0..doc.headers.len() { choices.push(CopyAlignment {}) }
+    for position in 0..at {
+        let prior = (messages.next_elem() ?? .None) ?? break
+        // Identity can refer to any earlier mail, but only the most recent
+        // eight mails can establish an inline reply by whole-copy alignment.
+        if position == oldest { work = 0 }
+        if work > 262144 { continue }
         let sender = std.text.lower(prior.str_or("from", "") ?? "")
 
         let body = prior.str_or("body", "") ?? continue
@@ -107,7 +160,7 @@ priv fn refine(source: str, mut doc: Document, thread: std.json.Cursor) {
         }
         for i in 0..n {
             work += 1
-            if work > 262144 { return }
+            if work > 262144 { break }
             if doc.rows[i].intro == 0 || doc.rows[i].kind != 2 { continue }
             let id = doc.rows[i].intro - 1
             let h = doc.headers[id]
@@ -123,7 +176,7 @@ priv fn refine(source: str, mut doc: Document, thread: std.json.Cursor) {
             }
             let h = doc.headers[id]
             let named = !h.sender.is_empty() && std.text.eq_fold(prior.str_or("author", "") ?? "", h.sender)
-            if h.format == 3 && ((!owner.is_empty() && (owner == sender || sender.is_empty())) || named) && h.copy_size < 4 {
+            if id < choices.len() && h.format == 3 && ((!owner.is_empty() && (owner == sender || sender.is_empty())) || named) {
                 let matched: Vec<u64> = []
                 let k = h.body
                 let complete = true
@@ -134,8 +187,8 @@ priv fn refine(source: str, mut doc: Document, thread: std.json.Cursor) {
                     let found = false
                     while k < n && doc.rows[k].intro == 0 && doc.rows[k].kind == 2 {
                         work += 1
-                        if work > 262144 { return }
-                        if line(source, doc.rows[k]).trim_view() == value {
+                        if work > 262144 { break }
+                        if same_copy_line(line(source, doc.rows[k]).trim_view(), value) {
                             matched.push(k)
                             k += 1
                             found = true
@@ -145,8 +198,18 @@ priv fn refine(source: str, mut doc: Document, thread: std.json.Cursor) {
                     }
                     if !found { complete = false; break }
                 }
-                if complete && matched.len() >= 2 && (!sender.is_empty() || named || matched.len() >= 3) {
-                    release_edits(source, mut doc, h.body, k, owner, matched, !sender.is_empty() || named, h.outlook_end)
+                // Indexed history uses the same three-row minimum as alignedCopy.
+                // With only raw messages, two exact rows and an identity are
+                // the available evidence for protecting an intervening reply.
+                if complete && (matched.len() >= 3 || (matched.len() == 2 &&
+                    (!sender.is_empty() || named) && (try index.field("lines")).is_err())) {
+                    let stronger = matched.len() >= choices[id].matched.len()
+                    let eligible = if position >= oldest {
+                        choices[id].position < oldest || stronger
+                    } else { stronger && old_anchors(source, doc.rows, h.body, matched) }
+                    if eligible {
+                        choices[id] = CopyAlignment { matched: move matched, end: k, position, trusted: !sender.is_empty() || named }
+                    }
                 }
             }
             if doc.limit != 0 {
@@ -163,8 +226,43 @@ priv fn refine(source: str, mut doc: Document, thread: std.json.Cursor) {
                 doc.headers.push(Heading { body: child, format: 0 })
                 doc.rows[child].intro = doc.headers.len()
             }
-
-
+        }
+    }
+    // Decide the longest full copy before making any visibility changes.
+    // Equal-length candidates prefer the nearest prior message.
+    let replay = at
+    for id in 0..choices.len() {
+        let choice = choices[id]
+        let h = doc.headers[id]
+        if choice.matched.is_empty() {
+            if id == 0 && h.format == 3 && !h.forward && h.body < n && doc.rows[h.body].kind == 2 {
+                partial_history(source,mut doc,h.body,index,at)
+                if doc.unmatched > 0 { identify_partial(source,mut doc,thread) }
+            }
+            continue
+        }
+        let owner = reply_owner(header_text(h.sender))
+        release_edits(source, mut doc, h.body, choice.end, owner, choice.matched, choice.trusted, h.outlook_end)
+        if doc.limit != 0 && doc.headers[id].copy_size < 4 { replay = std.num.min(replay, choice.position) }
+    }
+    // A released answer ends the first quoted passage. Test identity on
+    // that passage instead of treating replies as part of the quoted mail.
+    if replay == at { return }
+    let stream = index.field("messages") ?? return
+    for position in 0..at {
+        let prior = (stream.next_elem() ?? .None) ?? return
+        if position < replay { continue }
+        for id in 0..choices.len() {
+            if choices[id].matched.is_empty() || choices[id].position != position || doc.headers[id].copy_size >= 4 { continue }
+            let h = doc.headers[id]
+            let owner = reply_owner(header_text(h.sender))
+            let body = prior.str_or("body", "") ?? continue
+            let before = rows_of(body)
+            let score = copy_score(source, doc.rows, h, owner, body, before, mut work)
+            if score > h.copy_size {
+                doc.headers[id].copy_size = score
+                doc.headers[id].message_id = prior.str_or("id", "") ?? ""
+            }
         }
     }
 }
@@ -253,7 +351,7 @@ priv fn marked_copy(source: str, mut doc: Document, body: str, before: [Row], me
             if old.blank { continue }
             work += 1
             if work > 262144 { return }
-            if std.text.eq_fold(text, line(body, old).trim_view()) {
+            if same_copy_line(text, line(body, old).trim_view()) {
                 hit = true
                 after = idx + 1
                 break
@@ -347,4 +445,28 @@ test "counterexample a changed signer's name cannot extend the prior copy" {
     let opts = "{\"thread\":{\"at\":1,\"index\":{\"messages\":[{\"id\":\"past\",\"body\":\"Would Friday afternoon work for the group?\\n\\nThanks\\nSam\"}]}}}"
     let doc = analyze("> Would Friday afternoon work for the group?\nYes.\n> Thanks\n> Kim", opts, [])
     assert doc.rows[0].kind == 2 && doc.rows[1].kind == 1 && doc.rows[2].kind == 1 && doc.rows[3].kind == 1
+}
+
+test "original normalized quoted links and emphasis keep an inline reply visible" {
+    let source = "Reply below.\nFrom: Kim <k@lab.example>\nSent: Friday, 11 April 2025 09:00\n**Please confirm the date.**\nI will call.\n[Send the forecast.](https://lab.example)\nDo you have the final tally?"
+    let options = "{\"thread\":{\"at\":1,\"index\":{\"messages\":[{\"id\":\"prior\",\"from\":\"k@lab.example\",\"body\":\"Please confirm the date.\\nSend the forecast.\\nDo you have the final tally?\"}]}}}"
+    let doc = analyze(source, options, [])
+    assert doc.headers[0].message_id == "prior"
+    assert doc.rows[3].kind == 2 && doc.rows[4].kind == 1 && doc.rows[5].kind == 2
+}
+
+test "invariant the newest copy in a long thread supports an answer" {
+    let options = "{\"thread\":{\"at\":129,\"index\":{\"messages\":["
+    for _ in 0..128 { options.push("{\"from\":\"m@lab.example\",\"body\":\"Another update.\"},") }
+    options.push("{\"id\":\"last\",\"from\":\"k@lab.example\",\"body\":\"Please ship the package.\\nChange the address.\\nDid the order go through?\"}]}}}")
+    let source = "See below.\r\nFrom: Kay <k@lab.example>\r\nSent: Monday\r\nPlease ship the package.\r\n*Change the address.*\r\nAgreed.\r\nDid the order go through?"
+    let doc = analyze(source, options, [])
+    assert doc.headers[0].message_id == "last"
+    assert doc.rows[4].kind == 2 && doc.rows[5].kind == 1 && doc.rows[6].kind == 2
+}
+
+test "counterexample a changed linked request no longer matches an earlier message" {
+    let options = "{\"thread\":{\"at\":1,\"index\":{\"messages\":[{\"id\":\"prior\",\"body\":\"Please confirm the order.\"}]}}}"
+    let doc = analyze("> [Please cancel the order.](https://lab.example)\nDone.", options, [])
+    assert doc.headers.is_empty() && doc.rows[0].kind == 1 && doc.rows[1].kind == 1
 }

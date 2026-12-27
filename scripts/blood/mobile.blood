@@ -200,7 +200,7 @@ priv fn client_signer(source: str, rows: [Row], at: u64) -> u64 {
 
 priv fn mobile_footer(source: str, mut doc: Document, at: u64) -> bool {
     let n = doc.rows.len() - 1
-    if at + 1 < n && !doc.rows[at + 1].blank && doc.rows[at + 1].kind != 2 && doc.rows[at + 1].intro == 0 { return false }
+    if at + 1 < n && !doc.rows[at + 1].blank && doc.rows[at + 1].kind != 2 && doc.rows[at + 1].level == 0 && doc.rows[at + 1].intro == 0 { return false }
     if !mobile_line(line(source, doc.rows[at])) { return false }
     let end = at + 1
     while end < n && doc.rows[end].blank { end += 1 }

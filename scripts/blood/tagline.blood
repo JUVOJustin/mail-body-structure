@@ -12,19 +12,16 @@ priv fn tagline_notice(text: str) -> bool {
 
 priv fn tagline_history(source: str, rows: [Row], first: u64, image: u64, notice: u64, end: u64, thread: std.json.Cursor, owner: str) -> u32 {
     let at = thread.u64_or("at", 0) ?? return 0
-    if at == 0 || at > 1024 { return 0 }
-    let peers = (thread.field("index") ?? return 0).field("messages") ?? return 0
+    if at == 0 { return 0 }
+    let index = thread.field("index") ?? return 0
     let before = source[rows[first].start..rows[image].start]
     let after = source[rows[notice].start..rows[end - 1].stop]
     let logo = line(source, rows[image]).trim_view()
     let earlier = ""
-    let seen: u64 = 0
     let level: u32 = 0
-    for _ in 0..at {
-        let peer = (peers.next_elem() ?? .None) ?? break
-        if logo_mailbox(peer.str_or("from", "") ?? "") != owner_address(owner) { continue }
-        seen += 1
-        if seen > 8 { break }
+    for candidate in sender_peers(index,at,owner,true) {
+        let records = candidate.records
+        let peer = (records.next_elem() ?? .None) ?? continue
         let body = peer.str_or("body", "") ?? continue
         if body.len() > 262144 || body.is_empty() || source.contains(body.trim_view()) { continue }
         let start = body.find(before) ?? continue

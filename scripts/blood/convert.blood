@@ -1,0 +1,55 @@
+namespace mail
+
+// Both importers produce the same open/text/close stream. The ordinary
+// body API serializes these events immediately. A conversion keeps only
+// the pre-order nodes the renderer needs, with no intermediate JSON tree.
+priv fn begin_body(mut r: Rich, mut out: std.bytes.Bytes) {
+    if r.tree.format.is_empty() {
+        out.push_str("{\"type\":\"document\",\"children\":[")
+    } else {
+        r.tree.nodes.push(RenderNode {})
+    }
+}
+
+priv fn finish_body(mut r: Rich, mut out: std.bytes.Bytes) {
+    if r.tree.format.is_empty() {
+        out.push_str("]}")
+    } else {
+        r.tree.nodes[0].end = r.tree.nodes.len()
+        render_nodes(mut r.tree, 0, false, mut out)
+    }
+}
+
+priv fn convert_mail(source: str, options: [u8], mut out: std.bytes.Bytes) {
+    let opts = std.json.Cursor.new(options)
+    let target = opts.str_or("output", "markdown") ?? "markdown"
+    if target != "markdown" && target != "html" && target != "text" {
+        out.push_str("{\"error\":\"Unsupported mail body output format\"}")
+        return
+    }
+    let r = Rich { tree: RenderTree { format: target } }
+    match opts.str_or("input", "html") ?? "html" {
+        "html" => import_mail_html(source, options, mut r, mut out)
+        "text" => import_mail_text(source, options, mut r, mut out)
+        _ => out.push_str("{\"error\":\"Unsupported mail body input format\"}")
+    }
+}
+
+test "HTML import retains a quote and escaped text for direct Markdown output" {
+    let out = std.bytes.Bytes.new()
+    convert_mail("<p>Now &amp; then</p><blockquote>Before</blockquote>", "{}", mut out)
+    assert (out.to_str() ?? "") == "\"Now & then\\n\\n> Before\""
+}
+
+test "direct text import keeps literal tags and quoted content" {
+    let out = std.bytes.Bytes.new()
+    convert_mail("Now <here>\r\n\r\n> Before", "{\"input\":\"text\",\"output\":\"html\"}", mut out)
+    let value = out.to_str() ?? ""
+    assert value.contains("&lt;here&gt;") && value.contains("blockquote") && value.contains("Before")
+}
+
+test "literal text must not convert HTML attributes to client evidence" {
+    let out = std.bytes.Bytes.new()
+    convert_mail("Draft\n<div class='gmail_signature'>Example</div>", "{\"input\":\"text\",\"output\":\"text\"}", mut out)
+    assert (out.to_str() ?? "").contains("<div class='gmail_signature'>Example</div>")
+}

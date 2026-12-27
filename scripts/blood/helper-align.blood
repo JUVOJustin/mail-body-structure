@@ -1,0 +1,183 @@
+namespace mail
+
+@derive(Copy)
+priv struct MatchedWord {
+    a: u64
+    b: u64
+}
+
+priv struct AlignedRange {
+    kind: str
+    origin: str
+}
+
+// Bounded Myers alignment. At edit distance d, only d+1 diagonals are
+// reachable. A triangular trace stores just those x coordinates for replay.
+priv fn common_words(a: [str], b: [str], limit: u64, mut pairs: Vec<MatchedWord>) -> bool {
+    let prefix: u64 = 0
+    while prefix < a.len() && prefix < b.len() && a[prefix] == b[prefix] {
+        pairs.push(MatchedWord {a:prefix,b:prefix})
+        prefix += 1
+    }
+    let n = a.len()-prefix
+    let m = b.len()-prefix
+    if n == 0 || m == 0 { return n+m <= limit }
+    if n > m + limit || m > n + limit { return false }
+    let max = std.num.min(limit,n+m)
+    let trace: Vec<u32> = [0]
+    for d in 1..max+1 {
+        let start = d*(d-1)/2
+        for j in 0..d+1 {
+            let down = j == 0 || (j != d && trace[start+j-1] < trace[start+j])
+            let x = if down { trace[start+j].to_u64() } else { trace[start+j-1].to_u64()+1 }
+            let y = x+d-j*2
+            while x < n && y < m && a[prefix+x] == b[prefix+y] { x += 1; y += 1 }
+            trace.push(x.to_u32())
+            if x < n || y < m { continue }
+            let tail: Vec<MatchedWord> = []
+            let k = d
+            let col = j
+            while k > 0 {
+                let base = k*(k-1)/2
+                if col > 0 && (col == k || trace[base+col-1] >= trace[base+col]) { col -= 1 }
+                k -= 1
+                let prev = trace[base+col].to_u64()
+                let row = prev+k-col*2
+                while x > prev && y > row {
+                    x -= 1
+                    y -= 1
+                    tail.push(MatchedWord {a:prefix+x,b:prefix+y})
+                }
+                x = prev
+                y = row
+            }
+            for i in 0..tail.len() { pairs.push(tail[tail.len()-i-1]) }
+            return true
+        }
+    }
+    false
+}
+
+priv fn aligned_keys(source: str, side: str) -> Vec<str> {
+    let rows = rows_of(source)
+    let keys: Vec<str> = []
+    let n = rows.len()-1
+    if source.ends_with("\n") || source.ends_with("\r") { n += 1 }
+    for i in 0..n {
+        let raw = source[rows[i].start..rows[i].stop]
+        let words = ""
+        let gap = false
+        for c in std.text.lower(raw).chars() {
+            let ch = if c >= 0xff01 && c <= 0xff5e { std.text.Char(c - 0xfee0) } else { c }
+            if std.text.is_alphanumeric(ch) {
+                if gap { words.push(" "); gap = false }
+                words.push_char(ch)
+            } else { gap = !words.is_empty() }
+        }
+        if words.is_empty() { words = "\x00${side}${i}" }
+        keys.push(move words)
+    }
+    keys
+}
+
+priv struct GapWords {
+    words: Vec<str> = []
+    lines: Vec<u64> = []
+}
+
+priv fn gap_words(keys: [str], from: u64, to: u64) -> GapWords {
+    let tokens = GapWords {}
+    for i in from..to {
+        if keys[i].byte(0) == 0 { continue }
+        for word in keys[i].split(" ") {
+            tokens.words.push(word.clone())
+            tokens.lines.push(i)
+            if tokens.words.len() > 6000 { return tokens }
+        }
+    }
+    tokens
+}
+
+priv fn apply_votes(a: [str], b: [str], owner: [u64], unknown: u64, mut assigned: [u64]) -> bool {
+    let anchors: Vec<MatchedWord> = []
+    if !common_words(a,b,2000,mut anchors) { return false }
+    anchors.push(MatchedWord { a:a.len(),b:b.len() })
+    let start: u64 = 0
+    let next: u64 = 0
+    for pair in anchors {
+        if start < pair.a && next < pair.b {
+            let left = gap_words(a,start,pair.a)
+            let right = gap_words(b,next,pair.b)
+            let matches: Vec<MatchedWord> = []
+            if !left.words.is_empty() && !right.words.is_empty() && left.words.len() + right.words.len() <= 6000 &&
+                common_words(left.words,right.words,400,mut matches) {
+                for token in matches {
+                    let line = right.lines[token.b]
+                    let vote = owner[left.lines[token.a]]
+                    if assigned[line] == unknown { assigned[line] = vote }
+                    else if assigned[line] != vote { assigned[line] = 0 }
+                }
+            }
+        }
+        if pair.b < b.len() { assigned[pair.b] = owner[pair.a] }
+        start = pair.a+1
+        next = pair.b+1
+    }
+    let i: u64 = 0
+    while i < b.len() {
+        if assigned[i] != unknown { i += 1; continue }
+        let first = i
+        while i < b.len() && assigned[i] == unknown { i += 1 }
+        let before = if first == 0 { 0u64 } else { assigned[first-1] }
+        let use = if i == b.len() || assigned[i] == before { before } else { 0u64 }
+        for j in first..i { assigned[j] = use }
+    }
+    true
+}
+
+priv fn align_structure(source: str, args: std.json.Cursor, mut out: std.bytes.Bytes) fails { std.json.Bad } {
+    let input = args.field("structure")?
+    if input.str_or("checksum","")? != checksum(source) { out.push_str("null"); return }
+    let target = args.str_or("to","")?
+    let ranges: Vec<AlignedRange> = [AlignedRange {kind:"",origin:""}]
+    let a = aligned_keys(source,"a")
+    let owner = Vec.filled<u64>(a.len(),0)
+    if input.u64_or("version",0)? == 1 && (try input.field("ranges")) is .Ok(items) {
+        let list = items
+        while (list.next_elem() ?? break) is .Some(item) {
+            let start = item.u64_or("start",a.len()) ?? continue
+            let end = item.u64_or("end",0) ?? continue
+            let kind = item.str_or("kind","") ?? continue
+            if end > a.len() || start >= end || (kind != "forward" && kind != "history" && kind != "signature") { continue }
+            for i in start..end { owner[i] = ranges.len() }
+            ranges.push(AlignedRange {kind,origin:item.str_or("source","")?})
+        }
+    }
+    let assigned: Vec<u64> = []
+    if ranges.len() > 1 {
+        let b = aligned_keys(target,"b")
+        assigned = Vec.filled<u64>(b.len(),ranges.len())
+        if !apply_votes(a,b,owner,ranges.len(),mut assigned) { out.push_str("null"); return }
+    }
+    out.push_str("{\"version\":1")
+    prop(mut out,"checksum",checksum(target))
+    out.push_str(",\"ranges\":[")
+    let i: u64 = 0
+    let first = true
+    while i < assigned.len() {
+        let id = assigned[i]
+        if id == 0 { i += 1; continue }
+        let start = i
+        i += 1
+        while i < assigned.len() && ranges[id].kind == ranges[assigned[i]].kind &&
+            ranges[id].origin == ranges[assigned[i]].origin { i += 1 }
+        if !first { out.push_byte(44) }
+        first = false
+        out.push_str("{\"kind\":")
+        std.json.push_str(mut out,ranges[id].kind)
+        prop(mut out,"source",ranges[id].origin)
+        bounds(mut out,start,i)
+        out.push_byte(125)
+    }
+    out.push_str("]}")
+}

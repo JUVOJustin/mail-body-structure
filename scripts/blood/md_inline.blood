@@ -1,0 +1,161 @@
+namespace mail
+
+priv fn md_flush(mut r: Rich, mut out: std.bytes.Bytes) {
+    if r.run.is_empty() { return }
+    let text = rich_collapse(r.run)
+    r.run.clear()
+    if r.in_image { r.alt.push(text); return }
+    if !r.href.is_empty() { r.label.push(text) }
+    rich_text(mut r, mut out, text)
+    r.tail = text[text.floor_char_boundary(text.len()-std.num.min(text.len(),16))..text.len()].clone()
+}
+
+priv fn md_prefix(tail: str) -> str {
+    if !tail.ends_with("@") && !tail.ends_with("+") { return "" }
+    let prev = tail[0..tail.len()-1]
+    if prev.is_empty() || prev.ends_with(" ") || prev.ends_with("(") || prev.ends_with("[") ||
+        prev.ends_with("{") || prev.ends_with("“") || prev.ends_with("‘") || prev.ends_with("„") {
+        return tail[tail.len()-1..tail.len()].clone()
+    }
+    ""
+}
+
+priv fn md_inline(ev: md.Inline, mut r: Rich, mut out: std.bytes.Bytes) {
+    match ev {
+        .Text { text } => { r.run.push(std.text.from_utf8_slice(text) ?? ""); return }
+        .Break { kind: .Soft } => { r.run.push(" "); return }
+        _ => {}
+    }
+    md_flush(mut r, mut out)
+    if r.in_image {
+        match ev {
+            .EndImage => {
+                r.in_image = false
+                rich_open(mut r, mut out, "img")
+                rich_close(mut r, mut out, rich_image(r.image, r.alt))
+            }
+            .Code { text } => r.alt.push(std.text.from_utf8_slice(text) ?? "")
+            _ => {}
+        }
+        return
+    }
+    match ev {
+        .Open { tag } => rich_open(mut r, mut out, match tag { .Em => "em", .Strong => "strong", .Del => "s" })
+        .Close { .. } => rich_close(mut r, mut out, "")
+        .Html { text } => rich_text(mut r, mut out, rich_collapse(std.text.from_utf8_slice(text) ?? ""))
+        .Code { text } => {
+            rich_open(mut r, mut out, "code")
+            r.run.push(std.text.from_utf8_slice(text) ?? "")
+            md_flush(mut r, mut out)
+            rich_close(mut r, mut out, "")
+        }
+        .Break { .. } => {
+            rich_void(mut r, mut out, "br")
+            r.tail.clear()
+        }
+        .Autolink { kind, text, .. } => {
+            let value = std.text.from_utf8_slice(text) ?? ""
+            let href = match kind { .Email => "mailto:${value}", .Www => "http://${value}", _ => value.clone() }
+            let attrs = rich_anchor(value, href, md_prefix(r.tail), false, r.remove, "")
+            rich_open(mut r, mut out, "a")
+            rich_text(mut r, mut out, value)
+            rich_close(mut r, mut out, attrs)
+            r.tail.clear()
+        }
+        .Link { dest, .. } => {
+            rich_open(mut r, mut out, "a")
+            r.prefix = md_prefix(r.tail)
+            r.href = std.text.from_utf8_lossy(dest)
+            r.label.clear()
+            r.has_image = false
+        }
+        .EndLink => {
+            let attrs = rich_anchor(r.label, r.href, r.prefix, r.has_image, r.remove, "")
+            r.href.clear()
+            rich_close(mut r, mut out, attrs)
+        }
+        .Image { dest, .. } => {
+            r.image = std.text.from_utf8_lossy(dest)
+            r.in_image = true
+            r.has_image = true
+            r.alt.clear()
+        }
+        _ => {}
+    }
+}
+
+priv fn md_inlines(text: [u8], mut parser: md.Inlines, mut r: Rich, mut out: std.bytes.Bytes, cell: bool, trailing: bool) {
+    r.tail.clear()
+    if cell { parser.parse_cell(text) { ev => md_inline(ev, mut r, mut out) } }
+    else if !r.limited && std.bytes.find_byte(text, 0, text.len(), 92) < text.len() {
+        let start: u64 = 0
+        parser.parse(text) { ev =>
+            if ev is .Break { kind: .Hard } {
+                let stop = std.bytes.find_byte(text, start, text.len(), 10)
+                let end = stop
+                while end > start && (text[end-1] == 32 || text[end-1] == 9) { end -= 1 }
+                let _ = md_escaped(text[start..end], mut r, mut out)
+                start = std.num.min(stop+1, text.len())
+            }
+            md_inline(ev, mut r, mut out)
+        }
+        if md_escaped(text[start..text.len()], mut r, mut out) { return }
+    } else { parser.parse(text) { ev => md_inline(ev, mut r, mut out) } }
+    if trailing { r.run.push(" ") }
+    md_flush(mut r, mut out)
+}
+
+// An escaped punctuation mark is its own text node. Retain the source
+// boundaries only when the run consists entirely of plain, escaped text.
+priv fn md_escaped(bytes: [u8], mut r: Rich, mut out: std.bytes.Bytes) -> bool {
+    if bytes.len() <= r.run.len() || bytes.len() == 0 { return false }
+    let text = std.text.from_utf8_slice(bytes) ?? return false
+    let escapes: Vec<u64> = []
+    let i: u64 = 0
+    let n: u64 = 0
+    while i < text.len() {
+        if n == r.run.len() { return false }
+        if text.byte(i) == 92 && i+1 < text.len() && text.byte(i+1) < 128 && r.run.byte(n) != 92 {
+            escapes.push(i)
+            i += 1
+        }
+        if text.byte(i) != r.run.byte(n) { return false }
+        i += 1
+        n += 1
+    }
+    if n != r.run.len() || escapes.is_empty() { return false }
+    let start: u64 = 0
+    for slash in escapes {
+        md_plain(mut r, mut out, text[start..slash])
+        rich_text(mut r, mut out, text[slash+1..slash+2])
+        start = slash+2
+    }
+    md_plain(mut r, mut out, text[start..text.len()])
+    r.run.clear()
+    true
+}
+
+priv fn md_plain(mut r: Rich, mut out: std.bytes.Bytes, text: str) {
+    rich_text(mut r, mut out, rich_collapse(text))
+}
+
+priv fn test_markdown_text(source: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(512)
+    markdown_body(source, "", mut out)
+    std.text.from_utf8_slice(out.view_of()) ?? ""
+}
+
+test "original escaped punctuation before a hard break keeps text boundaries" {
+    let s = test_markdown_text("Plan\\*\\*  \nDone")
+    assert s.contains("\"value\":\"*\"},{\"type\":\"text\",\"value\":\"*\"") && s.contains("\"tag\":\"br\"")
+}
+
+test "invariant escaped punctuation on both sides of a CRLF hard break" {
+    let s = test_markdown_text("Status\\:  \r\nNext\\!")
+    assert s.contains("\"value\":\":\"") && s.contains("\"value\":\"!\"") && s.contains("\"tag\":\"br\"")
+}
+
+test "counterexample backslash inside code before a hard break is literal" {
+    let s = test_markdown_text("`Status\\:`  \nDone")
+    assert s.contains("\"value\":\"Status\\\\:\"") && s.contains("\"tag\":\"br\"")
+}

@@ -1,0 +1,171 @@
+namespace mail
+
+priv struct HtmlContact {
+    row: u64
+    start: u64
+    end: u64
+    href: str
+}
+
+// Paragraph boundaries and link destinations convey layout and recurrence
+// evidence, but they are absent from the returned text. Retain the row map
+// and transfer only the signature decision, never offsets or link targets.
+priv fn projected_card(p: Projection, mut doc: Document, options: [u8]) {
+    let n = doc.rows.len()-1
+    if n < 4 || n > 128 || p.text.len() > 65536 || p.anchors.len() >= 32 { return }
+    if p.anchors.is_empty() && !p.text.contains("@") && !p.text.contains("www.") && !p.text.contains("://") { return }
+    let end = n
+    while end > 0 && (doc.rows[end-1].kind == 2 || doc.rows[end-1].blank) { end -= 1 }
+    let first = end
+    let phone = false
+    let site = false
+    let locality = false
+    let rule = false
+    for i in 0..end {
+        let row = doc.rows[i]
+        if row.opaque || row.level != 0 || row.intro != 0 { return }
+        let v = line(p.text,row).trim_view()
+        if graphic_rule(v) || signoff(v) {
+            first = i
+            rule = graphic_rule(v)
+            phone = false
+            site = false
+            locality = false
+        } else if telephone(v) { phone = true }
+        else if v.starts_with("www.") || web(v) { site = true }
+        else if postal_locality(v) { locality = true }
+    }
+    if first == end {
+        if phone && p.paragraphs.len() >= end {
+            for j in 0..end { if doc.rows[j].kind == 3 && doc.rows[j].proof == 4 { doc.rows[j].proof = 1 } }
+        }
+        return
+    }
+    if first == 0 || (!rule && (!phone || !site || !locality)) || (rule && p.anchors.is_empty()) { return }
+    if !rule {
+        let own_block = false
+        for row in p.paragraphs { if row == first { own_block = true; break } }
+        if !own_block { return }
+    }
+    let opts = std.json.Cursor.new(options)
+    let owner = std.text.lower(owner_address(opts.str_or("from","") ?? "").to_owned())
+    if (try opts.field("thread")) is .Ok(thread) {
+        if owner.is_empty() { owner = std.text.lower(owner_address(thread.str_or("from","") ?? "").to_owned()) }
+    }
+    let alternate = ""
+    let normalized = ""
+    let mapping: Vec<u64> = []
+    let row: u64 = 0
+    let para: u64 = 0
+    let link: u64 = 0
+    let cut: u64 = 0
+    let local_site = end
+    for i in 0..end {
+        if i > 0 { alternate.push("\n"); row += 1; if rule { normalized.push("\n") } }
+        if para < p.paragraphs.len() && p.paragraphs[para]+1 == i {
+            para += 1
+            if !doc.rows[i-1].blank && !doc.rows[i].blank { alternate.push("\n"); row += 1 }
+        }
+        if i == first { cut = alternate.len() }
+        mapping.push(row)
+        let at = doc.rows[i].start
+        let stop = doc.rows[i].stop
+        while link < p.anchors.len() && p.anchors[link].row == i {
+            let a = p.anchors[link]
+            if a.start < at || a.end > stop { return }
+            let label = p.text[a.start..a.end]
+            alternate.push(p.text[at..a.start])
+            alternate.push("[${label}](${a.href})")
+            if rule {
+                normalized.push(p.text[at..a.start])
+                let target = std.text.ascii_lower_str(a.href)
+                if target.starts_with("mailto:") && !target.contains("?") { normalized.push(target[7..target.len()]) }
+                else if target.starts_with("tel:") && telephone(target[4..target.len()]) { normalized.push(target[4..target.len()]) }
+                else if web(target) { normalized.push(target) }
+                else {
+                    if target.starts_with("#") && target.len() > 1 && a.start == doc.rows[i].start && a.end == stop &&
+                        notice_exact(std.text.lower(label),CONTACTWEBLABEL) { local_site = i }
+                    normalized.push(label)
+                }
+            }
+            at = a.end
+            link += 1
+        }
+        alternate.push(p.text[at..stop])
+        if rule { normalized.push(p.text[at..stop]) }
+    }
+    if rule {
+        let rows = rows_of(normalized)
+        let proof = html_card(normalized,rows,first,end,owner,doc.layout,local_site)
+        if proof == 0 { return }
+        if (try opts.field("thread")) is .Ok(thread) {
+            if confirmed_html_text(alternate[cut..alternate.len()],thread,owner) { proof = 0 }
+        }
+        for i in first..end { doc.rows[i].kind = 3; doc.rows[i].proof = proof }
+        return
+    }
+    let candidate = analyze(alternate,options,[])
+    if candidate.rows[mapping[first]].kind != 3 { return }
+    let strong = false
+    for i in first..end {
+        let r = candidate.rows[mapping[i]]
+        if r.kind == 3 && r.proof == 0 { strong = true }
+    }
+    for i in first..end {
+        let r = candidate.rows[mapping[i]]
+        if r.kind == 2 { return }
+        let proof = r.proof
+        if r.kind == 3 && strong {
+            if p.strike > first && p.strike <= end { proof = 3 }
+            else if proof == 3 { proof = 1 }
+        }
+        doc.rows[i].kind = r.kind
+        doc.rows[i].proof = proof
+    }
+    for a in p.anchors {
+        if a.row <= first || a.row+1 != end || !web(a.href) { continue }
+        let label = line(p.text,doc.rows[a.row]).trim_view()
+        if label == p.text[a.start..a.end] && !notice_exact(std.text.lower(label),SOCIALNETWORK) && !web(label) {
+            doc.rows[a.row].kind = 1
+            doc.rows[a.row].proof = 0
+        }
+    }
+}
+
+test "original linked phone and mailbox confirm a ruled identity" {
+    let p = project("<p>Fine.</p><p>────<br>Tori Lane<br><a href='mailto:tori@dock.test'>Email</a><br><a href='tel:+12025550129'>Call</a></p>")
+    let d = analyze_html(mut p,"{\"from\":\"tori@dock.test\"}")
+    assert d.rows[0].kind == 1 && d.rows[1].kind == 3 && d.rows[4].proof == 4
+    assert p.text == "Fine.\n────\nTori Lane\nEmail\nCall"
+}
+
+test "invariant contact order and spelling do not change sender evidence" {
+    let p = project("<p>All set.</p><p>━━━━<br>Tori Lane<br><a href='tel:+12025550129'>Phone</a><br><a href='mailto:tori@dock.test'>Mail</a></p>")
+    let d = analyze_html(mut p,"{\"from\":\"tori@dock.test\"}")
+    assert d.rows[0].kind == 1 && d.rows[1].kind == 3 && d.rows[4].proof == 4
+    assert p.text == "All set.\n━━━━\nTori Lane\nPhone\nMail"
+}
+
+test "counterexample a ruled referral is visible even with contact links" {
+    let p = project("<p>Ask this person:</p><p>────<br>Tori Lane<br><a href='mailto:tori@dock.test'>Email</a><br><a href='tel:+12025550129'>Call</a></p>")
+    let d = analyze_html(mut p,"{\"from\":\"tori@dock.test\"}")
+    for j in 0..5 { assert d.rows[j].kind == 1 }
+}
+
+test "original separate closing paragraph and linked profile keep layout evidence" {
+    let p = project("<p>New paint.</p><p>Best regards</p><p>Tori Lane<br>Anchor Paint<br>Canal 20<br>20149 Dockside<br>+49 30 555 0142<br>www.dock.test<br><a href='https://linkedin.example/in/tori'>LinkedIn</a></p>")
+    let d = analyze_html(mut p,"{\"from\":\"tori@dock.test\"}")
+    assert d.rows[0].kind == 1 && d.rows[1].kind == 3 && d.rows[8].proof == 1
+}
+
+test "invariant separate closing without the optional profile keeps the card visible" {
+    let p = project("<p>All set.</p><p>Kind regards</p><p>Tori Lane<br>Anchor Paint<br>Canal 20<br>20149 Dockside<br>+49 30 555 0142<br>www.dock.test</p>")
+    let d = analyze_html(mut p,"{\"from\":\"tori@dock.test\"}")
+    assert d.rows[0].kind == 1 && d.rows[1].kind == 3 && d.rows[7].proof == 1
+}
+
+test "counterexample a standalone action link after a card remains authored" {
+    let p = project("<p>All set.</p><p>Kind regards</p><p>Tori Lane<br>Anchor Paint<br>Canal 20<br>20149 Dockside<br>+49 30 555 0142<br>www.dock.test<br><a href='https://dock.test/design'>Open plans</a></p>")
+    let d = analyze_html(mut p,"{\"from\":\"tori@dock.test\"}")
+    assert d.rows[0].kind == 1 && d.rows[7].proof == 1 && d.rows[8].kind == 1
+}

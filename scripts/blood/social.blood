@@ -123,6 +123,7 @@ priv fn fold_profiles(source: str, mut doc: Document, owner: str) {
     if last >= end { return }
     let trailing = !line(source, doc.rows[last]).trim_view().starts_with("[![")
     if trailing {
+        if owner.is_empty() { return }
         end = last
         last = social_previous(doc.rows, end)
     }
@@ -171,6 +172,24 @@ priv fn fold_profiles(source: str, mut doc: Document, owner: str) {
         start = salutation
         let at = owner.find("@") ?? 0
         separate = !word(ROLEMAILBOX_WORDS, owner[0..at])
+        if owner.is_empty() {
+            for item in links.split("|") {
+                let cut = item.find("](") ?? break
+                if item[0..cut].trim_view().contains(" ") { separate = false }
+            }
+            for i in site+1..end {
+                if doc.rows[i].blank { continue }
+                let v = line(source,doc.rows[i])
+                let middle = v.rfind("](") ?? break
+                let url = std.url.parse_view(v[middle+2..v.len()-1]) ?? break
+                let host = comparable(url.host)
+                let network = false
+                for part in host.to_owned().split(".") {
+                    if notice_exact(std.text.lower(part),SOCIALNETWORK) { network = true; break }
+                }
+                if !network { separate = false }
+            }
+        }
     }
     for i in start..end {
         if doc.rows[i].opaque || doc.rows[i].intro != 0 || doc.rows[i].level != 0 { return }
@@ -180,7 +199,7 @@ priv fn fold_profiles(source: str, mut doc: Document, owner: str) {
         doc.rows[i].proof = if solid { 0 } else { 1 }
     }
     if separate { doc.rows[team].boundary = true }
-    if start == above { doc.rows[site].boundary = true }
+    if start == above && !owner.is_empty() { doc.rows[site].boundary = true }
 }
 
 test "original independent social accounts match the sender and team" {

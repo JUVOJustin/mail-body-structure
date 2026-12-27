@@ -1,7 +1,7 @@
 import { Buffer } from "node:buffer";
 
 import { anyOf } from "../../dist/lexicon/catalog.js";
-import { messageReferenceLabel } from "../../dist/lexicon/company.js";
+import { messageReferenceLabel, postBox } from "../../dist/lexicon/company.js";
 import { academicTitle } from "../../dist/lexicon/contact.js";
 import * as legal from "../../dist/lexicon/legal.js";
 import * as notices from "../../dist/lexicon/notices.js";
@@ -133,6 +133,7 @@ export const programs = (name, patterns) => {
 const terms = (item) => Object.values(item.terms).filter(Array.isArray).flat();
 
 const concepts = [
+  postBox,
   academicTitle,
   legal.thisMessage,
   legal.personalOpinion,
@@ -144,6 +145,7 @@ const concepts = [
   legal.footerPageLabel,
   firstPerson,
   legal.noticeFraming,
+  legal.reviewRequest,
   legal.changeRequest,
   legal.exampleFraming,
   legal.privacyNotice,

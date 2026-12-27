@@ -136,9 +136,10 @@ priv fn reply_header(source: str, rows: [Row], first: u64, limit: u64, marked: b
             continue
         }
         let next = i + 1
-        while next < limit && rows[next].blank { next += 1 }
+        while next < limit && (rows[next].blank ||
+            (depth > 0 && rows[next].level == depth && line(source,rows[next]).trim_view().is_empty())) { next += 1 }
         if next >= limit { return .None }
-        let quoted = rows[next].level > depth
+        let quoted = rows[next].level > depth || (depth > 0 && rows[next].level == depth && rows[first].start > 0 && line(source,rows[first]).ends_with("  "))
         if !quoted && (!joined.contains("@") || stamped_time(joined) == 0) { return .None }
         let value = header_text(joined).replace("< ", "<")
         if attribution(value, i + 1) is .Some(h) { return .Some(move h) }
@@ -152,4 +153,19 @@ priv fn reply_header(source: str, rows: [Row], first: u64, limit: u64, marked: b
         break
     }
     .None
+}
+
+test "original blank quote before nested attribution body" {
+    let v = "Reply.\n\n> On Monday, Jo wrote:\n>\n>> Where is it?"
+    let doc = analyze(v,"",[])
+    assert doc.rows[0].kind == 1 && doc.rows[2].kind == 2 && doc.rows[4].kind == 2
+}
+test "invariant Markdown hard break before quoted body" {
+    let v = "Reply.\r\n\r\n> On Tuesday, Jo wrote:  \r\n> Is it ready?"
+    let doc = analyze(v,"",[])
+    assert doc.rows[0].kind == 1 && doc.rows[2].kind == 2 && doc.rows[3].kind == 2
+}
+test "counterexample authored questions following quoted intro" {
+    let doc = analyze("Reply.\n\n> On Tuesday, Jo wrote:  \nWhat should we do?","",[])
+    assert doc.rows[0].kind == 1 && doc.rows[3].kind == 1
 }

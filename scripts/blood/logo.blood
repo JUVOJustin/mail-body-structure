@@ -40,8 +40,8 @@ priv fn logo_card(source: str, rows: [Row], first: u64, end: u64, sender: str) -
                 if channel_mismatch(lower) || !telephone(target[4..target.len()]) { return .None }
                 phone = true
             } else if target.starts_with("mailto:") {
-                if channel_mismatch(lower) || target[7..target.len()] != sender { return .None }
-                card.own_mail = true
+                if !target.contains("@") || channel_mismatch(lower) || (!sender.is_empty() && target[7..target.len()] != sender) { return .None }
+                card.own_mail = !sender.is_empty()
                 card.mail = true
             } else if web(target) {
                 if lower[0..cut].contains("@") { return .None }
@@ -108,21 +108,18 @@ priv fn copied_logo_context(source: str, rows: [Row], first: u64) -> u32 {
 
 priv fn logo_history(source: str, rows: [Row], card: LogoCard, thread: std.json.Cursor, sender: str) -> u32 {
     let at = thread.u64_or("at", 0) ?? return 0
-    if at > 1024 || sender.is_empty() || sender != (thread.str_or("from", "") ?? "") { return 0 }
+    if sender.is_empty() || sender != (thread.str_or("from", "") ?? "") { return 0 }
     let index = thread.field("index") ?? return 0
-    let messages = index.field("messages") ?? return 0
     let before = social_previous(rows, card.first)
     let heading = line(source, rows[before]).trim_view().ends_with(":")
     let copied = copied_logo_context(source, rows, card.first)
     let evidence: u32 = 0
-    let seen: u64 = 0
-    for k in 0..at + 32 {
-        let item = (messages.next_elem() ?? .None) ?? break
-        if k == at || logo_mailbox(item.str_or("from", "") ?? "") != sender { continue }
+    for candidate in sender_peers(index,at,sender,false) {
+        let k = candidate.at
+        let records = candidate.records
+        let item = (records.next_elem() ?? .None) ?? continue
         let body = item.str_or("body", "") ?? continue
         if body.is_empty() || body.len() > 262144 || !body.contains("![") { continue }
-        seen += 1
-        if seen > 8 { break }
         let tail = rows_of(body)
         let n = tail.len() - 1
         let j = n
@@ -206,7 +203,7 @@ priv fn fold_logo(source: str, mut doc: Document, owner: str, options: [u8]) {
     }
     let strong = evidence == 3 || (card.own_mail && !heading)
     if !strong && !doc.layout { return }
-    if !strong && !card.mail && sender.is_empty() && options.is_empty() { return }
+    if !strong && !card.mail && sender.is_empty() && (try config.field("thread")).is_err() { return }
     let start = if strong { first } else if heading || card.mail { card.contact } else { card.name }
     if heading && evidence == 0 { return }
     for i in start..end {

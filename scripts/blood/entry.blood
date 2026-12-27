@@ -16,19 +16,27 @@ priv fn render_html(source: str, options: [u8], mut out: std.bytes.Bytes) {
     out.push_str("]}")
 }
 
-// One ABI for native and Worker hosts. A short output buffer reports the exact
-// required length. Callers retry only when a response exceeds their scratch.
+// The native and Worker bindings share dispatch and serialization.
 @export("mail_parse")
 pub fn parse(kind: u32, bytes: [u8], options: [u8], mut dest: [u8]) -> u32 {
     let op = kind
     let source = std.text.from_utf8_slice(bytes) ?? return 0
     let out = std.bytes.Bytes.with_capacity(512 + source.len() + std.num.min(source.len(), 65536))
     if op == 2 { render_html(source, options, mut out) }
+    else if op == 11 { public_helper(source, options, mut out) }
     else if op == 3 { snapshot(source, options, mut out) }
     else if op == 6 { serialize(source, options, mut out) }
     else if op == 7 { annotate(source, options, mut out) }
     else if op == 8 { strip_annotations(source, mut out) }
-    else if op == 5 { render_html(md.to_html_with(source, md.Options.gfm()), options, mut out) }
+    else if op == 12 || op == 13 { render_tree(source, options, op, mut out) }
+    else if op == 9 { rich_body(source, options, mut out) }
+    else if op == 10 { rich_html(source, options, mut out) }
+    else if op == 5 { markdown_body(source, options, mut out) }
+    else if op == 14 { rich_input(source, options, mut out) }
+    else if op == 15 { html_helper(source, options, mut out) }
+    else if op == 16 { mention_api(source, options, mut out) }
+    else if op == 18 { convert_mail(source, options, mut out) }
+    else if op == 17 { adapt_text(source, options, mut out) }
     else {
         let doc = analyze(source, options, [])
         if op == 1 { document(source, doc, plain_links(source, doc), mut out) }
@@ -36,9 +44,7 @@ pub fn parse(kind: u32, bytes: [u8], options: [u8], mut dest: [u8]) -> u32 {
         else { return 0 }
     }
     let result = out.view_of()
-    if result.len() <= dest.len() {
-        std.slice.copy_bytes(mut dest, result)
-    }
+    deliver(result, mut dest)
     result.len().to_u32()
 }
 

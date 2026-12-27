@@ -75,7 +75,8 @@ priv fn legal_row(text: str) -> bool {
     let colon = lower.find(":") ?? lower.len()
     if colon < lower.len() {
         let label = lower[0..colon].trim_view()
-        let rest = text[colon + 1..text.len()].trim_view()
+        let delimiter = text.find(":") ?? return false
+        let rest = text[delimiter + 1..text.len()].trim_view()
         if notice_exact(label, OFFICER) && registered_officer(rest) { return true }
         if notice_exact(label, CORPORATESEAT) && registered_office(rest) { return true }
         if word(REGISTERNUMBERLABEL_WORDS, label) && notice_contains(lower, NUMBERWORD, false) &&

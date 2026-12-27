@@ -1,0 +1,424 @@
+namespace mail
+
+priv fn post_script(s: str) -> bool {
+    if !s.starts_with("p") { return false }
+    let i: u64 = 1
+    if i < s.len() && s.byte(i) == '.' { i += 1 }
+    if i < s.len() && s.byte(i) == ' ' { i += 1 }
+    if i >= s.len() || s.byte(i) != 's' { return false }
+    i += 1
+    if i < s.len() && s.byte(i) == '.' { i += 1 }
+    i == s.len() || s.byte(i) == ':' || s.byte(i) == ' ' || s.byte(i) == 9 || s[i..s.len()].starts_with("：")
+}
+
+priv fn service_link(s: str) -> bool {
+    if !s.contains("/") || units(s) > 4096 { return false }
+    let v = std.text.lower(s)
+    if v.contains("teams.microsoft.com/l/meetup-join") || v.contains("teams.microsoft.com/meet/") ||
+       v.contains("teams.live.com/meet/") || v.contains("aka.ms/jointeamsmeeting") || v.contains("meet.google.com/") { return true }
+    let i: u64 = 0
+    while i < v.len() {
+        let c = v.byte(i)
+        if c == '.' && v[i..v.len()].starts_with(".webex.com/") {
+            let at = i+11
+            for _ in 0..5 {
+                if v[at..v.len()].starts_with("j.php") || v[at..v.len()].starts_with("meet/") { return true }
+                let next = v.find_from("/",at) ?? break
+                if next == at || v[at..next].contains(" ") || v[at..next].contains("\n") { break }
+                at = next+1
+            }
+        }
+        if (c == 'z' || c == 'm') && (i == 0 || v.byte(i-1) == '.' || v.byte(i-1) == '/' || v.byte(i-1) == '@') {
+            let rest = v[i..v.len()]
+            if rest.starts_with("zoom.us/j/") || rest.starts_with("zoom.us/my/") ||
+                rest.starts_with("zoom.us/w/") || rest.starts_with("meet.jit.si/") { return true }
+        }
+        i += 1
+    }
+    false
+}
+
+priv fn dial_name(label: str) -> bool {
+    let v = label.replace("/"," ").replace("|"," ").replace(":"," ").replace("."," ").trim()
+    let first = v.find(" ") ?? v.len()
+    word(PHONELABEL_WORDS,v[0..first]) || word(ADDRESSLABEL_WORDS,v[0..first])
+}
+
+priv fn script_request(text: str, terms: str, exclusions: str) -> bool {
+    for term in terms.split("|") {
+        if term.is_empty() { continue }
+        let at: u64 = 0
+        while at < text.len() {
+            let start = text.find_from(term,at) ?? break
+            let blocked = for excluded in exclusions.split("|") {
+                if !excluded.is_empty() && text[0..start].ends_with(excluded) { break true }
+            } else { false }
+            if !blocked { return true }
+            at = start+term.len()
+        }
+    }
+    false
+}
+
+priv fn row_request(v: str) -> bool {
+    if !std.text.is_ascii(v) && (has_term(REQUESTCJK_WORDS,v) || has_term(REQUESTKO_WORDS,v) ||
+        script_request(v,REQUESTJA_WORDS,REQUESTJAEXCLUDED_WORDS) ||
+        script_request(v,REQUESTZH_WORDS,REQUESTZHEXCLUDED_WORDS)) { return true }
+    notice_contains(v,NOTICEREQUESTS,false)
+}
+
+priv fn row_registry(s: str) -> bool {
+    if !digit(s) { return false }
+    let split = s.find(":") ?? s.len()
+    let label = s[0..split].trim()
+    if split < s.len() {
+        let compact = label.replace(".","").replace("-","")
+        if word(TAXNUMBERLABEL_WORDS,label) || word(TAX_WORDS,label) || word(TAX_WORDS,compact) ||
+            word(TAX_WORDS,label.replace("-"," ")) || word(REGISTERNUMBERLABEL_WORDS,label) ||
+            word(REGISTERCOURT_WORDS,label) || word(REGISTRY_WORDS,label) { return true }
+    }
+    if notice_contains(s,REGISTRATIONSENTENCE,false) && units(s) <= 400 && decimal_key(s).len() >= 5 {
+        return notice_contains(label,REGISTRATIONSENTENCE,false) && !row_request(s) &&
+            !notice_contains(s,FIRSTPERSON,false) && !notice_contains(s,REGISTERCHANGE,false) &&
+            !notice_contains(s,NEWOROLD,false)
+    }
+    if notice_contains(s,REGISTERLEAD,true) && has_term(REGISTERCOURT_WORDS,s) { return decimal_key(s).len() >= 4 }
+    false
+}
+
+priv fn script_referral(s: str) -> bool {
+    if std.text.is_ascii(s) { return false }
+    let japanese = s.trim_matches("。").trim_matches("．").trim_matches(".")
+    for term in REFERRALJA_WORDS.split("|") {
+        if !term.is_empty() && japanese.ends_with(term) { return true }
+    }
+    let chinese = s.trim_matches("。").trim_matches("：").trim_matches(":")
+    for term in REFERRALZH_WORDS.split("|") {
+        if !term.is_empty() && chinese.ends_with(term) { return true }
+    }
+    false
+}
+
+priv fn row_disclaimer(text: str) -> bool {
+    let private = notice_contains(text,CONFIDENTIALTOPIC,false)
+    let heading = has_term(DISCLAIMERHEADING_WORDS,text)
+    if heading && units(text) >= 26 && has_term(CJKFRAME_WORDS,text) &&
+        (has_term(CJKRECIPIENT_WORDS,text) || has_term(CJKMISTAKE_WORDS,text)) { return true }
+    let third = notice_contains(text,UNAUTHORISEDTHIRDPARTY,false)
+    if !private && (!third || !notice_contains(text,THISMESSAGE,false)) { return false }
+    if notice_contains(text,POLISHTOPIC,false) && units(text) < 80 { return false }
+    let mistake = notice_contains(text,DELIVERYERROR,false) || notice_contains(text,ENGLISHDELIVERY,false)
+    if !mistake && !notice_contains(text,RECIPIENTRESTRICTION,false) { return false }
+    let at: u64 = 0
+    while at < text.len() {
+        let stop = at
+        while stop < text.len() {
+            let c = text.byte(stop)
+            if (c == '.' || c == '!' || c == ';') && (stop+1 == text.len() || text.byte(stop+1) == 32) { break }
+            stop += 1
+        }
+        let part = text[at..stop].trim_view()
+        at = stop+1
+        if notice_contains(part,FIRSTPERSON,true) { return false }
+        if !notice_contains(part,NOTICEREQUESTS,false) || notice_contains(part,NOTICEFRAMING,false) ||
+            notice_contains(part,PROHIBITED,false) || notice_contains(part,RISKNOUNS,false) { continue }
+        if !mistake || (!notice_contains(part,MISDELIVERYACTION,false) &&
+            !notice_contains(part,MISDELIVERYREMEDY,false) &&
+            (notice_request(part) || !notice_contains(part,NOTICEREQUESTS,true))) { return false }
+    }
+    true
+}
+
+priv fn editorial_footer(row: str, text: str) -> bool {
+    if template_notice(row) || row_registry(text) { return true }
+    if row.contains("](") && notice_contains(text,POLICYLINKLEAD,false) && notice_contains(text,POLICYPAGE,false) &&
+        !notice_contains(text,CHANGEREQUEST,false) && !notice_contains(text,MARKETINGCORRECTION,false) {
+        let start = row.rfind(")") ?? return false
+        let tail = row[start+1..row.len()].trim_view()
+        if tail.is_empty() || tail.starts_with(".") || !notice_contains(text,CONFIDENTIALTOPIC,false) { return true }
+    }
+    row_disclaimer(text)
+}
+
+priv fn unknown_field(input: str, original: str) -> bool {
+    if web(input) { return false }
+    let v = input.replace("*","").replace("_","").replace("：",":").trim()
+    let colon = v.find(":") ?? return false
+    if colon == 0 || colon > 100 || !std.text.is_alphabetic(std.text.decode_char(v,0).c) { return false }
+    let label = v[0..colon].trim_view()
+    let value = v[colon+1..v.len()].trim_view()
+    if value.is_empty() || units(label) > 25 { return false }
+    let words: u64 = 1
+    for ch in label.chars() {
+        if ch == 32 { words += 1 }
+        else if ch != 46 && ch != 45 && ch != 47 && !std.text.is_alphabetic(ch) && !(ch >= 768 && ch <= 879) { return false }
+    }
+    if words > 3 { return false }
+    let first = label[0..(label.find(" ") ?? label.len())]
+    let stop = first.len()
+    while stop > 0 && first.byte(stop-1) == '.' { stop -= 1 }
+    if word(PHONELABEL_WORDS,first[0..stop]) && !value.contains("#") &&
+        (telephone(value) || value.contains("](tel:")) { return false }
+    if (notice_exact(label,PAGELINKLABEL) || notice_exact(label,LEGALNOTICEHEADING) || notice_exact(label,POLICYPAGE)) &&
+        (value.contains("http") || value.contains("www.")) { return false }
+    if notice_exact(label,CORPORATESEAT) || notice_exact(label,OFFICER) {
+        if (notice_exact(label,CORPORATESEAT) && digit(value)) || legal_row(original) { return false }
+        let start = original.find(":") ?? return false
+        for part in original[start+1..original.len()].clone().split(" ") {
+            if part.len() >= 3 && std.text.is_ascii_lower(part.byte(0)) &&
+                std.text.is_ascii_lower(part.byte(1)) && std.text.is_ascii_lower(part.byte(2)) && !word(CONJUNCTION_WORDS,part) &&
+                !word(PARTICLE_WORDS,part) { return true }
+        }
+        return false
+    }
+    if word(CONTACTMAILLABEL_WORDS,first) && value.contains("@") { return false }
+    if (notice_exact(first,CONTACTWEBLABEL) || notice_exact(first,SOCIALNETWORK)) &&
+        (value.contains("](") || value.contains("http") || value.contains("www.")) { return false }
+    if notice_exact(label,CORPORATESEAT) || notice_exact(label,OFFICER) || word(REGISTRY_WORDS,label) ||
+        word(REGISTERCODE_WORDS,label) || word(REGISTERCOURT_WORDS,label) || word(TAX_WORDS,label) ||
+        word(REGISTERNUMBERLABEL_WORDS,label) || notice_exact(label,REGISTERWORD) || legal_row(input) { return false }
+    if word(ADDRESSLABEL_WORDS,label) && digit(value) && value.len() <= 100 { return false }
+    if digit(value) && !has_term(DELIVERY_WORDS,label) && !notice_contains(label,REFLABELS,false) {
+        let last = value.rfind(":") ?? value.len()
+        if last < value.len() {
+            let at = value[0..last].rfind(" ") ?? 0
+            if dial_name(value[at..last]) && telephone(value[last+1..value.len()]) { return false }
+        }
+        if notice_contains(label,OFFICELABEL,true) && decimal_key(value).len() >= 11 &&
+            (value.contains("+") || value.contains(" 0")) { return false }
+    }
+    true
+}
+
+priv fn reference_field(s: str) -> bool {
+    if !digit(s) || units(s) > 80 || registered_number(s) || legal_row(s) || postal_locality(s) ||
+        notice_contains(s,POSTBOX,true) || !std.text.is_alphabetic(std.text.decode_char(s,0).c) { return false }
+    let at: u64 = 0
+    while at < s.len() && !std.text.is_ascii_digit(s.byte(at)) { at += 1 }
+    if at == 0 || at >= s.len() || dial_name(s[0..at]) || decimal_key(s[at..s.len()]).len() < 5 { return false }
+    if s.byte(at-1) == '-' || s[0..at].trim_end_view().contains(": ") { return false }
+    let words: u64 = 0
+    for part in s[0..at].clone().split(" ") {
+        if part.is_empty() { continue }
+        if word(BANK_WORDS,part) || word(TAX_WORDS,part) || word(REGISTERCODE_WORDS,part) ||
+            notice_exact(part,REGISTERWORD) { return false }
+        if std.text.is_alphabetic(std.text.decode_char(part,0).c) { words += 1 }
+    }
+    if words > 5 { return false }
+    for ch in s[0..at].chars() {
+        if !std.text.is_alphabetic(ch) && ch != 32 && ch != 46 && ch != 47 && ch != 45 && ch != 39 && ch != 58 &&
+            ch != 35 && ch != 0x2116 && ch != 124 && ch != 0x2502 && ch != 0x2013 && ch != 0x2014 { return false }
+    }
+    for ch in s[at..s.len()].chars() {
+        if (ch < 48 || ch > 57) && ch != 32 && ch != 40 && ch != 41 && ch != 46 && ch != 47 && ch != 45 && ch != 0x2013 { return false }
+    }
+    true
+}
+
+priv fn visible_row(raw: str) -> str {
+    let out = ""
+    let i: u64 = 0
+    while i < raw.len() {
+        let c = raw.byte(i)
+        if c == 42 || c == 95 || c == 92 { i += 1; continue }
+        if c == 93 && i+1 < raw.len() && raw.byte(i+1) == 40 {
+            let j = i+2
+            while j < raw.len() && raw.byte(j) != 41 && raw.byte(j) != 40 && raw.byte(j) != 32 && raw.byte(j) != 9 { j += 1 }
+            if j < raw.len() && raw.byte(j) == 41 { out.push("]"); i = j+1; continue }
+        }
+        if c == 'h' || c == 'H' || c == '<' {
+            let from = if c == '<' { i+1 } else { i }
+            if from + 7 <= raw.len() && web(std.text.ascii_lower_str(raw[from..raw.floor_char_boundary(std.num.min(raw.len(),from+8))].clone())) {
+                i = from+7
+                while i < raw.len() && raw.byte(i) != 32 && raw.byte(i) != 9 && raw.byte(i) != 60 && raw.byte(i) != 62 && raw.byte(i) != 41 { i += 1 }
+                if i < raw.len() && raw.byte(i) == 62 { i += 1 }
+                out.push("]")
+                continue
+            }
+        }
+        let next = i + std.text.scalar_len(c)
+        out.push(raw[i..next])
+        i = next
+    }
+    out.trim()
+}
+
+priv fn conflicting_links(row: str) -> bool {
+    let i: u64 = 0
+    while i < row.len() {
+        let first = row.find_from("[",i) ?? break
+        i = first+1
+        if plain_link(row,first) is .Some(part) {
+            i = part.stop+1
+            let label = row[part.label..part.end]
+            let target = row[part.end+2..part.stop].clone().trim_matches("<").trim_matches(">")
+            if target.starts_with("tel:") {
+                let digits = decimal_key(label)
+                let uri = ""
+                std.url.decode_segment(target,mut uri) ?? continue
+                if digits.len() >= 7 && !decimal_key(uri).ends_with(digits) { return true }
+            } else if label.contains("@") {
+                let mail = thread_address(label)
+                if mail.is_empty() { continue }
+                if !target.starts_with("mailto:") { return true }
+                let stop = std.num.min(target.find("?") ?? target.len(),target.find("#") ?? target.len())
+                if (target.contains("@") || target.contains("%40")) && thread_address(target[7..stop]) != mail { return true }
+            }
+        }
+    }
+    false
+}
+
+priv fn objection_reason(raw: str) -> str {
+    let input = raw.trim_view()
+    if input.is_empty() || units(input) > 2048 || inline_image(input) { return "" }
+    let text = visible_row(input)
+    if text.contains("?") || text.contains("？") { return "question" }
+    if text.is_empty() { return "" }
+    let tier = closing_kind(text)
+    if tier != 0 && (tier != 2 || !text.ends_with(".") || text.len() < 32) { return "" }
+    let lower = std.text.lower(text)
+    let original = std.text.lower(input)
+    if post_script(lower) { return "postscript" }
+    if original.contains("](") && conflicting_links(original) { return "link" }
+    if has_term(CONFIDENTIALITY_WORDS,lower) && has_term(ADDRESSEE_WORDS,lower) &&
+        notice_contains(lower,POLICYPAGE,false) && !notice_contains(lower,CHANGEREQUEST,false) &&
+        (original.ends_with(")") || original.ends_with(").")) { return "" }
+    if editorial_footer(original,lower) { return "" }
+    if row_request(lower) { return "request" }
+    let first = lower.find(" ") ?? lower.len()
+    let last = lower.rfind(" ") ?? lower.len()
+    if first < last && word(YOURDETERMINER_WORDS,lower[0..first]) && word(TEAMNOUN_WORDS,lower[last+1..lower.len()]) { return "" }
+    let count: u64 = 0
+    let words: u64 = 0
+    let small: u64 = 0
+    for part in text.split(" ") {
+        if part.is_empty() { continue }
+        count += 1
+        if part.contains("@") || part.starts_with("www.") { continue }
+        words += 1
+        let first = std.text.decode_char(part,0).c
+        if std.text.is_ascii_lower(part.byte(0)) || (first >= 128 && std.text.is_alphabetic(first) && std.text.upper(part) != part && std.text.lower(part) == part) { small += 1 }
+    }
+    if words >= 5 && notice_contains(lower,FIRSTPERSON,false) && !(text.contains(" I ") && small == 0) { return "first-person" }
+    if script_referral(lower) || has_term(REFERRALPHRASE_WORDS,lower) || (has_term(REFERRAL_WORDS,lower) && !lower.contains(", ")) { return "introduced" }
+    let terminal = text.ends_with(".") || text.ends_with("!") || text.ends_with("…") || text.ends_with(".)") || text.ends_with(".”")
+    if !(company(text) && text.ends_with(".") && (small < 2 || text.contains("..") || text.contains(". "))) && ((count >= 5 && terminal) || (words >= 5 && small*2 > words)) { return "sentence" }
+    if unknown_field(original,input) || reference_field(lower) { return "label" }
+    ""
+}
+
+priv fn card_reason(rows: [str], above: [str], owned: bool) -> str {
+    let first: u64 = 0
+    while first < rows.len() && rows[first].trim_view().is_empty() { first += 1 }
+    let signed = first < rows.len() && closing_kind(plain_line(rows[first])) != 0
+    let at = above.len()
+    while at > 0 && above[at - 1].trim_view().is_empty() { at -= 1 }
+    if at > 0 {
+        let raw = above[at-1].trim_view()
+        let previous = line_key(raw)
+        if previous.ends_with(":") || previous.ends_with("：") || card_question(previous) ||
+            has_term(REFERRAL_WORDS,previous) || (notice_contains(previous,BELOW,false) && previous.contains(" ")) ||
+            (notice_request(previous) && !previous.ends_with(".") && !previous.ends_with("?") && !previous.ends_with("!")) ||
+            (!signed && at == above.len() && (previous.ends_with("?") || previous.ends_with("？") || raw.starts_with(">"))) { return "introduced" }
+    }
+    for row in rows {
+        let reason = objection_reason(row)
+        if !reason.is_empty() { return reason }
+    }
+    if !owned {
+        let closing = false
+        let count: u64 = 0
+        for i in 0..above.len()+rows.len() {
+            let row = if i < above.len() { above[i].trim() } else { rows[i-above.len()].trim() }
+            if count == 0 && row.is_empty() { continue }
+            if count == 0 && closing_kind(plain_line(row)) == 0 { break }
+            if count == 1 && !personal_name(plain_line(row)) { break }
+            if count == 2 && !row.is_empty() { break }
+            if count > 2 && !row.is_empty() && !notice(row) { closing = true; break }
+            count += 1
+        }
+        if closing { return "owner" }
+    }
+    ""
+}
+
+priv fn without_closing(source: str) -> str {
+    let rows = rows_of(source)
+    let n = rows.len()-1
+    let at = n
+    for i in n - std.num.min(n,10)..n {
+        let tier = closing_kind(source[rows[i].start..rows[i].stop].trim_view())
+        if tier != 0 && tier != 3 { at = i }
+    }
+    if at == n || (n-at == 10 && source.ends_with("\n")) { return source.clone() }
+    let ps = n
+    let card: Vec<str> = []
+    for i in at+1..n {
+        let row = source[rows[i].start..rows[i].stop].trim()
+        let lower = std.text.lower(row)
+        if post_script(lower) { ps = i; break }
+        if service_link(row) || (digit(row) && notice_contains(lower,REFLABELS,true)) { return source.clone() }
+        card.push(move row)
+    }
+    if !card_reason(card,[],false).is_empty() { return source.clone() }
+    let authored = source[0..rows[at].start].trim_end_view()
+    if ps == n { return authored.to_owned() }
+    let tail = source[rows[ps].start..source.len()]
+    if authored.is_empty() { tail.clone() } else { "${authored}\n\n${tail}" }
+}
+
+priv fn quoted_legal(args: std.json.Cursor, mut out: std.bytes.Bytes) fails { std.json.Bad } {
+    let lines = get_lines(args,"rows")
+    let normalized = get_lines(args,"normalized")
+    let kinds = get_lines(args,"kinds")
+    let n = std.num.min(lines.len(),kinds.len())
+    let at = args.u64_or("at",0)?
+    let messages = args.field("lines")?
+    let elsewhere = Set.new<str>()
+    let index: u64 = 0
+    while messages.next_elem()? is .Some(message) {
+        if index != at {
+            let entries = message
+            while entries.next_elem()? is .Some(entry) { let _ = elsewhere.insert(entry.as_str()?) }
+        }
+        index += 1
+    }
+    let footer = n
+    let i = args.u64_or("start",0)?
+    while i+1 < n {
+        let lower = line_key(lines[i])
+        if signature_delimiter(lines[i].trim_view()) { footer = i }
+        else if public_header(lower,true) || post_script(lower) { footer = n }
+        if footer == n || !notice_exact(lower,PRIVACYHEADING) { i += 1; continue }
+        let end = i+1
+        while end < n && lines[end].trim_view().is_empty() { end += 1 }
+        if end == n { break }
+        let next = line_key(lines[end])
+        if !has_term(PROCESSING_WORDS,next) || !has_term(PERSONALDATA_WORDS,next) ||
+            (kinds[end] == "message" && extends_prior(if end < normalized.len() { line_key(normalized[end]) } else { next.clone() },args)) {
+            i += 1
+            continue
+        }
+        for j in std.num.max(footer,i-std.num.min(i,60))..i {
+            let field = if j < normalized.len() { line_key(normalized[j]) } else { line_key(lines[j]) }
+            if kinds[j] != "message" || field.is_empty() ||
+                ((telephone(field) || web(field) || field.contains("@") || field.starts_with("www.")) && elsewhere.contains(field)) {
+                kinds[j] = "signature"
+            }
+        }
+        for j in i..end+1 { kinds[j] = "signature" }
+        i = end+1
+    }
+    out.push_byte(91)
+    for j in 0..kinds.len() {
+        if j != 0 { out.push_byte(44) }
+        std.json.push_str(mut out,kinds[j])
+    }
+    out.push_byte(93)
+}
+
+test "dotted uppercase names in header labels" {
+    let v = objection_reason("BİLGİ: Ayşe Demir")
+    assert v == "label"
+}
