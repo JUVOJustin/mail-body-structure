@@ -37,11 +37,17 @@ inputs.push([
   {},
 ]);
 
-const engines = [
-  ["native", load("native")],
-  ["wasm", load("text-O3")],
-  ["compact", load("text-compact")],
-];
+const engines = process.argv.includes("--compare")
+  ? [
+      ["previous", load("prev/full-compact")],
+      ["current", load("full-compact")],
+      ["balanced", load("balanced-compact")],
+    ]
+  : [
+      ["native", load("native")],
+      ["wasm", load("text-O3")],
+      ["compact", load("text-compact")],
+    ];
 
 for (const [name, source, options] of inputs) {
   const handles = [];

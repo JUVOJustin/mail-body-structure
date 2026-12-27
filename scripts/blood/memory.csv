@@ -9,3 +9,8 @@ linear,compact,one-batch,1507328
 linear,compact,warm,1507328
 linear,compact,large-line,2752512
 linear,compact,after-reuse,2752512
+linear,balanced,initial,1376256
+linear,balanced,one-batch,1507328
+linear,balanced,warm,1507328
+linear,balanced,large-line,2752512
+linear,balanced,after-reuse,2752512

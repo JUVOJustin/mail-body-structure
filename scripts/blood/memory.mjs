@@ -16,8 +16,12 @@ const long = [
 
 const largeResult = full(...long);
 
-for (const variant of ["O3", "compact"]) {
-  const binary = readFileSync(`dist/full-${variant}.wasm`);
+for (const [variant, moduleName] of [
+  ["O3", "full-O3"],
+  ["compact", "full-compact"],
+  ["balanced", "balanced-compact"],
+]) {
+  const binary = readFileSync(`dist/${moduleName}.wasm`);
   let memory;
 
   const invoke = wasm(new WebAssembly.Module(binary), (value) => {

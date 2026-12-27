@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
-import { readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 
 import { corpus, parser, repeats } from "./cases.mjs";
 
@@ -219,6 +219,14 @@ for (const [scenario, cases] of Object.entries(inputs)) {
   const entries = ["js", "blood", "compact"].map(
     (kind) => `dist/${scenario}-${kind}.mjs`
   );
+
+  if (scenario === "full") {
+    entries.push("dist/full-balanced.mjs");
+
+    if (existsSync("dist/full-previous.mjs")) {
+      entries.push("dist/full-previous.mjs");
+    }
+  }
 
   for (const entry of entries) {
     results[entry] = { ...size(entry), samples: [] };

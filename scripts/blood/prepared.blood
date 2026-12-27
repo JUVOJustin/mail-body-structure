@@ -21,33 +21,36 @@ priv fn opening_key(value: str) -> u32 {
     h
 }
 
-// The start of a complete alignment must appear in the current mail.
-// Identity scoring may also skip the first nonblank line. Keep both
-// keys, and opt out for a leading image which can be skipped entirely.
-priv fn opening_record(prior: std.json.Cursor, mut out: std.bytes.Bytes) {
-    let source = prior.str_or("body","") ?? ""
+// Read at most two nonblank lines from a JSON string without allocating
+// a decoded body or a vector of rows. Only CR and LF escapes are safe to
+// handle here. Quoted rows, images, other escapes and markup go through
+// the complete decoder and alignment. Identity may omit the first line.
+priv struct Opening {
+    first: u32 = 0
+    second: u32 = 0
+}
+
+priv fn opening(prior: std.json.Cursor) -> Opening {
+    let field = prior.field("body") ?? return Opening {}
+    let raw = field.raw() ?? return Opening {}
+    if raw.len() < 3 || raw[0] != 34 { return Opening {} }
+    let end = raw.len()-1
+    let at: u64 = 1
     let first: u32 = 0
-    let second: u32 = 0
-    let count: u64 = 0
-    if !source.is_empty() && source.len() <= 262144 {
-        let rows = rows_of(source)
-        count = rows.len()
-        for row in rows {
-            if row.blank { continue }
-            let v = line(source,row).trim_view()
-            let key = opening_key(v)
-            if first == 0 {
-                first = key
-                if key == 0 { break }
-                second = first
-            } else { second = key; break }
-        }
+    while at < end {
+        let stop = std.bytes.find_byte(raw,at,end,92)
+        if stop < end && (stop+1 >= end || (raw[stop+1] != 'n' && raw[stop+1] != 'r')) { return Opening {} }
+        let row = std.text.from_utf8_slice(raw[at..stop]) ?? return Opening {}
+        at = stop+2
+        let v = row.trim_view()
+        if v.is_empty() { continue }
+        if v.starts_with(">") { return Opening {} }
+        let key = opening_key(v)
+        if key == 0 { return Opening {} }
+        if first != 0 { return Opening { first, second: key } }
+        first = key
     }
-    out.push_u32_le(0)
-    out.push_u32_le(0)
-    out.push_u32_le(first)
-    out.push_u32_le(second)
-    out.push_u32_le(count.to_u32())
+    Opening { first, second: first }
 }
 
 priv fn prepare_context(options: [u8], mut dest: [u8]) -> u32 {
@@ -77,13 +80,17 @@ priv fn prepare_context(options: [u8], mut dest: [u8]) -> u32 {
     if at <= 2048 {
         for _ in 0..at {
             let item = (messages.next_elem() ?? return 0) ?? break
-            let size = (item.raw() ?? return 0).len()
-            let pos = out.len()
-            opening_record(item,mut out)
+            let bytes = item.raw() ?? return 0
+            let size = bytes.len()
+            let keys = opening(item)
+            let count = 2+std.bytes.count_byte(bytes,92)
             let stop = messages.offset()
             if stop < size || stop > options.len() { return 0 }
-            out.put_u32_le(pos,(stop-size).to_u32())
-            out.put_u32_le(pos+4,stop.to_u32())
+            out.push_u32_le((stop-size).to_u32())
+            out.push_u32_le(stop.to_u32())
+            out.push_u32_le(keys.first)
+            out.push_u32_le(keys.second)
+            out.push_u32_le(count.to_u32())
         }
     }
     out.push_u32_le(options.len().to_u32())
@@ -106,18 +113,25 @@ priv fn prepared_document(source: str, data: [u8]) -> Option<Document> {
 // Suppress a scan only where it could not affect alignment, identity,
 // peer discovery, or the work limit. A complex case still reads the
 // complete original messages. The index never decides a positive match.
-priv fn opening_filter(source: str, doc: Document, table: [u8], at: u64, mut keys: Set<u32>) -> bool {
-    if at == 0 || at > 2048 || table.len() != at*RECORD_BYTES || doc.headers.len() != 1 { return false }
+priv fn opening_filter(source: str, doc: Document, raw: [u8], table: [u8], at: u64, mut keys: Set<u32>) -> bool {
+    if at == 0 || at > 2048 || (!table.is_empty() && table.len() != at*RECORD_BYTES) || doc.headers.len() != 1 { return false }
     let h = doc.headers[0]
     let n = doc.rows.len()-1
     if h.forward || h.format != 3 || h.body >= n || doc.rows[h.body].level != 0 ||
         reply_owner(header_text(h.sender)).is_empty() { return false }
     // Per prior: header walk, alignment, scoring, possible replay.
+    // Every CR or LF consumes at least one JSON escape, including
+    // Unicode escapes. Add a possible final line and the row sentinel.
     let bound = 4*n*at
-    for p in 0..at {
-        bound += 2*std.bytes.load_u32_le(table,p*RECORD_BYTES+16).to_u64()
-        if bound >= 262144 { return false }
+    if table.is_empty() {
+        if raw.len() > 8388608 { return false }
+        bound += 4*at + 2*std.bytes.count_byte(raw,92)
+    } else {
+        for p in 0..at {
+            bound += 2*std.bytes.load_u32_le(table,p*RECORD_BYTES+16).to_u64()
+        }
     }
+    if bound >= 262144 { return false }
     for i in h.body..n {
         let row = doc.rows[i]
         if row.blank { continue }
@@ -156,4 +170,22 @@ priv fn test_context(source: str, options: str) -> Document {
     packed.push_str(options)
     packed.push_bytes(state[0..n])
     prepared_document(source,packed.view_of()) ?? Document {}
+}
+
+test "original raw openings skip blank rows and preserve both candidates" {
+    let v = opening(std.json.Cursor.new("{\"body\":\"\\nOne sentence.\\n\\nSecond thought.\\nLast.\"}"))
+    assert v.first == opening_key("One sentence.") && v.second == opening_key("Second thought.")
+    assert v.first != 0 && v.second != 0
+}
+
+test "invariant mixed line endings and spaces keep case insensitive openings" {
+    let v = opening(std.json.Cursor.new("{\"body\":\"  \\r\\n ONE sentence.  \\r   \\n Second THOUGHT. \\r\"}"))
+    assert v.first == opening_key("One sentence.") && v.second == opening_key("Second thought.")
+}
+
+test "counterexample escaped text and markup require full comparison" {
+    for prior in ["{\"body\":\"\\u0041 new delivery.\"}", "{\"body\":\"First line.\\n> Quoted.\"}",
+        "{\"body\":\"![map](cid:map)\\nSecond line.\"}", "{\"body\":\"First.\\nA\\tB\"}"] {
+        assert opening(std.json.Cursor.new(prior)).first == 0
+    }
 }

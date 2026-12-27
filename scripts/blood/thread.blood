@@ -138,15 +138,16 @@ priv fn refine(source: str, mut doc: Document, thread: std.json.Cursor, raw: [u8
     let at = thread.u64_or("at", 0) ?? return
     let index = thread.field("index") ?? return
     let keys = Set.new<u32>()
-    let filtered = !table.is_empty() && opening_filter(source, doc, table, at, mut keys)
-    let messages = if filtered { std.json.Cursor.new("[]") } else { index.field("messages") ?? return }
+    let filtered = opening_filter(source, doc, raw, table, at, mut keys)
+    let indexed = filtered && !table.is_empty()
+    let messages = if indexed { std.json.Cursor.new("[]") } else { index.field("messages") ?? return }
     let n = doc.rows.len() - 1
     let work: u64 = 0
     let oldest = at-std.num.min(at, 8)
     let choices: Vec<CopyAlignment> = []
     for _ in 0..doc.headers.len() { choices.push(CopyAlignment {}) }
     for position in 0..at {
-        let prior = if filtered {
+        let prior = if indexed {
             let offset = position*RECORD_BYTES
             let first = std.bytes.load_u32_le(table,offset+8)
             let second = std.bytes.load_u32_le(table,offset+12)
@@ -160,6 +161,10 @@ priv fn refine(source: str, mut doc: Document, thread: std.json.Cursor, raw: [u8
         // eight mails can establish an inline reply by whole-copy alignment.
         if position == oldest { work = 0 }
         if work > 262144 { continue }
+        if filtered && !indexed {
+            let pair = opening(prior)
+            if pair.first != 0 && !keys.contains(pair.first) && !keys.contains(pair.second) { continue }
+        }
         let sender = std.text.lower(prior.str_or("from", "") ?? "")
 
         let body = prior.str_or("body", "") ?? continue

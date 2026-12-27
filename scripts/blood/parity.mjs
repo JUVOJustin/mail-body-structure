@@ -23,14 +23,13 @@ const invoke = load(process.env.BLOOD_TARGET === "native" ? "native" : "stand");
 
 const suffix = process.env.BLOOD_TARGET === "compact" ? "compact" : "O3";
 
-const optimized =
-  process.env.BLOOD_TARGET === "native"
-    ? {}
-    : {
-        1: load(`text-${suffix}`),
-        2: load(`html-${suffix}`),
-        3: load(`stored-${suffix}`),
-      };
+const optimized = ["native", "stand"].includes(process.env.BLOOD_TARGET)
+  ? {}
+  : {
+      1: load(`text-${suffix}`),
+      2: load(`html-${suffix}`),
+      3: load(`stored-${suffix}`),
+    };
 
 const call =
   (id) =>

@@ -5,8 +5,13 @@ d=$(mktemp -d)
 trap 'rm -rf -- "$d"' EXIT
 mkdir -p "$d/dist" "$d/scripts/blood/dist"
 cp -r dist/*.js dist/{lexicon,body} "$d/dist/"
-cp scripts/blood/{cases,stress,memory,convert-reference,full-reference,full-transport,bridge,native,run,node,report,worker,verify}.mjs "$d/scripts/blood/"
-cp scripts/blood/dist/{stand.wasm,mail.so,*-O3.wasm,*-compact.wasm,*-js.mjs,*-blood.mjs,*-compact.mjs} "$d/scripts/blood/dist/"
+cp scripts/blood/{cases,stress,memory,optimize,convert-reference,full-reference,full-transport,bridge,native,run,node,report,worker,verify}.mjs "$d/scripts/blood/"
+cp scripts/blood/dist/{stand.wasm,mail.so,full-balanced.mjs,*-raw.wasm,*-z.wasm,*-Oz.wasm,*-O3.wasm,*-compact.wasm,*-js.mjs,*-blood.mjs,*-compact.mjs} "$d/scripts/blood/dist/"
+if [[ "${1:-}" == --compare ]]; then
+  mkdir -p "$d/scripts/blood/dist/prev"
+  cp scripts/blood/dist/prev/full-compact.wasm "$d/scripts/blood/dist/prev/"
+  sed 's|\./full-compact.wasm|./prev/full-compact.wasm|' scripts/blood/dist/full-compact.mjs > "$d/scripts/blood/dist/full-previous.mjs"
+fi
 echo '{"name":"mail-body-structure","type":"module","sideEffects":false,"private":true}' > "$d/package.json"
 cat > "$d/bench.sh" <<'SCRIPT'
 set -euo pipefail
@@ -28,6 +33,14 @@ echo BEGINCSV
 cat dist/samples.csv
 echo ENDCSV
 node stress.mjs
+if [[ -f dist/prev/full-compact.wasm ]]; then
+  echo BEGINCOMPARISON
+  node stress.mjs --compare
+  echo ENDCOMPARISON
+fi
 node memory.mjs
+echo BEGINOPTIMIZATION
+node optimize.mjs
+echo ENDOPTIMIZATION
 SCRIPT
 boat --no-update run --no-env --type default --timeout 1200 --push "$d" -- bash bench.sh

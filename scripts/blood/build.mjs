@@ -43,7 +43,15 @@ const stage = (name) => {
   }
 
   for (const [file, source] of sources) {
-    writeFileSync(pathUtils.join(dir, file), source);
+    const code =
+      name === "balanced"
+        ? source.replaceAll(
+            /^priv fn .*mut doc: Document\b/gmu,
+            "@inline(never)\n$&"
+          )
+        : source;
+
+    writeFileSync(pathUtils.join(dir, file), code);
   }
 
   if (name !== "all") {
@@ -77,6 +85,7 @@ const build = (output, target, cwd, opt = "3") => {
       "cdylib",
       "--opt",
       opt,
+      ...(opt === "z" ? ["--lto", "full"] : []),
       ...(target ? ["--target", target] : []),
       "-o",
       pathUtils.resolve("dist", output),
@@ -129,6 +138,28 @@ if (!process.argv[2]) {
   );
 }
 
+const compact = (name, cwd) => {
+  build(`${name}-z.wasm`, "wasm32", cwd, "z");
+  optimize(`${name}-z`, `${name}-compact`, [
+    "--merge-similar-functions",
+    "-Oz",
+    "--strip-producers",
+    "--strip-debug",
+    "--strip-target-features",
+    "--converge",
+  ]);
+};
+
+const wasmWorker = (name, binary, kind) => {
+  writeFileSync(
+    `dist/${name}.mjs`,
+    `import binary from "./${binary}.wasm";
+import { wasm, transport } from "../bridge.mjs";
+import { worker } from "../worker.mjs";
+${kind ? `export default worker(transport(wasm(binary), ${kind}));` : 'import {route} from "../full-transport.mjs";\nexport default worker(route(wasm(binary),transport));'}`
+  );
+};
+
 for (const [name, kind, file, api] of entries) {
   if (process.argv[2] && process.argv[2] !== name) {
     continue;
@@ -150,15 +181,7 @@ for (const [name, kind, file, api] of entries) {
     optimize(`${name}-raw`, `${name}-${opt}`, [`-${opt}`]);
   }
 
-  build(`${name}-z.wasm`, "wasm32", cwd, "z");
-  optimize(`${name}-z`, `${name}-compact`, [
-    "--merge-similar-functions",
-    "-Oz",
-    "--strip-producers",
-    "--strip-debug",
-    "--strip-target-features",
-    "--converge",
-  ]);
+  compact(name, cwd);
 
   writeFileSync(
     `dist/${name}-js.mjs`,
@@ -167,16 +190,11 @@ import { worker } from "../worker.mjs";
 export default worker((body, args) => JSON.stringify(parse(body, args)));`
   );
 
-  for (const [variant, suffix] of [
-    ["blood", "O3"],
-    ["compact", "compact"],
-  ]) {
-    writeFileSync(
-      `dist/${name}-${variant}.mjs`,
-      `import binary from "./${name}-${suffix}.wasm";
-import { wasm, transport } from "../bridge.mjs";
-import { worker } from "../worker.mjs";
-${kind ? `export default worker(transport(wasm(binary), ${kind}));` : 'import {route} from "../full-transport.mjs";\nexport default worker(route(wasm(binary),transport));'}`
-    );
-  }
+  wasmWorker(`${name}-blood`, `${name}-O3`, kind);
+  wasmWorker(`${name}-compact`, `${name}-compact`, kind);
+}
+
+if (!process.argv[2] || ["full", "balanced"].includes(process.argv[2])) {
+  compact("balanced", stage("balanced"));
+  wasmWorker("full-balanced", "balanced-compact", 0);
 }
