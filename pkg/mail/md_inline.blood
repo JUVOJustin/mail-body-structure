@@ -20,6 +20,32 @@ priv fn md_prefix(tail: str) -> str {
     ""
 }
 
+// A bare address runs to the next space. After a literal `<`, as in the
+// stored form `\<https://example.test>`, its `>` ends it instead.
+priv fn md_bracket_end(tail: str, address: str) -> u64 {
+    if !ends_byte(tail, '<') { return address.len() }
+    let end = address.find(">") ?? return address.len()
+    if end > 0 && address.byte(end-1) == 92 { end-1 } else { end }
+}
+
+priv fn md_unescaped(text: str) -> str {
+    let plain = ""
+    let start: u64 = 0
+    let i: u64 = 0
+    while i+1 < text.len() {
+        if text.byte(i) != 92 || !md_punctuation(text.byte(i+1)) { i += 1; continue }
+        plain.push(sub_str(text, start, i))
+        start = i+1
+        i += 2
+    }
+    plain.push(from_str(text, start))
+    plain
+}
+
+priv fn md_punctuation(c: u8) -> bool {
+    (c > 32 && c < 48) || (c > 57 && c < 65) || (c > 90 && c < 97) || (c > 122 && c < 127)
+}
+
 priv fn md_inline(ev: md.Inline, mut r: Rich, mut out: std.bytes.Bytes) {
     match ev {
         .Text { text } => { r.run.push(std.text.from_utf8_slice(text) ?? ""); return }
@@ -34,7 +60,7 @@ priv fn md_inline(ev: md.Inline, mut r: Rich, mut out: std.bytes.Bytes) {
                 rich_open(mut r, mut out, "img")
                 rich_close(mut r, mut out, rich_image(r.image, r.alt))
             }
-            .Code { text } => r.alt.push(std.text.from_utf8_slice(text) ?? "")
+            .Code { text } | .Autolink { text, .. } => r.alt.push(std.text.from_utf8_slice(text) ?? "")
             _ => {}
         }
         return
@@ -54,13 +80,16 @@ priv fn md_inline(ev: md.Inline, mut r: Rich, mut out: std.bytes.Bytes) {
             r.tail.clear()
         }
         .Autolink { kind, text, .. } => {
-            let value = std.text.from_utf8_slice(text) ?? ""
-            let href = match kind { .Email => "mailto:${value}", .Www => "http://${value}", _ => value.clone() }
+            let found = std.text.from_utf8_slice(text) ?? ""
+            let end = if kind is .Uri { md_bracket_end(r.tail, found) } else { found.len() }
+            let value = sub_str(found, 0, end)
+            let href = match kind { .Email => "mailto:${value}", .Www => "http://${value}", _ => value.to_owned() }
             let attrs = rich_anchor(value, href, md_prefix(r.tail), false, r.remove, "")
             rich_open(mut r, mut out, "a")
             rich_text(mut r, mut out, value)
             rich_close(mut r, mut out, attrs)
             r.tail.clear()
+            r.run.push(md_unescaped(from_str(found, end)))
         }
         .Link { dest, .. } => {
             rich_open(mut r, mut out, "a")
@@ -158,4 +187,29 @@ test "invariant escaped punctuation on both sides of a CRLF hard break" {
 test "counterexample backslash inside code before a hard break is literal" {
     let s = test_markdown_text("`Status\\:`  \nDone")
     assert s.contains("\"value\":\"Status\\\\:\"") && s.contains("\"tag\":\"br\"")
+}
+
+test "original address in literal angle brackets ends at its closing bracket" {
+    let s = test_markdown_text("Plan \\<https://quarry.example/plan>\\# *soon*")
+    assert s.contains("\"value\":\"Plan <\"") && s.contains("\"href\":\"https://quarry.example/plan\"")
+    assert s.contains("\"value\":\">#") && s.contains("\"tag\":\"em\"")
+}
+
+test "invariant literal angle brackets with an escaped end, more text or a hard break" {
+    for source in ["\\<https://quarry.example/plan\\>", "Plan\\<https://quarry.example/plan>, then", "One\\.  \n\\<https://quarry.example/plan>)"] {
+        let s = test_markdown_text(source)
+        assert s.contains("\"href\":\"https://quarry.example/plan\"") && s.contains("\"value\":\">") && !s.contains("\\\\")
+    }
+}
+
+test "counterexample addresses without a literal bracket pair keep their end" {
+    let open = test_markdown_text("Plan \\<https://quarry.example/plan soon")
+    assert open.contains("\"href\":\"https://quarry.example/plan\"") && open.contains("\"value\":\" soon\"")
+    let real = test_markdown_text("<https://quarry.example/plan>")
+    assert real.contains("\"href\":\"https://quarry.example/plan\"") && !real.contains("\"value\":\">\"")
+}
+
+test "escaped mail address links as a whole and stays in an image caption" {
+    assert test_markdown_text("Ask ada\\_lake@quarry.example").contains("\"href\":\"mailto:ada_lake@quarry.example\"")
+    assert test_markdown_text("![Ask ada@quarry.example now](https://quarry.example/a.png)").contains("\"alt\":\"Ask ada@quarry.example now\"")
 }
