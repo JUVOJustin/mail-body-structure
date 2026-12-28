@@ -368,22 +368,11 @@ priv fn without_closing(source: str) -> str {
     if authored.is_empty() { tail.clone() } else { "${authored}\n\n${tail}" }
 }
 
-priv fn quoted_legal(args: std.json.Cursor, mut out: std.bytes.Bytes) fails { std.json.Bad } {
+priv fn quoted_legal(args: std.json.Cursor, thread: Thread, mut out: std.bytes.Bytes) fails { std.json.Bad } {
     let lines = get_lines(args,"rows")
     let normalized = get_lines(args,"normalized")
     let kinds = get_lines(args,"kinds")
     let n = std.num.min(lines.len(),kinds.len())
-    let at = args.u64_or("at",0)?
-    let messages = args.field("lines")?
-    let elsewhere = Set.new<str>()
-    let index: u64 = 0
-    while messages.next_elem()? is .Some(message) {
-        if index != at {
-            let entries = message
-            while entries.next_elem()? is .Some(entry) { let _ = elsewhere.insert(entry.as_str()?) }
-        }
-        index += 1
-    }
     let footer = n
     let i = args.u64_or("start",0)?
     while i+1 < n {
@@ -396,14 +385,14 @@ priv fn quoted_legal(args: std.json.Cursor, mut out: std.bytes.Bytes) fails { st
         if end == n { break }
         let next = line_key(lines[end])
         if !has_term(PROCESSING_WORDS,next) || !has_term(PERSONALDATA_WORDS,next) ||
-            (eq_bytes(kinds[end], "message") && extends_prior(if end < normalized.len() { line_key(normalized[end]) } else { next.clone() },args)) {
+            (eq_bytes(kinds[end], "message") && extends_prior(if end < normalized.len() { line_key(normalized[end]) } else { next.clone() },thread)) {
             i += 1
             continue
         }
         for j in std.num.max(footer,i-std.num.min(i,60))..i {
             let field = if j < normalized.len() { line_key(normalized[j]) } else { line_key(lines[j]) }
             if !eq_bytes(kinds[j], "message") || field.is_empty() ||
-                ((telephone(field) || labelled_phone(field) || web(field) || has_byte(field, '@') || starts_bytes(field, "www.")) && elsewhere.contains(field)) {
+                ((telephone(field) || labelled_phone(field) || web(field) || has_byte(field, '@') || starts_bytes(field, "www.")) && row_elsewhere(thread,field,thread.at)) {
                 kinds[j] = "signature"
             }
         }

@@ -268,10 +268,3 @@ export interface QuoteOptions {
   includeSignatures?: boolean;
   includeQuotes?: boolean;
 }
-
-export interface PreparedMailContext {
-  readonly byteLength: number;
-  parse: (source: string) => string;
-  dispose: () => void;
-  [Symbol.dispose]: () => void;
-}

@@ -138,22 +138,26 @@ priv fn old_anchors(source: str, rows: [Row], first: u64, matches: [u64]) -> boo
 // change, by message. A row that is only an image keeps its own rules.
 priv fn normalized_text(text: str, thread: std.json.Cursor, position: u64) -> str {
     let lists = thread.field("normalized") ?? return text.clone()
-    let pairs = Map.new<str,str>()
     while (lists.next_elem() ?? .None) is .Some(list_in) {
         let list = list_in
         let id = (list.next_elem() ?? .None) ?? continue
         if (id.as_u64() ?? continue) != position { continue }
-        let items = (list.next_elem() ?? .None) ?? break
-        while (items.next_elem() ?? .None) is .Some(item_in) {
-            let item = item_in
-            let from = (item.next_elem() ?? .None) ?? continue
-            let to = (item.next_elem() ?? .None) ?? continue
-            let raw = from.as_str() ?? continue
-            let key = to.as_str() ?? continue
-            if has_byte(key, '\n') || has_byte(key, '\r') || inline_image(trim_s(raw)) { continue }
-            pairs.insert(raw,key)
-        }
-        break
+        return renamed_text(text, (list.next_elem() ?? .None) ?? break)
+    }
+    text.clone()
+}
+
+priv fn renamed_text(text: str, renamed: std.json.Cursor) -> str {
+    let items = renamed
+    let pairs = Map.new<str,str>()
+    while (items.next_elem() ?? .None) is .Some(item_in) {
+        let item = item_in
+        let from = (item.next_elem() ?? .None) ?? continue
+        let to = (item.next_elem() ?? .None) ?? continue
+        let raw = from.as_str() ?? continue
+        let key = to.as_str() ?? continue
+        if has_byte(key, '\n') || has_byte(key, '\r') || inline_image(trim_s(raw)) { continue }
+        pairs.insert(raw,key)
     }
     if pairs.len() == 0 { return text.clone() }
     let rows = rows_of(text)
@@ -174,11 +178,11 @@ priv fn normalized_text(text: str, thread: std.json.Cursor, position: u64) -> st
 // Compare the caller's names for rows, then return every decision to the
 // original rows. Offsets always come from the untouched source.
 @inline(never)
-priv fn refine_thread(source: str, mut doc: Document, thread: std.json.Cursor, raw: [u8], table: [u8]) {
-    if (try thread.field("normalized")).is_err() { refine(source,mut doc,thread,raw,table); return }
-    let text = normalized_text(source,thread,thread.u64_or("at",0) ?? 0)
+priv fn refine_thread(source: str, mut doc: Document, thread: Thread) {
+    if (try thread.own.field("normalized")).is_err() { refine(source,mut doc,thread); return }
+    let text = normalized_text(source,thread.own,thread.at)
     let named = rows_of(text)
-    if text == source || named.len() != doc.rows.len() { refine(source,mut doc,thread,raw,table); return }
+    if text == source || named.len() != doc.rows.len() { refine(source,mut doc,thread); return }
     let own = Vec.with_capacity<Row>(doc.rows.len())
     for i in 0..doc.rows.len() {
         let row = doc.rows[i]
@@ -187,7 +191,7 @@ priv fn refine_thread(source: str, mut doc: Document, thread: std.json.Cursor, r
         doc.rows[i].stop = named[i].stop
         doc.rows[i].content = if row.opaque { named[i].start } else { named[i].content }
     }
-    refine(text,mut doc,thread,raw,table)
+    refine(text,mut doc,thread)
     for i in 0..own.len() {
         doc.rows[i].start = own[i].start
         doc.rows[i].stop = own[i].stop
@@ -198,46 +202,31 @@ priv fn refine_thread(source: str, mut doc: Document, thread: std.json.Cursor, r
 // Match full earlier messages as ordered subsequences. Keep unmatched lines
 // visible. A sender, several matching rows and a complete copy must agree.
 @inline(never)
-priv fn refine(source: str, mut doc: Document, thread: std.json.Cursor, raw: [u8], table: [u8]) {
-    let at = thread.u64_or("at", 0) ?? return
-    let index = thread.field("index") ?? return
-    let keys = Set.new<u32>()
-    let renamed = (try thread.field("normalized")) is .Ok(_)
-    let filtered = !renamed && opening_filter(source, doc, raw, table, at, mut keys)
-    let indexed = filtered && !table.is_empty()
-    let messages = if indexed { std.json.Cursor.new("[]") } else { index.field("messages") ?? return }
+priv fn refine(source: str, mut doc: Document, thread: Thread) {
+    if !thread.has_mails { return }
+    let at = thread.at
+    let passages: Vec<Passage> = []
+    for h in doc.headers { passages.push(passage_of(source, doc.rows, h)) }
+    let probes = if at > 0 && !passages.is_empty() && doc.headers[0].format != 0 { probes_of(source, doc.rows) } else { RowProbes {} }
     let n = doc.rows.len() - 1
     let work: u64 = 0
     let oldest = at-std.num.min(at, 8)
     let choices: Vec<CopyAlignment> = []
     for _ in 0..doc.headers.len() { choices.push(CopyAlignment {}) }
     for position in 0..at {
-        let prior = if indexed {
-            let offset = position*RECORD_BYTES
-            let first = std.bytes.load_u32_le(table,offset+8)
-            let second = std.bytes.load_u32_le(table,offset+12)
-            if first != 0 && second != 0 && !keys.contains(first) && !keys.contains(second) { continue }
-            let start = std.bytes.load_u32_le(table,offset).to_u64()
-            let end = std.bytes.load_u32_le(table,offset+4).to_u64()
-            if start >= end || end > raw.len() { return }
-            std.json.Cursor.new(raw[start..end])
-        } else { (messages.next_elem() ?? .None) ?? break }
+        let prior = thread_mail(thread,position) ?? break
         // Identity can refer to any earlier mail, but only the most recent
         // eight mails can establish an inline reply by whole-copy alignment.
         if position == oldest { work = 0 }
         if work > 262144 { continue }
-        if filtered && !indexed {
-            let pair = opening(prior)
-            if pair.first != 0 && !keys.contains(pair.first) && !keys.contains(pair.second) { continue }
-        }
-        let sender = lower_s(prior.str_or("from", "") ?? "")
-
-        let body = prior.str_or("body", "") ?? continue
-        if body.is_empty() || body.len() > 262144 { continue }
-        if renamed { body = normalized_text(body,thread,position) }
-        let before = rows_of(body)
+        if skips_body(prior) { continue }
+        let sender = lower_s(mail_from(prior))
+        let body = ""
+        let before: Vec<Row> = []
         if doc.headers.is_empty() || doc.headers[0].format == 0 {
-            marked_copy(source, mut doc, body, before, prior.str_or("id", "") ?? "", mut work)
+            body = mail_named(prior)
+            before = rows_of(body)
+            marked_copy(source, mut doc, body, before, mail_id(prior), mut work)
             continue
         }
         for i in 0..n {
@@ -249,23 +238,28 @@ priv fn refine(source: str, mut doc: Document, thread: std.json.Cursor, raw: [u8
             if h.forward { continue }
             let owner = reply_owner(header_text(h.sender))
             if !owner.is_empty() && !sender.is_empty() && owner != sender {
-                if copy_score(source, doc.rows, h, owner, body, before, mut work) >= 4 { doc.conflict = true }
+                if may_score(passages[id], prior, mut work) {
+                    if before.is_empty() { body = mail_named(prior); before = rows_of(body) }
+                    if copy_score(source, doc.rows, h, owner, body, before, mut work) >= 4 { doc.conflict = true }
+                }
                 continue
             }
-            if owner.is_empty() && !sender.is_empty() && participant_key(h.sender) == participant_key(author_name(prior.str_or("author", "") ?? "")) {
+            if owner.is_empty() && !sender.is_empty() && participant_key(h.sender) == participant_key(author_name(mail_author(prior))) {
                 if !h.peer.is_empty() && h.peer != sender { doc.headers[id].ambiguous = true }
                 else { doc.headers[id].peer = sender.clone() }
             }
             let h = doc.headers[id]
-            let named = !h.sender.is_empty() && std.text.eq_fold(author_name(prior.str_or("author", "") ?? ""), h.sender)
-            if id < choices.len() && h.format == 3 && ((!owner.is_empty() && (owner == sender || sender.is_empty())) || named) {
+            let named = !h.sender.is_empty() && std.text.eq_fold(author_name(mail_author(prior)), h.sender)
+            if id < choices.len() && h.format == 3 && ((!owner.is_empty() && (owner == sender || sender.is_empty())) || named) &&
+                may_align(probes, passages[id], prior, mut work) {
+                if before.is_empty() { body = mail_named(prior); before = rows_of(body) }
                 let matched: Vec<u64> = []
                 let k = h.body
                 let complete = true
                 for old in before {
                     if old.blank { continue }
                     let value = trim_s(line(body, old))
-                    if starts_bytes(value, "![") && has_bytes(value, "](") { continue }
+                    if image_row(value) { continue }
                     let found = false
                     while k < n && doc.rows[k].intro == 0 && doc.rows[k].kind == 2 {
                         work += 1
@@ -284,7 +278,7 @@ priv fn refine(source: str, mut doc: Document, thread: std.json.Cursor, raw: [u8
                 // With only raw messages, two exact rows and an identity are
                 // the available evidence for protecting an intervening reply.
                 if complete && (matched.len() >= 3 || (matched.len() == 2 &&
-                    (!sender.is_empty() || named) && (try index.field("lines")).is_err())) {
+                    (!sender.is_empty() || named) && !thread.has_lines)) {
                     let stronger = matched.len() >= choices[id].matched.len()
                     let eligible = if position >= oldest {
                         choices[id].position < oldest || stronger
@@ -294,11 +288,12 @@ priv fn refine(source: str, mut doc: Document, thread: std.json.Cursor, raw: [u8
                     }
                 }
             }
-            if doc.limit != 0 {
+            if doc.limit != 0 && may_score(passages[id], prior, mut work) {
+                if before.is_empty() { body = mail_named(prior); before = rows_of(body) }
                 let score = copy_score(source, doc.rows, h, owner, body, before, mut work)
                 if score > h.copy_size {
                     doc.headers[id].copy_size = score
-                    doc.headers[id].message_id = prior.str_or("id", "") ?? ""
+                    doc.headers[id].message_id = mail_id(prior)
                 }
             }
             let h = doc.headers[id]
@@ -307,6 +302,9 @@ priv fn refine(source: str, mut doc: Document, thread: std.json.Cursor, raw: [u8
                 let child = h.body
                 doc.headers.push(Heading { body: child, format: 0 })
                 doc.rows[child].intro = doc.headers.len()
+                // The new header ends the passage above it and has its own.
+                passages[id] = passage_of(source, doc.rows, doc.headers[id])
+                passages.push(passage_of(source, doc.rows, doc.headers[doc.headers.len()-1]))
             }
         }
     }
@@ -318,7 +316,7 @@ priv fn refine(source: str, mut doc: Document, thread: std.json.Cursor, raw: [u8
         let h = doc.headers[id]
         if choice.matched.is_empty() {
             if id == 0 && h.format == 3 && !h.forward && h.body < n && doc.rows[h.body].kind == 2 {
-                partial_history(source,mut doc,h.body,index,at)
+                partial_history(source,mut doc,h.body,thread)
                 if doc.unmatched > 0 { identify_partial(source,mut doc,thread) }
             }
             continue
@@ -337,21 +335,18 @@ priv fn refine(source: str, mut doc: Document, thread: std.json.Cursor, raw: [u8
     // A released answer ends the first quoted passage. Test identity on
     // that passage instead of treating replies as part of the quoted mail.
     if replay == at { return }
-    let stream = index.field("messages") ?? return
-    for position in 0..at {
-        let prior = (stream.next_elem() ?? .None) ?? return
-        if position < replay { continue }
+    for position in replay..at {
+        let prior = thread_mail(thread,position) ?? return
         for id in 0..choices.len() {
             if choices[id].matched.is_empty() || choices[id].position != position || doc.headers[id].copy_size >= 4 { continue }
             let h = doc.headers[id]
             let owner = reply_owner(header_text(h.sender))
-            let body = prior.str_or("body", "") ?? continue
-            if renamed { body = normalized_text(body,thread,position) }
+            let body = mail_named(prior)
             let before = rows_of(body)
             let score = copy_score(source, doc.rows, h, owner, body, before, mut work)
             if score > h.copy_size {
                 doc.headers[id].copy_size = score
-                doc.headers[id].message_id = prior.str_or("id", "") ?? ""
+                doc.headers[id].message_id = mail_id(prior)
             }
         }
     }

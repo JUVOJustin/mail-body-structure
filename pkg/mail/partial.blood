@@ -2,7 +2,7 @@ namespace mail
 
 // An answer can continue a copied row. Compare each complete-word prefix
 // of at least twelve units, without punctuation that joins the addition.
-priv fn extends_row(prior: Set<str>, key: str) -> bool {
+priv fn extends_row(thread: Thread, key: str) -> bool {
     if key.len() > 4096 { return false }
     let at = key.len()
     let tries: u64 = 0
@@ -16,7 +16,7 @@ priv fn extends_row(prior: Set<str>, key: str) -> bool {
             if c != 32 && c != 9 && c != ',' && c != ';' && c != ':' { break }
             end -= 1
         }
-        if units(sub_str(key,0,at)) >= 12 && end > 0 && (prior.contains(sub_str(key,0,end)) || prior.contains(sub_str(key,0,at))) { return true }
+        if units(sub_str(key,0,at)) >= 12 && end > 0 && (row_before(thread,sub_str(key,0,end),thread.at) || row_before(thread,sub_str(key,0,at),thread.at)) { return true }
     }
     false
 }
@@ -43,22 +43,11 @@ test "counterexample a longer word does not extend an earlier row" {
 // least half of the substantive rows. Short greetings cannot establish
 // the match. Unmatched long answers stay visible inside such a copy.
 @inline(never)
-priv fn partial_history(source: str, mut doc: Document, first: u64, index: std.json.Cursor, at: u64) {
+priv fn partial_history(source: str, mut doc: Document, first: u64, thread: Thread) {
     let n = doc.rows.len()-1
+    let at = thread.at
     if at == 0 || first >= n || n-first > 512 || source.len()-doc.rows[first].start > 65536 { return }
-    let prior = Set.new<str>()
-    let rows = index.field("lines") ?? return
-    let size: u64 = 0
-    for _ in 0..at {
-        let entry = (rows.next_elem() ?? .None) ?? break
-        let lines = entry
-        while (lines.next_elem() ?? .None) is .Some(item) {
-            let key = item.as_str() ?? continue
-            size += key.len()+1
-            if size > 524288 { return }
-            if !key.is_empty() { let _ = prior.insert(key.clone()) }
-        }
-    }
+    if !thread.has_lines || rows_before(thread,at) > 524288 { return }
     let known: Vec<bool> = []
     let positions: Vec<u64> = []
     let extended: Vec<bool> = []
@@ -68,9 +57,9 @@ priv fn partial_history(source: str, mut doc: Document, first: u64, index: std.j
         if row.blank { continue }
         let text = trim_s(line(source,row))
         let key = line_key(text)
-        let seen = prior.contains(key)
+        let seen = row_before(thread,key,at)
         known.push(seen)
-        extended.push(!seen && extends_row(prior,key))
+        extended.push(!seen && extends_row(thread,key))
         positions.push(i)
     }
     let candidate: u64 = 0
@@ -85,7 +74,7 @@ priv fn partial_history(source: str, mut doc: Document, first: u64, index: std.j
                 if known[k] || positions[k] != i+k-j { break }
                 joined.push(" ")
                 joined.push(line_key(line(source,doc.rows[positions[k]])))
-                if prior.contains(joined) {
+                if row_before(thread,joined,at) {
                     for r in j..k+1 { known[r] = true }
                     break
                 }
@@ -137,29 +126,25 @@ test "counterexample shared greeting alone cannot anchor an inline answer" {
 // A released reply can shorten the quoted passage. Identify it again
 // against the new boundary, subject to the same sender and work limits.
 @inline(never)
-priv fn identify_partial(source: str, mut doc: Document, thread: std.json.Cursor) {
+priv fn identify_partial(source: str, mut doc: Document, thread: Thread) {
     if doc.limit == 0 || doc.unmatched == 0 || doc.headers.is_empty() { return }
     let h = doc.headers[0]
     let owner = reply_owner(header_text(h.sender))
-    let at = thread.u64_or("at",0) ?? return
-    let index = thread.field("index") ?? return
-    let stream = index.field("messages") ?? return
+    if !thread.has_mails { return }
     let work: u64 = 0
     let best: u64 = 0
     let id = ""
-    let renamed = (try thread.field("normalized")) is .Ok(_)
-    for position in 0..at {
-        let prior = (stream.next_elem() ?? .None) ?? break
-        let sender = lower_s(prior.str_or("from","") ?? "")
+    for position in 0..thread.at {
+        let prior = thread_mail(thread,position) ?? break
+        let sender = lower_s(mail_from(prior))
         if !owner.is_empty() && !sender.is_empty() && owner != sender { continue }
-        let body = prior.str_or("body","") ?? continue
-        if body.is_empty() || body.len() > 262144 { continue }
-        if renamed { body = normalized_text(body,thread,position) }
+        if skips_body(prior) { continue }
+        let body = mail_named(prior)
         if work >= 262144 { break }
         let score = copy_score(source,doc.rows,h,owner,body,rows_of(body),mut work)
         if score > best {
             best = score
-            id = prior.str_or("id","") ?? ""
+            id = mail_id(prior)
         }
     }
     doc.headers[0].copy_size = best

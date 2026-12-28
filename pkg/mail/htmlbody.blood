@@ -242,13 +242,13 @@ priv fn html_emit(src: str, nodes: [Imported], mut r: Rich, mut out: std.bytes.B
     finish_body(mut r, mut out)
 }
 
-priv fn rich_html(source: str, options: [u8], mut out: std.bytes.Bytes) {
+priv fn rich_html(source: str, options: Options, mut out: std.bytes.Bytes) {
     let r = Rich {}
     import_mail_html(source, options, mut r, mut out)
 }
 
-priv fn import_mail_html(source: str, options: [u8], mut r: Rich, mut out: std.bytes.Bytes) {
-    r.remove = eq_bytes((std.json.Cursor.new(options).str_or("suspiciousLinks","") ?? ""), "remove")
+priv fn import_mail_html(source: str, options: Options, mut r: Rich, mut out: std.bytes.Bytes) {
+    r.remove = eq_bytes((std.json.Cursor.new(options.json).str_or("suspiciousLinks","") ?? ""), "remove")
     let nodes = import_html(source)
     html_sections(source,mut nodes)
     html_footer(source,mut nodes,options)

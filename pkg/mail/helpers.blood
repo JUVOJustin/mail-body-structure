@@ -38,7 +38,7 @@ priv fn optional_string(mut out: std.bytes.Bytes, s: str) {
     else { std.json.push_str(mut out,s) }
 }
 
-priv fn helper_call(source: str, args: std.json.Cursor, mut out: std.bytes.Bytes) fails { std.json.Bad } {
+priv fn helper_call(source: str, args: std.json.Cursor, options: Options, mut out: std.bytes.Bytes) fails { std.json.Bad } {
     let helper = args.str_or("helper","")?
     match helper {
         "alignMailStructure" => align_structure(source,args,mut out)?
@@ -47,7 +47,10 @@ priv fn helper_call(source: str, args: std.json.Cursor, mut out: std.bytes.Bytes
         "authoredSections" | "compactMailText" => visible_parts(source,args,eq_bytes(helper, "compactMailText"),mut out)?
         "createMailThreads" => make_threads(args,mut out)?
         "callbackLines" => callback_lines(source,mut out)
-        "markQuotedLegalFooter" => quoted_legal(args,mut out)?
+        "markQuotedLegalFooter" => {
+            let data = std.bytes.Bytes.new()
+            quoted_legal(args,call_thread(options,mut data) ?? return,mut out)?
+        }
         "markTextSignature" => std.json.push_str(mut out,mark_text(source,args.str_or("signature","")?))
         "quotedContentLines" => quote_content(source,mut out)
         "singleSignatureSeparator" => std.json.push_str(mut out,single_separator(source))
@@ -65,7 +68,10 @@ priv fn helper_call(source: str, args: std.json.Cursor, mut out: std.bytes.Bytes
                 "keepsAuthoredText" => keeps_authored(source)
                 "startsWithHistory" => starts_history(source)
                 "signatureDelimiter" => signature_delimiter(source)
-                "extendsEarlierLine" => extends_prior(source,args)
+                "extendsEarlierLine" => {
+                    let data = std.bytes.Bytes.new()
+                    if call_thread(options,mut data) is .Some(thread) { extends_prior(source,thread) } else { false }
+                }
                 "isForwardHeader" => header_forward(source,args.field("mail")?)
                 _ => return
             }
@@ -74,6 +80,6 @@ priv fn helper_call(source: str, args: std.json.Cursor, mut out: std.bytes.Bytes
     }
 }
 
-priv fn public_helper(source: str, options: [u8], mut out: std.bytes.Bytes) {
-    helper_call(source,std.json.Cursor.new(options),mut out) ?? out.truncate(0)
+priv fn public_helper(source: str, options: Options, mut out: std.bytes.Bytes) {
+    helper_call(source,std.json.Cursor.new(options.json),options,mut out) ?? out.truncate(0)
 }

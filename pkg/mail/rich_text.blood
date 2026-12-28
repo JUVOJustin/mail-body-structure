@@ -61,13 +61,13 @@ priv fn rich_section(source: str, rows: [Row], mut r: Rich, mut out: std.bytes.B
     if signature { rich_close(mut r, mut out, "") }
 }
 
-priv fn rich_body(source: str, options: [u8], mut out: std.bytes.Bytes) {
+priv fn rich_body(source: str, options: Options, mut out: std.bytes.Bytes) {
     let r = Rich {}
     import_mail_text(source, options, mut r, mut out)
 }
 
-priv fn import_mail_text(source: str, options: [u8], mut r: Rich, mut out: std.bytes.Bytes) {
-    let doc = analyze_with_history(source, options, [], false)
+priv fn import_mail_text(source: str, options: Options, mut r: Rich, mut out: std.bytes.Bytes) {
+    let doc = analyze_options(source, options, [], false, true)
     begin_body(mut r, mut out)
     let at: u64 = 0
     let n = doc.rows.len()-1

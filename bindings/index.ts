@@ -52,7 +52,9 @@ interface CallbackPrompt {
   start: number;
   slot: "decision" | "finalDecision";
   images?: string[];
+  decisive?: number[];
   document?: MailDocument;
+  analysis?: readonly unknown[];
 }
 
 interface CallbackState extends ParseOptions {
@@ -66,6 +68,7 @@ interface CallbackState extends ParseOptions {
   after?: number;
   decision?: boolean;
   finalDecision?: boolean;
+  analysis?: readonly unknown[];
 }
 
 const parseWithCallbacks = (source: string, options: ParseOptions) => {
@@ -91,12 +94,13 @@ const parseWithCallbacks = (source: string, options: ParseOptions) => {
 
     const { lines, kinds, start, images, document } = value;
     let agreed = document;
+    state.analysis = value.analysis ?? state.analysis;
 
     if (images) {
       state.footerImages = images.map((line) => isFooterImage?.(line));
       state.images = false;
 
-      if (state.footerImages.some(Boolean)) {
+      if (value.decisive?.some((i) => state.footerImages?.[i])) {
         continue;
       }
     }
@@ -117,6 +121,10 @@ const parseWithCallbacks = (source: string, options: ParseOptions) => {
 
         if (!decision) {
           agreed = undefined;
+
+          if (value.slot === "decision") {
+            state.analysis = undefined;
+          }
         }
 
         break;
@@ -189,8 +197,7 @@ export const markQuotedLegalFooter = (
     rows: lines,
     kinds,
     start,
-    lines: thread.index.lines,
-    at: thread.at,
+    thread: { at: thread.at, index: thread.index },
     normalized:
       thread.normalizeLine && lines.map((row) => thread.normalizeLine?.(row)),
   });
@@ -303,8 +310,7 @@ export const comparable = (
 
 export const extendsEarlierLine = (thread: MailThread, line: string) =>
   callHelper<boolean>("extendsEarlierLine", line, {
-    lines: thread.index.lines,
-    at: thread.at,
+    thread: { at: thread.at, index: thread.index },
   });
 
 interface RawThreadResult {
@@ -340,8 +346,13 @@ export const createMailThreads = (correspondence: readonly ThreadMessage[]) => {
     }
 
     const lines = callHelper<string[]>("callbackLines", message.body);
-    const normalized = lines.map((line) => normalizeLine(line));
-    rememberNormalizedRows(messages, at, lines, normalized);
+
+    const { normalized } = rememberNormalizedRows(
+      messages,
+      at,
+      lines,
+      normalizeLine
+    );
 
     return { ...message, normalized };
   });

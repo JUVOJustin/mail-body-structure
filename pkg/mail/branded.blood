@@ -11,7 +11,7 @@ priv fn linked_brand(text: str, site: str) -> bool {
 // An office announcement between a sign-off and a linked company card
 // remains visible. Repetition authenticates only the company and contacts.
 @inline(never)
-priv fn linked_company(source: str, mut doc: Document, owner: str, options: [u8]) {
+priv fn linked_company(source: str, mut doc: Document, owner: str, conversation: Option<Thread>) {
     let n = doc.rows.len() - 1
     let firm = n
     let first = n
@@ -59,7 +59,7 @@ priv fn linked_company(source: str, mut doc: Document, owner: str, options: [u8]
         if !notice_row(doc.rows[i]) || (!doc.rows[i].blank && i != signed && i != name && i != gap && i != first && i != icon) { return }
     }
     let known = false
-    if (try std.json.Cursor.new(options).field("thread")) is .Ok(thread) {
+    if conversation is .Some(thread) {
         let sample = sub_str(source, doc.rows[signed].start, doc.rows[stop - 1].stop)
         known = earlier_campaign(source, sample, thread, owner)
     }

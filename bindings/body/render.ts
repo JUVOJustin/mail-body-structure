@@ -1,16 +1,11 @@
 import { callJson } from "../bridge.ts";
 import type {
   BodyElement,
+  BodyNode,
   MailBodyDocument,
   QuoteOptions,
   RenderMailOptions,
 } from "../types.ts";
-
-interface RenderCallbackPrompt {
-  request: number;
-  node: BodyElement;
-  format: "html" | "markdown" | "text";
-}
 
 interface ErrorResponse {
   error: string;
@@ -41,48 +36,116 @@ export const quoteMailBody = (
     )
   );
 
+interface Placed {
+  at: number;
+  shown: BodyNode;
+}
+
+const placeNodes = (nodes: BodyNode[], copies: BodyNode[]) => {
+  const places = new Map<BodyNode, Placed>();
+  let at = 0;
+
+  const visit = (children: BodyNode[], shown: BodyNode[]) => {
+    for (const [i, node] of children.entries()) {
+      at += 1;
+      places.set(node, { at, shown: shown[i] });
+
+      if (node.type !== "text") {
+        // SAFETY: both trees are parsed from the same JSON.
+        visit(node.children, (shown[i] as BodyElement).children);
+      }
+    }
+  };
+
+  visit(nodes, copies);
+
+  return places;
+};
+
+const renderWithHook = (
+  source: string,
+  { format, renderElement }: RenderMailOptions
+) => {
+  unwrapResult(
+    callJson<true | ErrorResponse>(12, source, { check: true, format })
+  );
+
+  // SAFETY: the check above accepts only a serialized MailBodyDocument.
+  const { children } = JSON.parse(source) as MailBodyDocument;
+
+  const places = placeNodes(
+    children,
+    // SAFETY: the same accepted document again, as a copy that the hook may change.
+    (JSON.parse(source) as MailBodyDocument).children
+  );
+
+  const answers = new Map<BodyElement, string | undefined>();
+
+  const replacementsIn: (
+    nodes: BodyNode[],
+    known?: boolean
+  ) => [number, string][] = (nodes, known = false) =>
+    nodes.flatMap((node) => {
+      if (node.type === "text" || (known && !answers.has(node))) {
+        return [];
+      }
+
+      if (!answers.has(node)) {
+        answers.set(node, ask(node));
+      }
+
+      const answer = answers.get(node);
+
+      return answer === undefined
+        ? replacementsIn(node.children, known)
+        : [
+            [places.get(node)?.at ?? 0, answer],
+            ...replacementsIn(node.children, true),
+          ];
+    });
+
+  const renderNode = (node: BodyElement, onlyChildren: boolean) => {
+    const at = places.get(node)?.at ?? 0;
+
+    return unwrapResult(
+      callJson<string | ErrorResponse>(
+        12,
+        JSON.stringify({ children: [node], type: "document" }),
+        {
+          children: onlyChildren,
+          format,
+          replacements: replacementsIn(node.children).map(
+            ([position, text]) => [position - at + 1, text]
+          ),
+          root: 1,
+        }
+      )
+    );
+  };
+
+  const ask = (node: BodyElement) =>
+    // SAFETY: every element is placed next to its own copy.
+    renderElement?.(places.get(node)?.shown as BodyElement, {
+      format: format ?? "html",
+      renderChildren: () => renderNode(node, true),
+      renderDefault: () => renderNode(node, false),
+    });
+
+  return unwrapResult(
+    callJson<string | ErrorResponse>(12, source, {
+      format,
+      replacements: replacementsIn(children),
+    })
+  );
+};
+
 export const renderMailBody = (
   document: MailBodyDocument,
   options?: RenderMailOptions
 ) => {
   const source = JSON.stringify(document);
-  const renderElement = options?.renderElement;
 
-  if (!renderElement) {
-    return unwrapResult(callJson<string | ErrorResponse>(12, source, options));
-  }
-
-  const responses: { request: number; replacement: string | undefined }[] = [];
-
-  const invoke: (root: number, children: boolean) => string = (
-    root,
-    children
-  ) => {
-    for (;;) {
-      const value = unwrapResult(
-        callJson<string | RenderCallbackPrompt | ErrorResponse>(12, source, {
-          format: options.format,
-          root,
-          children,
-          responses,
-        })
-      );
-
-      if (!(value instanceof Object && "request" in value)) {
-        return value;
-      }
-
-      const { request, node, format } = value;
-
-      const replacement = renderElement(node, {
-        format,
-        renderChildren: () => invoke(request, true),
-        renderDefault: () => invoke(request, false),
-      });
-
-      responses.push({ request, replacement });
-    }
-  };
-
-  return invoke(0, false);
+  return options?.renderElement
+    ? renderWithHook(source, options)
+    : unwrapResult(callJson<string | ErrorResponse>(12, source, options));
 };

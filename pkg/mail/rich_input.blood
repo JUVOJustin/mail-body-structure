@@ -2,7 +2,7 @@ namespace mail
 
 // parseMailBody selects a public parser from the input format. The host
 // raises the public TypeError when the input format is unsupported.
-priv fn rich_input(input: str, options: [u8], mut out: std.bytes.Bytes) {
+priv fn rich_input(input: str, options: Options, mut out: std.bytes.Bytes) {
     let source = std.json.Cursor.new(input)
     let format = source.str_or("format", "") ?? ""
     let value = source.str_or("value", "") ?? ""
@@ -16,24 +16,24 @@ priv fn rich_input(input: str, options: [u8], mut out: std.bytes.Bytes) {
 
 test "marked mailbox and phone corroborate a separated rich sender card" {
     let out = std.bytes.Bytes.new()
-    markdown_body("Draft attached.\n\n---\n\n**Casey Moss**  \n[Email](mailto:casey@lab.example) · [Call](tel:+12125551234)", "{\"from\":\"casey@lab.example\"}", mut out)
+    markdown_body("Draft attached.\n\n---\n\n**Casey Moss**  \n[Email](mailto:casey@lab.example) · [Call](tel:+12125551234)", own_options("{\"from\":\"casey@lab.example\"}"), mut out)
     assert (out.to_str() ?? "").contains("\"signatureEvidence\":\"sender\"")
 }
 
 test "ruled rich cards accept separate rows, alternative rulers and case" {
     let out = std.bytes.Bytes.new()
-    markdown_body("We have the samples.\r\n\r\n────  \r\nMika West  \r\n[Mail](mailto:MIKA@example.org)  \r\n[Telephone](tel:+442079460014)", "{\"from\":\"mika@example.org\"}", mut out)
+    markdown_body("We have the samples.\r\n\r\n────  \r\nMika West  \r\n[Mail](mailto:MIKA@example.org)  \r\n[Telephone](tel:+442079460014)", own_options("{\"from\":\"mika@example.org\"}"), mut out)
     assert (out.to_str() ?? "").contains("\"signatureEvidence\":\"sender\"")
 }
 
 test "a ruled contact for another person stays authored without a closing" {
     let out = std.bytes.Bytes.new()
-    markdown_body("Please try this colleague.\n\n---\n\n**Casey Moss**  \n[Email](mailto:casey@lab.example) · [Call](tel:+12125551234)", "{\"from\":\"jordan@lab.example\"}", mut out)
+    markdown_body("Please try this colleague.\n\n---\n\n**Casey Moss**  \n[Email](mailto:casey@lab.example) · [Call](tel:+12125551234)", own_options("{\"from\":\"jordan@lab.example\"}"), mut out)
     assert !(out.to_str() ?? "").contains("\"tag\":\"signature\"")
 }
 
 test "malformed format yields the public unsupported-input signal" {
     let out = std.bytes.Bytes.new()
-    rich_input("{\"format\":\"tex\",\"value\":\"Sample\"}", "", mut out)
+    rich_input("{\"format\":\"tex\",\"value\":\"Sample\"}", own_options(""), mut out)
     assert (out.to_str() ?? "") == "null"
 }

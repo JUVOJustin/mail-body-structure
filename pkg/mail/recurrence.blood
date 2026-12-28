@@ -3,7 +3,7 @@ namespace mail
 // Compare bounded same-author tails. Different text above the match is
 // essential: copies of one message provide no independent evidence.
 @inline(never)
-priv fn recurring(source: str, mut doc: Document, thread: std.json.Cursor, owner: str) {
+priv fn recurring(source: str, mut doc: Document, thread: Thread, owner: str) {
     let end = doc.rows.len() - 1
     for i in 0..end {
         if doc.rows[i].kind == 2 || doc.rows[i].intro != 0 { end = i; break }
@@ -11,14 +11,11 @@ priv fn recurring(source: str, mut doc: Document, thread: std.json.Cursor, owner
     // A reply with only a short lead-in before history has no room for
     // an identity and its independent corroborating fields.
     if end < 3 { return }
-    let at = thread.u64_or("at", 0) ?? return
-    let index = thread.field("index") ?? return
-    let current = index.field("messages") ?? return
-    for _ in 0..at { let _skip = (current.next_elem() ?? .None) ?? return }
-    let message = (current.next_elem() ?? .None) ?? return
-    let author = author_name(message.str_or("author", "") ?? return)
+    let at = thread.at
+    let message = thread_mail(thread,at) ?? return
+    let author = author_name(mail_author(message))
     if author.is_empty() || author.len() > 160 { return }
-    let mailbox = logo_mailbox(message.str_or("from", "") ?? "")
+    let mailbox = logo_mailbox(mail_from(message))
     if !owner.is_empty() && !mailbox.is_empty() && owner_address(owner) != lower_s(mailbox) { return }
     let start = end - std.num.min(end, 120)
     let name = end
@@ -26,9 +23,9 @@ priv fn recurring(source: str, mut doc: Document, thread: std.json.Cursor, owner
         if doc.rows[i].opaque || doc.rows[i].level > 0 { name = end; continue }
         if trim_s(row_line(source, doc.rows, i)) == author { name = i }
     }
-    if at > 0 && !mailbox.is_empty() && joined_footer(source, mut doc, index, at, author, mailbox, end) { return }
-    if partial_address(source, mut doc, index, at, mailbox, author, end) { return }
-    if name == end && !mailbox.is_empty() && peer_contact(source, mut doc, index, at, author, mailbox, end) { return }
+    if at > 0 && !mailbox.is_empty() && joined_footer(source, mut doc, thread, author, mailbox, end) { return }
+    if partial_address(source, mut doc, thread, mailbox, author, end) { return }
+    if name == end && !mailbox.is_empty() && peer_contact(source, mut doc, thread, author, mailbox, end) { return }
     if name == end && !mailbox.is_empty() {
         for i in start + 1..end {
             if doc.rows[i].level > 0 || doc.rows[i].opaque || !doc.rows[i - 1].blank { continue }
@@ -37,7 +34,7 @@ priv fn recurring(source: str, mut doc: Document, thread: std.json.Cursor, owner
         }
     }
     if name == end || name + 2 >= end || (name + 3 >= end && name > start && signoff(row_line(source, doc.rows, name - 1))) {
-        repeated_closing(source, mut doc, index, at, author, mailbox, end)
+        repeated_closing(source, mut doc, thread, author, mailbox, end)
         return
     }
     if name == start { return }
@@ -101,12 +98,11 @@ priv fn recurring(source: str, mut doc: Document, thread: std.json.Cursor, owner
     let previous_cards: u64 = 0
     let other_prefix = false
     let other_suffix = false
-    for candidate in sender_peers(index,at,mailbox,false) {
+    for candidate in sender_peers(thread,mailbox,false) {
         let k = candidate.at
-        let records = candidate.records
-        let peer = (records.next_elem() ?? .None) ?? continue
-        let peer_mail = thread_address(peer.str_or("from", "") ?? "")
-        let body = peer.str_or("body", "") ?? continue
+        let peer = candidate.mail
+        let peer_mail = mail_address(peer)
+        let body = mail_body(peer)
         if body.is_empty() || body.len() > 262144 || body == source { continue }
         let copied = source.contains(trim_s(body))
         if copied && (mailbox.is_empty() || peer_mail != mailbox) { return }
@@ -145,7 +141,7 @@ priv fn recurring(source: str, mut doc: Document, thread: std.json.Cursor, owner
             }
             if k < at && peer_mail == mailbox && own_site && !explicit && j > 0 &&
                 same_domain_card(source, mut doc, name, last, body, tail, j) { return }
-            if k < at && peer_mail == mailbox && (try peer.field("structure")).is_err() && !explicit && !ends_byte(above, ':') && (before < name || !signed) &&
+            if k < at && peer_mail == mailbox && mail_structure(peer) is .None && !explicit && !ends_byte(above, ':') && (before < name || !signed) &&
                 sub_str(source, 0, doc.rows[name].start) != sub_str(body, 0, tail[j].start) &&
                 confirmed_rows(source, mut doc, first, name, end, body, tail, j, mailbox) { return }
             if last < name + 2 || !(phone || email || web) { continue }
@@ -178,7 +174,7 @@ priv fn recurring(source: str, mut doc: Document, thread: std.json.Cursor, owner
                 following = true
                 if k < at {
                     followed_before = true
-                    if (try peer.field("structure")) is .Ok(markup) {
+                    if mail_structure(peer) is .Some(markup) {
                         if (markup.str_or("checksum","") ?? "") == checksum(body) {
                             if (try markup.field("ranges")) is .Ok(ranges) {
                                 let blocks = ranges

@@ -177,7 +177,7 @@ priv fn only_names_above(source: str, rows: [Row], end: u64) -> bool {
 }
 
 @inline(never)
-priv fn repeated_closing(source: str, mut doc: Document, index: std.json.Cursor, at: u64,
+priv fn repeated_closing(source: str, mut doc: Document, thread: Thread,
     author: str, mailbox: str, end: u64) {
     if end < 3 || source.len() > 262144 { return }
     let start = end - std.num.min(end, 6)
@@ -195,14 +195,14 @@ priv fn repeated_closing(source: str, mut doc: Document, index: std.json.Cursor,
         for j in i..end {
             if doc.rows[j].opaque || doc.rows[j].kind == 2 || doc.rows[j].level > 0 || doc.rows[j].intro != 0 { return }
         }
-        let peers = index.field("messages") ?? return
+        let at = thread.at
         let suffix = trim_s(sub_str(source, doc.rows[i].start, doc.rows[end].start))
         if suffix.len() > 320 { return }
         for k in 0..at + 16 {
-            let peer = (peers.next_elem() ?? .None) ?? break
-            if k == at || author_name(peer.str_or("author", "") ?? "") != author { continue }
-            if !mailbox.is_empty() && logo_mailbox(peer.str_or("from", "") ?? "") != mailbox { continue }
-            let body = peer.str_or("body", "") ?? continue
+            let peer = thread_mail(thread,k) ?? break
+            if k == at || author_name(mail_author(peer)) != author { continue }
+            if !mailbox.is_empty() && logo_mailbox(mail_from(peer)) != mailbox { continue }
+            let body = mail_body(peer)
             if body.len() > 262144 || body == source { continue }
             if k < at && !mailbox.is_empty() && (hint_note(who) || personal_name(who)) && extra.is_empty() &&
                 body.contains("\n\n${suffix}\n\n") && (has_bytes(body, "\n-- ") || has_bytes(body, "\n> ")) {

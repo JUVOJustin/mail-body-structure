@@ -82,7 +82,7 @@ const context = { from: "robin@example.org", thread: threads.get(messageId) };
 const document = parseMailBody({ format: "html", value: html }, context);
 ```
 
-Use `from` on its own for a single message. For a conversation, build `threads` once with `createMailThreads(messages)`, in chronological order and with the `from` mailbox of each message. If you pass a `structure` when you parse a message, also pass it on that message to `createMailThreads`. Otherwise a row that client markup hid in an earlier message can count as shown, and the layout pass hides it. Without a thread, the layout pass hides nothing. A card matched only by mailbox carries `signatureEvidence: "sender"` and stays in the default reply quote.
+Use `from` on its own for a single message. For a conversation, build `threads` once with `createMailThreads(messages)` and use its entries for all messages, in chronological order and with the `from` mailbox of each message. If you pass a `structure` when you parse a message, also pass it on that message to `createMailThreads`. Otherwise a row that client markup hid in an earlier message can count as shown, and the layout pass hides it. Without a thread, the layout pass hides nothing. A card matched only by mailbox carries `signatureEvidence: "sender"` and stays in the default reply quote.
 
 `signatureEvidence` says how certain a signature is:
 

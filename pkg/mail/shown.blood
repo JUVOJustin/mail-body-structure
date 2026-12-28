@@ -27,28 +27,22 @@ priv struct EarlierCards {
 
 // Read the closing rows of earlier mails by the ordinary rules, without a
 // thread. Rows under a delimiter or stored client markup were not shown.
-priv fn earlier_cards(source: str, thread: std.json.Cursor, owner: str, anchor: str) -> EarlierCards {
+priv fn earlier_cards(source: str, thread: Thread, owner: str, anchor: str) -> EarlierCards {
     let cards = EarlierCards {}
-    let at = thread.u64_or("at",0) ?? return cards
-    let index = thread.field("index") ?? return cards
     let read: u64 = 0
-    for peer in sender_peers(index,at,owner,true) {
-        if peer.at >= at || read == 4 { continue }
-        let records = peer.records
-        let item = (records.next_elem() ?? .None) ?? continue
-        if thread_address(item.str_or("from","") ?? "") != thread_address(owner) { continue }
-        let body = item.str_or("body","") ?? continue
+    for peer in sender_peers(thread,owner,true) {
+        if peer.at >= thread.at || read == 4 { continue }
+        if mail_address(peer.mail) != thread_address(owner) { continue }
+        let body = mail_body(peer.mail)
         if body.len() > 65536 || body == source || !body.contains(anchor) { continue }
         read += 1
-        let marked = false
-        if (try item.field("structure")) is .Ok(value) { marked = !((value.kind() ?? continue) is .Null) }
         let options = std.bytes.Bytes.new()
         options.push_byte(123)
         options.push_bytes("\"from\":")
         std.json.push_str(mut options,owner)
-        if marked {
+        if mail_structure(peer.mail) is .Some(markup) {
             options.push_bytes(",\"structure\":")
-            options.push_bytes((item.field("structure") ?? continue).raw() ?? continue)
+            options.push_bytes(markup.raw() ?? continue)
         }
         options.push_byte(125)
         let doc = analyze(body,options.view_of(),[])
@@ -101,7 +95,7 @@ priv fn new_row(raw: str, cards: EarlierCards) -> bool {
 }
 
 @inline(never)
-priv fn shown_rows(source: str, mut doc: Document, thread: std.json.Cursor, owner: str) {
+priv fn shown_rows(source: str, mut doc: Document, thread: Thread, owner: str) {
     let end: u64 = 0
     let n = doc.rows.len()-1
     while end < n && doc.rows[end].kind != 2 && doc.rows[end].intro == 0 && doc.rows[end].level == 0 && !doc.rows[end].opaque { end += 1 }
@@ -185,18 +179,15 @@ priv fn shown_rows(source: str, mut doc: Document, thread: std.json.Cursor, owne
 // mails without any contact. The author label and an identical ending in
 // another mail confirm the first two rows. Later rows remain visible.
 @inline(never)
-priv fn repeated_name(source: str, mut doc: Document, thread: std.json.Cursor) {
+priv fn repeated_name(source: str, mut doc: Document, thread: Thread) {
     let end: u64 = 0
     let n = doc.rows.len()-1
     while end < n && doc.rows[end].kind != 2 && doc.rows[end].intro == 0 && doc.rows[end].level == 0 && !doc.rows[end].opaque { end += 1 }
     if end < n && doc.rows[end].kind != 2 { return }
     end = layout_trim(doc.rows,0,end)
     if end < 4 { return }
-    let at = thread.u64_or("at",0) ?? return
-    let index = thread.field("index") ?? return
-    let messages = index.field("messages") ?? return
-    let current = messages.index(at) ?? return
-    let author = lower_s(author_name(current.str_or("author","") ?? ""))
+    let current = thread_mail(thread,thread.at) ?? return
+    let author = lower_s(author_name(mail_author(current)))
     if author.is_empty() { return }
     for start in end-std.num.min(end,4)..end-2 {
         if start == 0 || doc.rows[start].blank || closing_kind(plain_line(line(source,doc.rows[start]))) != 1 { continue }
@@ -211,10 +202,8 @@ priv fn repeated_name(source: str, mut doc: Document, thread: std.json.Cursor) {
             if !personal_name(v) && !company(v) && !team_label(v) { return }
         }
         let suffix = sub_str(source, doc.rows[start].start, doc.rows[end-1].stop).to_owned().replace("\r","")
-        for peer in sender_peers(index,at,"",false) {
-            let records = peer.records
-            let item = (records.next_elem() ?? .None) ?? continue
-            let body = item.str_or("body","") ?? continue
+        for peer in sender_peers(thread,"",false) {
+            let body = mail_body(peer.mail)
             if body.len() > 262144 || body == source { continue }
             let text = body.replace("\r","").trim()
             if !text.ends_with(suffix) || text.len() == suffix.len() || text.byte(text.len()-suffix.len()-1) != 10 { continue }

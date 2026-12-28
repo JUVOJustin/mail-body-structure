@@ -17,7 +17,7 @@ priv fn campaign_paragraph(value: str) -> bool {
 }
 
 @inline(never)
-priv fn repeated_campaign(source: str, mut doc: Document, thread: std.json.Cursor, owner: str) {
+priv fn repeated_campaign(source: str, mut doc: Document, thread: Thread, owner: str) {
     if owner.is_empty() || doc.headers.is_empty() { return }
     let end = doc.rows.len() - 1
     while end > 0 && doc.rows[end - 1].kind == 2 { end -= 1 }
@@ -57,14 +57,10 @@ priv fn repeated_campaign(source: str, mut doc: Document, thread: std.json.Curso
     }
 }
 
-priv fn earlier_campaign(source: str, sample: str, thread: std.json.Cursor, owner: str) -> bool {
-    let at = thread.u64_or("at", 0) ?? return false
-    if at == 0 { return false }
-    let index = thread.field("index") ?? return false
-    for candidate in sender_peers(index,at,owner,true) {
-        let records = candidate.records
-        let earlier = (records.next_elem() ?? .None) ?? continue
-        let body = earlier.str_or("body", "") ?? continue
+priv fn earlier_campaign(source: str, sample: str, thread: Thread, owner: str) -> bool {
+    if thread.at == 0 { return false }
+    for candidate in sender_peers(thread,owner,true) {
+        let body = mail_body(candidate.mail)
         if body.len() > 262144 || body.is_empty() || source.contains(trim_s(body)) { continue }
         let found = body.find(sample) ?? continue
         if found == 0 || body.byte(found - 1) != 10 { continue }

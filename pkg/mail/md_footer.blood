@@ -2,19 +2,19 @@ namespace mail
 
 // Retain both the visible label and the destination for recurring contact
 // fields. A changed phone number or site cannot inherit a confirmed footer.
-priv fn md_confirmed(source: str, rows: [Row], first: u64, end: u64, options: [u8], owner: str) -> bool {
+priv fn md_confirmed(source: str, rows: [Row], first: u64, end: u64, options: Options, owner: str) -> bool {
     if owner.is_empty() { return false }
-    let thread = std.json.Cursor.new(options).field("thread") ?? return false
-    let at = thread.u64_or("at", 0) ?? return false
+    let data = std.bytes.Bytes.new()
+    let thread = call_thread(options, mut data) ?? return false
+    let at = thread.at
     if at == 0 || at > 1024 { return false }
-    let peers = (thread.field("index") ?? return false).field("messages") ?? return false
     let checked: u64 = 0
-    for _ in 0..at {
-        let peer = (peers.next_elem() ?? .None) ?? break
-        if logo_mailbox(peer.str_or("from", "") ?? "") != owner { continue }
+    for k in 0..at {
+        let peer = thread_mail(thread,k) ?? break
+        if logo_mailbox(mail_from(peer)) != owner { continue }
         checked += 1
         if checked > 8 { break }
-        let body = peer.str_or("body", "") ?? continue
+        let body = mail_body(peer)
         if body.len() > 262144 || !has_bytes(body, "-- ") { continue }
         let prior = rows_of(body)
         let n = prior.len()-1
@@ -30,8 +30,8 @@ priv fn md_confirmed(source: str, rows: [Row], first: u64, end: u64, options: [u
     false
 }
 
-priv fn md_owner(options: [u8]) -> str {
-    let opts = std.json.Cursor.new(options)
+priv fn md_owner(options: Options) -> str {
+    let opts = std.json.Cursor.new(options.json)
     let owner = opts.str_or("from", "") ?? ""
     if !owner.is_empty() { return logo_mailbox(owner) }
     let thread = opts.field("thread") ?? return ""
@@ -61,7 +61,7 @@ priv fn md_phone(s: str) -> bool {
 // Inspect only a bounded suffix of top-level paragraphs. A ruling and
 // typography alone are insufficient. Require an identity and independent
 // contact channels in addition to a sender, closing or previous card.
-priv fn md_card(source: str, rows: [Row], n: u64, options: [u8], owner: str, mut r: Rich) -> bool {
+priv fn md_card(source: str, rows: [Row], n: u64, options: Options, owner: str, mut r: Rich) -> bool {
     let address = ""
     let phone = false
     let site = false
@@ -89,7 +89,7 @@ priv fn md_card(source: str, rows: [Row], n: u64, options: [u8], owner: str, mut
             else if !owner.is_empty() && address == owner { r.proof = 4 }
             else if rule && site && !owner.is_empty() {
                 if md_confirmed(source, rows, i, n, options, owner) { r.proof = 0 }
-                else if std.json.Cursor.new(options).bool_or("layout", true) ?? true { r.proof = 1 }
+                else if std.json.Cursor.new(options.json).bool_or("layout", true) ?? true { r.proof = 1 }
                 else { return false }
             } else { return false }
             r.foot = row.start
@@ -130,7 +130,7 @@ priv fn md_objection(raw: str, owner: str) -> bool {
     false
 }
 
-priv fn md_footer(source: str, options: [u8], mut r: Rich) {
+priv fn md_footer(source: str, options: Options, mut r: Rich) {
     if starts_bytes(source, "-- \n") || has_bytes(source, "\n-- \n") || has_bytes(source, "-- \r") {
         let rows = rows_of(source)
         for i in 0..rows.len()-1 {
@@ -143,7 +143,7 @@ priv fn md_footer(source: str, options: [u8], mut r: Rich) {
         }
     }
     if !has_byte(source, '@') && !has_bytes(source, "://") && !source.contains("www.") { return }
-    let doc = analyze(source, options, [])
+    let doc = analyze_shared(source, options, [])
     let n = doc.rows.len()-1
     while n > 0 && doc.rows[n-1].blank { n -= 1 }
     let owner = md_owner(options)

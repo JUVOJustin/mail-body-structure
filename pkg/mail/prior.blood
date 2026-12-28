@@ -286,18 +286,18 @@ priv fn same_domain_card(source: str, mut doc: Document, first: u64, last: u64, 
 // A reply may reuse part of an address block to answer a question. Even
 // exact rows stay visible unless a closing corroborates the card boundary.
 @inline(never)
-priv fn partial_address(source: str, mut doc: Document, index: std.json.Cursor,
-    at: u64, mailbox: str, author: str, end: u64) -> bool {
+priv fn partial_address(source: str, mut doc: Document, thread: Thread,
+    mailbox: str, author: str, end: u64) -> bool {
+    let at = thread.at
     if at == 0 || mailbox.is_empty() || end < 3 || source.len() > 32768 { return false }
     let lower = end - std.num.min(end, 12)
     let last = row_line(source, doc.rows, end - 1)
     if !postal_locality(last) && !telephone(last) && last != author { return false }
-    let peers = index.field("messages") ?? return false
     for k in 0..at {
-        let peer = (peers.next_elem() ?? .None) ?? break
-        if k + 32 < at || author_name(peer.str_or("author", "") ?? "") != author ||
-            logo_mailbox(peer.str_or("from", "") ?? "") != mailbox { continue }
-        let body = peer.str_or("body", "") ?? continue
+        let peer = thread_mail(thread,k) ?? break
+        if k + 32 < at || author_name(mail_author(peer)) != author ||
+            logo_mailbox(mail_from(peer)) != mailbox { continue }
+        let body = mail_body(peer)
         if body.len() > 32768 || body == source || !body.contains(last) || !body.contains(author) { continue }
         let rows = rows_of(body)
         let n = rows.len() - 1

@@ -1,0 +1,141 @@
+namespace mail
+
+// A caller's answer changes the result of an analysis, not the analysis. The
+// prompt therefore carries the analysed rows, and the next call continues from
+// them. The host returns the value as it is; the source is not repeated.
+priv fn put_numbers(mut out: std.bytes.Bytes, values: [u64]) {
+    for value in values { out.push_byte(44); out.push_u64(value) }
+}
+
+priv fn put_word(mut out: std.bytes.Bytes, text: str) {
+    out.push_byte(44)
+    std.json.push_str(mut out,text)
+}
+
+priv fn bit(on: bool, value: u64) -> u64 {
+    if on { value } else { 0 }
+}
+
+priv fn write_state(doc: Document, mut out: std.bytes.Bytes) {
+    out.push_byte(91)
+    out.push_u64(doc.rows.len())
+    put_numbers(mut out,[bit(doc.peers,1)+bit(doc.conflict,2)+bit(doc.layout,4)+bit(doc.nested_mail,8),doc.unmatched,doc.review,doc.limit])
+    out.push_bytes(",[0")
+    for row in doc.rows {
+        let flags = row.kind.to_u64()+8*row.proof.to_u64()+bit(row.opaque,64)+bit(row.blank,128)+bit(row.boundary,256)+bit(row.client_start,512)
+        put_numbers(mut out,[flags,row.level,row.intro,row.content-row.start])
+    }
+    out.push_bytes("],[0")
+    for copy in doc.copies { put_numbers(mut out,[copy.first,copy.end,copy.kind.to_u64(),copy.origin.to_u64()]) }
+    out.push_bytes("],[0")
+    for h in doc.headers {
+        out.push_bytes(",[0")
+        put_numbers(mut out,[h.body,h.format.to_u64(),bit(h.forward,1)+bit(h.ambiguous,2),h.copy_size,h.outlook_end])
+        put_word(mut out,h.sender)
+        put_word(mut out,h.date)
+        put_word(mut out,h.recipient)
+        put_word(mut out,h.cc)
+        put_word(mut out,h.subject)
+        put_word(mut out,h.message_id)
+        put_word(mut out,h.peer)
+        out.push_byte(93)
+    }
+    out.push_bytes("]]")
+}
+
+priv fn next_number(mut list: std.json.Cursor) -> u64 fails { std.json.Bad } {
+    let item = list.next_elem()? ?? return 0
+    item.as_u64()?
+}
+
+priv fn next_text(mut list: std.json.Cursor) -> str fails { std.json.Bad } {
+    let item = list.next_elem()? ?? return ""
+    item.as_str()?
+}
+
+priv fn next_list(mut list: std.json.Cursor) -> std.json.Cursor from {list} fails { std.json.Bad } {
+    let items = list.next_elem()? ?? return std.json.Cursor.new("[]")
+    let _ = items.next_elem()?
+    items
+}
+
+priv fn read_state(source: str, value: std.json.Cursor) -> Option<Document> fails { std.json.Bad } {
+    let doc = Document { rows: rows_of(source) }
+    let state = value
+    if next_number(mut state)? != doc.rows.len() { return .None }
+    let flags = next_number(mut state)?
+    doc.peers = flags & 1 != 0
+    doc.conflict = flags & 2 != 0
+    doc.layout = flags & 4 != 0
+    doc.nested_mail = flags & 8 != 0
+    doc.unmatched = next_number(mut state)?
+    doc.review = next_number(mut state)?
+    doc.limit = next_number(mut state)?
+    let rows = next_list(mut state)?
+    for i in 0..doc.rows.len() {
+        let bits = next_number(mut rows)?
+        doc.rows[i].kind = (bits & 7).to_u32()
+        doc.rows[i].proof = ((bits >> 3) & 7).to_u32()
+        doc.rows[i].opaque = bits & 64 != 0
+        doc.rows[i].blank = bits & 128 != 0
+        doc.rows[i].boundary = bits & 256 != 0
+        doc.rows[i].client_start = bits & 512 != 0
+        doc.rows[i].level = next_number(mut rows)?
+        doc.rows[i].intro = next_number(mut rows)?
+        doc.rows[i].content = doc.rows[i].start+next_number(mut rows)?
+        if doc.rows[i].content > doc.rows[i].stop { return .None }
+    }
+    let copies = next_list(mut state)?
+    while copies.next_elem()? is .Some(item) {
+        let first = item.as_u64()?
+        doc.copies.push(Range { first, end: next_number(mut copies)?, kind: next_number(mut copies)?.to_u32(), origin: next_number(mut copies)?.to_u32() })
+    }
+    let headers = next_list(mut state)?
+    while headers.next_elem()? is .Some(item) {
+        let h = item
+        let _ = h.next_elem()?
+        let heading = Heading { body: next_number(mut h)?, format: next_number(mut h)?.to_u32() }
+        let marks = next_number(mut h)?
+        heading.forward = marks & 1 != 0
+        heading.ambiguous = marks & 2 != 0
+        heading.copy_size = next_number(mut h)?
+        heading.outlook_end = next_number(mut h)?
+        heading.sender = next_text(mut h)?
+        heading.date = next_text(mut h)?
+        heading.recipient = next_text(mut h)?
+        heading.cc = next_text(mut h)?
+        heading.subject = next_text(mut h)?
+        heading.message_id = next_text(mut h)?
+        heading.peer = next_text(mut h)?
+        doc.headers.push(move heading)
+    }
+    for row in doc.rows { if row.intro > doc.headers.len() { return .None } }
+    .Some(doc)
+}
+
+priv fn state_round_trip(source: str, options: str) -> bool {
+    let doc = analyze(source,options,[])
+    let state = std.bytes.Bytes.new()
+    write_state(doc,mut state)
+    let again = read_state(source,std.json.Cursor.new(state.view_of())) ?? return false
+    let copy = again ?? return false
+    let left = std.bytes.Bytes.new()
+    let right = std.bytes.Bytes.new()
+    document(source,doc,plain_links(source,doc),mut left)
+    document(source,copy,plain_links(source,copy),mut right)
+    left.view_of() == right.view_of()
+}
+
+test "original a signed answer above an Outlook mail continues unchanged" {
+    assert state_round_trip("Yes.\n\nKind regards\nAda Lind\nQuarry Tools GmbH\n+49 30 5550147\n\nFrom: Kim <kim@dock.example>\nSent: Friday\nSubject: \"Größe\"\n\nWhich size?","{\"from\":\"ada@quarry.example\"}")
+}
+
+test "invariant nested quotes, protected rows and CRLF survive" {
+    assert state_round_trip("Below.\r\n```\r\n> code\r\n```\r\nOn Monday, Kim wrote:\r\n> Now\r\n>> Before\r\n","{\"protectedLines\":[[1,3]]}")
+}
+
+test "counterexample the state of another source is refused" {
+    let state = std.bytes.Bytes.new()
+    write_state(analyze("One.\nTwo.","",[]),mut state)
+    assert (read_state("One.",std.json.Cursor.new(state.view_of())) ?? .None) is .None
+}

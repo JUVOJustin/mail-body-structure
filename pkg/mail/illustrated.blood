@@ -73,23 +73,20 @@ priv fn illustrated_legal(source: str, rows: [Row], first: u64, end: u64) -> boo
     identity && registered && address && closed
 }
 
-priv fn illustrated_peer(source: str, rows: [Row], first: u64, end: u64, thread: std.json.Cursor) -> u32 {
-    let at = thread.u64_or("at", 0) ?? return 0
-    let sender = thread.str_or("from", "") ?? return 0
+priv fn illustrated_peer(source: str, rows: [Row], first: u64, end: u64, thread: Thread) -> u32 {
+    let at = thread.at
+    let sender = thread.own.str_or("from", "") ?? return 0
     if sender.is_empty() { return 0 }
-    let index = thread.field("index") ?? return 0
-    let key = thread_image(index, at)
+    let key = thread_image(thread, at)
     let legal = trim_s(sub_str(source, rows[first].start, rows[end].start))
     let evidence: u32 = 0
-    for candidate in sender_peers(index,at,sender,false) {
+    for candidate in sender_peers(thread,sender,false) {
         let k = candidate.at
-        let records = candidate.records
-        let item = (records.next_elem() ?? .None) ?? continue
-        let body = item.str_or("body", "") ?? continue
+        let body = mail_body(candidate.mail)
         if body.len() > 262144 || body == source { continue }
         if !body.contains(legal) { continue }
         if k < at {
-            if !key.is_empty() && key == thread_image(index, k) { return 3 }
+            if !key.is_empty() && key == thread_image(thread, k) { return 3 }
             evidence = 2
         } else { evidence = std.num.max(evidence, 1) }
     }
@@ -97,7 +94,7 @@ priv fn illustrated_peer(source: str, rows: [Row], first: u64, end: u64, thread:
 }
 
 @inline(never)
-priv fn illustrated_card(source: str, mut doc: Document, owner: str, options: [u8]) {
+priv fn illustrated_card(source: str, mut doc: Document, owner: str, conversation: Option<Thread>) {
     let n = doc.rows.len() - 1
     let end = n
     while end > 0 && doc.rows[end - 1].kind == 2 { end -= 1 }
@@ -129,8 +126,8 @@ priv fn illustrated_card(source: str, mut doc: Document, owner: str, options: [u
     if !strong && (!doc.layout || before == site || ends_byte(above, ':') || ends_byte(above, '?') ||
         ends_bytes(above, "？") || notice_request(lower_s(above))) { return }
     let evidence: u32 = 0
-    if !strong && !options.is_empty() {
-        if (try std.json.Cursor.new(options).field("thread")) is .Ok(thread) {
+    if !strong {
+        if conversation is .Some(thread) {
             evidence = illustrated_peer(source, doc.rows, first, end, thread)
         }
     }

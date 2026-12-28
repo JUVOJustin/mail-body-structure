@@ -238,7 +238,8 @@ priv fn emit_mail(source: str, doc: Document, first: u64, limit: u64, depth: u64
     while head < limit && rows[head].intro == 0 && trim_s(row_line(source, rows, head)).is_empty() { head += 1 }
     let id = if head < limit { rows[head].intro } else { 0u64 }
     let banner = head < limit && id == 0 && inner_banner(source, rows[head])
-    let body = if id != 0 { std.num.min(doc.headers[id - 1].body, limit) } else if banner { head + 1 } else { first }
+    // A mail known only from the thread has no header, so all its rows are text.
+    let body = if id != 0 && doc.headers[id - 1].format == 0 { first } else if id != 0 { std.num.min(doc.headers[id - 1].body, limit) } else if banner { head + 1 } else { first }
     let start = body
     while start < limit && trim_s(row_line(source, rows, start)).is_empty() { start += 1 }
     let level = if banner || (id != 0 && doc.headers[id - 1].format != 1) { rows[head].level }
@@ -266,6 +267,10 @@ priv fn emit_mail(source: str, doc: Document, first: u64, limit: u64, depth: u64
             if rows[i].level < level && !history_gap(source, rows[i]) { end = i; break }
         }
     }
+    // The rest of this section still needs a mail of its own. Keep one back,
+    // or the mails quoted in this one could use up the count and leave a gap.
+    let kept: u64 = if end < limit { 1 } else { 0 }
+    budget -= kept
     let owner = ""
     emit_part(source, rows, first, end, 4, 0, mut out)
     if id != 0 {
@@ -358,6 +363,7 @@ priv fn emit_mail(source: str, doc: Document, first: u64, limit: u64, depth: u64
         at = stop
     }
     out.push_bytes("]}")
+    budget += kept
     end
 }
 
@@ -629,4 +635,65 @@ test "invariant spaced quote markers keep the current depth after two answers" {
 test "counterexample a shallower marker resumes only its enclosing mail" {
     let v = test_nested("Now.\nOn May 2, Robin wrote:\n> Ready?\nYes.\n>> Deeper.\nOK.\n> Shallower.")
     assert !v.contains("\"quoteDepth\":2,\"continues\":true") && v.contains("\"quoteDepth\":1,\"continues\":true")
+}
+
+// `count` answered quotes use up mails before a section with a deeper mail and
+// a sibling, which reaches the limit of 32 at every possible place.
+priv fn test_limited(count: u64, last: str) -> str {
+    let source = "Now.\n\nOn May 2, Robin wrote:\n"
+    for i in 0..count {
+        source.push("> > Part ${i}\nAnswer ${i} is fine.\n")
+    }
+    source.push(last)
+    let doc = analyze(source, "", [])
+    let tree = std.bytes.Bytes.new()
+    document(source, doc, Links {}, mut tree)
+    let parts = std.json.Cursor.new(tree.view_of()).field("children") ?? std.json.Cursor.new("[]")
+    let lines = std.bytes.Bytes.new()
+    serialize(source, parts.raw() ?? [], mut lines)
+    lines.to_str() ?? ""
+}
+
+test "original the last mails of a section share the limit without a gap" {
+    for count in 0..40 { assert !test_limited(count, ">> A\n>>>> B\n> D\n").contains("\"error\"") }
+}
+
+test "invariant several siblings and depths at the limit cover their section" {
+    for count in 0..40 {
+        assert !test_limited(count, ">> A\r\n>>>> B\r\n>>> C\r\n> D\r\n>> E\r\n> F\r\n").contains("\"error\"")
+    }
+}
+
+test "counterexample a section below the limit keeps every mail apart" {
+    let lines = test_limited(0, "> > > Deep\n> > Middle\n> Outer\n")
+    assert lines.contains("quoteDepth=3") && lines.contains("quoteDepth=2") && lines.contains("quoteDepth=1")
+}
+
+priv fn test_unnamed(first: str) -> str {
+    let source = "Fine.\n${first}> Please check the pump.\n> Many thanks for the help."
+    let doc = analyze(source, "", [])
+    // The thread recognized a copy whose first quoted row follows its start.
+    let last = doc.rows.len()-1
+    for i in 1..last { doc.rows[i].kind = 2; doc.rows[i].intro = 0 }
+    doc.headers = [Heading { body: last-2, format: 0 }]
+    doc.rows[1].intro = 1
+    let tree = std.bytes.Bytes.new()
+    document(source, doc, Links {}, mut tree)
+    let parts = std.json.Cursor.new(tree.view_of()).field("children") ?? std.json.Cursor.new("[]")
+    let lines = std.bytes.Bytes.new()
+    serialize(source, parts.raw() ?? [], mut lines)
+    lines.to_str() ?? ""
+}
+
+test "original a rule above a copy without a header belongs to the copied mail" {
+    assert !test_unnamed("-----\n").contains("\"error\"")
+}
+
+test "invariant several rows and blank lines above the copy stay covered" {
+    assert !test_unnamed("-----\r\n\r\nPump notes\r\n").contains("\"error\"")
+}
+
+test "counterexample a named header still stays outside the mail text" {
+    let text = test_nested("Now.\nFrom: Kim <kim@dock.example>\nSent: Friday\nDone.")
+    assert text.contains("\"format\":\"header\"") && text.contains("\"value\":\"Done.\"")
 }

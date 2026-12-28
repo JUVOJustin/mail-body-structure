@@ -760,8 +760,8 @@ priv fn card_text(text: str, mut doc: Document, r: Range) {
     }
 }
 
-priv fn analyze_html(mut p: Projection, options: [u8]) -> Document {
-    let doc = analyze(p.text, options, p.ranges)
+priv fn analyze_html(mut p: Projection, options: Options) -> Document {
+    let doc = analyze_shared(p.text, options, p.ranges)
     let subject = p.subject
     let history_start = doc.rows.len() - 1
     for i in 0..p.ranges.len() {
@@ -914,19 +914,19 @@ test "counterexample unconfirmed Gmail attribution is authored" {
 
 test "original literal pre retains an indented closing and contacts" {
     let p = project("Preview.<br><pre>Regards,\n  Ada Lane\n  ada@example.test\n  Tel: +1 202 555 0184</pre>")
-    let d = analyze_html(mut p, "")
+    let d = analyze_html(mut p, own_options(""))
     assert p.text.contains("\n  Ada Lane\n") && d.rows[1].kind == 1 && d.rows[4].kind == 1
 }
 
 test "invariant data table protects the contact example" {
     let p = project("Example.<br><table><tr><td>Contact</td><td>Office</td></tr><tr><td>Regards,<br>Ada Lane<br>ada@example.test<br>Tel: +1 202 555 0184</td></tr></table>")
-    let d = analyze_html(mut p, "")
+    let d = analyze_html(mut p, own_options(""))
     assert p.protected.len() == 1 && d.rows[2].kind == 1 && d.rows[5].kind == 1
 }
 
 test "counterexample a layout table and logo do not suppress a real signature" {
     let p = project("Now.<br><table><tr><td><a><img></a></td><td>Regards,<br>Ada Lane<br>ada@example.test<br>Tel: +1 202 555 0184</td></tr></table>")
-    let d = analyze_html(mut p, "")
+    let d = analyze_html(mut p, own_options(""))
     assert p.protected.is_empty() && d.rows[1].kind == 3 && d.rows[4].kind == 3
 }
 
@@ -1038,19 +1038,19 @@ test "counterexample ambiguous and malformed prefixes supply no subject evidence
 
 test "original a client citation introduced by a forward word remains authored" {
     let p = project("<p>For review.</p><blockquote type=cite><p>Forwarded by Robin Lane:</p><p>Any comments?</p></blockquote>")
-    let d = analyze_html(mut p,"")
+    let d = analyze_html(mut p,own_options(""))
     assert p.ranges[0].kind == 1 && d.rows[2].kind == 1
 }
 
 test "invariant a translated dashed banner also marks a forward" {
     let p = project("<p>Zur Prüfung.</p><blockquote type=cite><div>--- Weitergeleitet ---</div><div>Gibt es noch Fragen?</div></blockquote>")
-    let d = analyze_html(mut p,"")
+    let d = analyze_html(mut p,own_options(""))
     assert p.ranges[0].kind == 1 && d.rows[2].kind == 1
 }
 
 test "counterexample a mention of forwarding in prose stays in history" {
     let p = project("<p>For review.</p><blockquote type=cite><p>I forwarded this earlier.</p><p>Any comments?</p></blockquote>")
-    let d = analyze_html(mut p,"")
+    let d = analyze_html(mut p,own_options(""))
     assert p.ranges[0].kind == 2 && d.rows[2].kind == 2
 }
 

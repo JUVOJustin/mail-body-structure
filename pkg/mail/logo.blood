@@ -77,18 +77,6 @@ priv fn contact_equal(a: str, b: str, exact: bool) -> bool {
     from_str(a, resource) == from_str(b, resource)
 }
 
-priv fn thread_image(index: std.json.Cursor, at: u64) -> str {
-    let records = index.field("lines") ?? return ""
-    for _ in 0..at { let _skip = (records.next_elem() ?? .None) ?? return "" }
-    let lines = (records.next_elem() ?? .None) ?? return ""
-    for _ in 0..512 {
-        let item = (lines.next_elem() ?? .None) ?? break
-        let key = item.as_str() ?? continue
-        if starts_bytes(key, "image:") || starts_bytes(key, "\u{0}image:") { return key }
-    }
-    ""
-}
-
 priv fn copied_logo_context(source: str, rows: [Row], first: u64) -> u32 {
     let result: u32 = 0
     for i in 0..first {
@@ -106,19 +94,16 @@ priv fn copied_logo_context(source: str, rows: [Row], first: u64) -> u32 {
     result
 }
 
-priv fn logo_history(source: str, rows: [Row], card: LogoCard, thread: std.json.Cursor, sender: str) -> u32 {
-    let at = thread.u64_or("at", 0) ?? return 0
-    if sender.is_empty() || sender != (thread.str_or("from", "") ?? "") { return 0 }
-    let index = thread.field("index") ?? return 0
+priv fn logo_history(source: str, rows: [Row], card: LogoCard, thread: Thread, sender: str) -> u32 {
+    let at = thread.at
+    if sender.is_empty() || sender != (thread.own.str_or("from", "") ?? "") { return 0 }
     let before = social_previous(rows, card.first)
     let heading = ends_byte(trim_s(row_line(source, rows, before)), ':')
     let copied = copied_logo_context(source, rows, card.first)
     let evidence: u32 = 0
-    for candidate in sender_peers(index,at,sender,false) {
+    for candidate in sender_peers(thread,sender,false) {
         let k = candidate.at
-        let records = candidate.records
-        let item = (records.next_elem() ?? .None) ?? continue
-        let body = item.str_or("body", "") ?? continue
+        let body = mail_body(candidate.mail)
         if body.is_empty() || body.len() > 262144 || !has_bytes(body, "![") { continue }
         let tail = rows_of(body)
         let n = tail.len() - 1
@@ -136,8 +121,8 @@ priv fn logo_history(source: str, rows: [Row], card: LogoCard, thread: std.json.
             let b = trim_s(row_line(body, tail, j))
             if a == b { continue }
             if cursor == card.first {
-                let image = thread_image(index, at)
-                if image.is_empty() || image != thread_image(index, k) { equal = false }
+                let image = thread_image(thread, at)
+                if image.is_empty() || image != thread_image(thread, k) { equal = false }
             } else if !contact_equal(a, b, false) { equal = false; break }
             else if !contact_equal(a, b, true) { strict = false }
         }
@@ -156,17 +141,17 @@ priv fn logo_history(source: str, rows: [Row], card: LogoCard, thread: std.json.
 }
 
 @inline(never)
-priv fn fold_logo(source: str, mut doc: Document, owner: str, options: [u8]) {
+priv fn fold_logo(source: str, mut doc: Document, owner: str, conversation: Option<Thread>) {
     let images = has_bytes(source, "![")
     graphic_card(source, mut doc, owner)
     if has_bytes(source, "---") {
-        if images { illustrated_card(source, mut doc, owner, options) }
+        if images { illustrated_card(source, mut doc, owner, conversation) }
         if doc.layout && !owner.is_empty() { ruled_card(source, mut doc, owner) }
     }
     if !images { return }
     if has_bytes(source, "mailto:") {
         profile_card(source, mut doc, owner)
-        if doc.layout && !owner.is_empty() && has_bytes(source, "](tel:") { linked_company(source, mut doc, owner, options) }
+        if doc.layout && !owner.is_empty() && has_bytes(source, "](tel:") { linked_company(source, mut doc, owner, conversation) }
     }
     if !owner.is_empty() && has_bytes(source, " // ") { joined_office(source, mut doc, owner) }
     let n = doc.rows.len() - 1
@@ -188,23 +173,17 @@ priv fn fold_logo(source: str, mut doc: Document, owner: str, options: [u8]) {
     let sender = logo_mailbox(owner)
     let card = logo_card(source, doc.rows, first, end, sender) ?? return
     let evidence: u32 = 0
-    let config = std.json.Cursor.new(options)
-    if (try config.field("thread")) is .Ok(thread) {
+    if conversation is .Some(thread) {
         evidence = logo_history(source, doc.rows, card, thread, sender)
         if sender.is_empty() && !card.mail {
-            let index = thread.field("index") ?? return
-            let authors = index.field("authors") ?? return
-            let at = thread.u64_or("at", 0) ?? return
-            if at > 1024 { return }
-            for _ in 0..at { let _skip = (authors.next_elem() ?? .None) ?? return }
-            let item = (authors.next_elem() ?? .None) ?? return
-            let author = item.as_str() ?? return
+            if thread.at > 1024 { return }
+            let author = listed_author(thread, thread.at)
             if author.is_empty() || !row_line(source, doc.rows, card.name).starts_with("${author} ") { return }
         }
     }
     let strong = evidence == 3 || (card.own_mail && !heading)
     if !strong && !doc.layout { return }
-    if !strong && !card.mail && sender.is_empty() && (try config.field("thread")).is_err() { return }
+    if !strong && !card.mail && sender.is_empty() && conversation is .None { return }
     let start = if strong { first } else if heading || card.mail { card.contact } else { card.name }
     if heading && evidence == 0 { return }
     for i in start..end {

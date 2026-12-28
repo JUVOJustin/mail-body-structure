@@ -64,17 +64,13 @@ priv fn register_promo(source: str, rows: [Row], first: u64, icons: u64, rule: u
 }
 
 priv fn known_register(source: str, rows: [Row], first: u64, icons: u64, rule: u64, end: u64,
-    thread: std.json.Cursor, owner: str, company: bool) -> u32 {
-    let at = thread.u64_or("at",0) ?? return 0
-    let index = thread.field("index") ?? return 0
-    let key = thread_image(index,at)
+    thread: Thread, owner: str, company: bool) -> u32 {
+    let key = thread_image(thread,thread.at)
     let upper = trim_s(line(source,rows[first]))
     let record = sub_str(source, rows[rule].start, rows[end-1].stop).trim_end_view()
     let evidence: u32 = 0
-    for candidate in sender_peers(index,at,owner,false) {
-        let records = candidate.records
-        let peer = (records.next_elem() ?? .None) ?? continue
-        let body = peer.str_or("body","") ?? continue
+    for candidate in sender_peers(thread,owner,false) {
+        let body = mail_body(candidate.mail)
         if body.len() > 262144 || body == source { continue }
         let cut = body.find(record) ?? continue
         if cut == 0 || body.byte(cut-1) != 10 { continue }
@@ -85,7 +81,7 @@ priv fn known_register(source: str, rows: [Row], first: u64, icons: u64, rule: u
         if lead >= image || lead == 0 || line_key(line(body,tail[lead])) != line_key(upper) ||
             trim_s(sub_str(body, 0, tail[lead].start)) == trim_s(sub_str(source, 0, rows[first].start)) { continue }
         let exact = trim_s(line(body,tail[image])) == trim_s(line(source,rows[icons])) ||
-            (!key.is_empty() && thread_image(index,candidate.at) == key)
+            (!key.is_empty() && thread_image(thread,candidate.at) == key)
         if company && exact && trim_s(line(body,tail[lead])) == upper { return 2 }
         evidence = 1
     }
@@ -94,7 +90,7 @@ priv fn known_register(source: str, rows: [Row], first: u64, icons: u64, rule: u
 
 @inline(never)
 priv fn pictured_register(source: str, mut doc: Document, first: u64, icons: u64, rule: u64, close: u64, end: u64,
-    host: str, thread: std.json.Cursor, owner: str, domain: str) {
+    host: str, thread: Thread, owner: str, domain: str) {
     if first == 0 || host.is_empty() || !register_complete(source,doc.rows,rule+1,close) { return }
     let title = trim_s(line(source,doc.rows[rule+1]))
     let company = register_title(title,domain)
@@ -122,7 +118,7 @@ priv fn pictured_register(source: str, mut doc: Document, first: u64, icons: u64
 }
 
 @inline(never)
-priv fn stored_register(source: str, mut doc: Document, thread: std.json.Cursor, owner: str) {
+priv fn stored_register(source: str, mut doc: Document, thread: Thread, owner: str) {
     if owner.is_empty() || !has_bytes(source, "  \n") && !has_bytes(source, "  \r") { return }
     let n = doc.rows.len()-1
     let lower = n-std.num.min(n,80)
@@ -230,7 +226,9 @@ test "original framed register follows the signed company contact block" {
     let doc = Document {rows:rows_of(source)}
     doc.rows[2].kind = 3
     doc.rows[2].proof = 1
-    stored_register(source,mut doc,std.json.Cursor.new("{}"),"ira@pine-dock.example")
+    let data = std.bytes.Bytes.new()
+    let .Some(thread) = call_thread(own_options("{\"thread\":{}}"),mut data) else { assert false; return }
+    stored_register(source,mut doc,thread,"ira@pine-dock.example")
     assert doc.rows[0].kind == 1 && doc.rows[10].kind == 3 && doc.rows[14].proof == 1
 }
 

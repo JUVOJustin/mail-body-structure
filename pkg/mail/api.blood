@@ -1,11 +1,11 @@
 namespace mail
 
-pub const OP_PREPARE_CONTEXT: u32 = 65537
-pub const OP_PARSE_CONTEXT: u32 = 65538
+// Decode a thread into the index that later calls borrow as shared bytes.
+pub const OP_THREAD_INDEX: u32 = 65537
 pub const OP_OBJECT_DOCUMENT: u32 = 65539
 
-priv fn render_html(source: str, options: [u8], mut out: std.bytes.Bytes) {
-    let p = project_html(source, options)
+priv fn render_html(source: str, options: Options, mut out: std.bytes.Bytes) {
+    let p = project_html(source, options.json)
     let doc = analyze_html(mut p, options)
     out.push_bytes("{\"document\":")
     document(p.text, doc, p.links, mut out)
@@ -20,34 +20,37 @@ priv fn render_html(source: str, options: [u8], mut out: std.bytes.Bytes) {
     out.push_bytes("]}")
 }
 
-pub fn prepare_handle(options: [u8], mut dest: [u8]) -> u32 {
-    prepare_context(options, mut dest)
-}
-
-pub fn dispatch(kind: u32, source: str, options: [u8], mut out: std.bytes.Bytes) -> bool {
+/// Run one operation. `index` is empty or the result of `OP_THREAD_INDEX`
+/// for the conversation of `options.thread`, which then needs no index itself.
+pub fn dispatch(kind: u32, source: str, options: [u8], index: [u8], mut out: std.bytes.Bytes) -> bool {
+    if kind == OP_THREAD_INDEX {
+        pack_thread(std.json.Cursor.new(options), mut out)
+        return true
+    }
+    let input = Options { json: options, index }
     if kind == OP_OBJECT_DOCUMENT {
-        let doc = analyze(source, options, [])
+        let doc = analyze_shared(source, input, [])
         object_document(source, doc, mut out)
         return true
     }
-    if kind == 2 { render_html(source, options, mut out) }
-    else if kind == 11 { public_helper(source, options, mut out) }
+    if kind == 2 { render_html(source, input, mut out) }
+    else if kind == 11 { public_helper(source, input, mut out) }
     else if kind == 3 { snapshot(source, options, mut out) }
     else if kind == 6 { serialize(source, options, mut out) }
     else if kind == 7 { annotate(source, options, mut out) }
     else if kind == 8 { strip_annotations(source, mut out) }
     else if kind == 12 || kind == 13 { render_tree(source, options, kind, mut out) }
-    else if kind == 9 { rich_body(source, options, mut out) }
-    else if kind == 10 { rich_html(source, options, mut out) }
-    else if kind == 5 { markdown_body(source, options, mut out) }
-    else if kind == 14 { rich_input(source, options, mut out) }
-    else if kind == 15 { html_helper(source, options, mut out) }
+    else if kind == 9 { rich_body(source, input, mut out) }
+    else if kind == 10 { rich_html(source, input, mut out) }
+    else if kind == 5 { markdown_body(source, input, mut out) }
+    else if kind == 14 { rich_input(source, input, mut out) }
+    else if kind == 15 { html_helper(source, input, mut out) }
     else if kind == 16 { mention_api(source, options, mut out) }
-    else if kind == 18 { convert_mail(source, options, mut out) }
-    else if kind == 17 { adapt_text(source, options, mut out) }
+    else if kind == 18 { convert_mail(source, input, mut out) }
+    else if kind == 17 { adapt_text(source, input, mut out) }
     else {
-        let doc = if kind == OP_PARSE_CONTEXT { prepared_document(source, options) ?? return false } else { analyze(source, options, []) }
-        if kind == 1 || kind == OP_PARSE_CONTEXT { document(source, doc, plain_links(source, doc), mut out) }
+        let doc = analyze_shared(source, input, [])
+        if kind == 1 { document(source, doc, plain_links(source, doc), mut out) }
         else if kind == 4 { compact(source, doc, mut out) }
         else { return false }
     }
@@ -60,7 +63,7 @@ pub fn text_checksum(source: str) -> str {
 
 pub fn run_json(kind: u32, source: str, options: str) -> Option<str> {
     let out = std.bytes.Bytes.with_capacity(512 + source.len() + std.num.min(source.len(), 65536))
-    if !dispatch(kind, source, options, mut out) { return .None }
+    if !dispatch(kind, source, options, [], mut out) { return .None }
     .Some(out.to_str() ?? return .None)
 }
 
