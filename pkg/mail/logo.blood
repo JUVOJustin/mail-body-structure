@@ -1,0 +1,254 @@
+namespace mail
+
+// Match full brand cards only. An isolated image, a URL, or a phone number
+// alone is not enough to label a pasted example as an organization's footer.
+@derive(Copy)
+priv struct LogoCard {
+    first: u64
+    name: u64
+    end: u64
+    contact: u64
+    own_mail: bool = false
+    mail: bool = false
+}
+
+priv fn logo_mailbox(raw: str) -> str {
+    let at = raw.rfind("<") ?? raw.len()
+    let stop = raw.rfind(">") ?? raw.len()
+    if at < stop { lower_s(sub_str(raw, at + 1, stop).trim()) } else { lower_s(raw.trim()) }
+}
+
+priv fn logo_card(source: str, rows: [Row], first: u64, end: u64, sender: str) -> Option<LogoCard> {
+    let card = LogoCard { first, name: end, end, contact: end }
+    let at = sender.rfind("@") ?? sender.len()
+    let site = if at < sender.len() { sender[at + 1..sender.len()].clone() } else { "" }
+    let phone = false
+    let homepage = false
+    let privacy = false
+    for i in first + 1..end {
+        let row = rows[i]
+        if row.opaque || row.level != 0 || row.intro != 0 { return .None }
+        if row.blank { continue }
+        let text = trim_s(line(source, row))
+        if text.len() > 900 || ends_byte(text, '?') { return .None }
+        let lower = lower_s(text)
+        if starts_byte(lower, '[') && ends_byte(lower, ')') {
+            let cut = find_bytes(lower, "](") ?? return .None
+            if cut + 3 >= lower.len() { return .None }
+            let target = sub_str(lower, cut + 2, lower.len() - 1)
+            if starts_bytes(target, "tel:") {
+                if channel_mismatch(lower) || !telephone(from_str(target, 4)) { return .None }
+                phone = true
+            } else if starts_bytes(target, "mailto:") {
+                if !has_byte(target, '@') || channel_mismatch(lower) || (!sender.is_empty() && from_str(target, 7) != sender) { return .None }
+                card.own_mail = !sender.is_empty()
+                card.mail = true
+            } else if web(target) {
+                if has_byte(sub_str(lower, 0, cut), '@') { return .None }
+                let url = std.url.parse_view(target) ?? return .None
+                if !url.userinfo.is_empty() || (!site.is_empty() && !site_match(url.host, site)) { return .None }
+                homepage = true
+            } else { return .None }
+        } else if has_byte(lower, '@') && has_byte(lower, '.') && !has_byte(lower, ' ') {
+            card.mail = true
+            card.own_mail = lower == sender
+        } else if telephone(text) && phone_label(text) { phone = true }
+        else if word(DISCLAIMERHEADING_WORDS, lower) || notice_exact(lower, POLICYPAGE) { privacy = true }
+        else if card.name == end && personal_name(text) && !signoff(text) && !speech(text) {
+            card.name = i
+            continue
+        } else { return .None }
+        card.contact = std.num.min(card.contact, i)
+    }
+    if phone && (homepage || card.mail) && privacy && card.name < card.contact { .Some(card) } else { .None }
+}
+
+// Contact link schemes and hosts are case insensitive. Preserve the resource
+// path and query verbatim, including case, for explicit delimiter evidence.
+priv fn contact_equal(a: str, b: str, exact: bool) -> bool {
+    if a == b { return true }
+    let cut = find_bytes(a, "](") ?? return false
+    if !std.text.eq_ignore_ascii_case(a, b) { return false }
+    if !exact { return true }
+    let start = a.find_from("://", cut) ?? return true
+    let path = a.find_from("/", start + 3) ?? a.len()
+    let query = a.find_from("?", start + 3) ?? a.len()
+    let resource = std.num.min(path, query)
+    from_str(a, resource) == from_str(b, resource)
+}
+
+priv fn thread_image(index: std.json.Cursor, at: u64) -> str {
+    let records = index.field("lines") ?? return ""
+    for _ in 0..at { let _skip = (records.next_elem() ?? .None) ?? return "" }
+    let lines = (records.next_elem() ?? .None) ?? return ""
+    for _ in 0..512 {
+        let item = (lines.next_elem() ?? .None) ?? break
+        let key = item.as_str() ?? continue
+        if starts_bytes(key, "image:") || starts_bytes(key, "\u{0}image:") { return key }
+    }
+    ""
+}
+
+priv fn copied_logo_context(source: str, rows: [Row], first: u64) -> u32 {
+    let result: u32 = 0
+    for i in 0..first {
+        if rows[i].opaque { return 2 }
+        if rows[i].level > 0 { result = 1 }
+        let v = trim_s(row_line(source, rows, i))
+        if v.len() > 200 { continue }
+        let key = find_byte(v, ':') ?? v.len()
+        if key < v.len() && word(FROM_WORDS, trim_s(sub_str(v, 0, key))) { result = 1 }
+        if starts_byte(v, '-') || starts_byte(v, '_') {
+            let banner = v.to_owned().trim_matches("-").trim_matches("_").trim()
+            if word(FORWARDED_WORDS, banner) || word(ORIGINAL_WORDS, banner) { return 2 }
+        }
+    }
+    result
+}
+
+priv fn logo_history(source: str, rows: [Row], card: LogoCard, thread: std.json.Cursor, sender: str) -> u32 {
+    let at = thread.u64_or("at", 0) ?? return 0
+    if sender.is_empty() || sender != (thread.str_or("from", "") ?? "") { return 0 }
+    let index = thread.field("index") ?? return 0
+    let before = social_previous(rows, card.first)
+    let heading = ends_byte(trim_s(row_line(source, rows, before)), ':')
+    let copied = copied_logo_context(source, rows, card.first)
+    let evidence: u32 = 0
+    for candidate in sender_peers(index,at,sender,false) {
+        let k = candidate.at
+        let records = candidate.records
+        let item = (records.next_elem() ?? .None) ?? continue
+        let body = item.str_or("body", "") ?? continue
+        if body.is_empty() || body.len() > 262144 || !has_bytes(body, "![") { continue }
+        let tail = rows_of(body)
+        let n = tail.len() - 1
+        let j = n
+        let strict = true
+        let equal = true
+        let cursor = card.end
+        while cursor > card.first {
+            cursor -= 1
+            if rows[cursor].blank { continue }
+            while j > 0 && tail[j - 1].blank { j -= 1 }
+            if j == 0 { equal = false; break }
+            j -= 1
+            let a = trim_s(row_line(source, rows, cursor))
+            let b = trim_s(row_line(body, tail, j))
+            if a == b { continue }
+            if cursor == card.first {
+                let image = thread_image(index, at)
+                if image.is_empty() || image != thread_image(index, k) { equal = false }
+            } else if !contact_equal(a, b, false) { equal = false; break }
+            else if !contact_equal(a, b, true) { strict = false }
+        }
+        if !equal || j == 0 || n - j > 24 { continue }
+        let marker = social_previous(tail, j)
+        let earlier = social_previous(tail, marker)
+        let other = copied_logo_context(body, tail, j)
+        if other == 2 { continue }
+        let stable = !heading && k < at && strict && copied == 0 && other == 0
+        if stable && earlier < marker && eq_bytes(sub_str(body, tail[marker].start, tail[marker].stop), "-- ") &&
+            !ends_byte(trim_s(row_line(body, tail, earlier)), ':') { return 3 }
+        if stable && body == source { evidence = 2 }
+        else if body != source && evidence == 0 { evidence = 1 }
+    }
+    evidence
+}
+
+@inline(never)
+priv fn fold_logo(source: str, mut doc: Document, owner: str, options: [u8]) {
+    let images = has_bytes(source, "![")
+    graphic_card(source, mut doc, owner)
+    if has_bytes(source, "---") {
+        if images { illustrated_card(source, mut doc, owner, options) }
+        if doc.layout && !owner.is_empty() { ruled_card(source, mut doc, owner) }
+    }
+    if !images { return }
+    if has_bytes(source, "mailto:") {
+        profile_card(source, mut doc, owner)
+        if doc.layout && !owner.is_empty() && has_bytes(source, "](tel:") { linked_company(source, mut doc, owner, options) }
+    }
+    if !owner.is_empty() && has_bytes(source, " // ") { joined_office(source, mut doc, owner) }
+    let n = doc.rows.len() - 1
+    let end = n
+    while end > 0 && doc.rows[end - 1].kind == 2 { end -= 1 }
+    if end < 5 { return }
+    let first = end
+    while first > 0 && end - first < 24 {
+        first -= 1
+        let row = doc.rows[first]
+        if row.kind != 1 || row.level > 0 || row.opaque || doc.rows[end].unit - row.unit > 4096 { return }
+        let text = trim_s(line(source, row))
+        if starts_bytes(text, "![") && has_bytes(text, "](") && ends_byte(text, ')') { break }
+    }
+    if first == 0 || !starts_bytes(trim_s(row_line(source, doc.rows, first)), "![") { return }
+    let before = social_previous(doc.rows, first)
+    if before == first { return }
+    let heading = ends_byte(trim_s(row_line(source, doc.rows, before)), ':')
+    let sender = logo_mailbox(owner)
+    let card = logo_card(source, doc.rows, first, end, sender) ?? return
+    let evidence: u32 = 0
+    let config = std.json.Cursor.new(options)
+    if (try config.field("thread")) is .Ok(thread) {
+        evidence = logo_history(source, doc.rows, card, thread, sender)
+        if sender.is_empty() && !card.mail {
+            let index = thread.field("index") ?? return
+            let authors = index.field("authors") ?? return
+            let at = thread.u64_or("at", 0) ?? return
+            if at > 1024 { return }
+            for _ in 0..at { let _skip = (authors.next_elem() ?? .None) ?? return }
+            let item = (authors.next_elem() ?? .None) ?? return
+            let author = item.as_str() ?? return
+            if author.is_empty() || !row_line(source, doc.rows, card.name).starts_with("${author} ") { return }
+        }
+    }
+    let strong = evidence == 3 || (card.own_mail && !heading)
+    if !strong && !doc.layout { return }
+    if !strong && !card.mail && sender.is_empty() && (try config.field("thread")).is_err() { return }
+    let start = if strong { first } else if heading || card.mail { card.contact } else { card.name }
+    if heading && evidence == 0 { return }
+    for i in start..end {
+        doc.rows[i].kind = 3
+        if strong && evidence != 3 { doc.rows[i].proof = 4 }
+        if !strong && evidence != 2 {
+            doc.rows[i].proof = if evidence == 1 && i >= card.contact { 3 } else { 1 }
+        }
+    }
+}
+
+test "original prior delimited company card identifies a logo footer" {
+    let source = "It is confirmed.\n\n![Mark](cid:brand)\nBirch Press\n+1 202 555 0105\n[Site](https://birch.example/contact)\nLegal notice"
+    let opts = "{\"thread\":{\"at\":1,\"from\":\"press@birch.example\",\"index\":{\"messages\":[{\"from\":\"press@birch.example\",\"body\":\"Ready.\\n-- \\n![Mark](cid:brand)\\nBirch Press\\n+1 202 555 0105\\n[Site](https://birch.example/contact)\\nLegal notice\"}]}}}"
+    let doc = analyze(source, opts, [])
+    assert doc.rows[0].kind == 1 && doc.rows[2].kind == 3 && doc.rows[6].proof == 0
+}
+
+test "invariant contact schemes and hosts tolerate case changes" {
+    let source = "Confirmed.\r\n\r\n![Mark](cid:brand)\r\nBirch Press\r\n[+1 202 555 0105](tel:+12025550105)\r\n[Site](https://BIRCH.example/Studio)\r\nLegal notice"
+    let opts = "{\"layout\":false,\"thread\":{\"at\":1,\"from\":\"press@birch.example\",\"index\":{\"messages\":[{\"from\":\"Press <PRESS@birch.example>\",\"body\":\"Ready.\\n-- \\n![Mark](cid:brand)\\nBirch Press\\n[+1 202 555 0105](TEL:+12025550105)\\n[Site](HTTPS://birch.example/Studio)\\nLegal notice\"}]}}}"
+    let doc = analyze(source, opts, [])
+    assert doc.rows[0].kind == 1 && doc.rows[2].kind == 3 && doc.rows[6].proof == 0
+}
+
+test "counterexample changed resource path is not a known footer" {
+    assert !contact_equal("[Site](https://birch.example/Studio)", "[Site](https://birch.example/studio)", true)
+    assert !contact_equal("[Site](https://birch.example/?id=AB)", "[Site](https://birch.example/?id=ab)", true)
+}
+
+test "original visible mailbox and phone establish sender evidence" {
+    let source = "Approved.\n\n![Mark](cid:brand)\nAda Lane\nada@birch.example\n+1 202 555 0105\nLegal notice"
+    let doc = analyze(source, "{\"from\":\"ada@birch.example\"}", [])
+    assert doc.rows[0].kind == 1 && doc.rows[2].proof == 4 && doc.rows[6].proof == 4
+}
+
+test "invariant explicit mail link matches sender" {
+    let source = "Approved.\n\n![Mark](cid:brand)\nBirch Press\n[Contact](mailto:press@birch.example)\n+1 202 555 0105\nLegal notice"
+    let doc = analyze(source, "{\"from\":\"press@birch.example\"}", [])
+    assert doc.rows[0].kind == 1 && doc.rows[2].proof == 4 && doc.rows[6].proof == 4
+}
+
+test "counterexample visible mailbox points at an unrelated resource" {
+    let source = "For review.\n\n![Mark](cid:brand)\nAda Lane\n[ada@birch.example](https://birch.example/review)\n+1 202 555 0105\nLegal notice"
+    let doc = analyze(source, "{\"from\":\"ada@birch.example\"}", [])
+    assert doc.rows[0].kind == 1 && doc.rows[2].kind == 1 && doc.rows[6].kind == 1
+}

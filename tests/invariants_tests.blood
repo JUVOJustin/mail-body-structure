@@ -1,0 +1,125 @@
+namespace mail_tests
+
+@derive(Copy)
+priv struct Rng {
+    state: u64
+}
+
+@overflow(wrap)
+priv fn next_u64(mut r: Rng) -> u64 {
+    r.state = r.state * 6364136223846793005 + 1442695040888963407
+    r.state
+}
+
+priv fn pick_str(mut r: Rng, items: [str]) -> str {
+    let idx = next_u64(mut r) % items.len()
+    items[idx].clone()
+}
+
+priv fn check_body_invariants(body: str, options: str, label: str) {
+    let doc_json = call_mail(1, body, options)
+    let dc = std.json.Cursor.new(doc_json)
+    let ch_raw = (dc.field("children") ?? dc).raw() ?? []
+
+    // 1. Offset tiling + directive roundtrip + compact text identity
+    let rprobs = restore_problems(body, ch_raw)
+    if !rprobs.is_empty() {
+        dbg("Invariant restore_problems in $label: ${rprobs[0]}")
+        assert false
+    }
+
+    // 2. Quoted mail tree validity
+    let tprobs = tree_problems(body, ch_raw, 8)
+    if !tprobs.is_empty() {
+        dbg("Invariant tree_problems in $label: ${tprobs[0]}")
+        assert false
+    }
+
+    // 3. Annotation strip roundtrip
+    let ann_opts = std.bytes.Bytes.with_capacity(ch_raw.len() + 16)
+    ann_opts.push_bytes("{\"sections\":")
+    ann_opts.push_bytes(ch_raw)
+    ann_opts.push_byte('}')
+    let ann_json = call_mail(7, body, ann_opts.to_str() ?? "{}")
+    let ann = std.json.Cursor.new(ann_json).as_str() ?? ""
+    let stripped = std.json.Cursor.new(call_mail(8, ann, "{}")).as_str() ?? ""
+    if stripped != body {
+        dbg("Invariant annotation roundtrip failed in $label")
+        assert false
+    }
+
+    // 4. Flat parse (history.nested = false) restores cleanly
+    let flat_opts = if options == "{}" || options.is_empty() {
+        "{\"history\":{\"nested\":false}}"
+    } else {
+        let fb = std.bytes.Bytes.with_capacity(options.len() + 36)
+        fb.push_str(options[0..options.len() - 1])
+        fb.push_bytes(",\"history\":{\"nested\":false}}")
+        fb.to_str() ?? "{}"
+    }
+    let flat_doc = call_mail(1, body, flat_opts)
+    let fch = ((std.json.Cursor.new(flat_doc).field("children") ?? std.json.Cursor.new(flat_doc)).raw() ?? [])
+    let fprobs = restore_problems(body, fch)
+    if !fprobs.is_empty() {
+        dbg("Invariant flat restore_problems in $label: ${fprobs[0]}")
+        assert false
+    }
+}
+
+test "focused invariants: meeting blocks, colon rows, CRLF equivalence, and thread order" {
+    let focused = [
+        "--\nhttps://teams.microsoft.com/l/meetup-join/19%3a0\n____________________\n",
+        "Thanks.\n\n-- \nAda Lind\n\nJoin Zoom Meeting\nhttps://us02web.zoom.us/j/8551234\n____\n",
+        "Thanks.\n\n-- \nAda Lind\n\nJoin Zoom Meeting\nhttps://us02web.zoom.us/j/8551234\n____\n\n\n",
+        "+49 211 555 0147:\nBest:\nE-Mail: ada.lind@quarry.example:\nThe gate is closed until Monday.\nwww.quarry.example",
+    ]
+    for i in 0..focused.len() {
+        check_body_invariants(focused[i], "{\"from\":\"ada.lind@quarry.example\"}", "focused-$i")
+        let crlf = focused[i].replace("\n", "\r\n")
+        check_body_invariants(crlf, "{\"from\":\"ada.lind@quarry.example\"}", "focused-crlf-$i")
+    }
+}
+
+test "generated synthetic messages preserve tiling, tree, directive, and annotation invariants" {
+    let r = Rng { state: 20261228 }
+    let openings = [
+        "Thanks for the update.",
+        "Can you send the revised schedule by Friday?",
+        "Please keep this note visible.",
+        "See the code sample below:\n```\n-- \nnot a signature\n```",
+        "🌊 Ready for tomorrow's shipment.",
+    ]
+    let closings = [
+        "",
+        "\n\nBest regards,\nAda Lind\nQuarry Tools GmbH\n+49 211 555 0147\nada.lind@quarry.example",
+        "\n\n-- \nPip Ward\nHarbor Desk",
+        "\n\nSent from my iPhone",
+        "\n\nMit freundlichen Grüßen\nWren Holt\nAmtsgericht Berlin HRB 42",
+    ]
+    let histories = [
+        "",
+        "\n\nOn Tue, 4 Mar 2025 at 09:12, Pip Ward <pip@harbor.example> wrote:\n> Is Friday fine?\n> -- \n> Pip",
+        "\n\n---------- Forwarded message ---------\nFrom: Pip Ward <pip@harbor.example>\nDate: Tue, 4 Mar 2025 at 09:12\nSubject: Crane\nTo: Ada Lind <ada@quarry.example>\n\nFriday works for us.",
+        "\n\nVon: Pip Ward <pip@harbor.example>\nGesendet: Dienstag, 4. März 2025 09:12\nAn: Ada Lind <ada@quarry.example>\nBetreff: Gate\n\nConfirmed.",
+        "\n\n> Quoted line 1\n>> Nested quote 2\n> Back to level 1",
+    ]
+    let senders = [
+        "{}",
+        "{\"from\":\"ada.lind@quarry.example\"}",
+        "{\"from\":\"pip@harbor.example\",\"layout\":false}",
+        "{\"history\":{\"maxDepth\":2}}",
+    ]
+
+    for i in 0..300 {
+        let a = pick_str(mut r, openings)
+        let b = pick_str(mut r, closings)
+        let c = pick_str(mut r, histories)
+        let opts = pick_str(mut r, senders)
+        let body = "$a$b$c"
+        check_body_invariants(body, opts, "gen-$i")
+        if i % 5 == 0 {
+            let crlf = body.replace("\n", "\r\n")
+            check_body_invariants(crlf, opts, "gen-crlf-$i")
+        }
+    }
+}

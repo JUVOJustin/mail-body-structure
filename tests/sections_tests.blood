@@ -1,0 +1,757 @@
+namespace mail_tests
+
+priv fn escape_html_text(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len() + 16)
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b == '&' { out.push_bytes("&amp;") }
+        else if b == '<' { out.push_bytes("&lt;") }
+        else if b == '>' { out.push_bytes("&gt;") }
+        else { out.push_byte(b) }
+    }
+    out.to_str() ?? ""
+}
+
+priv fn convert_md_links_to_html(s: str) -> str {
+    // Replaces [label](href) with <a href="href">label</a>
+    let out = std.bytes.Bytes.with_capacity(s.len() + 16)
+    let i: u64 = 0
+    let n = s.len()
+    while i < n {
+        if s.byte(i) == '[' {
+            let close_b = s.find_from("]", i + 1) catch { NotFound {} => std.u64.MAX }
+            if close_b != std.u64.MAX && close_b + 1 < n && s.byte(close_b + 1) == '(' {
+                let close_p = s.find_from(")", close_b + 2) catch { NotFound {} => std.u64.MAX }
+                if close_p != std.u64.MAX {
+                    let label = s[i + 1..close_b]
+                    let href = s[close_b + 2..close_p]
+                    out.push_bytes("<a href=\"")
+                    out.push_str(href)
+                    out.push_bytes("\">")
+                    out.push_str(label)
+                    out.push_bytes("</a>")
+                    i = close_p + 1
+                    continue
+                }
+            }
+        }
+        out.push_byte(s.byte(i))
+        i += 1
+    }
+    out.to_str() ?? ""
+}
+
+priv fn in_format_html(body: str) -> str {
+    let trimmed = body.trim()
+    let out = std.bytes.Bytes.with_capacity(trimmed.len() + 32)
+    let i: u64 = 0
+    let n = trimmed.len()
+    let p_start: u64 = 0
+    while i <= n {
+        let is_sep = false
+        let sep_end = i
+        if i == n {
+            is_sep = true
+        } else if trimmed.byte(i) == '\n' && i + 1 < n && trimmed.byte(i + 1) == '\n' {
+            is_sep = true
+            sep_end = i + 2
+            while sep_end < n && trimmed.byte(sep_end) == '\n' {
+                sep_end += 1
+            }
+        }
+        if is_sep {
+            let para = escape_html_text(trimmed[p_start..i])
+            let with_br = para.replace("\n", "<br>")
+            let with_links = convert_md_links_to_html(with_br)
+            out.push_bytes("<p>")
+            out.push_str(with_links)
+            out.push_bytes("</p>")
+            if i == n { break }
+            p_start = sep_end
+            i = sep_end
+            continue
+        }
+        i += 1
+    }
+    out.to_str() ?? ""
+}
+
+priv fn in_format_markdown(body: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(body.len() + 32)
+    let n = body.len()
+    for i in 0..n {
+        if body.byte(i) == '\n' && i > 0 && i + 1 < n {
+            let prev = body.byte(i - 1)
+            let next = body.byte(i + 1)
+            if prev != ' ' && prev != '\t' && prev != '\n' && prev != '\r'
+                && next != ' ' && next != '\t' && next != '\n' && next != '\r' {
+                out.push_bytes("  \n")
+                continue
+            }
+        }
+        out.push_byte(body.byte(i))
+    }
+    out.to_str() ?? ""
+}
+
+priv fn stored_html_markdown(html: str) -> str {
+    let doc = call_mail(10, html, "{}")
+    // Render with signature unwrapped (exact equivalent of storedHtmlMarkdown without contentImage)
+    let c = std.json.Cursor.new(doc)
+    let out = std.bytes.Bytes.with_capacity(doc.len())
+    unwrap_signatures(c, mut out)
+    let unwrapped = out.to_str() ?? doc
+    let res = call_mail(12, unwrapped, "{\"format\":\"markdown\"}")
+    std.json.Cursor.new(res).as_str() ?? ""
+}
+
+priv fn unwrap_signatures(node: std.json.Cursor, mut out: std.bytes.Bytes) {
+    let kind = node.str_or("type", "") ?? ""
+    if kind == "document" {
+        out.push_bytes("{\"type\":\"document\",\"children\":[")
+        let first = true
+        if (node.get_field("children") ?? .None) is .Some(ch) {
+            emit_unwrapped_list(ch, mut first, mut out)
+        }
+        out.push_bytes("]}")
+        return
+    }
+    out.push_bytes(node.raw() ?? [])
+}
+
+priv fn emit_unwrapped_list(list: std.json.Cursor, mut first: bool, mut out: std.bytes.Bytes) {
+    let c = list
+    while (c.next_elem() ?? .None) is .Some(el) {
+        let kind = el.str_or("type", "") ?? ""
+        if kind == "element" && (el.str_or("tag", "") ?? "") == "signature" {
+            if (el.get_field("children") ?? .None) is .Some(ch) {
+                emit_unwrapped_list(ch, mut first, mut out)
+            }
+            continue
+        }
+        if !first { out.push_byte(',') }
+        first = false
+        if kind == "element" {
+            out.push_bytes("{\"type\":\"element\",\"tag\":")
+            std.json.push_str(mut out, el.str_or("tag", "") ?? "")
+            if (el.get_field("attributes") ?? .None) is .Some(attrs) {
+                out.push_bytes(",\"attributes\":")
+                out.push_bytes(attrs.raw() ?? [])
+            }
+            out.push_bytes(",\"children\":[")
+            let sub_first = true
+            if (el.get_field("children") ?? .None) is .Some(ch) {
+                emit_unwrapped_list(ch, mut sub_first, mut out)
+            }
+            out.push_bytes("]}")
+        } else {
+            out.push_bytes(el.raw() ?? [])
+        }
+    }
+}
+
+priv fn align_stored_structure(html: str, subject: str, has_subject: bool, body: str) -> str {
+    let extra = std.bytes.Bytes.new()
+    if has_subject {
+        extra.push_bytes("\"subject\":")
+        std.json.push_str(mut extra, subject)
+    }
+    let hs = html_helper_json("htmlMailStructure", html, extra.to_str() ?? "")
+    let hc = std.json.Cursor.new(hs)
+    let src_text = hc.str_or("text", "") ?? ""
+    let src_struct = (hc.field("structure") ?? hc).raw() ?? []
+    let a_extra = std.bytes.Bytes.with_capacity(src_struct.len() + body.len() + 32)
+    a_extra.push_bytes("\"structure\":")
+    a_extra.push_bytes(src_struct)
+    a_extra.push_bytes(",\"to\":")
+    std.json.push_str(mut a_extra, body)
+    helper_json("alignMailStructure", src_text, a_extra.to_str() ?? "")
+}
+
+priv struct RowInfo {
+    text: str
+    default_code: str
+    text_code: str
+    html_code: str
+    markdown_code: str
+    stored_code: str
+    limit: str
+}
+
+priv struct ParsedCase {
+    id: str
+    lang: str
+    scenario: str
+    body: str
+    has_explicit_text: bool
+    rows: Vec<RowInfo>
+    formats: Vec<str>
+    has_gap: bool
+    gap_wanted: Vec<str>
+    has_quoted: bool
+    quoted: Vec<str>
+    has_from: bool
+    from_addr: str
+    has_options_from: bool
+    options_from: str
+    author: str
+    layout_off: bool
+    has_subject: bool
+    subject: str
+    stored_structure: bool
+    no_refinement: bool
+    has_stored_body: bool
+    stored_body: str
+}
+
+priv fn code_for_format(r: RowInfo, fmt: str) -> str {
+    if fmt == "html" && !r.html_code.is_empty() { return r.html_code.clone() }
+    if fmt == "markdown" && !r.markdown_code.is_empty() { return r.markdown_code.clone() }
+    if fmt == "stored" && !r.stored_code.is_empty() { return r.stored_code.clone() }
+    if fmt == "text" && !r.text_code.is_empty() { return r.text_code.clone() }
+    r.default_code.clone()
+}
+
+priv fn parse_case_meta(item: std.json.Cursor) -> ParsedCase {
+    let rows_list: Vec<RowInfo> = []
+    let lines_buf = std.bytes.Bytes.new()
+    let row_idx: u64 = 0
+    if (item.get_field("rows") ?? .None) is .Some(r_arr) {
+        let rc = r_arr
+        while (rc.next_elem() ?? .None) is .Some(el) {
+            if row_idx > 0 { lines_buf.push_byte('\n') }
+            row_idx += 1
+            let kind = el.kind() ?? .Null
+            if kind is .Str {
+                // blank row ""
+                continue
+            }
+            let ec = el
+            let code = if (ec.next_elem() ?? .None) is .Some(c0) { c0.as_str() ?? "" } else { "" }
+            let text = if (ec.next_elem() ?? .None) is .Some(c1) { c1.as_str() ?? "" } else { "" }
+            lines_buf.push_str(text)
+            let tc = ""
+            let hc = ""
+            let mc = ""
+            let sc = ""
+            let lim = ""
+            if (ec.next_elem() ?? .None) is .Some(note) {
+                tc = note.str_or("text", "") ?? ""
+                hc = note.str_or("html", "") ?? ""
+                mc = note.str_or("markdown", "") ?? ""
+                sc = note.str_or("stored", "") ?? ""
+                lim = note.str_or("limit", "") ?? ""
+            }
+            rows_list.push(RowInfo {
+                text: text,
+                default_code: code,
+                text_code: tc,
+                html_code: hc,
+                markdown_code: mc,
+                stored_code: sc,
+                limit: lim,
+            })
+        }
+    }
+    let default_body = lines_buf.to_str() ?? ""
+    let has_explicit_text = false
+    let body = default_body
+    if (item.get_field("input") ?? .None) is .Some(inp) {
+        if (inp.opt_str("text") ?? .None) is .Some(t) {
+            body = t
+            has_explicit_text = true
+        }
+    }
+    let fmts: Vec<str> = []
+    if (item.get_field("formats") ?? .None) is .Some(f_arr) {
+        let fc = f_arr
+        while (fc.next_elem() ?? .None) is .Some(f) {
+            fmts.push(f.as_str() ?? "text")
+        }
+    }
+    if fmts.is_empty() { fmts.push("text") }
+    let has_gap = false
+    let gap_w: Vec<str> = []
+    if (item.get_field("gap") ?? .None) is .Some(g) {
+        has_gap = true
+        if (g.get_field("wanted") ?? .None) is .Some(w_arr) {
+            let wc = w_arr
+            while (wc.next_elem() ?? .None) is .Some(w) {
+                gap_w.push(w.as_str() ?? "")
+            }
+        }
+    }
+    let has_quoted = false
+    let q_list: Vec<str> = []
+    if (item.get_field("quoted") ?? .None) is .Some(q_arr) {
+        has_quoted = true
+        let qc = q_arr
+        while (qc.next_elem() ?? .None) is .Some(q) {
+            q_list.push(q.as_str() ?? "")
+        }
+    }
+    let has_from = false
+    let from_addr = ""
+    if (item.opt_str("from") ?? .None) is .Some(f) {
+        has_from = true
+        from_addr = f
+    }
+    let has_options_from = false
+    let options_from = ""
+    if (item.opt_str("optionsFrom") ?? .None) is .Some(of) {
+        has_options_from = true
+        options_from = of
+    }
+    let has_subject = false
+    let subject = ""
+    if (item.opt_str("subject") ?? .None) is .Some(s) {
+        has_subject = true
+        subject = s
+    }
+    let has_stored_body = false
+    let stored_body = ""
+    if (item.opt_str("storedBody") ?? .None) is .Some(sb) {
+        has_stored_body = true
+        stored_body = sb
+    }
+    ParsedCase {
+        id: item.str_or("id", "") ?? "",
+        lang: item.str_or("lang", "") ?? "",
+        scenario: item.str_or("scenario", "") ?? "",
+        body: body,
+        has_explicit_text: has_explicit_text,
+        rows: rows_list,
+        formats: fmts,
+        has_gap: has_gap,
+        gap_wanted: gap_w,
+        has_quoted: has_quoted,
+        quoted: q_list,
+        has_from: has_from,
+        from_addr: from_addr,
+        has_options_from: has_options_from,
+        options_from: options_from,
+        author: item.str_or("author", "Sender") ?? "Sender",
+        layout_off: !(item.bool_or("layout", true) ?? true),
+        has_subject: has_subject,
+        subject: subject,
+        stored_structure: item.bool_or("storedStructure", false) ?? false,
+        no_refinement: item.bool_or("noRefinement", false) ?? false,
+        has_stored_body: has_stored_body,
+        stored_body: stored_body,
+    }
+}
+
+priv fn case_uses_stored(meta: ParsedCase) -> bool {
+    for i in 0..meta.formats.len() {
+        if meta.formats[i] == "stored" { return true }
+    }
+    false
+}
+
+priv fn stored_input_html(item: std.json.Cursor, meta: ParsedCase) -> str {
+    if (item.get_field("input") ?? .None) is .Some(inp) {
+        if (inp.opt_str("stored") ?? .None) is .Some(s) {
+            return s
+        }
+    }
+    in_format_html(meta.body)
+}
+
+priv fn compute_stored_body(item: std.json.Cursor, meta: ParsedCase) -> str {
+    if meta.has_stored_body { return meta.stored_body.clone() }
+    stored_html_markdown(stored_input_html(item, meta))
+}
+
+priv fn push_thread_msg(mut out: std.bytes.Bytes, mail_cur: std.json.Cursor, meta: ParsedCase, default_id: str, default_body: str, default_struct: str, has_default_struct: bool, is_current: bool) {
+    let id = mail_cur.str_or("id", default_id) ?? default_id
+    let author = mail_cur.str_or("author", if is_current { meta.author } else { "Sender" }) ?? "Sender"
+    let has_html = false
+    let html_val = ""
+    if (mail_cur.opt_str("html") ?? .None) is .Some(h) {
+        has_html = true
+        html_val = h
+    }
+    let body = if (mail_cur.opt_str("storedBody") ?? .None) is .Some(sb) {
+        sb
+    } else if has_html {
+        stored_html_markdown(html_val)
+    } else if (mail_cur.opt_str("body") ?? .None) is .Some(b) {
+        b
+    } else {
+        default_body
+    }
+    out.push_bytes("{\"id\":")
+    std.json.push_str(mut out, id)
+    out.push_bytes(",\"author\":")
+    std.json.push_str(mut out, author)
+    out.push_bytes(",\"body\":")
+    std.json.push_str(mut out, body)
+    if (mail_cur.opt_str("from") ?? .None) is .Some(f) {
+        out.push_bytes(",\"from\":")
+        std.json.push_str(mut out, f)
+    } else if is_current && meta.has_from {
+        out.push_bytes(",\"from\":")
+        std.json.push_str(mut out, meta.from_addr)
+    }
+    if (mail_cur.get_field("normalized") ?? .None) is .Some(norm) {
+        out.push_bytes(",\"normalized\":")
+        out.push_bytes(norm.raw() ?? [])
+    }
+    if (mail_cur.get_field("structure") ?? .None) is .Some(st) {
+        out.push_bytes(",\"structure\":")
+        out.push_str(structure_json(body, st.raw() ?? []))
+    } else if has_html && meta.stored_structure {
+        let aligned = align_stored_structure(html_val, meta.subject, meta.has_subject, body)
+        if aligned != "null" && !aligned.is_empty() {
+            out.push_bytes(",\"structure\":")
+            out.push_str(aligned)
+        }
+    } else if is_current && has_default_struct && default_struct != "null" && !default_struct.is_empty() {
+        out.push_bytes(",\"structure\":")
+        out.push_str(default_struct)
+    }
+    out.push_byte('}')
+}
+
+priv fn build_case_thread(item: std.json.Cursor, meta: ParsedCase, cur_body: str, cur_struct: str, has_cur_struct: bool) -> str {
+    let .Some(th_arr) = (item.get_field("thread") ?? .None) else { return "" }
+    let msgs = std.bytes.Bytes.new()
+    msgs.push_byte('[')
+    let idx: u64 = 0
+    let tc = th_arr
+    while (tc.next_elem() ?? .None) is .Some(m) {
+        if idx > 0 { msgs.push_byte(',') }
+        push_thread_msg(mut msgs, m, meta, "$idx", "", "", false, false)
+        idx += 1
+    }
+    if idx > 0 { msgs.push_byte(',') }
+    let target_id = "$idx"
+    if (item.get_field("current") ?? .None) is .Some(cur) {
+        target_id = cur.str_or("id", "$idx") ?? "$idx"
+        push_thread_msg(mut msgs, cur, meta, "$idx", cur_body, cur_struct, has_cur_struct, true)
+    } else {
+        // Synthesize current message
+        msgs.push_bytes("{\"id\":")
+        std.json.push_str(mut msgs, target_id)
+        msgs.push_bytes(",\"author\":")
+        std.json.push_str(mut msgs, meta.author)
+        msgs.push_bytes(",\"body\":")
+        std.json.push_str(mut msgs, cur_body)
+        if meta.has_from {
+            msgs.push_bytes(",\"from\":")
+            std.json.push_str(mut msgs, meta.from_addr)
+        }
+        if has_cur_struct && cur_struct != "null" && !cur_struct.is_empty() {
+            msgs.push_bytes(",\"structure\":")
+            msgs.push_str(cur_struct)
+        }
+        msgs.push_byte('}')
+    }
+    idx += 1
+    if (item.get_field("later") ?? .None) is .Some(lat_arr) {
+        let lc = lat_arr
+        while (lc.next_elem() ?? .None) is .Some(m) {
+            msgs.push_byte(',')
+            push_thread_msg(mut msgs, m, meta, "$idx", "", "", false, false)
+            idx += 1
+        }
+    }
+    msgs.push_byte(']')
+    build_thread_json(msgs.to_str() ?? "[]", target_id)
+}
+
+priv fn build_options_json(item: std.json.Cursor, meta: ParsedCase, fmt: str, thread_json: str, stored_struct: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(256 + thread_json.len())
+    out.push_byte('{')
+    let first = true
+    if !thread_json.is_empty() && thread_json != "null" {
+        out.push_bytes("\"thread\":")
+        out.push_str(thread_json)
+        first = false
+        if meta.has_options_from {
+            out.push_bytes(",\"from\":")
+            std.json.push_str(mut out, meta.options_from)
+        }
+    } else if meta.has_options_from {
+        out.push_bytes("\"from\":")
+        std.json.push_str(mut out, meta.options_from)
+        first = false
+    } else if meta.has_from {
+        out.push_bytes("\"from\":")
+        std.json.push_str(mut out, meta.from_addr)
+        first = false
+    }
+    if meta.layout_off {
+        if !first { out.push_byte(',') }
+        out.push_bytes("\"layout\":false")
+        first = false
+    }
+    if (item.get_field("history") ?? .None) is .Some(h) {
+        if !first { out.push_byte(',') }
+        out.push_bytes("\"history\":")
+        out.push_bytes(h.raw() ?? [])
+        first = false
+    }
+    if fmt == "html" && meta.has_subject {
+        if !first { out.push_byte(',') }
+        out.push_bytes("\"subject\":")
+        std.json.push_str(mut out, meta.subject)
+        first = false
+    }
+    if (fmt == "text" || fmt == "stored") {
+        if (item.get_field("protectedLines") ?? .None) is .Some(pl) {
+            if !first { out.push_byte(',') }
+            out.push_bytes("\"protectedLines\":")
+            out.push_bytes(pl.raw() ?? [])
+            first = false
+        }
+    }
+    if fmt == "text" {
+        if (item.get_field("structure") ?? .None) is .Some(st) {
+            if !first { out.push_byte(',') }
+            out.push_bytes("\"structure\":")
+            out.push_str(structure_json(meta.body, st.raw() ?? []))
+            first = false
+        }
+    } else if fmt == "stored" && !stored_struct.is_empty() && stored_struct != "null" {
+        if !first { out.push_byte(',') }
+        out.push_bytes("\"structure\":")
+        out.push_str(stored_struct)
+        first = false
+    }
+    let _ = first
+    out.push_byte('}')
+    out.to_str() ?? "{}"
+}
+
+priv fn text_codes_from_doc(body: str, sections_raw: [u8]) -> Vec<str> {
+    let spans = parse_section_spans(sections_raw)
+    let codes: Vec<str> = []
+    let start_u16: u64 = 0
+    let i: u64 = 0
+    let n = body.len()
+    let line_start: u64 = 0
+    while i <= n {
+        if i == n || body.byte(i) == '\n' {
+            let line = body[line_start..i]
+            if !line.trim_view().is_empty() {
+                codes.push(code_at_u16(spans, start_u16))
+            }
+            start_u16 += utf16_len(line) + 1
+            if i == n { break }
+            line_start = i + 1
+        }
+        i += 1
+    }
+    codes
+}
+
+priv fn collect_quoted_kinds(sections_raw: [u8]) -> Vec<str> {
+    let out: Vec<str> = []
+    let sc = std.json.Cursor.new(sections_raw)
+    while (sc.next_elem() ?? .None) is .Some(sec) {
+        if (sec.get_field("quoted") ?? .None) is .Some(q_arr) {
+            let qc = q_arr
+            while (qc.next_elem() ?? .None) is .Some(qm) {
+                out.push(qm.str_or("kind", "") ?? "")
+            }
+        }
+    }
+    out
+}
+
+priv fn run_section_fixture(filename: str) -> u64 needs { std.sys.Fs } {
+    let json = read_repo_file("fixtures/$filename")
+    if !(!json.is_empty()) { dbg("Missing fixture fixtures/$filename"); assert false }
+    let arr = std.json.Cursor.new(json)
+    let count: u64 = 0
+    while (arr.next_elem() ?? .None) is .Some(item) {
+        count += 1
+        let meta = parse_case_meta(item)
+        let uses_stored = case_uses_stored(meta)
+        let stored_body = if uses_stored { compute_stored_body(item, meta) } else { "" }
+        let stored_struct = if uses_stored && meta.stored_structure {
+            align_stored_structure(stored_input_html(item, meta), meta.subject, meta.has_subject, stored_body)
+        } else { "" }
+        let cur_body = if uses_stored { stored_body } else { meta.body }
+        let thread_json = build_case_thread(item, meta, cur_body, stored_struct, uses_stored && meta.stored_structure)
+
+        let row_texts: Vec<str> = []
+        for r in meta.rows {
+            row_texts.push(r.text.clone())
+        }
+
+        let checked_text_restore = false
+        for fi in 0..meta.formats.len() {
+            let fmt = meta.formats[fi]
+            let expected: Vec<str> = []
+            for r in meta.rows {
+                expected.push(code_for_format(r, fmt))
+            }
+            let opts = build_options_json(item, meta, fmt, thread_json, stored_struct)
+            let actual: Vec<str> = []
+            let got_quoted: Vec<str> = []
+            let has_actual_quoted = false
+
+            if fmt == "text" {
+                let doc_json = parse_email_raw(meta.body, opts, meta.no_refinement)
+                let dc = std.json.Cursor.new(doc_json)
+                let ch_raw = (dc.field("children") ?? dc).raw() ?? []
+                actual = text_codes_from_doc(meta.body, ch_raw)
+                got_quoted = collect_quoted_kinds(ch_raw)
+                has_actual_quoted = true
+                let probs = restore_problems(meta.body, ch_raw)
+                if !(probs.is_empty()) { dbg("restore_problems in ${meta.id}: ${if probs.is_empty() { "" } else { probs[0] }}"); assert false }
+                checked_text_restore = true
+            } else if fmt == "stored" {
+                let doc_json = parse_email_raw(stored_body, opts, meta.no_refinement)
+                let dc = std.json.Cursor.new(doc_json)
+                let ch_raw = (dc.field("children") ?? dc).raw() ?? []
+                let spans = parse_section_spans(ch_raw)
+                actual = search_row_codes_spans(row_texts, stored_body, spans)
+                got_quoted = collect_quoted_kinds(ch_raw)
+                has_actual_quoted = true
+            } else if fmt == "html" {
+                let html_in = if (item.get_field("input") ?? .None) is .Some(inp) {
+                    if (inp.opt_str("html") ?? .None) is .Some(h) { h } else { in_format_html(meta.body) }
+                } else { in_format_html(meta.body) }
+                let res = call_mail(2, html_in, opts)
+                let rc = std.json.Cursor.new(res)
+                let text = rc.str_or("text", "") ?? ""
+                let doc_c = rc.field("document") ?? rc
+                let ch_raw = (doc_c.field("children") ?? doc_c).raw() ?? []
+                let spans = parse_section_spans(ch_raw)
+                actual = search_row_codes_spans(row_texts, text, spans)
+                got_quoted = collect_quoted_kinds(ch_raw)
+                has_actual_quoted = true
+            } else if fmt == "markdown" {
+                let md_in = if (item.get_field("input") ?? .None) is .Some(inp) {
+                    if (inp.opt_str("markdown") ?? .None) is .Some(m) { m } else { in_format_markdown(meta.body) }
+                } else { in_format_markdown(meta.body) }
+                let doc_json = call_mail(5, md_in, opts)
+                actual = search_row_codes_body(row_texts, doc_json)
+            }
+
+            // Hard rule: no typed row without a documented limit may be hidden or quoted
+            for ri in 0..meta.rows.len() {
+                let exp_c = expected[ri]
+                if exp_c == "T" && meta.rows[ri].limit.is_empty() {
+                    let act_c = if ri < actual.len() { actual[ri] } else { "?" }
+                    if !(act_c == "M") { dbg("Hard rule violation in ${meta.id} [$fmt] row $ri: got $act_c for ${meta.rows[ri].text}"); assert false }
+                }
+            }
+
+            if meta.has_gap {
+                let rec = matches_codes(expected, actual)
+                let want = matches_codes(meta.gap_wanted, actual)
+                if !(!want) { dbg("Known gap fixed in ${meta.id} [$fmt]"); assert false }
+                if !(rec) { dbg("Known gap changed in ${meta.id} [$fmt]"); assert false }
+            } else {
+                if !matches_codes(expected, actual) { dbg("Code mismatch in ${meta.id} [$fmt]"); assert false }
+                if meta.has_quoted && has_actual_quoted {
+                    if !(got_quoted.len() == meta.quoted.len()) { dbg("Quoted length mismatch in ${meta.id} [$fmt]"); assert false }
+                    for qi in 0..meta.quoted.len() {
+                        if !(got_quoted[qi] == meta.quoted[qi]) { dbg("Quoted kind mismatch in ${meta.id} [$fmt] at $qi"); assert false }
+                    }
+                }
+            }
+        }
+
+        // Even for non-text-only cases, sections.test-utils also runs text restoreProblems
+        if !checked_text_restore {
+            let opts = build_options_json(item, meta, "text", thread_json, "")
+            let doc_json = parse_email_raw(meta.body, opts, meta.no_refinement)
+            let dc = std.json.Cursor.new(doc_json)
+            let ch_raw = (dc.field("children") ?? dc).raw() ?? []
+            let probs = restore_problems(meta.body, ch_raw)
+            if !(probs.is_empty()) { dbg("text restore_problems in ${meta.id}: ${if probs.is_empty() { "" } else { probs[0] }}"); assert false }
+        }
+    }
+    count
+}
+
+test "cards fixture suite" {
+    provide { std.sys.Host } {
+        let n = run_section_fixture("cards.json")
+        assert n == 738
+    }
+}
+
+test "closings fixture suite" {
+    provide { std.sys.Host } {
+        let n = run_section_fixture("closings.json")
+        assert n == 389
+    }
+}
+
+test "quotes and malformed history fixture suites" {
+    provide { std.sys.Host } {
+        assert run_section_fixture("quotes.json") == 240
+        assert run_section_fixture("malformed-history.json") == 10
+    }
+}
+
+test "threads fixture suite" {
+    provide { std.sys.Host } {
+        let n = run_section_fixture("threads.json")
+        assert n == 1065
+    }
+}
+
+test "typed-text fixture suite" {
+    provide { std.sys.Host } {
+        let n = run_section_fixture("typed-text.json")
+        assert n == 984
+    }
+}
+
+test "lexicon behavioral fixture suites" {
+    provide { std.sys.Host } {
+        assert run_section_fixture("lexicon-closings.json") == 257
+        assert run_section_fixture("lexicon-company.json") == 744
+        assert run_section_fixture("lexicon-contact.json") == 157
+        assert run_section_fixture("lexicon-headers.json") == 597
+        assert run_section_fixture("lexicon-legal.json") == 1023
+        assert run_section_fixture("lexicon-speech.json") == 240
+    }
+}
+
+test "section fixtures are well formed and limits point to documented anchors" {
+    provide { std.sys.Host } {
+        let ref_doc = read_repo_file("docs/reference.md")
+        assert !ref_doc.is_empty()
+        let files = ["closings.json", "cards.json", "typed-text.json", "threads.json", "quotes.json"]
+        let seen = Set.new<str>()
+        for f in files {
+            let json = read_repo_file("fixtures/$f")
+            let arr = std.json.Cursor.new(json)
+            while (arr.next_elem() ?? .None) is .Some(item) {
+                let meta = parse_case_meta(item)
+                if !(seen.insert(meta.id.clone())) { dbg("Duplicate fixture id: ${meta.id}"); assert false }
+                if meta.has_gap {
+                    if !(meta.gap_wanted.len() == meta.rows.len()) { dbg("gap.wanted length mismatch in ${meta.id}"); assert false }
+                    let same = true
+                    for i in 0..meta.rows.len() {
+                        let cur = code_for_format(meta.rows[i], "text")
+                        let w = meta.gap_wanted[i]
+                        if cur != w { same = false }
+                        let cur_hq = cur.starts_with("H") || cur.starts_with("Q")
+                        let w_mt = w == "M" || w == "T"
+                        if !(!(cur_hq && w_mt)) { dbg("Unsafe gap row in ${meta.id} at $i: $cur -> $w"); assert false }
+                    }
+                    if !(!same) { dbg("Gap wants same as recorded in ${meta.id}"); assert false }
+                }
+                if !meta.has_explicit_text {
+                    for r in meta.rows {
+                        if !(!r.text.trim_view().is_empty()) { dbg("Blank coded row in ${meta.id}"); assert false }
+                    }
+                }
+                for r in meta.rows {
+                    if !r.limit.is_empty() {
+                        if !(r.limit.starts_with("known-limits")) { dbg("Limit anchor must start with known-limits in ${meta.id}"); assert false }
+                    }
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,452 @@
+namespace mail
+
+priv fn header_block(source: str, rows: [Row], first: u64) -> Option<Heading> {
+    read_envelope(source, rows, first, false)
+}
+
+priv fn read_envelope(source: str, rows: [Row], first: u64, forwarded: bool) -> Option<Heading> {
+    let h = Heading { body: first, format: 3 }
+    let opening = row_line(source, rows, first).to_owned()
+    let named = ends_byte(opening, ':') && opening.len() <= 120 && !has_byte(opening, '.') &&
+        !has_byte(opening, '?') && !has_byte(opening, '!') && has_term(FORWARDED_WORDS, lower_s(opening))
+    let rule = eq_bytes(opening, "-- ") || eq_bytes(opening, "--") ||
+        (starts_bytes(opening, "---") && opening.trim_matches("-").is_empty())
+    let banner = named || rule || (starts_bytes(opening, "--") && ends_bytes(opening, "--"))
+    let form = false
+    if banner {
+        let label = opening.trim_matches("-").trim()
+        h.forward = named || word(FORWARDED_WORDS, label)
+        if !rule && !h.forward && !word(ORIGINAL_WORDS, label) { return .None }
+        h.body += 1
+    }
+    let list: u32 = 0
+    let continued: u64 = 0
+    let fields: u64 = 0
+    let led = false
+    let outlook = false
+    let field_start = h.body
+    for i in field_start..std.num.min(rows.len() - 1, field_start + 24) {
+        if i >= field_start + 8 + continued { break }
+        if rows[i].opaque || rows[i].level != rows[first].level { break }
+        if rows[i].stop - rows[i].content > 1600 { break }
+        let text = header_field(row_line(source, rows, i))
+        if text.is_empty() || (has_byte(text, '`') && plain_line(text).is_empty()) { list = 0; continue }
+        if starts_byte(text, '[') && has_bytes(text, "](") {
+            let close = find_bytes(text, "](") ?? break
+            let end = find_bytes(text, "):") ?? break
+            if end <= close || close == 0 { break }
+            text = "${text[1..close]}${text[end+1..text.len()]}"
+        }
+        let sep = find_byte(text, ':') ?? text.len()
+        // Recipient lists wrap across rows ending in punctuation or
+        // containing another mailbox. A blank always ends the list.
+        if list != 0 && continued < 8 && (sep >= text.len() || sep > 80) {
+            let prev = trim_s(row_line(source, rows, i - 1))
+            if !has_byte(text, '@') && !ends_byte(text, ',') && !ends_byte(text, ';') && !ends_byte(prev, ',') && (!ends_byte(prev, ';') || ends_bytes(prev, "&gt;")) { break }
+            if list == 1 { h.recipient.push(" "); h.recipient.push(text) }
+            else if list == 2 { h.cc.push(" "); h.cc.push(text) }
+            h.body = i + 1
+            continued += 1
+            continue
+        }
+        list = 0
+        if sep >= text.len() || sep > 80 { break }
+        let key = sub_str(text, 0, sep).trim().replace("\\", "")
+        let value = trim_s(from_str(text, sep + 1))
+        let sender = word(FROM_WORDS, key)
+        if fields == 0 { led = sender }
+        if word(FORMFIELD_WORDS, key) { form = true }
+        if sender {
+            if !h.sender.is_empty() { break }
+            h.sender = header_text(value)
+        } else if word(DATE_WORDS, key) {
+            if h.date.is_empty() { h.date = value.to_owned() }
+            if led && continued == 0 { outlook = true }
+        } else if word(RECIPIENT_WORDS, key) {
+            if h.recipient.is_empty() { h.recipient = value.to_owned(); list = 1 }
+            else { list = 3 }
+        } else if word(SUBJECT_WORDS, key) {
+            if h.subject.is_empty() { h.subject = value.to_owned() }
+            let prefix = find_byte(value, ':') ?? value.len()
+            if prefix < value.len() && word(FORWARD_WORDS, sub_str(value, 0, prefix)) && (!word(REPLY_WORDS, sub_str(value, 0, prefix)) || word(LABELLEDFORWARD_WORDS, "${key}:${value[0..prefix]}")) {
+                h.forward = true
+            }
+        } else if word(COPY_WORDS, key) {
+            if h.cc.is_empty() { h.cc = value.to_owned(); list = 2 }
+            else { list = 3 }
+        } else if !word(PRIORITY_WORDS, key) { break }
+        fields += 1
+        h.body = i + 1
+    }
+    if !h.sender.is_empty() && !h.date.is_empty() &&
+        (has_byte(h.sender, '@') || !h.subject.is_empty() || banner) &&
+        (digit(h.date) || (!form && (has_byte(h.sender, '@') || word(WEEKDAY_WORDS, h.date)))) {
+        // Outlook history begins with a sender and reaches the date without
+        // leaving its labelled fields. A pasted envelope also permits a
+        // different order or wrapped recipients, but stays visible.
+        if rows[first].level == 0 && !h.forward && (!outlook || first == 0) {
+            let pasted = earlier_envelope(source, rows, field_start, field_start+1)
+            if pasted || forwarded { h.forward = true }
+            else if !outlook { return .None }
+        }
+        if outlook && forwarded && rows[first].level == 0 && !h.forward {
+            for j in first-std.num.min(first,3)..first {
+                if rows[j].intro != 0 && forward_intro(trim_s(line(source,rows[j]))) { h.forward = true; break }
+            }
+        }
+        return .Some(move h)
+    }
+    if banner && !rule && !h.forward {
+        let start = field_start
+        while start < rows.len()-1 && rows[start].blank { start += 1 }
+        h.forward = start < rows.len()-1 && earlier_envelope(source,rows,start,start+1)
+    }
+    if banner && h.forward { return .Some(Heading { body: first + 1, format: 2, forward: true }) }
+    .None
+}
+
+@inline(never)
+priv fn introductions(source: str, mut doc: Document) {
+    let n = doc.rows.len() - 1
+    let i: u64 = 0
+    while i < n {
+        let row = doc.rows[i]
+        let label = trim_s(line(source, row))
+        if row.opaque || row.blank || label.len() > 1200 {
+            i += 1
+            continue
+        }
+        let colon = has_byte(label, ':') || has_bytes(label, "：")
+        let found = if ends_byte(label, ':') || ends_bytes(label, "：") ||
+            (i + 1 < n && (digit(label) || has_byte(label, '@')) && ends_byte(trim_s(row_line(source, doc.rows, i + 1)), ':')) {
+            reply_header(source, doc.rows, i, n, false)
+        } else { Option<Heading>.None }
+        if found is .None && row.level > 0 && ends_byte(label, ':') && stamped_time(label) != 0 &&
+            i+2 < n && doc.rows[i+1].blank && doc.rows[i+2].level == row.level {
+            found = attribution(label,i+1)
+        }
+        if found is .None && (colon || starts_bytes(label, "--")) {
+            let forwarded = !doc.headers.is_empty() && doc.headers[doc.headers.len()-1].forward
+            found = read_envelope(source, doc.rows, i, forwarded)
+        }
+        if found is .Some(h) {
+            let body = h.body
+            if !h.forward && h.format == 3 && row.level == 0 && i > 0 {
+                let start = prior_sender_start(source,doc.rows,i,body)
+                if start < i {
+                    let before = start
+                    while before > 0 && doc.rows[before-1].blank { before -= 1 }
+                    if before == 0 { i = body; continue }
+                    for j in start..i { doc.rows[j].kind = 2 }
+                }
+            }
+            doc.headers.push(h)
+            doc.rows[i].intro = doc.headers.len()
+            i = body
+        } else { i += 1 }
+    }
+}
+
+@inline(never)
+priv fn history(mut doc: Document, earlier: bool) {
+    let n = doc.rows.len() - 1
+    let thread = false
+    let rest = false
+    let body = false
+    let gap: u64 = 0
+    let i: u64 = 0
+    while i < n {
+        let row = doc.rows[i]
+        if row.intro != 0 {
+            let h = doc.headers[row.intro - 1]
+            // Forwarded content stays visible. Keep scanning for independent
+            // attribution plus quotation evidence later in the message.
+            if h.forward && !rest && (!thread || row.level == 0) {
+                i = std.num.max(i + 1, h.body)
+                gap = i
+                body = true
+                continue
+            }
+            if h.format == 3 && row.level == 0 && !body && !earlier { break }
+            let below = h.body
+            while below < n && doc.rows[below].blank { below += 1 }
+            if h.format == 1 && row.level == 0 && below < n && doc.rows[below].level == 0 { rest = true }
+            for j in i..below { doc.rows[j].kind = 2 }
+            if h.format == 3 && row.level == 0 { rest = true }
+            thread = true
+        }
+        if rest || (thread && (row.level > 0 || row.intro != 0)) { doc.rows[i].kind = 2 }
+        if !row.blank {
+            // Gaps between quotes stay in history. A neighbouring authored
+            // line keeps the blank on its own side instead.
+            if gap < i && doc.rows[i].kind == 2 && (gap == 0 || doc.rows[gap-1].kind == 2) {
+                for j in gap..i { doc.rows[j].kind = 2 }
+            }
+            gap = i + 1
+            body = true
+        }
+        i += 1
+    }
+    if i == n && gap > 0 && gap < n && doc.rows[gap-1].kind == 2 {
+        for j in gap..n { doc.rows[j].kind = 2 }
+    }
+}
+
+test "original dated mailbox above a quote" {
+    let source = "Updated.\n2026-03-05 10:45 Robin Lane <robin@dock.example>:\n> Draft."
+    let doc = analyze(source, "", [])
+    assert doc.rows[0].kind == 1 && doc.rows[1].kind == 2 && doc.rows[2].kind == 2
+    assert doc.headers[0].date == "2026-03-05 10:45"
+}
+
+test "invariant quoted name with a particle and a gap" {
+    let source = "Updated.\r\n05.03.2026 10:45 Lena de Wit &lt;lena@dock.example&gt;:\r\n\r\n> Draft."
+    let doc = analyze(source, "", [])
+    assert doc.rows[0].kind == 1 && doc.rows[1].kind == 2 && doc.rows[2].kind == 2 && doc.rows[3].kind == 2
+}
+
+test "counterexample timestamped task addressing a mailbox" {
+    let doc = analyze("2026-03-05 10:45 Call Robin <robin@dock.example>:\n> Ask about delivery.\n> Confirm time.", "", [])
+    assert doc.rows[0].kind == 1 && doc.rows[1].kind == 1 && doc.rows[2].kind == 1
+}
+
+test "original wrapped attribution and following blank" {
+    let doc = analyze("Yes.\nOn May 2, Robin\n<robin@dock.example> wrote:\n\n> Earlier", "", [])
+    assert doc.rows[0].kind == 1 && doc.rows[1].kind == 2 && doc.rows[3].kind == 2
+    assert doc.headers[0].body == 3
+}
+
+test "invariant wrap after the mailbox" {
+    let doc = analyze("Sure.\r\nOn May 2, Kim <kim@dock.example>\r\nwrote:\r\n> Earlier", "", [])
+    assert doc.rows[0].kind == 1 && doc.rows[1].kind == 2 && doc.headers[0].body == 3
+}
+
+test "counterexample a full sentence cannot wrap an attribution" {
+    let doc = analyze("On May 2, this changed.\nKim wrote:\n> Earlier", "", [])
+    assert doc.rows[0].kind == 1 && doc.rows[1].kind == 1
+}
+
+test "original form labels need a dated field" {
+    let doc = analyze("Request\nAbsender: Kim <kim@dock.example>\nGesendet am: gestern\nBetreff: Report\nQuestion", "", [])
+    assert doc.rows[1].kind == 1 && doc.rows[4].kind == 1
+}
+
+test "invariant form with no date remains visible after field reordering" {
+    let doc = analyze("Request\r\nABSENDER: Kim <kim@dock.example>\r\nBETREFF: Report\r\nGESENDET AM: heute\r\nQuestion", "", [])
+    assert doc.rows[1].kind == 1 && doc.rows[4].kind == 1
+}
+
+test "counterexample explicit date confirms the header" {
+    let doc = analyze("Reply\nAbsender: Kim <kim@dock.example>\nGesendet am: 5.3.2026\nBetreff: Report\nQuestion", "", [])
+    assert doc.rows[1].kind == 2 && doc.rows[4].kind == 2
+}
+
+
+// Client-supplied ranges can begin above a header, or at the first field
+// after a delimiter. A marked forward stays visible, including that delimiter.
+@inline(never)
+priv fn apply_range(source: str, mut doc: Document, r: Range) {
+    let first = r.first
+    let at = first
+    while at < r.end && doc.rows[at].blank { at += 1 }
+    if at == r.end { return }
+    let intro = doc.rows[at].intro
+    if r.kind == 2 && intro == 0 && doc.limit > 0 {
+        if reply_header(source, doc.rows, at, r.end, true) is .Some(header) {
+            doc.headers.push(header)
+            intro = doc.headers.len()
+            doc.rows[at].intro = intro
+        }
+    }
+    if r.kind == 1 {
+        if intro == 0 {
+            let prev = at
+            while prev > 0 && doc.rows[prev - 1].blank { prev -= 1 }
+            if prev > 0 && doc.rows[prev - 1].intro != 0 {
+                let id = doc.rows[prev - 1].intro
+                if doc.headers[id - 1].body > at {
+                    intro = id
+                    if prev >= 2 && doc.rows[prev - 2].kind == 2 {
+                        doc.rows[prev - 1].intro = 0
+                        doc.rows[at].intro = intro
+                    } else { first = prev - 1 }
+                }
+            }
+        }
+        if intro != 0 {
+            // An unrecognized labelled field immediately preceding the
+            // confirmed fields makes the pasted block ambiguous. Keep the
+            // range visible while avoiding a partial nested header.
+            let prev = first
+            while prev > 0 && doc.rows[prev - 1].blank { prev -= 1 }
+            let h = doc.headers[intro - 1]
+            let ambiguous = false
+            if prev > 0 && h.format == 3 && has_byte(h.sender, '@') && stamped_time(h.date) != 0 {
+                let prior = trim_s(row_line(source, doc.rows, prev - 1))
+                if (try find_byte(prior, ':')) is .Ok(colon) {
+                    if colon > 0 && colon <= 25 && !trim_s(from_str(prior, colon + 1)).is_empty() {
+                        let count: u64 = 0
+                        let fields = sub_str(prior, 0, colon).trim()
+                        for term in fields.split(" ") {
+                            if !term.is_empty() { count += 1 }
+                        }
+                        ambiguous = count > 0 && count <= 3
+                    }
+                }
+            }
+            if !ambiguous { doc.headers[intro - 1].forward = true }
+        }
+        else {
+            doc.headers.push(Heading { body: first, format: 0, forward: true })
+            doc.rows[first].intro = doc.headers.len()
+        }
+    }
+    // A structured Outlook quote may include a banner and a delivery footer
+    // absent from the source copy. Only gaps inside the copy are responses.
+    if r.origin == 6 && r.kind == 2 && intro != 0 { doc.headers[intro - 1].outlook_end = r.end }
+    let forward = intro != 0 && doc.headers[intro - 1].forward
+    for i in first..std.num.min(doc.rows.len() - 1, r.end) {
+        doc.rows[i].kind = if forward { 1 } else { r.kind }
+    }
+}
+
+priv fn card_question(above: str) -> bool {
+    if above.len() > 800 || !(ends_byte(above, '?') || ends_bytes(above, "？")) { return false }
+    let pointer = false
+    let i: u64 = 0
+    while i < above.len() {
+        let start = i
+        while i < above.len() && (above.byte(i) >= 128 || std.text.is_ascii_alpha(above.byte(i))) { i += 1 }
+        if i > start {
+            let item = sub_str(above, start, i)
+            if pointer && word(TEXTNOUN_WORDS, item) { return true }
+            pointer = word(TEXTPOINTER_WORDS, item)
+        }
+        if i < above.len() && above.byte(i) != 32 && above.byte(i) != 9 { pointer = false }
+        i += 1
+    }
+    false
+}
+
+test "original an example after a signature question stays authored" {
+    let doc = analyze("Does this signature work?\n\nKind regards\nRobin Lane\n+44 20 7946 0101", "", [])
+    assert doc.rows[2].kind == 1 && doc.rows[4].kind == 1
+}
+
+test "invariant localized question before a contact example" {
+    let doc = analyze("Ist folgende Signatur korrekt?\r\nViele Grüße\r\nRobin Lane\r\n+44 20 7946 0101", "", [])
+    assert doc.rows[1].kind == 1 && doc.rows[3].kind == 1
+}
+
+test "counterexample unrelated question still permits the actual sender card" {
+    let doc = analyze("Does this plan work?\n\nKind regards\nRobin Lane\n+44 20 7946 0101\nrobin@dock.example", "{\"from\":\"robin@dock.example\"}", [])
+    assert doc.rows[2].kind == 3 && doc.rows[4].kind == 3
+}
+
+test "original marked forward without a header stays visible" {
+    let source = "Read this\nHere is the attached report.\n-- \nKim"
+    let doc = analyze(source, "", [Range { first: 1, end: 4, kind: 1, origin: 0 }])
+    assert doc.rows[2].kind == 1 && doc.headers[0].forward
+}
+
+test "invariant client forward includes a separator above the fields" {
+    let source = "Read this\r\n-- \r\nFrom: Kim <kim@dock.example>\r\nSent: Friday\r\nAttached."
+    let doc = analyze(source, "", [Range { first: 2, end: 5, kind: 1, origin: 0 }])
+    assert doc.rows[1].kind == 1 && doc.rows[2].kind == 1 && doc.headers[0].forward
+}
+
+test "counterexample the same fields under confirmed history remain quoted" {
+    let source = "Read this\nFrom: Kim <kim@dock.example>\nSent: Friday\nAttached."
+    let doc = analyze(source, "", [Range { first: 1, end: 4, kind: 2, origin: 0 }])
+    assert doc.rows[1].kind == 2 && doc.rows[2].kind == 2 && !doc.headers[0].forward
+}
+
+test "original mail fields decode a sender entity and retain the displayed recipient" {
+    let doc = analyze("Now.\nFrom: Lee &lt;lee@example.org>\nSent: Monday\nTo: Robin &lt;r@example.org>\nOld.", "", [])
+    assert doc.headers[0].sender == "Lee <lee@example.org>" && doc.headers[0].recipient == "Robin &lt;r@example.org>"
+}
+
+test "invariant bold and localized fields retain the displayed copied address" {
+    let doc = analyze("Jetzt.\r\n**Von:** Lee &lt;lee@example.org&gt;\r\n**Gesendet:** Montag\r\n**Cc:** Kim &lt;k@example.org&gt;\r\nAlt.", "", [])
+    assert doc.headers[0].sender == "Lee <lee@example.org>" && doc.headers[0].cc == "Kim &lt;k@example.org&gt;"
+}
+
+test "counterexample a recipient alone is not a mail header" {
+    let doc = analyze("Update.\nTo: Lee &lt;lee@example.org>\nMore.", "", [])
+    assert doc.headers.is_empty() && doc.rows[1].kind == 1
+}
+
+test "original addressed header joins wrapped recipient rows" {
+    let source = "From: Ari <ari@bay.example>\nSent: Monday\nTo: sam@elm.example,\nalex@elm.example\n\nReady."
+    let doc = analyze(source, "", [])
+    assert doc.headers[0].recipient == "sam@elm.example, alex@elm.example" && doc.headers[0].body == 4
+}
+
+test "invariant wrapped copy recipients use semicolons and CRLF" {
+    let source = "From: Ari <ari@bay.example>\r\nSent: Monday\r\nCc: sam@elm.example;\r\nalex@elm.example\r\n\r\nReady."
+    let doc = analyze(source, "", [])
+    assert doc.headers[0].cc == "sam@elm.example; alex@elm.example" && doc.headers[0].body == 4
+}
+
+test "counterexample blank paragraph separates typed addresses" {
+    let source = "From: Ari <ari@bay.example>\nSent: Monday\nTo: sam@elm.example\n\nPlease contact alex@elm.example."
+    let doc = analyze(source, "", [])
+    assert doc.headers[0].recipient == "sam@elm.example" && doc.headers[0].body == 3
+}
+
+test "original a pasted date and mailbox stay visible in a correction request" {
+    let source = "The exported fields look wrong:\nSent: Monday, 2 March 2026 10:15\nFrom: Sam <s@bay.example>\nCan you correct them?"
+    let doc = analyze(source, "", [])
+    assert doc.headers.is_empty() && doc.rows[1].kind == 1 && doc.rows[3].kind == 1
+}
+
+test "invariant a standalone sender and date do not imply preceding authored text" {
+    let source = "From: Rae <rae@lab.example>\r\nSent: Friday\r\nPlease confirm this heading."
+    let doc = analyze(source, "", [])
+    assert doc.rows[0].kind == 1 && doc.rows[1].kind == 1 && doc.rows[2].kind == 1
+}
+
+test "counterexample a sender-led block after an answer starts the quoted message" {
+    let source = "All fixed.\n\nFrom: Rae <rae@lab.example>\nSent: Monday\nCan you check this?"
+    let doc = analyze(source, "", [])
+    assert doc.rows[0].kind == 1 && doc.rows[2].kind == 2 && doc.rows[4].kind == 2
+}
+
+test "original a new top-level forward after a quoted reply stays visible" {
+    let source = "Now.\nOn Monday, Kim wrote:\n> old\nBegin forwarded message:\nNew text"
+    let doc = analyze(source, "", [])
+    assert doc.rows[1].kind == 2 && doc.rows[2].kind == 2
+    assert doc.rows[3].kind == 1 && doc.rows[4].kind == 1
+}
+
+test "invariant a separated forward banner after marked text stays visible" {
+    let source = "On Monday, Kim wrote:\r\n> old\r\n\r\n---------- Forwarded message ---------\r\nNew text"
+    let doc = analyze(source, "", [])
+    assert doc.rows[0].kind == 2 && doc.rows[1].kind == 2
+    assert doc.rows[3].kind == 1 && doc.rows[4].kind == 1
+}
+
+test "counterexample a forward within established unmarked history belongs to that copy" {
+    let source = "Now.\nFrom: Kim <kim@dock.example>\nSent: Friday\nold\nBegin forwarded message:\nNew text"
+    let doc = analyze(source, "", [])
+    assert doc.rows[0].kind == 1 && doc.rows[1].kind == 2
+    assert doc.rows[4].kind == 2 && doc.rows[5].kind == 2
+}
+
+test "original stored marker on a forwarded request keeps it visible" {
+    let source = "Please forward.\n> Begin forwarded message:\n> Is this ready?"
+    let doc = analyze(source, "", [])
+    assert doc.rows[0].kind == 1 && doc.rows[1].kind == 1 && doc.rows[2].kind == 1
+}
+
+test "invariant stored marker with a separated forwarded banner keeps the request visible" {
+    let source = "Sent along.\r\n\r\n> ---------- Forwarded message ---------\r\n> Is this ready?"
+    let doc = analyze(source, "", [])
+    assert doc.rows[0].kind == 1 && doc.rows[2].kind == 1 && doc.rows[3].kind == 1
+}
+
+test "counterexample a marked forward inside an attributed quote remains history" {
+    let source = "Now.\nOn Monday, Kim wrote:\n> Old.\n> Begin forwarded message:\n> Is this ready?"
+    let doc = analyze(source, "", [])
+    assert doc.rows[0].kind == 1 && doc.rows[1].kind == 2 && doc.rows[3].kind == 2 && doc.rows[4].kind == 2
+}

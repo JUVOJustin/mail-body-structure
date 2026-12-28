@@ -1,0 +1,491 @@
+namespace mail
+
+priv fn identification(row: str, owner: str) -> bool {
+    if row.len() > 512 || owner.is_empty() || !ends_bytes(row, "](https://aka.ms/LearnAboutSenderIdentification)") { return false }
+    let split = find_bytes(row, ". [") ?? return false
+    let at = sub_str(row, 0, split).rfind(" ") ?? return false
+    let end = find_bytes(row, "](") ?? return false
+    split + 3 < end && std.text.eq_fold(sub_str(row, at+1, split), owner) &&
+        word(FIRSTCONTACT_WORDS, sub_str(row, 0, at)) && word(FIRSTCONTACTLINK_WORDS, sub_str(row, split+3, end))
+}
+
+priv fn inline_image(value: str) -> bool {
+    starts_bytes(value, "![") && has_bytes(value, "](") && ends_byte(value, ')')
+}
+
+priv fn copy_markup(value: str) -> bool {
+    let prev: u8 = 0
+    for i in 0..value.len() {
+        let c = value.byte(i)
+        if c >= 128 || c == 9 || c == 92 || c == 96 || c == '*' || c == '_' || c == '[' || c == '@' || (c == 32 && prev == 32) { return true }
+        prev = c
+    }
+    false
+}
+
+// A copy can cross a text/Markdown boundary. Compare the same canonical
+// labels as the public thread index while retaining original byte offsets.
+priv fn same_copy_line(current: str, earlier: str) -> bool {
+    if std.text.eq_fold(current, earlier) { return true }
+    if current.len() > 4096 || earlier.len() > 4096 { return false }
+    if !copy_markup(current) && !copy_markup(earlier) { return false }
+    let key = line_key(current)
+    !key.is_empty() && key == line_key(earlier)
+}
+
+priv struct CopyAlignment {
+    matched: Vec<u64> = []
+    end: u64 = 0
+    trusted: bool = false
+    position: u64 = 0
+}
+
+// The identity link and visibility decisions have different thresholds. A
+// matching opening can identify a copy, but only a complete match releases
+// inline edits. A short greeting or shared footer never identifies a copy.
+priv fn copy_score(source: str, rows: [Row], header: Heading, owner: str, body: str, before: [Row], mut work: u64) -> u64 {
+    let n = rows.len() - 1
+    let old: u64 = 0
+    let top: u64 = 0
+    let first_len: u64 = 0
+    let score: u64 = 0
+    let level: u64 = 0
+    for i in header.body..n {
+        if work >= 262144 { return 0 }
+        work += 1
+        let row = rows[i]
+        if row.kind != 2 || (row.intro != 0 && (header.format != 0 || i != header.body)) { break }
+        let value = trim_s(line(source, row))
+        if value.is_empty() || (score == 0 && identification(value, owner)) { continue }
+        if score == 0 {
+            first_len = value.len()
+            level = if header.format == 1 || header.format == 0 { row.level } else { 0 }
+        }
+        if row.level != level { break }
+        while old < before.len() {
+            if work >= 262144 { return 0 }
+            work += 1
+            let candidate = before[old]
+            if candidate.blank { old += 1; continue }
+            if same_copy_line(value, trim_s(line(body, candidate))) { break }
+            if score != 0 || top == 1 { return if score >= 4 { score } else { 0 } }
+            old += 1
+            top += 1
+        }
+        if old == before.len() { return if score >= 4 { score } else { 0 } }
+        old += 1
+        score += 1
+        if score == 24 { break }
+    }
+    if score == 1 && first_len < 24 { return 0 }
+    score
+}
+
+@inline(never)
+priv fn release_edits(source: str, mut doc: Document, first: u64, end: u64, owner: str, matched: [u64], trusted: bool, outlook_end: u64) {
+    let m: u64 = 0
+    let added = false
+    for j in first..end {
+        if m == 0 && j < outlook_end && j < matched[0] { continue }
+        if m < matched.len() && j == matched[m] {
+            m += 1
+            added = false
+        } else {
+            let value = trim_s(row_line(source, doc.rows, j))
+            if !added && (inline_image(value) || (m == 0 && (identification(value, owner) || preview_of(source, doc.rows, j, matched)))) { continue }
+            if !doc.rows[j].blank { added = true }
+            if added && (!doc.rows[j].blank || (m < matched.len() && j + 1 < matched[m])) { doc.rows[j].kind = 1 }
+        }
+    }
+    let n = doc.rows.len() - 1
+    let k = std.num.max(end, outlook_end)
+    while k < n && doc.rows[k].blank { k += 1 }
+    if k < n && doc.rows[k].intro != 0 && doc.headers[doc.rows[k].intro - 1].format == 1 {
+        k = doc.headers[doc.rows[k].intro - 1].body
+        while k < n && (doc.rows[k].level > 0 || doc.rows[k].blank) { k += 1 }
+    }
+    let after = k
+    k = delivered_card(source, mut doc, matched, k, trusted)
+    if k == after && partial_repetition(source, mut doc, matched, k) { return }
+    if k == n || inline_image(row_line(source, doc.rows, k)) { return }
+    for j in k..n {
+        if doc.rows[j].intro != 0 || doc.rows[j].level > 0 { break }
+        doc.rows[j].kind = 1
+    }
+}
+
+// For older history, a copied paragraph can still anchor an answer.
+// Require substantial known text on at least half the non-image rows.
+// A short shared greeting or an isolated closing cannot do so.
+priv fn old_anchors(source: str, rows: [Row], first: u64, matches: [u64]) -> bool {
+    let candidate: u64 = 0
+    let confirmed: u64 = 0
+    let at: u64 = 0
+    for i in first..std.num.min(rows.len()-1, first+512) {
+        let row = rows[i]
+        if row.kind != 2 || row.intro != 0 { break }
+        let text = trim_s(line(source, row))
+        if text.len() < 12 || inline_image(text) { continue }
+        candidate += 1
+        while at < matches.len() && matches[at] < i { at += 1 }
+        if at < matches.len() && matches[at] == i { confirmed += 1 }
+    }
+    confirmed > 0 && confirmed * 2 >= candidate
+}
+
+// Match full earlier messages as ordered subsequences. Keep unmatched lines
+// visible. A sender, several matching rows and a complete copy must agree.
+@inline(never)
+priv fn refine(source: str, mut doc: Document, thread: std.json.Cursor, raw: [u8], table: [u8]) {
+    let at = thread.u64_or("at", 0) ?? return
+    let index = thread.field("index") ?? return
+    let keys = Set.new<u32>()
+    let filtered = opening_filter(source, doc, raw, table, at, mut keys)
+    let indexed = filtered && !table.is_empty()
+    let messages = if indexed { std.json.Cursor.new("[]") } else { index.field("messages") ?? return }
+    let n = doc.rows.len() - 1
+    let work: u64 = 0
+    let oldest = at-std.num.min(at, 8)
+    let choices: Vec<CopyAlignment> = []
+    for _ in 0..doc.headers.len() { choices.push(CopyAlignment {}) }
+    for position in 0..at {
+        let prior = if indexed {
+            let offset = position*RECORD_BYTES
+            let first = std.bytes.load_u32_le(table,offset+8)
+            let second = std.bytes.load_u32_le(table,offset+12)
+            if first != 0 && second != 0 && !keys.contains(first) && !keys.contains(second) { continue }
+            let start = std.bytes.load_u32_le(table,offset).to_u64()
+            let end = std.bytes.load_u32_le(table,offset+4).to_u64()
+            if start >= end || end > raw.len() { return }
+            std.json.Cursor.new(raw[start..end])
+        } else { (messages.next_elem() ?? .None) ?? break }
+        // Identity can refer to any earlier mail, but only the most recent
+        // eight mails can establish an inline reply by whole-copy alignment.
+        if position == oldest { work = 0 }
+        if work > 262144 { continue }
+        if filtered && !indexed {
+            let pair = opening(prior)
+            if pair.first != 0 && !keys.contains(pair.first) && !keys.contains(pair.second) { continue }
+        }
+        let sender = lower_s(prior.str_or("from", "") ?? "")
+
+        let body = prior.str_or("body", "") ?? continue
+        if body.is_empty() || body.len() > 262144 { continue }
+        let before = rows_of(body)
+        if doc.headers.is_empty() || doc.headers[0].format == 0 {
+            marked_copy(source, mut doc, body, before, prior.str_or("id", "") ?? "", mut work)
+            continue
+        }
+        for i in 0..n {
+            work += 1
+            if work > 262144 { break }
+            if doc.rows[i].intro == 0 || doc.rows[i].kind != 2 { continue }
+            let id = doc.rows[i].intro - 1
+            let h = doc.headers[id]
+            if h.forward { continue }
+            let owner = reply_owner(header_text(h.sender))
+            if !owner.is_empty() && !sender.is_empty() && owner != sender {
+                if copy_score(source, doc.rows, h, owner, body, before, mut work) >= 4 { doc.conflict = true }
+                continue
+            }
+            if owner.is_empty() && !sender.is_empty() && participant_key(h.sender) == participant_key(prior.str_or("author", "") ?? "") {
+                if !h.peer.is_empty() && h.peer != sender { doc.headers[id].ambiguous = true }
+                else { doc.headers[id].peer = sender.clone() }
+            }
+            let h = doc.headers[id]
+            let named = !h.sender.is_empty() && std.text.eq_fold(prior.str_or("author", "") ?? "", h.sender)
+            if id < choices.len() && h.format == 3 && ((!owner.is_empty() && (owner == sender || sender.is_empty())) || named) {
+                let matched: Vec<u64> = []
+                let k = h.body
+                let complete = true
+                for old in before {
+                    if old.blank { continue }
+                    let value = trim_s(line(body, old))
+                    if starts_bytes(value, "![") && has_bytes(value, "](") { continue }
+                    let found = false
+                    while k < n && doc.rows[k].intro == 0 && doc.rows[k].kind == 2 {
+                        work += 1
+                        if work > 262144 { break }
+                        if same_copy_line(trim_s(row_line(source, doc.rows, k)), value) {
+                            matched.push(k)
+                            k += 1
+                            found = true
+                            break
+                        }
+                        k += 1
+                    }
+                    if !found { complete = false; break }
+                }
+                // Indexed history uses the same three-row minimum as alignedCopy.
+                // With only raw messages, two exact rows and an identity are
+                // the available evidence for protecting an intervening reply.
+                if complete && (matched.len() >= 3 || (matched.len() == 2 &&
+                    (!sender.is_empty() || named) && (try index.field("lines")).is_err())) {
+                    let stronger = matched.len() >= choices[id].matched.len()
+                    let eligible = if position >= oldest {
+                        choices[id].position < oldest || stronger
+                    } else { stronger && old_anchors(source, doc.rows, h.body, matched) }
+                    if eligible {
+                        choices[id] = CopyAlignment { matched: move matched, end: k, position, trusted: !sender.is_empty() || named }
+                    }
+                }
+            }
+            if doc.limit != 0 {
+                let score = copy_score(source, doc.rows, h, owner, body, before, mut work)
+                if score > h.copy_size {
+                    doc.headers[id].copy_size = score
+                    doc.headers[id].message_id = prior.str_or("id", "") ?? ""
+                }
+            }
+            let h = doc.headers[id]
+            if doc.limit != 0 && h.format == 3 && h.body < n && doc.rows[h.body].level > doc.rows[i].level &&
+                doc.rows[h.body].intro == 0 && doc.rows[h.body].kind == 2 {
+                let child = h.body
+                doc.headers.push(Heading { body: child, format: 0 })
+                doc.rows[child].intro = doc.headers.len()
+            }
+        }
+    }
+    // Decide the longest full copy before making any visibility changes.
+    // Equal-length candidates prefer the nearest prior message.
+    let replay = at
+    for id in 0..choices.len() {
+        let choice = choices[id]
+        let h = doc.headers[id]
+        if choice.matched.is_empty() {
+            if id == 0 && h.format == 3 && !h.forward && h.body < n && doc.rows[h.body].kind == 2 {
+                partial_history(source,mut doc,h.body,index,at)
+                if doc.unmatched > 0 { identify_partial(source,mut doc,thread) }
+            }
+            continue
+        }
+        let owner = reply_owner(header_text(h.sender))
+        release_edits(source, mut doc, h.body, choice.end, owner, choice.matched, choice.trusted, h.outlook_end)
+        if doc.limit != 0 && doc.headers[id].copy_size < 4 { replay = std.num.min(replay, choice.position) }
+    }
+    // A released answer ends the first quoted passage. Test identity on
+    // that passage instead of treating replies as part of the quoted mail.
+    if replay == at { return }
+    let stream = index.field("messages") ?? return
+    for position in 0..at {
+        let prior = (stream.next_elem() ?? .None) ?? return
+        if position < replay { continue }
+        for id in 0..choices.len() {
+            if choices[id].matched.is_empty() || choices[id].position != position || doc.headers[id].copy_size >= 4 { continue }
+            let h = doc.headers[id]
+            let owner = reply_owner(header_text(h.sender))
+            let body = prior.str_or("body", "") ?? continue
+            let before = rows_of(body)
+            let score = copy_score(source, doc.rows, h, owner, body, before, mut work)
+            if score > h.copy_size {
+                doc.headers[id].copy_size = score
+                doc.headers[id].message_id = prior.str_or("id", "") ?? ""
+            }
+        }
+    }
+}
+
+test "original inline answer between matching lines is visible" {
+    let opts = "{\"thread\":{\"at\":1,\"index\":{\"messages\":[{\"from\":\"a@dock.example\",\"body\":\"First\\nLast\"}]}}}"
+    let doc = analyze("Now\nFrom: a@dock.example\nSent: Friday\nFirst\nCorrected.\nLast", opts, [])
+    assert doc.rows[3].kind == 2 && doc.rows[4].kind == 1 && doc.rows[5].kind == 2
+}
+
+test "invariant earlier copy has blank rows and CRLF" {
+    let opts = "{\"thread\":{\"at\":1,\"index\":{\"messages\":[{\"from\":\"a@dock.example\",\"body\":\"Here\\n\\nThere\"}]}}}"
+    let doc = analyze("From: a@dock.example\r\nSent: Friday\r\nHere\r\nYes.\r\nThere", opts, [])
+    assert doc.rows[2].kind == 2 && doc.rows[3].kind == 1 && doc.rows[4].kind == 2
+}
+
+test "counterexample a single shared greeting cannot establish a copy" {
+    let opts = "{\"thread\":{\"at\":1,\"index\":{\"messages\":[{\"from\":\"a@dock.example\",\"body\":\"Hello\\nElsewhere\"}]}}}"
+    let doc = analyze("From: a@dock.example\nSent: Friday\nHello\nEarlier.\nLast", opts, [])
+    assert doc.rows[2].kind == 2 && doc.rows[3].kind == 2
+}
+
+test "original Outlook insertion after a full copy stays visible" {
+    let source = "Now.\nFrom: Kim <kim@dock.example>\nSent: Friday\nRequest one\nRequest two\nMy answer."
+    let opts = "{\"thread\":{\"at\":1,\"index\":{\"messages\":[{\"id\":\"old\",\"from\":\"kim@dock.example\",\"body\":\"Request one\\nRequest two\"}]}}}"
+    let doc = analyze(source, opts, [])
+    assert doc.rows[3].kind == 2 && doc.rows[4].kind == 2 && doc.rows[5].kind == 1
+}
+
+test "invariant CRLF and blank separators preserve a reply after copied text" {
+    let source = "Now.\r\nFrom: Kim <kim@dock.example>\r\nSent: Friday\r\nRequest one\r\n\r\nRequest two\r\n\r\nI agree."
+    let opts = "{\"thread\":{\"at\":1,\"index\":{\"messages\":[{\"id\":\"old\",\"from\":\"kim@dock.example\",\"body\":\"Request one\\nRequest two\"}]}}}"
+    let doc = analyze(source, opts, [])
+    assert doc.rows[3].kind == 2 && doc.rows[5].kind == 2 && doc.rows[7].kind == 1
+}
+
+test "counterexample prior copy cannot match a different mailbox" {
+    let source = "Now.\nFrom: Lee <lee@dock.example>\nSent: Friday\nRequest one\nRequest two\nMore text."
+    let opts = "{\"thread\":{\"at\":1,\"index\":{\"messages\":[{\"id\":\"old\",\"from\":\"kim@dock.example\",\"body\":\"Request one\\nRequest two\"}]}}}"
+    let doc = analyze(source, opts, [])
+    assert doc.rows[3].kind == 2 && doc.rows[5].kind == 2
+}
+
+// An unintroduced marker can be a Markdown example. Only a full line from
+// an earlier mail or a sufficiently long wrapped paragraph proves history.
+// Reflow evidence can establish a boundary but cannot identify a message.
+@inline(never)
+priv fn marked_copy(source: str, mut doc: Document, body: str, before: [Row], message_id: str, mut work: u64) {
+    let n = doc.rows.len() - 1
+    let i: u64 = 0
+    let continued = false
+    let count = before.len() - 1
+    let after = count
+    while i < n {
+        let row = doc.rows[i]
+        if row.kind == 2 { continued = true }
+        if row.level == 0 || row.kind != 1 || row.opaque || row.stop - row.content > 2048 { i += 1; continue }
+        let text = trim_s(line(source, row))
+        if text.len() < 12 {
+            // A short signed continuation needs a previously matched passage
+            // in this mail and a complete, contiguous copy of its ending.
+            while after < count && before[after].blank { after += 1 }
+            if after+1 < count && count-after <= 16 && signoff(text) {
+                let old = after
+                let here = i
+                while old < count && here < n && doc.rows[here].level == row.level &&
+                    !doc.rows[here].opaque && doc.rows[here].kind == 1 &&
+                    trim_s(row_line(source, doc.rows, here)) == trim_s(row_line(body, before, old)) {
+                    old += 1
+                    here += 1
+                }
+                if old == count && personal_name(trim_s(row_line(source, doc.rows, here-1))) &&
+                    (here == n || doc.rows[here].level != row.level) {
+                    for j in i..here { doc.rows[j].kind = 2 }
+                    after = old
+                    i = here
+                    continue
+                }
+            }
+            i += 1
+            continue
+        }
+        let top: u64 = 0
+        let hit = false
+        for idx in 0..count {
+            let old = before[idx]
+            if old.blank { continue }
+            work += 1
+            if work > 262144 { return }
+            if same_copy_line(text, trim_s(line(body, old))) {
+                hit = true
+                after = idx + 1
+                break
+            }
+            top += 1
+        }
+        let end = i + 1
+        if !hit && text.len() >= 32 {
+            let paragraph = text.to_owned()
+            while end < n && doc.rows[end].level == row.level && doc.rows[end].kind == 1 && paragraph.len() < 4096 {
+                let extra = trim_s(row_line(source, doc.rows, end))
+                if extra.is_empty() || extra.len() > 2048 { break }
+                paragraph.push(" ")
+                paragraph.push(extra)
+                end += 1
+            }
+            work += body.len()
+            if work > 262144 { return }
+            hit = end > i + 1 && paragraph.len() >= 80 && body.replace("\r", "").replace("\n", " ").contains(paragraph)
+            top = 2
+        }
+        if hit {
+            for j in i..end { doc.rows[j].kind = 2 }
+            if !continued && doc.limit > 0 && top <= 1 && text.len() >= 24 {
+                let next_matches = true
+                if end < n && doc.rows[end].level == row.level {
+                    let sub = trim_s(row_line(source, doc.rows, end))
+                    if sub.len() >= 32 && !body.contains(sub) && body.replace("\r", "").replace("\n", " ").contains(sub) { next_matches = false }
+                }
+                doc.headers.push(Heading { body: i, format: 0, message_id: if next_matches { message_id.clone() } else { "" } })
+                doc.rows[i].intro = doc.headers.len()
+            }
+            continued = true
+        }
+        i = end
+    }
+}
+
+test "original unintroduced marker matches an earlier line" {
+    let opts = "{\"thread\":{\"at\":1,\"index\":{\"messages\":[{\"id\":\"old\",\"body\":\"Can we reschedule the delivery?\"}]}}}"
+    let doc = analyze("> Can we reschedule the delivery?\nYes.", opts, [])
+    assert doc.rows[0].kind == 2 && doc.rows[1].kind == 1 && doc.headers[0].message_id == "old"
+}
+
+test "invariant greeting before the copied request" {
+    let opts = "{\"thread\":{\"at\":1,\"index\":{\"messages\":[{\"id\":\"earlier\",\"body\":\"Hi,\\nCan we reschedule the delivery?\"}]}}}"
+    let doc = analyze("Now.\r\n> Can we reschedule the delivery?\r\nYes.", opts, [])
+    assert doc.rows[1].kind == 2 && doc.rows[2].kind == 1 && doc.headers[0].message_id == "earlier"
+}
+
+test "counterexample authored addition to the quoted request" {
+    let opts = "{\"thread\":{\"at\":1,\"index\":{\"messages\":[{\"id\":\"old\",\"body\":\"Can we reschedule the delivery?\"}]}}}"
+    let doc = analyze("> Can we reschedule the delivery? I meant tomorrow.\nYes.", opts, [])
+    assert doc.rows[0].kind == 1 && doc.rows[1].kind == 1 && doc.headers.is_empty()
+}
+
+test "original structured Outlook keeps delivery lines outside a copied exchange" {
+    let source = "Now.\nFrom: lee@bay.example\nSent: Monday\nBanner.\nOrder a crate.\nTwo crates, please.\nDeliver Friday.\nOffice details."
+    let options = "{\"thread\":{\"at\":1,\"index\":{\"messages\":[{\"from\":\"lee@bay.example\",\"body\":\"Order a crate.\\nDeliver Friday.\"}]}}}"
+    let doc = analyze(source, options, [Range { first: 1, end: 8, kind: 2, origin: 6 }])
+    assert doc.rows[3].kind == 2 && doc.rows[5].kind == 1 && doc.rows[7].kind == 2
+}
+
+test "invariant a delivery block ends before the next authored paragraph" {
+    let source = "Now.\r\nFrom: lee@bay.example\r\nSent: Monday\r\nNotice.\r\nFirst.\r\nYes.\r\nSecond.\r\nDelivery.\r\nCall me."
+    let options = "{\"thread\":{\"at\":1,\"index\":{\"messages\":[{\"from\":\"lee@bay.example\",\"body\":\"First.\\nSecond.\"}]}}}"
+    let doc = analyze(source, options, [Range { first: 1, end: 8, kind: 2, origin: 6 }])
+    assert doc.rows[3].kind == 2 && doc.rows[5].kind == 1 && doc.rows[7].kind == 2 && doc.rows[8].kind == 1
+}
+
+test "counterexample unstructured additions before and after the same copy stay visible" {
+    let source = "Now.\nFrom: lee@bay.example\nSent: Monday\nMy update.\nOrder a crate.\nDeliver Friday.\nCall me."
+    let options = "{\"thread\":{\"at\":1,\"index\":{\"messages\":[{\"from\":\"lee@bay.example\",\"body\":\"Order a crate.\\nDeliver Friday.\"}]}}}"
+    let doc = analyze(source, options, [])
+    assert doc.rows[3].kind == 1 && doc.rows[4].kind == 2 && doc.rows[6].kind == 1
+}
+
+test "original signed continuation of a previously matched request" {
+    let opts = "{\"thread\":{\"at\":1,\"index\":{\"messages\":[{\"id\":\"past\",\"body\":\"Would Friday afternoon work for the group?\\n\\nThanks\\nSam\"}]}}}"
+    let doc = analyze("> Would Friday afternoon work for the group?\nYes.\n> Thanks\n> Sam\nAna", opts, [])
+    assert doc.rows[0].kind == 2 && doc.rows[1].kind == 1 && doc.rows[2].kind == 2 && doc.rows[3].kind == 2 && doc.rows[4].kind == 1
+}
+
+test "invariant localized signed continuation and CRLF" {
+    let opts = "{\"thread\":{\"at\":1,\"index\":{\"messages\":[{\"id\":\"past\",\"body\":\"Passt euch der erste Dienstag im Mai?\\nDanke\\nJo\"}]}}}"
+    let doc = analyze("> Passt euch der erste Dienstag im Mai?\r\nJa.\r\n> Danke\r\n> Jo", opts, [])
+    assert doc.rows[0].kind == 2 && doc.rows[1].kind == 1 && doc.rows[2].kind == 2 && doc.rows[3].kind == 2
+}
+
+test "counterexample a changed signer's name cannot extend the prior copy" {
+    let opts = "{\"thread\":{\"at\":1,\"index\":{\"messages\":[{\"id\":\"past\",\"body\":\"Would Friday afternoon work for the group?\\n\\nThanks\\nSam\"}]}}}"
+    let doc = analyze("> Would Friday afternoon work for the group?\nYes.\n> Thanks\n> Kim", opts, [])
+    assert doc.rows[0].kind == 2 && doc.rows[1].kind == 1 && doc.rows[2].kind == 1 && doc.rows[3].kind == 1
+}
+
+test "original normalized quoted links and emphasis keep an inline reply visible" {
+    let source = "Reply below.\nFrom: Kim <k@lab.example>\nSent: Friday, 11 April 2025 09:00\n**Please confirm the date.**\nI will call.\n[Send the forecast.](https://lab.example)\nDo you have the final tally?"
+    let options = "{\"thread\":{\"at\":1,\"index\":{\"messages\":[{\"id\":\"prior\",\"from\":\"k@lab.example\",\"body\":\"Please confirm the date.\\nSend the forecast.\\nDo you have the final tally?\"}]}}}"
+    let doc = analyze(source, options, [])
+    assert doc.headers[0].message_id == "prior"
+    assert doc.rows[3].kind == 2 && doc.rows[4].kind == 1 && doc.rows[5].kind == 2
+}
+
+test "invariant the newest copy in a long thread supports an answer" {
+    let options = "{\"thread\":{\"at\":129,\"index\":{\"messages\":["
+    for _ in 0..128 { options.push("{\"from\":\"m@lab.example\",\"body\":\"Another update.\"},") }
+    options.push("{\"id\":\"last\",\"from\":\"k@lab.example\",\"body\":\"Please ship the package.\\nChange the address.\\nDid the order go through?\"}]}}}")
+    let source = "See below.\r\nFrom: Kay <k@lab.example>\r\nSent: Monday\r\nPlease ship the package.\r\n*Change the address.*\r\nAgreed.\r\nDid the order go through?"
+    let doc = analyze(source, options, [])
+    assert doc.headers[0].message_id == "last"
+    assert doc.rows[4].kind == 2 && doc.rows[5].kind == 1 && doc.rows[6].kind == 2
+}
+
+test "counterexample a changed linked request no longer matches an earlier message" {
+    let options = "{\"thread\":{\"at\":1,\"index\":{\"messages\":[{\"id\":\"prior\",\"body\":\"Please confirm the order.\"}]}}}"
+    let doc = analyze("> [Please cancel the order.](https://lab.example)\nDone.", options, [])
+    assert doc.headers.is_empty() && doc.rows[0].kind == 1 && doc.rows[1].kind == 1
+}

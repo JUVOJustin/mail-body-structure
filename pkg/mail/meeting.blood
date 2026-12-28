@@ -1,0 +1,106 @@
+namespace mail
+
+// Match service join routes, not generic URLs on the service's domain.
+priv fn meeting_ahead(source: str, rows: [Row], first: u64) -> bool {
+    for i in first..std.num.min(rows.len() - 1, first + 7) {
+        if rows[i].level > 0 || rows[i].opaque || rows[i].intro != 0 { break }
+        let raw = row_line(source, rows, i)
+        if raw.len() > 4096 || !has_byte(raw, '/') { continue }
+        let v = lower_s(raw)
+        if has_bytes(v, "teams.microsoft.com/l/meetup-join") || has_bytes(v, "teams.microsoft.com/meet/") ||
+            has_bytes(v, "teams.live.com/meet/") || has_bytes(v, "aka.ms/jointeamsmeeting") ||
+            has_bytes(v, "zoom.us/j/") || has_bytes(v, "zoom.us/my/") || has_bytes(v, "zoom.us/w/") ||
+            (has_bytes(v, ".webex.com/") && (has_bytes(v, "/j.php") || has_bytes(v, "/meet/"))) ||
+            has_bytes(v, "meet.google.com/") || has_bytes(v, "meet.jit.si/") { return true }
+    }
+    false
+}
+
+test "original meeting URL after a topic and clock time" {
+    let v = "Open review\n13:30\nhttps://meet.google.com/abc-defg-hij"
+    assert meeting_ahead(v, rows_of(v), 0)
+}
+
+test "invariant mixed case join URL inside a Markdown link" {
+    let v = "Open review\r\n\r\n[Join](https://ZOOM.us/j/123456)"
+    assert meeting_ahead(v, rows_of(v), 0)
+}
+
+test "counterexample service help link is authored content" {
+    let v = "My suggestion\nhttps://zoom.us/help/faq"
+    assert !meeting_ahead(v, rows_of(v), 0)
+}
+
+// A meeting can interrupt a legal footer. Split the contact declaration,
+// official details and invitation separately so that the link, heading and
+// meeting credentials remain in the authored part even with layout disabled.
+@inline(never)
+priv fn protect_meeting(source: str, mut doc: Document) {
+    if !has_bytes(source, "://") { return }
+    let n = doc.rows.len() - 1
+    let floor = n - std.num.min(n, 64)
+    let link = n
+    for i in floor..n {
+        if doc.rows[i].opaque || doc.rows[i].level > 0 || doc.rows[i].kind == 2 { continue }
+        let v = row_line(source, doc.rows, i)
+        if v.len() <= 4096 && has_bytes(v, "://") && meeting_ahead(source, doc.rows[0..i + 2], i) { link = i; break }
+    }
+    if link == n { return }
+    if link > floor && eq_bytes(row_line(source, doc.rows, link - 1), "--") && !doc.rows[link - 1].opaque && doc.rows[link - 1].level == 0 { doc.rows[link - 1].kind = 3; doc.rows[link - 1].proof = 0 }
+    let mark = link
+    while mark > floor && link - mark < 6 {
+        let row = doc.rows[mark - 1]
+        if row.blank || row.opaque || row.kind != 3 || row.level > 0 { break }
+        let v = line(source, row)
+        if v.len() > 128 || !has_term(MEETING_WORDS, lower_s(v)) || has_byte(v, '@') || telephone(v) { break }
+        mark -= 1
+    }
+    let prior = mark
+    while prior > floor && doc.rows[prior - 1].kind != 3 { prior -= 1 }
+    if prior == floor { return }
+    for i in mark..link + 1 {
+        doc.rows[i].kind = 1
+        doc.rows[i].proof = 0
+    }
+    let at = prior
+    let legal = false
+    while at > floor && doc.rows[at - 1].kind == 3 {
+        let row = doc.rows[at - 1]
+        let value = line(source, row)
+        if !row.blank {
+            if legal_row(value) { legal = true }
+            else if !legal || !company(value) { break }
+        }
+        at -= 1
+    }
+    if legal && at > floor && doc.rows[at - 1].kind == 3 {
+        for j in at..prior { doc.rows[j].proof = 2 }
+    }
+    for i in link + 1..n {
+        let row = doc.rows[i]
+        if row.opaque || row.kind == 2 || row.intro != 0 || row.level > 0 { break }
+        let v = line(source, row)
+        if !row.blank && (notice(v) || (legal && legal_row(v))) {
+            doc.rows[i].kind = 3
+            doc.rows[i].proof = 2
+        }
+    }
+}
+
+test "original invitation interrupts the company's register details" {
+    let v = "Filed.\n\nKind regards\nJo Smith\n+44 20 7946 0101\njo@dock.example\nDirector: Jo Smith\nJoin Zoom Meeting\nhttps://zoom.us/j/987654321\nRegister court: Northport HRB 5678"
+    let doc = analyze(v, "{\"from\":\"jo@dock.example\",\"layout\":false}", [])
+    assert doc.rows[5].kind == 3 && doc.rows[6].proof == 2
+    assert doc.rows[7].kind == 1 && doc.rows[8].kind == 1 && doc.rows[9].proof == 2
+}
+
+test "invariant meeting heading before the link with CRLF" {
+    let v = "Done.\r\n\r\nKind regards\r\nJo Smith\r\n+44 20 7946 0101\r\njo@dock.example\r\nTeams meeting\r\nhttps://teams.live.com/meet/123456"
+    let doc = analyze(v, "{\"from\":\"jo@dock.example\"}", [])
+    assert doc.rows[5].kind == 3 && doc.rows[6].kind == 1 && doc.rows[7].kind == 1
+}
+
+test "counterexample appointment beside register details without a card" {
+    let doc = analyze("Click to join\nhttps://zoom.us/j/1234\nRegister court: London HRB 5678", "", [])
+    assert doc.rows[0].kind == 1 && doc.rows[1].kind == 1 && doc.rows[2].kind == 1
+}

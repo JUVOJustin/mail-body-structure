@@ -14,7 +14,7 @@ concurrency:
 jobs:
   verify:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -35,7 +35,10 @@ jobs:
           }
           JS
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
-      - run: pnpm install --frozen-lockfile
+      - name: Set up Blood and wasm-ld
+        run: bash .github/setup-blood.sh
+      - run: pnpm install --frozen-lockfile --ignore-scripts
+      - run: pnpm run build
       - run: pnpm run check
       - run: pnpm test
       - name: Pack and test the distributable

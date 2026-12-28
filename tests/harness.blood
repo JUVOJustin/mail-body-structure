@@ -1,0 +1,578 @@
+namespace mail_tests
+
+priv fn read_repo_file(rel: str) -> str needs { std.sys.Fs } {
+    if (std.sys.Fs.exists(rel) ?? false) {
+        return std.sys.Fs.read_text(rel) ?? ""
+    }
+    let up = "../$rel"
+    std.sys.Fs.read_text(up) ?? ""
+}
+
+priv fn call_mail(kind: u32, source: str, options: str) -> str {
+    mail.run_json(kind, source, options) ?? ""
+}
+
+priv fn helper_json(name: str, source: str, extra: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(64 + extra.len())
+    out.push_bytes("{\"helper\":")
+    std.json.push_str(mut out, name)
+    if !extra.is_empty() {
+        out.push_byte(',')
+        out.push_str(extra)
+    }
+    out.push_byte('}')
+    call_mail(11, source, out.to_str() ?? "{}")
+}
+
+priv fn html_helper_json(name: str, source: str, extra: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(64 + extra.len())
+    out.push_bytes("{\"helper\":")
+    std.json.push_str(mut out, name)
+    if !extra.is_empty() {
+        out.push_byte(',')
+        out.push_str(extra)
+    }
+    out.push_byte('}')
+    call_mail(15, source, out.to_str() ?? "{}")
+}
+
+priv fn parse_email_raw(source: str, options: str, no_refinement: bool) -> str {
+    if !no_refinement {
+        return call_mail(1, source, options)
+    }
+    let opts = std.bytes.Bytes.with_capacity(options.len() + 32)
+    if options.is_empty() || options == "{}" {
+        opts.push_bytes("{\"refine\":true}")
+    } else {
+        opts.push_str(options[0..options.len() - 1])
+        opts.push_bytes(",\"refine\":true}")
+    }
+    let state = opts.to_str() ?? "{}"
+    let res = call_mail(17, source, state)
+    let cur = std.json.Cursor.new(res)
+    if (cur.opt_str("request") ?? .None) is .Some(req) && req == "refineQuotedFooter" {
+        if (cur.get_field("kinds") ?? .None) is .Some(k) {
+            let k_raw = std.text.from_utf8_slice(k.raw() ?? []) ?? "[]"
+            let next = std.bytes.Bytes.with_capacity(state.len() + k_raw.len() + 20)
+            next.push_str(state[0..state.len() - 1])
+            next.push_bytes(",\"refined\":")
+            next.push_str(k_raw)
+            next.push_byte('}')
+            return call_mail(17, source, next.to_str() ?? "{}")
+        }
+    }
+    res
+}
+
+priv fn utf16_len(s: str) -> u64 {
+    let total: u64 = 0
+    for c in s.chars() {
+        total += if c > 0xFFFF { 2 } else { 1 }
+    }
+    total
+}
+
+priv fn utf16_slice(s: str, start: u64, end: u64) -> str {
+    if start >= end { return "" }
+    let pos: u64 = 0
+    let byte_at: u64 = 0
+    let b_start: u64 = s.len()
+    let b_end: u64 = s.len()
+    let found_start = false
+    while byte_at < s.len() {
+        if !found_start && pos >= start {
+            b_start = byte_at
+            found_start = true
+        }
+        if pos >= end {
+            b_end = byte_at
+            break
+        }
+        let d = std.text.decode_char(s, byte_at)
+        let units: u64 = if d.c > 0xFFFF { 2 } else { 1 }
+        pos += units
+        byte_at += d.len
+    }
+    if !found_start { return "" }
+    if b_end < b_start { return "" }
+    s[b_start..b_end]
+}
+
+priv fn structure_json(body: str, ranges_raw: [u8]) -> str {
+    let out = std.bytes.Bytes.with_capacity(64 + ranges_raw.len())
+    out.push_bytes("{\"version\":1,\"checksum\":")
+    std.json.push_str(mut out, mail.text_checksum(body))
+    out.push_bytes(",\"ranges\":")
+    out.push_bytes(ranges_raw)
+    out.push_byte('}')
+    out.to_str() ?? "{}"
+}
+
+priv fn build_thread_json(messages_json: str, target_id: str) -> str {
+    let extra = std.bytes.Bytes.with_capacity(messages_json.len() + 16)
+    extra.push_bytes("\"messages\":")
+    extra.push_str(messages_json)
+    let raw = helper_json("createMailThreads", "", extra.to_str() ?? "")
+    let c = std.json.Cursor.new(raw)
+    let threads = c.field("threads") ?? return "null"
+    let footers_cur = c.field("footers") ?? return "null"
+
+    // Find target thread entry [id, threadObj]
+    let found_from = ""
+    let has_from = false
+    let found_at: u64 = 0
+    let found = false
+    let tc = threads
+    while (tc.next_elem() ?? .None) is .Some(pair) {
+        let p = pair
+        let .Some(id_c) = (p.next_elem() ?? .None) else { continue }
+        let id = id_c.as_str() ?? ""
+        if id == target_id {
+            let .Some(obj_c) = (p.next_elem() ?? .None) else { break }
+            if (obj_c.opt_str("from") ?? .None) is .Some(f) {
+                found_from = f
+                has_from = true
+            }
+            found_at = obj_c.u64_or("at", 0) ?? 0
+            found = true
+            break
+        }
+    }
+    if !found { return "null" }
+
+    // Find confirmedFooters entries for found_from
+    let confirmed = ""
+    if has_from {
+        let fc = footers_cur
+        while (fc.next_elem() ?? .None) is .Some(pair) {
+            let p = pair
+            let .Some(mail_c) = (p.next_elem() ?? .None) else { continue }
+            if (mail_c.as_str() ?? "") == found_from {
+                if (p.next_elem() ?? .None) is .Some(entries) {
+                    confirmed = std.text.from_utf8_slice(entries.raw() ?? []) ?? ""
+                }
+                break
+            }
+        }
+    }
+
+    // Build thread JSON matching what Blood sections.blood expects:
+    // { from?, at, confirmedFooters?, index: { lines, authors, mailboxes, unquotedTailStarts, messages } }
+    let out = std.bytes.Bytes.with_capacity(raw.len() + messages_json.len() + 128)
+    out.push_byte('{')
+    if has_from {
+        out.push_bytes("\"from\":")
+        std.json.push_str(mut out, found_from)
+        out.push_byte(',')
+    }
+    out.push_bytes("\"at\":")
+    out.push_u64(found_at)
+    if !confirmed.is_empty() {
+        out.push_bytes(",\"confirmedFooters\":")
+        out.push_str(confirmed)
+    }
+    out.push_bytes(",\"index\":{\"lines\":")
+    out.push_bytes((c.field("lines") ?? c).raw() ?? [])
+    out.push_bytes(",\"authors\":")
+    out.push_bytes((c.field("authors") ?? c).raw() ?? [])
+    if (c.get_field("mailboxes") ?? .None) is .Some(mb) {
+        out.push_bytes(",\"mailboxes\":")
+        out.push_bytes(mb.raw() ?? [])
+    }
+    if (c.get_field("unquotedTailStarts") ?? .None) is .Some(uts) {
+        out.push_bytes(",\"unquotedTailStarts\":")
+        out.push_bytes(uts.raw() ?? [])
+    }
+    out.push_bytes(",\"messages\":")
+    out.push_str(messages_json)
+    out.push_bytes("}}")
+    out.to_str() ?? "null"
+}
+
+priv fn keeps_authored(evidence: str) -> bool {
+    evidence == "layout" || evidence == "sender" || evidence == "recurring"
+}
+
+priv fn signature_code(evidence: str) -> str {
+    let prefix = if keeps_authored(evidence) { "F" } else { "H" }
+    let ev = if evidence.is_empty() { "none" } else { evidence }
+    "$prefix.$ev"
+}
+
+priv fn section_code(sec: std.json.Cursor) -> str {
+    let kind = sec.str_or("type", "") ?? ""
+    if kind != "signature" {
+        return if kind == "quote" { "Q" } else { "M" }
+    }
+    let ev = sec.str_or("signatureEvidence", "") ?? ""
+    signature_code(ev)
+}
+
+priv fn accepts_code(expected: str, actual: str) -> bool {
+    if expected == "*" { return true }
+    if expected == "T" { return actual == "M" }
+    if expected == "S" { return actual.starts_with("F.") || actual.starts_with("H.") }
+    if expected.contains(".") { return actual == expected }
+    let dot = actual.find(".") catch { NotFound {} => actual.len() }
+    actual[0..dot] == expected
+}
+
+priv fn matches_codes(expected: [str], actual: [str]) -> bool {
+    if expected.len() != actual.len() { return false }
+    for i in 0..expected.len() {
+        if !accepts_code(expected[i], actual[i]) { return false }
+    }
+    true
+}
+
+priv fn offset_problems(source: str, sec: std.json.Cursor, lo: u64, hi: u64, mut found: Vec<str>) {
+    let start = sec.u64_or("start", 0) ?? 0
+    let end = sec.u64_or("end", 0) ?? 0
+    let val = sec.str_or("value", "") ?? ""
+    if utf16_slice(source, start, end) != val {
+        found.push("section $start-$end differs from its source")
+    }
+    if start < lo || end > hi {
+        found.push("section $start-$end leaves its mail")
+    }
+    if (sec.get_field("quoted") ?? .None) is .Some(q_arr) {
+        let qc = q_arr
+        while (qc.next_elem() ?? .None) is .Some(qm) {
+            let qs = qm.u64_or("start", 0) ?? 0
+            let qe = qm.u64_or("end", 0) ?? 0
+            let qv = qm.str_or("value", "") ?? ""
+            if utf16_slice(source, qs, qe) != qv {
+                found.push("quoted mail $qs-$qe differs from its source")
+            }
+            if (qm.get_field("children") ?? .None) is .Some(ch_arr) {
+                let cc = ch_arr
+                while (cc.next_elem() ?? .None) is .Some(child) {
+                    offset_problems(source, child, qs, qe, mut found)
+                }
+            }
+        }
+    }
+}
+
+priv fn restore_problems(source: str, sections_raw: [u8]) -> Vec<str> {
+    let found: Vec<str> = []
+    let total = utf16_len(source)
+    let next: u64 = 0
+    let sc = std.json.Cursor.new(sections_raw)
+    while (sc.next_elem() ?? .None) is .Some(sec) {
+        let start = sec.u64_or("start", 0) ?? 0
+        let end = sec.u64_or("end", 0) ?? 0
+        if start != next {
+            found.push("gap before $start")
+        }
+        offset_problems(source, sec, 0, total, mut found)
+        next = end
+    }
+    if next != total {
+        found.push("sections end at $next of $total")
+    }
+    // writeMailDirectives (op 6) takes the raw sections JSON array directly
+    let sec_str = std.text.from_utf8_slice(sections_raw) ?? "[]"
+    let dir_json = call_mail(6, source, sec_str)
+    let dir_str = std.json.Cursor.new(dir_json).as_str() ?? ""
+    // readMailDirectives (op 3) takes the raw directives string directly
+    let restored_json = call_mail(3, source, dir_str)
+    if restored_json == "null" || restored_json.is_empty() {
+        found.push("directives do not read back")
+        return found
+    }
+    let dir2_json = call_mail(6, source, restored_json)
+    if dir2_json != dir_json {
+        found.push("restored sections write other directives")
+    }
+    // compactMailText (op 11 helper)
+    let c1_extra = std.bytes.Bytes.with_capacity(sections_raw.len() + 16)
+    c1_extra.push_bytes("\"sections\":")
+    c1_extra.push_bytes(sections_raw)
+    let c1 = helper_json("compactMailText", source, c1_extra.to_str() ?? "")
+    let c2_extra = std.bytes.Bytes.with_capacity(restored_json.len() + 16)
+    c2_extra.push_bytes("\"sections\":")
+    c2_extra.push_str(restored_json)
+    let c2 = helper_json("compactMailText", source, c2_extra.to_str() ?? "")
+    if c1 != c2 {
+        found.push("restored sections compact to another text")
+    }
+    found
+}
+
+priv fn collapse_ws(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    let prev_space = false
+    for c in s.chars() {
+        if c == ' ' || c == '\t' || c == 0x00A0 || c == '\n' || c == '\r' || c == 0x000C || c == 0x000B {
+            if !prev_space {
+                out.push_byte(' ')
+                prev_space = true
+            }
+        } else {
+            let tmp: str = ""
+            // encode char via utf8
+            if c < 0x80 {
+                out.push_byte(c.to_u8())
+            } else if c < 0x800 {
+                out.push_byte((0xC0 | (c >> 6)).to_u8())
+                out.push_byte((0x80 | (c & 0x3F)).to_u8())
+            } else if c < 0x10000 {
+                out.push_byte((0xE0 | (c >> 12)).to_u8())
+                out.push_byte((0x80 | ((c >> 6) & 0x3F)).to_u8())
+                out.push_byte((0x80 | (c & 0x3F)).to_u8())
+            } else {
+                out.push_byte((0xF0 | (c >> 18)).to_u8())
+                out.push_byte((0x80 | ((c >> 12) & 0x3F)).to_u8())
+                out.push_byte((0x80 | ((c >> 6) & 0x3F)).to_u8())
+                out.push_byte((0x80 | (c & 0x3F)).to_u8())
+            }
+            let _ = tmp
+            prev_space = false
+        }
+    }
+    out.to_str() ?? ""
+}
+
+priv fn plain_collapsed(s: str) -> str {
+    let p_json = helper_json("plainLine", s, "")
+    let p = std.json.Cursor.new(p_json).as_str() ?? ""
+    collapse_ws(p)
+}
+
+priv fn push_utf8(mut out: std.bytes.Bytes, c: u32) {
+    if c < 0x80 {
+        out.push_byte(c.to_u8())
+    } else if c < 0x800 {
+        out.push_byte((0xC0 | (c >> 6)).to_u8())
+        out.push_byte((0x80 | (c & 0x3F)).to_u8())
+    } else if c < 0x10000 {
+        out.push_byte((0xE0 | (c >> 12)).to_u8())
+        out.push_byte((0x80 | ((c >> 6) & 0x3F)).to_u8())
+        out.push_byte((0x80 | (c & 0x3F)).to_u8())
+    } else {
+        out.push_byte((0xF0 | (c >> 18)).to_u8())
+        out.push_byte((0x80 | ((c >> 12) & 0x3F)).to_u8())
+        out.push_byte((0x80 | ((c >> 6) & 0x3F)).to_u8())
+        out.push_byte((0x80 | (c & 0x3F)).to_u8())
+    }
+}
+
+priv struct FlatText {
+    flat: str
+    // UTF-16 offset in original text for each byte position in flat (or codepoint index)
+    byte_to_u16: Vec<u64>
+}
+
+priv fn flatten_for_search(text: str) -> FlatText {
+    let out = std.bytes.Bytes.with_capacity(text.len())
+    let map: Vec<u64> = []
+    let u16_pos: u64 = 0
+    let ends_space = false
+    for c in text.chars() {
+        let is_sp = c == ' ' || c == '\t' || c == 0x00A0
+        if !is_sp || !ends_space {
+            let before = out.len()
+            if is_sp {
+                out.push_byte(' ')
+                ends_space = true
+            } else {
+                push_utf8(mut out, c)
+                ends_space = false
+            }
+            let after = out.len()
+            for _ in before..after {
+                map.push(u16_pos)
+            }
+        }
+        u16_pos += if c > 0xFFFF { 2 } else { 1 }
+    }
+    FlatText { flat: out.to_str() ?? "", byte_to_u16: map }
+}
+
+priv struct SectionSpan {
+    start: u64
+    end: u64
+    code: str
+}
+
+priv fn parse_section_spans(sections_raw: [u8]) -> Vec<SectionSpan> {
+    let spans: Vec<SectionSpan> = []
+    let sc = std.json.Cursor.new(sections_raw)
+    while (sc.next_elem() ?? .None) is .Some(sec) {
+        spans.push(SectionSpan {
+            start: sec.u64_or("start", 0) ?? 0,
+            end: sec.u64_or("end", 0) ?? 0,
+            code: section_code(sec),
+        })
+    }
+    spans
+}
+
+priv fn code_at_u16(spans: [SectionSpan], offset: u64) -> str {
+    for i in 0..spans.len() {
+        if spans[i].start <= offset && offset < spans[i].end {
+            return spans[i].code.clone()
+        }
+    }
+    "?"
+}
+
+priv fn is_block_tag(tag: str) -> bool {
+    tag == "blockquote" || tag == "div" || tag == "h1" || tag == "h2" || tag == "h3"
+        || tag == "h4" || tag == "h5" || tag == "h6" || tag == "hr" || tag == "li"
+        || tag == "p" || tag == "pre" || tag == "signature" || tag == "table" || tag == "tr"
+}
+
+priv struct BodyPiece {
+    code: str
+    end_u16: u64
+}
+
+priv fn collect_body_pieces(nodes: std.json.Cursor, code: str, mut text: std.bytes.Bytes, mut u16_pos: u64, mut pieces: Vec<BodyPiece>) {
+    let nc = nodes
+    while (nc.next_elem() ?? .None) is .Some(node) {
+        let kind = node.str_or("type", "") ?? ""
+        if kind == "text" {
+            let v = node.str_or("value", "") ?? ""
+            text.push_str(v)
+            u16_pos += utf16_len(v)
+            pieces.push(BodyPiece { code: code.clone(), end_u16: u16_pos })
+            continue
+        }
+        let tag = node.str_or("tag", "") ?? ""
+        if tag == "br" {
+            text.push_byte('\n')
+            u16_pos += 1
+            pieces.push(BodyPiece { code: code.clone(), end_u16: u16_pos })
+            continue
+        }
+        if tag == "img" {
+            let alt = if (node.get_field("attributes") ?? .None) is .Some(a) { a.str_or("alt", "") ?? "" } else { "" }
+            text.push_str(alt)
+            u16_pos += utf16_len(alt)
+            pieces.push(BodyPiece { code: code.clone(), end_u16: u16_pos })
+            continue
+        }
+        let inner = code.clone()
+        if tag == "signature" {
+            let ev = if (node.get_field("attributes") ?? .None) is .Some(a) { a.str_or("signatureEvidence", "") ?? "" } else { "" }
+            inner = signature_code(ev)
+        } else if tag == "blockquote" {
+            if (node.get_field("attributes") ?? .None) is .Some(a) {
+                if (a.bool_or("replyHistory", false) ?? false) {
+                    inner = "Q"
+                }
+            }
+        }
+        let block = is_block_tag(tag)
+        if block {
+            text.push_byte('\n')
+            u16_pos += 1
+            pieces.push(BodyPiece { code: code.clone(), end_u16: u16_pos })
+        }
+        if (node.get_field("children") ?? .None) is .Some(ch) {
+            collect_body_pieces(ch, inner, mut text, mut u16_pos, mut pieces)
+        }
+        if block {
+            text.push_byte('\n')
+            u16_pos += 1
+            pieces.push(BodyPiece { code: code.clone(), end_u16: u16_pos })
+        }
+    }
+}
+
+priv fn body_code_at(pieces: [BodyPiece], offset: u64) -> str {
+    for i in 0..pieces.len() {
+        if offset < pieces[i].end_u16 {
+            return pieces[i].code.clone()
+        }
+    }
+    "?"
+}
+
+priv fn search_row_codes_spans(row_texts: [str], text: str, spans: [SectionSpan]) -> Vec<str> {
+    let ft = flatten_for_search(text)
+    let from: u64 = 0
+    let out: Vec<str> = []
+    for i in 0..row_texts.len() {
+        let trimmed = collapse_ws(row_texts[i].trim())
+        let found_at: u64 = 0
+        let found_len: u64 = 0
+        let ok = false
+        if !trimmed.is_empty() {
+            let pos = ft.flat.find_from(trimmed, from) catch { NotFound {} => std.u64.MAX }
+            if pos != std.u64.MAX {
+                found_at = pos
+                found_len = trimmed.len()
+                ok = true
+            }
+        }
+        if !ok {
+            let pl = plain_collapsed(row_texts[i])
+            if !pl.is_empty() {
+                let pos = ft.flat.find_from(pl, from) catch { NotFound {} => std.u64.MAX }
+                if pos != std.u64.MAX {
+                    found_at = pos
+                    found_len = pl.len()
+                    ok = true
+                }
+            }
+        }
+        if !ok {
+            out.push("?")
+        } else {
+            from = found_at + found_len
+            let off = if found_at < ft.byte_to_u16.len() { ft.byte_to_u16[found_at] } else { found_at }
+            out.push(code_at_u16(spans, off))
+        }
+    }
+    out
+}
+
+priv fn search_row_codes_body(row_texts: [str], doc_json: str) -> Vec<str> {
+    let c = std.json.Cursor.new(doc_json)
+    let text_buf = std.bytes.Bytes.new()
+    let u16_pos: u64 = 0
+    let pieces: Vec<BodyPiece> = []
+    if (c.get_field("children") ?? .None) is .Some(ch) {
+        collect_body_pieces(ch, "M", mut text_buf, mut u16_pos, mut pieces)
+    }
+    let text = text_buf.to_str() ?? ""
+    let ft = flatten_for_search(text)
+    let from: u64 = 0
+    let out: Vec<str> = []
+    for i in 0..row_texts.len() {
+        let trimmed = collapse_ws(row_texts[i].trim())
+        let found_at: u64 = 0
+        let found_len: u64 = 0
+        let ok = false
+        if !trimmed.is_empty() {
+            let pos = ft.flat.find_from(trimmed, from) catch { NotFound {} => std.u64.MAX }
+            if pos != std.u64.MAX {
+                found_at = pos
+                found_len = trimmed.len()
+                ok = true
+            }
+        }
+        if !ok {
+            let pl = plain_collapsed(row_texts[i])
+            if !pl.is_empty() {
+                let pos = ft.flat.find_from(pl, from) catch { NotFound {} => std.u64.MAX }
+                if pos != std.u64.MAX {
+                    found_at = pos
+                    found_len = pl.len()
+                    ok = true
+                }
+            }
+        }
+        if !ok {
+            out.push("?")
+        } else {
+            from = found_at + found_len
+            let off = if found_at < ft.byte_to_u16.len() { ft.byte_to_u16[found_at] } else { found_at }
+            out.push(body_code_at(pieces, off))
+        }
+    }
+    out
+}

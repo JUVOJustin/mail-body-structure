@@ -1,0 +1,246 @@
+namespace mail
+
+@inline(never)
+priv fn no_contact_close(source: str, mut doc: Document, first: u64, end: u64) {
+    if first < 1 || first+1 >= end || end-first > 10 { return }
+    let next = first+1
+    let name = trim_s(line(source,doc.rows[next]))
+    if name.is_empty() || !personal_name(name) { return }
+    let at = next+1
+    while at < end && doc.rows[at].blank { at += 1 }
+    if at == end || at == next+1 { return }
+    let v = trim_s(line(source,doc.rows[at]))
+    if has_byte(name, ' ') && (doc.rows[at].kind == 2 || signature_delimiter(v)) {
+        company_span(mut doc,first,at,3,1)
+    } else if at+1 == end && !has_byte(name, ' ') && has_byte(v, ' ') &&
+        word(REQUESTSTART_WORDS,sub_str(v, 0, (find_byte(v, ' ') ?? v.len()))) && !tail_fragment(v) {
+        company_span(mut doc,first,end,1,0)
+    }
+}
+
+@inline(never)
+priv fn telephone_tail(source: str, mut doc: Document, end: u64) {
+    if end < 7 || doc.rows[end-1].blank || !doc.rows[end-2].blank { return }
+    let reply = trim_s(line(source,doc.rows[end-1]))
+    if reply.len() > 32 || has_byte(reply, ' ') || !tail_fragment(reply) { return }
+    let phone = end-3
+    let number = line(source,doc.rows[phone])
+    if !phone_label(number) || !telephone(number) { return }
+    let town = phone-1
+    if !postal_locality(line(source,doc.rows[town])) { return }
+    let name = line(source,doc.rows[town-2])
+    if !has_byte(name, ' ') || !personal_name(name) || !personal_name(line(source,doc.rows[town-1])) { return }
+    if !doc.rows[town-3].blank || town < 4 || !authored(line(source,doc.rows[town-4])) { return }
+    company_span(mut doc,town-1,end,3,1)
+}
+
+@inline(never)
+priv fn senderless_channel(source: str, mut doc: Document, first: u64, mail: u64, end: u64) {
+    if mail < 4 || mail >= end { return }
+    let address = trim_s(line(source,doc.rows[mail]))
+    if address.len() > 320 || has_byte(address, ' ') || has_byte(address, '/') || has_byte(address, '[') { return }
+    let at = find_byte(address, '@') ?? return
+    let local = sub_str(address, 0, at)
+    let prev = mail-1
+    let prior = line(source,doc.rows[prev])
+    if short_notice(lower_s(prior)) {
+        let tel = line(source,doc.rows[prev-1])
+        if !telephone(tel) || !phone_label(tel) || doc.rows[prev-1].kind != 3 { return }
+        let start = prev-1
+        while start > 0 && mail-start < 20 && doc.rows[start-1].kind == 3 { start -= 1 }
+        let lead = line(source,doc.rows[start])
+        if signature_delimiter(lead) && mail+1 == end { company_span(mut doc,start,end,3,0) }
+        else if signoff(lead) && mail+2 == end && site_match(line(source,doc.rows[mail+1]),from_str(address, at+1)) {
+            company_span(mut doc,start,end,1,0)
+        }
+        return
+    }
+    if !telephone(prior) || !phone_label(prior) { return }
+    if first < mail && doc.rows[first].kind == 3 && mail+2 < end && doc.rows[mail+1].blank {
+        let extra = mail+2
+        let v = trim_s(line(source,doc.rows[extra]))
+        let title = ends_byte(v, ':') && word(DISCLAIMERHEADING_WORDS,sub_str(v, 0, v.len()-1))
+        if title || starts_byte(v, '*') {
+            let content = if title { extra+1 } else { extra }
+            if content >= end { return }
+            let lower = notice_text(source,doc.rows,content,end)
+            if !has_byte(lower, '?') && notice_contains(lower,CONFIDENTIALTOPIC,false) &&
+                notice_contains(lower,MISDELIVERYACTION,false) && notice_contains(lower,PROHIBITED,false) &&
+                notice_contains(lower,DELIVERYERROR,false) && row_disclaimer(lower) {
+                company_span(mut doc,first,content,3,0)
+                company_span(mut doc,content,end,3,2)
+            }
+        } else if extra+1 == end && has_byte(v, ':') && telephone(v) && phone_label(v) && !has_byte(v, '+') &&
+            same_mailbox(line(source,doc.rows[first+1]),local) {
+            company_span(mut doc,first,mail+1,3,0)
+        }
+    }
+    if mail+1 != end || mail < 6 || !company(line(source,doc.rows[mail-2])) { return }
+    let name = mail-4
+    let identity = line(source,doc.rows[name])
+    if !personal_name(identity) || !same_mailbox(identity,local) || !personal_name(line(source,doc.rows[name+1])) { return }
+    if first < name && doc.rows[name-1].blank && closing_kind(line(source,doc.rows[first])) == 1 {
+        company_span(mut doc,first,end,3,0)
+    } else if !doc.rows[name-1].blank && doc.rows[name-2].blank && !signoff(line(source,doc.rows[name-1])) && !signature_delimiter(line(source,doc.rows[name-1])) {
+        company_span(mut doc,name,mail-2,1,0)
+        company_span(mut doc,mail-2,end,3,1)
+    }
+}
+
+@inline(never)
+priv fn team_reprise(source: str, mut doc: Document, first: u64, second: u64, end: u64) {
+    if second+3 >= end || first+2 >= second { return }
+    if !team_label(line(source,doc.rows[first+1])) || !team_label(line(source,doc.rows[second+1])) ||
+        !doc.rows[second+2].blank { return }
+    let footer = sub_str(source, doc.rows[second+3].start, doc.rows[end].start)
+    if has_bytes(footer, " • ") && has_bytes(footer, "://") && notice_contains(lower_s(footer),REGISTERLEAD,false) {
+        company_span(mut doc,second+2,end,1,0)
+    }
+}
+
+@inline(never)
+priv fn divided_register(source: str, mut doc: Document, first: u64, end: u64) {
+    let records: u64 = 0
+    let entities: u64 = 0
+    let officer = false
+    let site = false
+    let mail = false
+    let rule = end
+    for i in first+1..end {
+        let v = trim_s(line(source,doc.rows[i]))
+        if v.is_empty() { continue }
+        if has_byte(v, '?') || has_byte(v, '!') { return }
+        if starts_bytes(v, "###") && v.to_owned().trim_matches("#").is_empty() {
+            if !officer || !mail || !site || records < 2 || entities < 2 || rule >= i { return }
+            let notice = notice_text(source,doc.rows,rule+1,i)
+            if row_disclaimer(notice) { company_span(mut doc,first,i-1,3,1) }
+            return
+        }
+        let lower = lower_s(v)
+        if company(v) { entities += 1 }
+        else if company_rule(v) { rule = i }
+        else if has_bytes(v, "://") { site = true }
+        else if has_byte(v, '@') { mail = true }
+        else if digit(v) && has_term(REGISTERCODE_WORDS,lower) { records += 1 }
+        else if notice_contains(lower,OFFICER,true) { officer = true }
+    }
+}
+
+@inline(never)
+priv fn repeated_profile(source: str, mut doc: Document, first: u64, end: u64) {
+    if first < 3 || first+2 >= end || !doc.rows[first-1].blank { return }
+    let name = trim_s(line(source,doc.rows[first+1]))
+    let site = trim_s(line(source,doc.rows[first+2]))
+    if !personal_name(name) || !has_byte(site, '.') || has_byte(site, ' ') || has_byte(site, '/') || has_byte(site, '@') { return }
+    for i in first+3..end { if !doc.rows[i].blank { return } }
+    let named = false
+    let address = false
+    for i in first-std.num.min(first,32)..first {
+        if !notice_row(doc.rows[i]) { return }
+        let row = trim_s(line(source,doc.rows[i]))
+        let colon = find_byte(row, ':') ?? continue
+        let key = sub_str(row, 0, colon)
+        let value = trim_s(from_str(row, colon+1))
+        if word(FORMNAMELABEL_WORDS,key) && name == value { named = true }
+        if word(FORMMAILLABEL_WORDS,key) && value.ends_with("@${site}") &&
+            same_mailbox(name,sub_str(value, 0, find_byte(value, '@') ?? value.len())) { address = true }
+    }
+    if named && address { company_span(mut doc,first,end,3,1) }
+}
+
+@inline(never)
+priv fn absence_channels(source: str, mut doc: Document, first: u64, site: u64, end: u64) {
+    if site+1 != end || first+3 >= site { return }
+    let phone = false
+    let leave = false
+    for i in first+1..site {
+        let row = doc.rows[i]
+        if row.blank || row.kind != 3 { return }
+        let v = line(source,row)
+        if telephone(v) && phone_label(v) { phone = true; continue }
+        if row.proof != 1 || !digit(v) { continue }
+        let lower = lower_s(v)
+        let words: u64 = 0
+        for part in lower.split(" ") { if !part.is_empty() { words += 1 } }
+        if words >= 5 && notice_contains(lower,LEAVE,false) && notice_contains(lower,CALENDAR,false) { leave = true }
+    }
+    if phone && leave { company_span(mut doc,first,end,3,1) }
+}
+
+@inline(never)
+priv fn delivery_location(source: str, mut doc: Document, mail: u64, end: u64) {
+    let officer = false
+    let court = false
+    let heading = end
+    let place = false
+    let street = false
+    for i in mail+1..end {
+        let row = doc.rows[i]
+        if row.blank { continue }
+        let v = trim_s(line(source,row))
+        let lower = lower_s(v)
+        if heading == end && row.kind == 3 {
+            if notice_contains(lower,OFFICER,true) && legal_row(v) { officer = true }
+            if registered_number(lower) { court = true }
+            continue
+        }
+        if heading == end {
+            if !ends_byte(v, ':') || !has_term(DELIVERY_WORDS,lower) { return }
+            heading = i
+        } else if postal_locality(v) { place = true }
+        else if numbered_street(v) { street = true }
+        else if !personal_name(v) { return }
+    }
+    if officer && court && place && street && heading < end { company_span(mut doc,mail+1,end,3,1) }
+}
+
+test "a longer leave notice leaves the adjoining card visible" {
+    let source = "Filed.\n\nKind regards\nLea Moss\nElm Press\nOut of office 5–12 May\nTel: +44 20 1234 5678\nwww.elm.example"
+    let doc = Document {rows:rows_of(source)}
+    company_span(mut doc,2,8,3,0)
+    separate_absence(source,mut doc)
+    absence_channels(source,mut doc,2,7,8)
+    assert doc.rows[2].proof == 1 && doc.rows[5].proof == 1 && doc.rows[7].proof == 1
+}
+
+test "localized date words can span the leave notice" {
+    let source = "Erledigt.\r\n\r\nViele Grüße\r\nTia Moss\r\nMoss Studio\r\nUrlaub vom 4. bis 9. März\r\nTel: +49 40 444 2222\r\nwww.moss.example"
+    let doc = Document {rows:rows_of(source)}
+    company_span(mut doc,2,8,3,0)
+    separate_absence(source,mut doc)
+    absence_channels(source,mut doc,2,7,8)
+    assert doc.rows[2].proof == 1 && doc.rows[5].proof == 1 && doc.rows[7].proof == 1
+}
+
+test "a short date label does not change the surrounding evidence" {
+    let source = "Filed.\n\nKind regards\nLea Moss\nElm Press\nHoliday 5–12 May\nTel: +44 20 1234 5678\nwww.elm.example"
+    let doc = Document {rows:rows_of(source)}
+    company_span(mut doc,2,8,3,0)
+    separate_absence(source,mut doc)
+    absence_channels(source,mut doc,2,7,8)
+    assert doc.rows[2].proof == 0 && doc.rows[5].proof == 1 && doc.rows[7].proof == 0
+}
+
+test "a full signoff confirms an independently matched identity and company" {
+    let source = "Filed.\n\nKind regards\n\nLee Reed\nDesign\nOak Ltd\nTel: +44 20 1234 5678\nlee@oak.example"
+    let doc = Document {rows:rows_of(source)}
+    company_span(mut doc,2,9,3,1)
+    senderless_channel(source,mut doc,2,8,9)
+    assert doc.rows[2].proof == 0 && doc.rows[8].proof == 0
+}
+
+test "localized signoff and a company address may use CRLF" {
+    let source = "Erledigt.\r\n\r\nViele Grüße\r\n\r\nMia Lane\r\nVertrieb\r\nDock GmbH\r\nTel: +49 40 444 2222\r\nmia@dock.example"
+    let doc = Document {rows:rows_of(source)}
+    company_span(mut doc,2,9,3,1)
+    senderless_channel(source,mut doc,2,8,9)
+    assert doc.rows[2].proof == 0 && doc.rows[8].proof == 0
+}
+
+test "a thank you by itself cannot establish ownership" {
+    let source = "Filed.\n\nMany thanks,\n\nLee Reed\nDesign\nOak Ltd\nTel: +44 20 1234 5678\nlee@oak.example"
+    let doc = Document {rows:rows_of(source)}
+    company_span(mut doc,2,9,3,1)
+    senderless_channel(source,mut doc,2,8,9)
+    assert doc.rows[2].proof == 1 && doc.rows[8].proof == 1
+}

@@ -53,7 +53,7 @@ const newText = children
 
 ## Quote a message
 
-Use the `/body` entry point to parse a message, select the text to quote and render a reply. To avoid loading parsers for unused formats (`parse5` for HTML, `marked` for Markdown), import from `mail-body-structure/body/text` (`parseTextMailBody`), `mail-body-structure/body/html` (`parseHtmlMailBody`) or `mail-body-structure/body/markdown` (`parseMarkdownMailBody`) — all three also export `quoteMailBody` and `renderMailBody`.
+Use the `/body` entry point to parse a message, select the text to quote and render a reply. The parser runs in a single zero-dependency WebAssembly module compiled from Blood (`mail-body-structure/mail.wasm`), loaded automatically for Cloudflare Workers (`workerd`), Node.js, and browsers. Focused subpaths (`mail-body-structure/body/text`, `mail-body-structure/body/html`, `mail-body-structure/body/markdown`) remain available and export `quoteMailBody` and `renderMailBody`.
 
 ```ts
 import {

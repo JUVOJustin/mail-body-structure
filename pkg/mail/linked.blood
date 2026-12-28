@@ -1,0 +1,197 @@
+namespace mail
+
+// Match a complete Markdown contact field. The visible address or number
+// must equal the destination and an optional label must name its channel.
+priv fn linked_channel(text: str, mail: bool) -> str {
+    if text.len() > 512 || !ends_byte(text, ')') { return "" }
+    let lower = std.text.lower(text)
+    let cut = lower.find(if mail { "](mailto:" } else { "](tel:" }) ?? return ""
+    let start = find_byte(lower, '[') ?? return ""
+    if cut <= start+1 || channel_mismatch(lower) { return "" }
+    let label = lower[0..start].trim().trim_matches(":")
+    if !label.is_empty() && !word(if mail { FORMMAILLABEL_WORDS } else { PHONELABEL_WORDS }, label) { return "" }
+    let value = lower[start+1..cut]
+    if mail {
+        if has_byte(value, '@') && has_byte(value, '.') && !has_byte(value, ' ') && !has_byte(value, '?') { return value.clone() }
+    } else if telephone(value) && phone_label(value) { return value.clone() }
+    ""
+}
+
+priv fn linked_site(text: str, domain: str) -> bool {
+    let at = find_bytes(text, "](") ?? return false
+    let end = text.find_from(")", at+2) ?? return false
+    let raw = sub_str(text, at+2, end)
+    if !web(raw) || has_byte(raw, ' ') { return false }
+    let url = std.url.parse_view(raw) ?? return false
+    url.userinfo.is_empty() && site_match(url.host, domain)
+}
+
+priv fn tag_label(text: str) -> bool {
+    if text.len() > 90 || !has_byte(text, '#') { return false }
+    let value = text.trim_matches("*")
+    value.len() > 2 && starts_byte(value, '#') && !has_byte(value, ' ') && !has_byte(value, '?') && !has_byte(value, '!')
+}
+
+@inline(never)
+priv fn linked_closing(source: str, mut doc: Document, before: u64) {
+    let first = before - std.num.min(before, 20)
+    let end = before
+    while end > first {
+        end -= 1
+        let row = doc.rows[end]
+        if row.opaque || row.kind != 1 || row.level != 0 { return }
+        if row.blank || end+1 >= before || !doc.rows[end+1].blank || !personal_name(line(source, row)) { continue }
+        let lead = social_previous(doc.rows, end)
+        if lead >= end || lead <= first || !doc.rows[lead-1].blank || doc.rows[lead].opaque { continue }
+        let tier = closing_kind(row_line(source, doc.rows, lead))
+        if tier != 1 && tier != 2 { continue }
+        for j in lead..end+1 { doc.rows[j].kind = 3; doc.rows[j].proof = 1 }
+        return
+    }
+}
+
+// Use the same evidence within one mail and at the top level. Work outward
+// from a visible mailto and reject foreign domains, requests and corrections.
+// A social strip after a gap must independently carry its own heading.
+@inline(never)
+priv fn linked_card(source: str, mut doc: Document, owner: str) {
+    let n = doc.rows.len()-1
+    if n < 5 || !has_bytes(sub_str(source, doc.rows[0].start, doc.rows[n].start), "](mailto:") { return }
+    let end = n
+    let mail = n
+    for i in 0..n {
+        let row = doc.rows[i]
+        if row.kind == 2 || row.intro != 0 || row.level != 0 { end = i; break }
+        if !row.opaque && has_bytes(line(source, row), "](mailto:") { mail = i }
+    }
+    if mail >= end || mail < 2 || end-mail > 64 || (doc.rows[mail].kind == 3 && doc.rows[mail].proof != 1) { return }
+    let address = linked_channel(trim_s(row_line(source, doc.rows, mail)), true)
+    let at = find_byte(address, '@') ?? return
+    let domain = from_str(address, at+1)
+    let sender = owner_address(owner)
+    if domain.is_empty() || (!sender.is_empty() && address != sender) { return }
+    let first = mail
+    let tag = false
+    while first > 1 && mail-first < 28 {
+        first -= 1
+        let row = doc.rows[first]
+        if row.opaque || row.kind == 2 || (row.kind == 3 && row.proof != 1) { return }
+        if row.blank { continue }
+        let value = trim_s(line(source, row))
+        tag = tag_label(value)
+        let tier = closing_kind(value)
+        if tag || tier == 1 || tier == 2 { break }
+    }
+    if !doc.rows[first-1].blank || (!tag && closing_kind(row_line(source, doc.rows, first)) == 0) { return }
+    if !tag && address == sender && signed_links(source, mut doc, first, mail, end, domain) { return }
+    let image = false
+    let name = false
+    let phone = false
+    let entity = false
+    let record = false
+    let postal = false
+    let site = false
+    let last_link = mail
+    let icons = false
+    let campaign = false
+    let last = first
+    for i in first+1..end {
+        let row = doc.rows[i]
+        if row.blank { continue }
+        if row.opaque || row.kind == 2 || (row.kind == 3 && row.proof != 1) { break }
+        let v = trim_s(line(source, row))
+        if v.len() > 1600 || has_byte(v, '?') { break }
+        if i == mail { last = i; continue }
+        if has_bytes(v, "](tel:") {
+            if linked_channel(v, false).is_empty() { return }
+            phone = true
+        } else if has_bytes(v, "![") && profile_row(v, true) {
+            if !linked_site(v, domain) { return }
+            if illustrated_links(v) { icons = true }
+            else { image = true }
+        } else if has_bytes(v, "](") {
+            let lower = lower_s(v)
+            if !linked_site(lower, domain) || notice_request(lower) ||
+                notice_contains(lower, MARKETINGCORRECTION, false) || notice_contains(lower, MARKETINGCHANGE, false) { break }
+            if starts_byte(v, '[') && ends_byte(v, ')') && v.contains(domain) { site = true; last_link = i }
+            else if tag && notice_contains(lower, NEWSLETTER, false) { campaign = true }
+            else if !campaign || !digit(v) || speech(v) || !ends_byte(v, '.') { break }
+        } else if starts_bytes(v, "**") && ends_bytes(v, "**") && personal_name(v.to_owned().trim_matches("*")) { name = true }
+        else if company(v) { entity = true }
+        else if registered_number(lower_s(v).replace("-", "")) { record = true }
+        else if digit(v) && !authored(v) && !speech(v) && !notice_request(lower_s(v)) &&
+            (has_bytes(v, " | ") || has_bytes(v, " · ") || has_bytes(v, ", ")) { postal = true }
+        else if tag && ends_byte(v, ':') && v.len() < 60 && !word(CONTENTHEADING_WORDS, sub_str(v, 0, v.len()-1)) &&
+            has_address(lower_s(v)) { last = i; continue }
+        else if !image && name && v.len() < 80 && !speech(v) && !authored(v) && !digit(v) &&
+            (!has_byte(v, ':') || legal_row(v)) { last = i; continue }
+        else if !tag && image && name && personal_name(v) { last = i; continue }
+        else { break }
+        last = i
+    }
+    if last < mail || !postal { return }
+    let owned = !image && name && record && site && address == sender && last+1 == end
+    let branded = image && entity && phone && ((name && icons) || (tag && site && address == sender))
+    if !owned && !branded { return }
+    let dense = owned && last_link < last && !doc.rows[last_link+1].blank
+    for i in first..last+1 {
+        doc.rows[i].kind = 3
+        doc.rows[i].proof = if dense { if i <= last_link { 0 } else { 2 } } else if owned { 4 } else { 1 }
+    }
+    if !tag { return }
+    linked_closing(source, mut doc, first)
+    for i in last+1..end {
+        if doc.rows[i].opaque || doc.rows[i].kind != 1 { break }
+        let v = trim_s(row_line(source, doc.rows, i))
+        if !illustrated_links(v) || !linked_site(v, domain) { continue }
+        let heading = social_previous(doc.rows, i)
+        if heading <= last || heading >= i || campaign_row(row_line(source, doc.rows, heading)) != 3 { continue }
+        for j in heading..i+1 { doc.rows[j].kind = 3; doc.rows[j].proof = 1 }
+    }
+}
+
+priv fn has_address(label: str) -> bool {
+    if !ends_byte(label, ':') { return false }
+    let base = sub_str(label, 0, label.len() - 1)
+    let off = NOTICE_BASE[ADDRESSWORD].to_u64()
+    for k in NOTICE_TAB[ADDRESSWORD].to_u64()..NOTICE_TAB[ADDRESSWORD + 1].to_u64() - 1 {
+        if base.ends_with(notice_item(NOTICE_DATA, off, k)) { return true }
+    }
+    false
+}
+
+
+test "original signed Markdown card identifies a quoted sender" {
+    let source = "Now.\nFrom: a@bay.example\nSent: Monday\nEarlier.\n\nRegards\n\n**Ana Hill**\n\n[a@bay.example](mailto:a@bay.example)\n[www.bay.example](https://www.bay.example/)\nPier 3, 12345 Port\nHRB 4321"
+    assert test_nested(source).contains("\"signatureEvidence\":\"position\"")
+}
+
+test "invariant direct linked sender with registration before the address" {
+    let source = "Ready.\r\n\r\nViele Grüße\r\n**Marit See**\r\n[marit@pier.example](mailto:marit@pier.example)\r\n[pier.example](https://pier.example/)\r\nHRB 2222\r\nStrand 4, 12345 Hafen"
+    let doc = analyze(source, "{\"from\":\"marit@pier.example\"}", [])
+    assert doc.rows[0].kind == 1 && doc.rows[2].kind == 3 && doc.rows[2].proof == 0 && doc.rows[7].proof == 2
+}
+
+test "counterexample a changed mailto destination cannot confirm the sender" {
+    let source = "Ready.\n\nRegards\n**Ana Hill**\n[a@bay.example](mailto:else@bay.example)\n[www.bay.example](https://www.bay.example/)\nPier 3, 12345 Port\nHRB 4321"
+    let doc = analyze(source, "{\"from\":\"a@bay.example\"}", [])
+    assert doc.rows[2].kind == 1 && doc.rows[4].kind == 1
+}
+
+test "original same-site image phone and email confirm a branded card" {
+    let source = "Ready.\n\nRegards\n![Mark](https://cdn.bay.example/a.png)\n**Ana Hill**\nBay GmbH\nPier 3, 12345 Port\n[02012345678](tel:02012345678)\n[a@bay.example](mailto:a@bay.example)\n[![X](https://cdn.bay.example/x)](https://x.example/a) [![Y](https://cdn.bay.example/y)](https://y.example/a)"
+    let doc = analyze(source, "", [])
+    assert doc.rows[0].kind == 1 && doc.rows[2].proof == 1 && doc.rows[9].proof == 1
+}
+
+test "invariant branded card after a hashtag leaves an event paragraph visible" {
+    let source = "Ready.\n\n**#Bay**\n![Mark](https://bay.example/a.png)\nBay GmbH\nPhone [02012345678](tel:02012345678)\nEmail [a@bay.example](mailto:a@bay.example)\n[bay.example](https://bay.example/)\nPier 3, 12345 Port\n\nJoin us next week."
+    let doc = analyze(source, "{\"from\":\"a@bay.example\"}", [])
+    assert doc.rows[2].proof == 1 && doc.rows[8].proof == 1 && doc.rows[10].kind == 1
+}
+
+test "counterexample foreign image cannot establish a branded card" {
+    let source = "Ready.\n\n**#Bay**\n![Mark](https://bay.example.com/a.png)\nBay GmbH\nPhone [02012345678](tel:02012345678)\nEmail [a@bay.example](mailto:a@bay.example)\n[bay.example](https://bay.example/)\nPier 3, 12345 Port"
+    let doc = analyze(source, "{\"from\":\"a@bay.example\"}", [])
+    assert doc.rows[2].kind == 1 && doc.rows[6].kind == 1 && doc.rows[8].kind == 1
+}

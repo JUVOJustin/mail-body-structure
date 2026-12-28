@@ -319,7 +319,7 @@ The annotated text is a snapshot of one parse, valid for the thread state and li
 
 ## Quoting and rendering
 
-`parseMailBody({ format, value })` accepts decoded text, HTML or GitHub Flavored Markdown. Format-specific entry points (`mail-body-structure/body/text`, `mail-body-structure/body/html`, `mail-body-structure/body/markdown`) avoid loading parsers for unused formats. Markdown parses directly from `marked` tokens without loading `parse5`, supports GFM pipe tables, and treats raw HTML as literal text. The result is a JSON-compatible tree of text and elements.
+`parseMailBody({ format, value })` accepts decoded text, HTML or GitHub Flavored Markdown. Format-specific entry points (`mail-body-structure/body/text`, `mail-body-structure/body/html`, `mail-body-structure/body/markdown`) remain available alongside the unified `/body` entry point. All three formats execute inside a single WebAssembly module compiled from Blood (with GFM pipe tables and raw HTML in Markdown treated as literal text). The result is a JSON-compatible tree of text and elements.
 
 `quoteMailBody(document)` copies the selected content into a new quotation. By default it keeps nested quotes and omits recognized signatures. Use `includeQuotes: false` for a short reply or `includeSignatures: true` to quote a signature. Rendering and quoting allow up to 256 element levels. `parseMailBody` keeps a body within 255, one level fewer for the reply quotation: deeper elements are left out and their text continues in the deepest element that holds text. A document you build yourself that nests deeper makes rendering and quoting throw a `RangeError`.
 

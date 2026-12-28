@@ -17,35 +17,6 @@ jobs:
   check:
     name: CI
     runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
-          filter: blob:none
-          persist-credentials: false
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: "24"
-          package-manager-cache: false
-      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
-      - run: pnpm install --frozen-lockfile
-      - run: pnpm run check
-      - name: Run affected Vitest suites
-        env:
-          TEST_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
-        run: |
-          # A removed source can no longer be traced through the current import graph.
-          if git merge-base --is-ancestor "$TEST_BASE" HEAD 2>/dev/null &&
-            git diff --quiet --no-renames --diff-filter=D "$TEST_BASE" HEAD -- src; then
-            pnpm run test:changed "$TEST_BASE"
-          else
-            pnpm test
-          fi
-
-  coverage:
-    name: Coverage
-    runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -56,5 +27,13 @@ jobs:
           node-version: "24"
           package-manager-cache: false
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
-      - run: pnpm install --frozen-lockfile
-      - run: pnpm run test:coverage
+      - name: Set up Blood and wasm-ld
+        run: bash .github/setup-blood.sh
+      - run: pnpm install --frozen-lockfile --ignore-scripts
+      - run: pnpm run build
+      - run: pnpm run check
+      - run: pnpm test
+      - name: Pack and test the distributable
+        run: |
+          pnpm pack
+          sh scripts/check-package.sh "$PWD"/mail-body-structure-*.tgz

@@ -1,0 +1,13 @@
+Package {
+    name: "mail"
+    version: "0.15.0"
+    src: "."
+    caps: []
+    deps: [
+        Dep { name: "html", source: .Blood },
+        Dep { name: "md", source: .Blood },
+        Dep { name: "htmlparser", source: .Git { url: "https://github.com/Citation-Media/html-parser.git", tag: "v0.10.0", path: "pkg/htmlparser" } },
+        Dep { name: "htmltokens", source: .Git { url: "https://github.com/Citation-Media/html-parser.git", tag: "v0.10.0", path: "pkg/htmltokens" } },
+        Dep { name: "htmlwalk", source: .Git { url: "https://github.com/Citation-Media/html-parser.git", tag: "v0.10.0", path: "pkg/htmlwalk" } }
+    ]
+}

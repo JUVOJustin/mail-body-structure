@@ -1,107 +1,356 @@
-import { footerOptions } from "./footer-boundaries.ts";
-import { preserveAuthoredTail } from "./mail-footer-safety.ts";
-import {
-  extendContactTail,
-  foldDisclaimer,
-  foldFooterNotices,
-} from "./mail-footer-tail.ts";
-import { withNestedHistory } from "./nested-history.ts";
-import { parseProjectedBody } from "./parse-sections.ts";
-import type { ParseOptions } from "./parse-sections.ts";
-
-export { authoredSections, compactMailText } from "./authored.ts";
-
-export { isMobileClientLine } from "./signature-lexicon.ts";
-
-export {
-  isForwardHeader,
-  withoutClosing,
-  markQuotedLegalFooter,
-} from "./footer-boundaries.ts";
-
-export { inspectMailLink } from "./link-warning.ts";
-
-export type { MailLinkWarning } from "./link-warning.ts";
-
-export type {
+import { callHelper, callJson, callObjectDocument, callRaw } from "./bridge.ts";
+import type {
+  CardObjection,
+  MailAnnotationOptions,
   MailDocument,
+  MailLinkWarning,
   MailSection,
+  MailStructure,
+  MailThread,
   ParseOptions,
+  QuotedMail,
   SectionKind,
-} from "./parse-sections.ts";
-
-export type { SignatureEvidence } from "./evidence.ts";
-
-export type { CardObjection } from "./signature-evidence.ts";
-
-export { keepsAuthoredText } from "./evidence.ts";
-
-export { cardObjection, rowObjection } from "./signature-evidence.ts";
-
-export { isMeetingLink } from "./meeting.ts";
-
-export {
-  annotateMailBody,
-  readMailDirectives,
-  stripMailAnnotations,
-  writeMailDirectives,
-} from "./annotations.ts";
-
-export type { MailAnnotationOptions } from "./annotations.ts";
-
-export { alignMailStructure } from "./structure.ts";
+  SignatureEvidence,
+  ThreadMessage,
+} from "./types.ts";
 
 export type {
+  CardObjection,
+  MailAnnotationOptions,
+  MailDocument,
+  MailHistoryOptions,
+  MailLinkWarning,
+  MailParseContext,
+  MailSection,
   MailStructure,
   MailStructureKind,
   MailStructureRange,
   MailStructureSource,
-} from "./structure.ts";
-
-export {
-  quotedContentLines,
-  markTextSignature,
-  singleSignatureSeparator,
-  startsWithHistory,
-  signatureDelimiter,
-} from "./conventions.ts";
-
-export {
-  comparable,
-  createMailThreads,
-  extendsEarlierLine,
-  plainLine,
-} from "./thread.ts";
-
-export type {
-  MailHistoryOptions,
-  MailParseContext,
   MailThread,
+  ParseOptions,
+  QuotedMail,
+  QuotedMailHeader,
+  SectionKind,
+  SignatureEvidence,
   ThreadMessage,
-} from "./thread.ts";
+} from "./types.ts";
 
-export type { QuotedMail, QuotedMailHeader } from "./nested-history.ts";
+interface CallbackPrompt {
+  request?:
+    | "canSplit"
+    | "contactExtensionEnd"
+    | "isFooterImage"
+    | "refineQuotedFooter";
+  lines: string[];
+  kinds: SectionKind[];
+  start: number;
+  slot: "decision" | "finalDecision";
+}
+
+interface CallbackState extends ParseOptions {
+  refine: boolean;
+  split: boolean;
+  images: boolean;
+  extend: boolean;
+  extensions: { start: number; end: number | undefined }[];
+  footerImages?: (boolean | undefined)[];
+  refined?: SectionKind[];
+  after?: number;
+  decision?: boolean;
+  finalDecision?: boolean;
+}
+
+const parseWithCallbacks = (source: string, options: ParseOptions) => {
+  const { canSplit, isFooterImage, contactExtensionEnd, refineQuotedFooter } =
+    options;
+
+  const state: CallbackState = {
+    ...options,
+    refine: Boolean(refineQuotedFooter),
+    split: Boolean(canSplit),
+    images: Boolean(isFooterImage),
+    extend: Boolean(contactExtensionEnd),
+    extensions: [],
+  };
+
+  for (;;) {
+    const value = callJson<MailDocument | CallbackPrompt>(17, source, state);
+
+    if (!("request" in value) || !value.request) {
+      // SAFETY: once no callback request is present, op 17 returns the final MailDocument.
+      return value as MailDocument;
+    }
+
+    const { lines, kinds, start } = value;
+
+    switch (value.request) {
+      case "isFooterImage": {
+        state.footerImages = lines.map((line) => isFooterImage?.(line));
+        state.images = false;
+        break;
+      }
+
+      case "refineQuotedFooter": {
+        if (options.thread) {
+          refineQuotedFooter?.(lines, kinds, start, options.thread);
+        }
+
+        state.refined = kinds;
+        break;
+      }
+
+      case "canSplit": {
+        state[value.slot] = canSplit?.(lines, kinds);
+        break;
+      }
+
+      case "contactExtensionEnd": {
+        state.extensions.push({
+          start,
+          end: contactExtensionEnd?.(lines, start, kinds),
+        });
+        state.after = start + 1;
+        break;
+      }
+
+      default: {
+        break;
+      }
+    }
+  }
+};
 
 /**
  * Parse a decoded message body, retaining exact offsets into the input. Each history section
  * holds the mails that it quotes as `quoted`, and a message section the mail that it
  * forwards, unless `history: { nested: false }` is passed.
  */
-export const parseEmailBody = (source: string, options?: ParseOptions) => {
-  const document = parseProjectedBody(
-    source,
-    withNestedHistory(footerOptions(options ?? {}))
-  );
+export const parseEmailBody = (source: string, options?: ParseOptions) =>
+  options?.canSplit ||
+  options?.refineQuotedFooter ||
+  options?.isFooterImage ||
+  options?.contactExtensionEnd
+    ? parseWithCallbacks(source, options)
+    : callObjectDocument<MailDocument>(source, options);
 
-  const { children } = document;
+/** Reclassify uncertain signatures as message text without mutating the parsed document. */
+export const authoredSections = (
+  body: string,
+  children: readonly MailSection[]
+) =>
+  callHelper<readonly MailSection[] | undefined>("authoredSections", body, {
+    sections: children,
+  }) ?? children;
 
-  if (options?.layout !== false) {
-    extendContactTail(source, children, options);
+/** Return undefined when the entire source is authored, or a reduced body (possibly empty). */
+export const compactMailText = (
+  body: string,
+  sections: readonly MailSection[]
+) => callHelper<string | undefined>("compactMailText", body, { sections });
+
+export const isMobileClientLine = (line: string) =>
+  callHelper<boolean>("isMobileClientLine", line);
+
+export const isForwardHeader = (source: string, mail: QuotedMail) =>
+  callHelper<boolean>("isForwardHeader", source, { mail });
+
+export const withoutClosing = (text: string) =>
+  callHelper<string>("withoutClosing", text);
+
+export const markQuotedLegalFooter = (
+  lines: string[],
+  kinds: SectionKind[],
+  start: number,
+  thread: MailThread
+) => {
+  const values = callHelper<SectionKind[]>("markQuotedLegalFooter", "", {
+    rows: lines,
+    kinds,
+    start,
+    lines: thread.index.lines,
+    at: thread.at,
+    normalized:
+      thread.normalizeLine && lines.map((row) => thread.normalizeLine?.(row)),
+  });
+
+  for (const [index, value] of values.entries()) {
+    kinds[index] = value;
+  }
+};
+
+export const inspectMailLink = (label: string, href: string) =>
+  callHelper<MailLinkWarning | undefined>("inspectMailLink", label, { href });
+
+export const keepsAuthoredText = (evidence?: SignatureEvidence) =>
+  callHelper<boolean>("keepsAuthoredText", evidence ?? "");
+
+export const rowObjection = (raw: string) =>
+  callHelper<CardObjection | undefined>("rowObjection", raw);
+
+export const cardObjection = (
+  rows: readonly string[],
+  above?: readonly string[],
+  owned?: boolean
+) =>
+  callHelper<CardObjection | undefined>("cardObjection", "", {
+    rows,
+    above,
+    owned,
+  });
+
+/** Whether a source line holds an online-meeting join link. */
+export const isMeetingLink = (line: string) =>
+  callHelper<boolean>("isMeetingLink", line);
+
+export const annotateMailBody = (
+  source: string,
+  sections: readonly MailSection[],
+  options?: MailAnnotationOptions
+) => {
+  const value = callJson<string | { error: string }>(7, source, {
+    ...options,
+    sections,
+  });
+
+  if (value instanceof Object && "error" in value) {
+    throw new RangeError(value.error);
   }
 
-  foldDisclaimer(source, children, options);
-  preserveAuthoredTail(children);
-  foldFooterNotices(source, children, options);
+  return value;
+};
 
-  return document;
+export const stripMailAnnotations = (text: string) => callJson<string>(8, text);
+
+/** Persist section boundaries, evidence and nesting, without message text or identifiers. */
+export const writeMailDirectives = (
+  source: string,
+  sections: readonly MailSection[]
+) => {
+  const value = callJson<string | { error: string }>(6, source, sections);
+
+  if (value instanceof Object && "error" in value) {
+    throw new RangeError(value.error);
+  }
+
+  return value;
+};
+
+export const readMailDirectives = (source: string, directives: string) => {
+  // SAFETY: op 3 returns MailSection[] or null.
+  const parsed = JSON.parse(callRaw(3, source, directives)) as
+    | MailSection[]
+    | null;
+
+  return parsed ?? undefined;
+};
+
+export const alignMailStructure = (
+  structure: MailStructure,
+  from: string,
+  to: string
+) =>
+  callHelper<MailStructure | undefined>("alignMailStructure", from, {
+    structure,
+    to,
+  });
+
+export const quotedContentLines = (quote: string) =>
+  callHelper<string[]>("quotedContentLines", quote);
+
+export const markTextSignature = (text: string, signature: string) =>
+  callHelper<string>("markTextSignature", text, { signature });
+
+export const singleSignatureSeparator = (text: string) =>
+  callHelper<string>("singleSignatureSeparator", text);
+
+export const startsWithHistory = (text: string) =>
+  callHelper<boolean>("startsWithHistory", text);
+
+export const signatureDelimiter = {
+  test: (line: string) => callHelper<boolean>("signatureDelimiter", line),
+};
+
+export const plainLine = (line: string) =>
+  callHelper<string>("plainLine", line);
+
+export const comparable = (
+  line: string,
+  normalizeLine?: ThreadMessage["normalizeLine"]
+) =>
+  callHelper<string>("comparable", normalizeLine ? normalizeLine(line) : line);
+
+export const extendsEarlierLine = (thread: MailThread, line: string) =>
+  callHelper<boolean>("extendsEarlierLine", line, {
+    lines: thread.index.lines,
+    at: thread.at,
+  });
+
+interface RawThreadResult {
+  error?: string;
+  footers: [string, [string, number][]][];
+  threads: [string, MailThread][];
+  lines: string[][];
+  authors: (string | null)[];
+  mailboxes: (string | null)[];
+  unquotedTailStarts: number[];
+  lengths: number[];
+  occurrences: [string, [number, number][]][];
+}
+
+const missing = (value: string | null) => value ?? undefined;
+
+/** Index correspondence in chronological order. Each identifier must be unique. */
+export const createMailThreads = (correspondence: readonly ThreadMessage[]) => {
+  const messages = correspondence.map(
+    ({ author, id, body, from, structure, normalizeLine }) => ({
+      author,
+      id,
+      body,
+      from,
+      structure: structuredClone(structure),
+      normalizeLine,
+    })
+  );
+
+  const payload = messages.map(({ normalizeLine, ...message }) => ({
+    ...message,
+    normalized:
+      normalizeLine &&
+      callHelper<string[]>("callbackLines", message.body).map((line) =>
+        normalizeLine(line)
+      ),
+  }));
+
+  const result = callHelper<RawThreadResult>("createMailThreads", "", {
+    messages: payload,
+  });
+
+  if (result.error) {
+    throw new RangeError(result.error);
+  }
+
+  const { footers, threads, ...rest } = result;
+
+  const index: MailThread["index"] = {
+    lines: rest.lines,
+    authors: rest.authors.map(missing),
+    mailboxes: rest.mailboxes.map(missing),
+    unquotedTailStarts: rest.unquotedTailStarts,
+    lengths: new Set(rest.lengths),
+    occurrences: new Map(rest.occurrences),
+    messages,
+  };
+
+  const known = new Map(footers.map(([id, entries]) => [id, new Map(entries)]));
+
+  for (const [, thread] of threads) {
+    thread.index = index;
+    thread.normalizeLine = messages[thread.at].normalizeLine;
+
+    if (thread.from) {
+      thread.confirmedFooters = known.get(thread.from);
+    }
+  }
+
+  return new Map(threads);
 };

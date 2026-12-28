@@ -1,0 +1,204 @@
+namespace mail
+
+priv fn registered_number(lower: str) -> bool {
+    if lower.len() > 320 || !digit(lower) || has_byte(lower, '@') || has_bytes(lower, "://") || lower.ends_with(".") || lower.contains("?") || lower.contains("!") { return false }
+    let key = find_byte(lower, ':') ?? lower.len()
+    let prefix = trim_s(sub_str(lower, 0, key))
+    if word(TAX_WORDS, prefix) || word(REGISTERCODE_WORDS, prefix) || word(REGISTERCOURT_WORDS, prefix) { return true }
+    for i in 1..std.num.min(lower.len(), 48) {
+        if lower.byte(i) != 32 { continue }
+        let label = sub_str(lower, 0, i)
+        if word(TAX_WORDS, label) || word(REGISTERCODE_WORDS, label) || word(REGISTERNUMBERLABEL_WORDS, label) ||
+            word(REGISTERCOURT_WORDS, label) { return true }
+    }
+    false
+}
+
+priv fn registered_location(lower: str) -> bool {
+    if lower.len() > 120 || !notice_contains(lower, REGISTRATIONSENTENCE, true) { return false }
+    let at = find_byte(lower, ' ') ?? return false
+    at = lower.find_from(" ", at + 1) ?? return false
+    if !word(REGISTRY_WORDS, sub_str(lower, 0, at)) { return false }
+    let place = trim_s(from_str(lower, at + 1))
+    if word(REGISTERJURISDICTION_WORDS, place) { return true }
+    let gap = find_byte(place, ' ') ?? return false
+    let join = place.find_from(" ", gap + 1) ?? return false
+    word(REGISTERJURISDICTION_WORDS, sub_str(place, 0, gap)) && word(CONJUNCTION_WORDS, sub_str(place, gap + 1, join)) &&
+        word(REGISTERJURISDICTION_WORDS, from_str(place, join + 1))
+}
+
+priv fn registered_officer(names: str) -> bool {
+    let end = find_byte(names, ',') ?? names.len()
+    let named = trim_s(sub_str(names, 0, end))
+    if !has_byte(named, ' ') { return false }
+    if !personal_name(named) {
+        let title = find_bytes(named, ". ") ?? return false
+        if !word(ACADEMICTITLE_WORDS, sub_str(named, 0, title)) { return false }
+        let field = named.find_from(". ", title + 2) ?? return false
+        if field <= title + 2 || field > title + 7 { return false }
+        for i in title + 2..field { if !std.text.is_ascii_alpha(named.byte(i)) { return false } }
+        let person = from_str(named, field + 2)
+        if !has_byte(person, ' ') || !personal_name(person) { return false }
+    }
+    if end == names.len() { return true }
+    let rest = trim_s(from_str(names, end + 1))
+    if has_byte(rest, ' ') && personal_name(rest) { return true }
+    let clause = lower_s(rest)
+    clause.len() <= 64 && !notice_request(clause) && has_term(OFFICERAUTHORITY_WORDS, clause) && !has_byte(clause, '.')
+}
+
+priv fn registered_office(address: str) -> bool {
+    let at = address.rfind(",") ?? return false
+    if !digit(sub_str(address, 0, at)) || has_bytes(address, ". ") || has_byte(address, '@') || notice_request(lower_s(address)) { return false }
+    let place = trim_s(from_str(address, at + 1))
+    if postal_locality(place) { return true }
+    let gap = find_byte(place, ' ') ?? return false
+    gap == 6 && place.byte(2) == '-' && decimal_key(sub_str(place, 0, gap)).len() == 5 && personal_name(from_str(place, gap + 1))
+}
+
+priv fn numbered_tax(lower: str) -> bool {
+    let gap = lower.rfind(" ") ?? return false
+    if gap > 48 || gap < 2 { return false }
+    let value = lower[gap + 1..lower.len()]
+    let i: u64 = 0
+    while i < value.len() && std.text.is_ascii_alpha(value.byte(i)) && i < 3 { i += 1 }
+    if value.len() - i < 6 || value.len() - i > 18 { return false }
+    for j in i..value.len() { if !std.text.is_ascii_digit(value.byte(j)) { return false } }
+    let label = lower[0..gap].clone().trim_matches(":")
+    word(TAX_WORDS, label.replace("-", ""))
+}
+
+priv fn legal_row(text: str) -> bool {
+    if text.len() > 512 || has_byte(text, '?') || has_byte(text, '!') { return false }
+    let lower = lower_s(text)
+    if registered_number(lower) || registered_location(lower) || numbered_tax(lower) { return true }
+    let colon = find_byte(lower, ':') ?? lower.len()
+    if colon < lower.len() {
+        let label = trim_s(sub_str(lower, 0, colon))
+        let delimiter = find_byte(text, ':') ?? return false
+        let rest = trim_s(from_str(text, delimiter + 1))
+        if notice_exact(label, OFFICER) && registered_officer(rest) { return true }
+        if notice_exact(label, CORPORATESEAT) && registered_office(rest) { return true }
+        if word(REGISTERNUMBERLABEL_WORDS, label) && notice_contains(lower, NUMBERWORD, false) &&
+            decimal_key(rest).len() >= 6 && !notice_request(lower_s(rest)) { return true }
+    }
+    if !digit(text) || !has_bytes(text, " · ") { return false }
+    for field in lower.split(" · ") {
+        if registered_number(field) { return true }
+    }
+    false
+}
+
+priv fn tail_fragment(text: str) -> bool {
+    if text.is_empty() || text.len() > 48 || has_byte(text, ':') || has_byte(text, '/') ||
+        has_byte(text, '@') || authored(text) || notice_request(lower_s(text)) { return false }
+    let split = find_byte(text, ' ') ?? text.len()
+    if split < text.len() && word(PHONELABEL_WORDS, sub_str(text, 0, split)) && word(FIRSTPERSON_WORDS, from_str(text, split + 1)) { return false }
+    true
+}
+
+// A contact block, statutory footer, and a short ambiguous line have
+// different visibility. An intervening meeting invitation stays authored.
+@inline(never)
+priv fn register_tail(source: str, mut doc: Document) {
+    let n = doc.rows.len() - 1
+    if n < 3 { return }
+    let start = n - std.num.min(n, 64)
+    let card = n
+    let last = n
+    for i in start..n {
+        let row = doc.rows[i]
+        if row.opaque || row.kind == 2 || row.intro != 0 || row.level != 0 { card = n; last = n; continue }
+        if row.kind == 3 && (row.proof <= 1 || row.proof == 4) && i + 1 < n &&
+            (row.blank || doc.rows[i + 1].blank) && notice_row(doc.rows[i + 1]) {
+            positioned_notice(source, mut doc, i + 1, n, row.proof)
+        }
+        if row.kind == 3 && row.proof == 0 { card = i }
+        if row.kind == 3 && row.proof == 2 { last = i }
+    }
+    if last == n && card != n {
+        let first = card + 1
+        while first < n && doc.rows[first].blank { first += 1 }
+        if first < n && legal_row(row_line(source, doc.rows, first)) {
+            for i in card + 1..first { doc.rows[i].kind = 3 }
+            for i in first..n {
+                if doc.rows[i].opaque || doc.rows[i].kind == 2 || !legal_row(row_line(source, doc.rows, i)) { break }
+                doc.rows[i].kind = 3
+                doc.rows[i].proof = 2
+                last = i
+            }
+        }
+    }
+    if !doc.layout || last == n || last + 1 >= n { return }
+    let first = last + 1
+    while first < n && doc.rows[first].blank { first += 1 }
+    if first == n || n - first > 3 { return }
+    for i in first..n {
+        if doc.rows[i].opaque || doc.rows[i].kind != 1 || !tail_fragment(row_line(source, doc.rows, i)) { return }
+    }
+    for i in last + 1..n {
+        doc.rows[i].kind = 3
+        doc.rows[i].proof = if i < first { 2 } else { 1 }
+    }
+}
+
+test "original consecutive company register and officer rows" {
+    let s = "Quarry Ltd · HRB 12345 · Office North"
+    assert legal_row(s) && legal_row("Managing director: Lee Smith")
+}
+
+test "invariant tax identifier with separated label" {
+    assert legal_row("VAT ID: DE123456789")
+}
+
+test "counterexample authored register question" {
+    assert !legal_row("Can we use HRB 12345?")
+}
+
+test "original officer with an abbreviated academic field" {
+    assert legal_row("Geschäftsführer: Dr. med. Emil Lenz")
+}
+
+test "invariant officers with an appended authorization clause" {
+    assert legal_row("Geschäftsführer: Laura Brandt und Noah Neumann, beide einzelvertretungsberechtigt")
+}
+
+test "counterexample authored sentence below a director label" {
+    assert !legal_row("Geschäftsführer: Dr. med. Neumann kommt heute")
+}
+
+test "original street and locality for a registered office" {
+    assert legal_row("Siège social : 24 rue du Marché, 44000 Nantes")
+}
+
+test "invariant registered office with a separated postal code" {
+    assert legal_row("Siedziba: ulica Portowa 9, 12-324 Nowe Miasto")
+}
+
+test "counterexample registered office request with no address" {
+    assert !legal_row("Registered office: see attachment")
+}
+
+test "original registered jurisdiction joined by a conjunction" {
+    assert legal_row("Registered in England and Wales")
+}
+
+test "invariant single registered jurisdiction" {
+    assert legal_row("Registered in Scotland")
+}
+
+test "counterexample typed registration history" {
+    assert !legal_row("Registered in Scotland since 2019")
+}
+
+test "original hyphenated tax label and country prefix" {
+    assert legal_row("USt-IdNr. DE456372910")
+}
+
+test "invariant mixed case tax number with a colon" {
+    assert legal_row("Umsatzsteuer-Identifikationsnummer: DE234567890")
+}
+
+test "counterexample tax commentary followed by a date" {
+    assert !legal_row("USt-IdNr. geändert am 22.09.2025")
+}

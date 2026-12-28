@@ -1,0 +1,6 @@
+Package {
+    name: "mail_tests"
+    src: "."
+    caps: [.Fs, .Env]
+    deps: [Dep { name: "mail" }]
+}

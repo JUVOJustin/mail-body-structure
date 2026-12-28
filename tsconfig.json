@@ -9,7 +9,7 @@
     "outDir": "dist",
     "declaration": true,
     "rewriteRelativeImportExtensions": true,
-    "types": [],
+    "types": ["node"],
     "skipLibCheck": true
   },
   "include": ["src"]

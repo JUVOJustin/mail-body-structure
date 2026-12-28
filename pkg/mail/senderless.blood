@@ -1,0 +1,303 @@
+namespace mail
+
+// With no author identity there is no evidence for discarding a name,
+// address and public contact channels. A matching local part can establish
+// where the layout begins, but cannot identify this message's sender.
+@inline(never)
+priv fn senderless_card(source: str, mut doc: Document) {
+    let n = doc.rows.len()-1
+    if n < 5 { return }
+    let floor = n-std.num.min(n, 40)
+    let tail = from_str(source, doc.rows[floor].start)
+    if tail.len() > 16384 || (!has_bytes(tail, "www.") && !has_byte(tail, '@') && !has_bytes(tail, "://")) { return }
+    if has_bytes(tail, " | ") && has_byte(tail, '@') { protect_joined_address(source, mut doc, floor, n) }
+    let phone = n
+    let email = n
+    let web_at = n
+    let first = n
+    let after: u64 = 0
+    let who = ""
+    for i in floor..n {
+        let row = doc.rows[i]
+        if row.opaque || row.intro != 0 || row.level != 0 || row.kind == 2 || row.boundary { return }
+        if row.blank { continue }
+        let v = trim_s(line(source, row))
+        if eq_bytes(v, "--") || has_bytes(v, "](") { return }
+        if v.len() > 320 { continue }
+        let call = telephone(v) && phone_label(v)
+        let mail = has_byte(v, '@') && has_byte(v, '.') && !has_byte(v, ' ')
+        let site = (starts_bytes(v, "www.") || web(v)) && !has_byte(v, ' ')
+        if !call && !mail && !site { continue }
+        // A channel in the authored lead cannot identify the card.
+        if i > after + 1 {
+            first = n
+            email = n
+            phone = n
+            web_at = n
+            who = ""
+        }
+        if call { phone = i }
+        else if mail {
+            let at = find_byte(v, '@') ?? continue
+            who = v[0..at].clone()
+            email = i
+        } else { web_at = i }
+        first = std.num.min(first, i)
+        after = i+1
+    }
+    if phone == n || (email == n && web_at == n) || first < floor+2 || after-first > 5 || n-after > 6 { return }
+
+    let start = first
+    let business = n
+    let name = n
+    let locality = n
+    let street = n
+    while start > floor+1 && first-start < 8 {
+        let i = start-1
+        let v = trim_s(line(source,doc.rows[i]))
+        if v.is_empty() && start == first && email < n && web_at < n { start = i; continue }
+        if v.is_empty() && business < n && start == business && name == n && email < n && web_at < n &&
+            i > floor+1 && personal_name(line(source,doc.rows[i-1])) && same_mailbox(line(source,doc.rows[i-1]),who) {
+            start = i
+            continue
+        }
+        if v.is_empty() || v.len() > 128 || closing_kind(v) != 0 || company_rule(v) { break }
+        if word(CONTENTHEADING_WORDS, v) { return }
+        if postal_locality(v) {
+            if locality != n { break }
+            locality = i
+        }
+        else if numbered_street(v) { street = i }
+        else if personal_name(v) || company(v) {
+            if business == n { business = i } else { name = i }
+            if !who.is_empty() && same_mailbox(v,who) { name = i; start = i; break }
+        } else { break }
+        start = i
+    }
+    if business == n || start == first { return }
+    // A company name beside a site and a phone can stand on its own
+    // without a postal address. Preserve stronger existing evidence.
+    let standalone = locality == n
+    if standalone && (name == n || doc.rows[business].kind != 1 || doc.rows[first].kind != 1) { return }
+    let from = start
+    while from > floor && doc.rows[from-1].blank { from -= 1 }
+    if from == floor { return }
+    let above = trim_s(line(source,doc.rows[from-1]))
+    if word(CONTENTHEADING_WORDS, above) || has_term(REFERRAL_WORDS, lower_s(above)) { return }
+    let signed = closing_kind(above) == 1
+    if !signed && name != n && !above.is_empty() {
+        let p = find_byte(above, ' ') ?? above.len()
+        if p+1 < above.len() && word(ABBREVIATION_WORDS, sub_str(above, 0, p)) &&
+            line(source,doc.rows[name]).starts_with("${above[p+1..above.len()]} ") { signed = true }
+    }
+    if !signed && company_rule(above) && name != n { signed = true }
+    if standalone && signed { return }
+    let free_prose = !closing_list(above) && has_byte(above, ' ') && !digit(above) && !has_byte(above, '@') && !has_bytes(above, "://") &&
+        !personal_name(above) && !authored(above) && (find_byte(above, ' ') ?? 0) != (above.rfind(" ") ?? 0)
+    if !signed && (closing_kind(above) != 0 || doc.rows[from-1].kind == 3) { return }
+    if signed { start = from-1 }
+    let contiguous = start
+    while contiguous > floor && doc.rows[contiguous-1].blank { contiguous -= 1 }
+    if contiguous == floor { return }
+    let lead = trim_s(line(source,doc.rows[contiguous-1]))
+    if has_bytes(lead, "](") || eq_bytes(lead, "--") || signoff(lead) { return }
+    // A quoted or parenthesized label still introduces the following
+    // contact details. Its punctuation belongs to the surrounding prose.
+    let stop = lead.len()
+    while stop > 0 {
+        let c = lead.floor_char_boundary(stop-1)
+        if !"\"”»“’')]".contains(lead[c..stop]) { break }
+        stop = c
+    }
+    if ends_byte(sub_str(lead, 0, stop), ':') || ends_bytes(sub_str(lead, 0, stop), "：") {
+        if !signed {
+            for j in start..after {
+                if doc.rows[j].kind == 3 && doc.rows[j].proof == 1 { doc.rows[j].kind = 1; doc.rows[j].proof = 0 }
+            }
+        }
+        return
+    }
+    if !signed && from < start && !free_prose && !digit(above) && !(starts_bytes(above, "www.") && has_byte(above, '/') && web_at < n) {
+        if line(source,doc.rows[start]).starts_with("${above} ") { return }
+        if !authored(above) && !speech(above) && (above.len() > 4 || personal_name(above)) {
+            return
+        }
+    }
+    let confirmed = free_prose || (signed && name != n && lead == line(source,doc.rows[name]))
+    for i in floor..contiguous {
+        let v = trim_s(line(source,doc.rows[i]))
+        if authored(v) || speech(v) || notice_request(lower_s(v)) { confirmed = true; break }
+    }
+    if !confirmed { return }
+    for i in first..after {
+        if i != email && i != phone && i != web_at && !doc.rows[i].blank { return }
+    }
+    let end = n
+    for i in after..n {
+        let row = doc.rows[i]
+        if row.blank { continue }
+        let v = trim_s(line(source,row))
+        if v.len() > 768 || has_byte(v, '?') || has_bytes(v, "？") || has_byte(v, '!') { return }
+        if signoff(v) {
+            if signed && email == n {
+                for j in start..n { doc.rows[j].kind = 1; doc.rows[j].proof = 0 }
+            }
+            return
+        }
+        if email < n {
+            if i+1 == n && locality < n && street < n && disclaimer_tail(lower_s(v)) { continue }
+            return
+        }
+        if authored(v) && !notice(v) {
+            if !signed { return }
+            end = i
+            while end > after && doc.rows[end-1].blank {
+                end -= 1
+                doc.rows[end].kind = 1
+                doc.rows[end].proof = 0
+            }
+            break
+        }
+        if v.len() > 4 && has_byte(v, ':') && !digit(v) && !officer_name(v, false) && !legal_row(v) { return }
+        if card_objection(v) && !legal_row(v) { return }
+        if v.len() > 128 && !notice(v) && !legal_row(v) { return }
+    }
+    if !signed {
+        if name != n && first-start <= 1 { return }
+        let body = if name != n && (free_prose && from < start || (email < n && same_mailbox(line(source,doc.rows[name]),who))) { name }
+            else if name != n && business > name+1 && has_byte(line(source,doc.rows[name]), ' ') { name }
+            else if name == n && street < locality && !free_prose { street }
+            else { business }
+        if !standalone && start > floor && digit(above) && above.len() <= 24 && !telephone(above) && !web(above) { body = start-1 }
+        if body > start {
+            for j in start..body {
+                if doc.rows[j].kind == 3 && doc.rows[j].proof == 1 { doc.rows[j].kind = 1; doc.rows[j].proof = 0 }
+            }
+        }
+        start = body
+    }
+    for i in start..end { doc.rows[i].kind = 3; doc.rows[i].proof = 1 }
+}
+
+// A joined address and its channels can be the subject of the author's
+// next paragraph. When that paragraph resumes prose, do not detach it
+// from the details it qualifies solely because a sign-off precedes them.
+@inline(never)
+priv fn protect_joined_address(source: str, mut doc: Document, first: u64, n: u64) {
+    let at = n
+    while at > first && (doc.rows[at-1].kind == 1 || doc.rows[at-1].blank) { at -= 1 }
+    if at == first || at == n || !doc.rows[at].blank { return }
+    let row = at
+    while row < n && doc.rows[row].blank { row += 1 }
+    if row == n { return }
+    let v = trim_s(line(source,doc.rows[row]))
+    if !(authored(v) || speech(v) || notice_request(lower_s(v))) { return }
+    let start = at
+    let address = false
+    let channels = false
+    let phone = false
+    while start > first && doc.rows[start-1].kind == 3 && doc.rows[start-1].proof == 1 {
+        start -= 1
+        let text = trim_s(line(source,doc.rows[start]))
+        if has_bytes(text, " | ") {
+            let at = text.rfind(" | ") ?? return
+            if postal_locality(from_str(text, at+3)) { address = true }
+            if has_byte(text, '@') && has_bytes(text, "www.") { channels = true }
+        }
+        if telephone(text) && phone_label(text) { phone = true }
+    }
+    if !address || !channels || !phone || start == at || !signoff(line(source,doc.rows[start])) { return }
+    for i in start..at { doc.rows[i].kind = 1; doc.rows[i].proof = 0 }
+}
+
+test "original a postal card with two public channels remains visible" {
+    let v = "The valve is fixed.\n\nKind regards\nJo Smith\nLakeside Print\n40210 Newport\nTel 0211 5550147\nwww.lakeside.example"
+    let doc = analyze(v, "", [])
+    assert doc.rows[0].kind == 1 && doc.rows[2].kind == 3 && doc.rows[7].proof == 1
+    let out = std.bytes.Bytes.new()
+    compact(v, doc, mut out)
+    assert (out.to_str() ?? "") == "null"
+}
+
+test "invariant a postal card with the phone below the website" {
+    let v = "Der Brief ist fertig.\r\n\r\nViele Grüße\r\nJana West\r\nNord Druck\r\n10115 Berlin\r\nwww.nord.example\r\nTelefon: +49 30 555 0180"
+    let doc = analyze(v, "", [])
+    assert doc.rows[0].kind == 1 && doc.rows[2].kind == 3 && doc.rows[7].proof == 1
+    let out = std.bytes.Bytes.new()
+    compact(v, doc, mut out)
+    assert (out.to_str() ?? "") == "null"
+}
+
+test "counterexample a senderless address introduced for billing remains authored" {
+    let v = "The sketches are ready.\n\nBilling address\nJo Smith\nLakeside Print\n40210 Newport\nTel 0211 5550147\nwww.lakeside.example"
+    let doc = analyze(v, "", [])
+    for i in 0..8 { assert doc.rows[i].kind == 1 }
+}
+
+test "original an unsigned company card does not absorb a personal name" {
+    let doc = analyze("The sketches are ready.\n\nJo Smith\nLakeside Print\n40210 Newport\nTel 0211 5550147\nwww.lakeside.example", "", [])
+    assert doc.rows[2].kind == 1 && doc.rows[3].kind == 3 && doc.rows[6].proof == 1
+}
+
+test "invariant unsigned postal card keeps its signer in the preceding text" {
+    let doc = analyze("Der Brief ist fertig.\r\n\r\nJana West\r\nNord Druck\r\n10115 Berlin\r\nwww.nord.example\r\nTelefon: +49 30 555 0180", "", [])
+    assert doc.rows[2].kind == 1 && doc.rows[3].kind == 3 && doc.rows[6].proof == 1
+}
+
+test "counterexample the author introduces the contact details of another person" {
+    let doc = analyze("Their contact details are below.\n\nJo Smith\nLakeside Print\n40210 Newport\nTel 0211 5550147\nwww.lakeside.example", "", [])
+    for i in 0..7 { assert doc.rows[i].kind == 1 }
+}
+
+test "original a website and phone corroborate an unsigned company" {
+    let v = "The crate is packed.\n\nJo Smith\nLakeside Print\nwww.lakeside.example\nTel 0211 5550147"
+    let doc = analyze(v, "", [])
+    assert doc.rows[2].kind == 1 && doc.rows[3].kind == 3 && doc.rows[5].proof == 1
+}
+
+test "invariant public phone before a website with CRLF" {
+    let v = "The crate is packed.\r\n\r\nLee West\r\nBayside Press\r\nTel 0211 5550190\r\nwww.bayside.example"
+    let doc = analyze(v, "", [])
+    assert doc.rows[2].kind == 1 && doc.rows[3].kind == 3 && doc.rows[5].proof == 1
+}
+
+test "counterexample a parenthesized introduction before a contact list" {
+    let doc = analyze("The crate is packed.\n\n(Shipping details:)\n\nJo Smith\nLakeside Print\n40210 Newport\nTel 0211 5550147\nwww.lakeside.example", "", [])
+    for i in 0..9 { assert doc.rows[i].kind == 1 }
+}
+
+test "original prose resumes below the joined address and channels" {
+    let v = "The valve is fixed.\n\nKind regards\n\nJo Smith\nLakeside Print Ltd | South Lane 11 | 40210 Newport\n\nE-Mail: jo.smith@lakeside.example | Web: www.lakeside.example\nTel 0211 5550147\n\nPlease make arrangements for delivery."
+    let doc = analyze(v, "", [])
+    for i in 0..11 { assert doc.rows[i].kind == 1 }
+}
+
+test "invariant CRLF and a question below the joined address" {
+    let v = "The crate is ready.\r\n\r\nKind regards\r\n\r\nLee West\r\nBayside Press Ltd | Lane Street 12 | 40210 Newport\r\n\r\nE-Mail: lee.west@bayside.example | Web: www.bayside.example\r\nTel 0211 5550190\r\n\r\nWhen should we arrange delivery?"
+    let doc = analyze(v, "", [])
+    for i in 0..11 { assert doc.rows[i].kind == 1 }
+}
+
+test "counterexample joined address at the end of the letter" {
+    let v = "The valve is fixed.\n\nKind regards\n\nJo Smith\nLakeside Print Ltd | South Lane 11 | 40210 Newport\n\nE-Mail: jo.smith@lakeside.example | Web: www.lakeside.example\nTel 0211 5550147"
+    let doc = analyze(v, "", [])
+    assert doc.rows[2].kind == 3 && doc.rows[8].proof == 1
+}
+
+test "original a bullet inside an address list cannot establish authored prose" {
+    let source = "Station Ltd\n12345 Northport\nOwl Street 99\n* one item\nHead of Operations\nStation Ltd\n+44 20 7946 0101\nwww.station.example"
+    let doc = analyze(source,"",[])
+    assert doc.rows[0].kind == 1 && doc.rows[3].kind == 1 && doc.rows[5].kind == 1 && doc.rows[7].kind == 1
+}
+
+test "invariant another phone and bullet type retain the complete list" {
+    let source = "Station Ltd\r\nwww.station.example\r\n12345 Northport\r\nOwl Street 99\r\n- another office\r\nHead of Operations\r\nStation Ltd\r\n+44 20 7946 0112\r\nwww.station.example"
+    let doc = analyze(source,"",[])
+    assert doc.rows[0].kind == 1 && doc.rows[4].kind == 1 && doc.rows[6].kind == 1 && doc.rows[8].kind == 1
+}
+
+test "counterexample prose above the address list supports the separate card" {
+    let source = "Here is the draft.\n12345 Northport\nOwl Street 99\n* one item\nHead of Operations\nStation Ltd\n+44 20 7946 0101\nwww.station.example"
+    let doc = analyze(source,"",[])
+    assert doc.rows[0].kind == 1 && doc.rows[3].kind == 1 && doc.rows[5].kind == 3 && doc.rows[7].proof == 1
+}

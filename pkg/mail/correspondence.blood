@@ -1,0 +1,273 @@
+namespace mail
+
+// A company record added by a gateway can follow the name in a signed
+// quote. Both a complete registration field and the company are required.
+priv fn registered_closing(source: str, rows: [Row], n: u64) -> u64 {
+    let end = n
+    while end > 0 && rows[end-1].blank { end -= 1 }
+    if end < 3 || rows[end-1].opaque { return n }
+    let text = row_line(source, rows, end-1).trim()
+    if text.len() > 320 || !has_bytes(text, ", ") || !digit(text) || authored(text) || speech(text) { return n }
+    let entity = false
+    let record = false
+    for part in text.split(", ") {
+        if company(part) { entity = true }
+        else if registered_number(lower_s(part)) { record = true }
+        else if !digit(part) || authored(part) || speech(part) { return n }
+    }
+    if !entity || !record { return n }
+    let at = closing_at(source, rows, 0, end-1)
+    if at < end-1 { at } else { n }
+}
+
+// Long, bare decorative rules may enclose either a signed card or a whole
+// disclaimer. Short or annotated fences and explicitly protected rows remain
+// literal. Do not remove opaque protection during normal quote detection.
+@inline(never)
+priv fn decorated_tail(source: str, mut doc: Document, owner: str) {
+    let n = doc.rows.len()-1
+    if n < 5 || doc.rows[n-1].opaque || doc.rows[n-1].kind == 2 { return }
+    let rule = trim_s(row_line(source, doc.rows, n-1))
+    if rule.len() <= 5 || rule.len() > 128 || (rule.byte(0) != '~' && rule.byte(0) != 96) { return }
+    for i in 1..rule.len() { if rule.byte(i) != rule.byte(0) { return } }
+    let start = n-1
+    while start > 1 && n-start < 20 && !doc.rows[start-1].opaque && doc.rows[start-1].kind != 2 {
+        start -= 1
+        if trim_s(line(source,doc.rows[start])) == rule { break }
+    }
+    if start <= 2 || start + 2 >= n || trim_s(row_line(source, doc.rows, start)) != rule || doc.rows[start-1].opaque { return }
+    if doc.rows[n-1].start - doc.rows[start].start > 4096 { return }
+    let lead = trim_s(row_line(source, doc.rows, start-1))
+    if doc.layout && personal_name(lead) && signoff(row_line(source, doc.rows, start-2)) &&
+        notice(notice_text(source, doc.rows, start+1, n-1)) {
+        for j in start-2..n-1 { doc.rows[j].kind = 3; doc.rows[j].proof = 1 }
+        return
+    }
+    if closing_kind(lead) != 1 || !personal_name(row_line(source, doc.rows, start+1)) { return }
+    let address = owner_address(owner).to_owned()
+    if address.is_empty() {
+        // With no envelope identity require both the person's name and
+        // the website to corroborate a single plain-text address.
+        if !doc.layout || rule.byte(0) != '~' { return }
+        for i in start+2..n-1 {
+            let v = trim_s(line(source,doc.rows[i]))
+            if !has_byte(v, '@') { continue }
+            if !address.is_empty() || has_byte(v, ' ') { return }
+            address = thread_address(v)
+            let pos = find_byte(address, '@') ?? return
+            if !same_mailbox(line(source,doc.rows[start+1]),sub_str(address, 0, pos)) { return }
+        }
+    }
+    let at = find_byte(address, '@') ?? return
+    let phone = false
+    let mailbox = false
+    let brand = false
+    for i in start+2..n-1 {
+        let v = trim_s(row_line(source, doc.rows, i))
+        if v.len() > 180 || speech(v) || authored(v) { return }
+        if std.text.eq_fold(v, address) { mailbox = true }
+        else if telephone(v) && phone_label(v) { phone = true }
+        else if company(v) { if !owner.is_empty() { brand = true } }
+        else if starts_bytes(v, "www.") && site_match(v, from_str(address, at+1)) { brand = true }
+        else if !v.is_empty() { return }
+    }
+    if phone && mailbox && brand {
+        for j in start-1..n { doc.rows[j].kind = 3; doc.rows[j].proof = if j == n-1 { 2 } else { 0 } }
+    }
+}
+
+priv struct TeamCopy {
+    first: u64
+    end: u64
+    entity: str = ""
+    phone: str = ""
+    mailbox: str = ""
+    site: str = ""
+    firm: u64 = 0
+    links: u64 = 0
+    record: bool = false
+    postal: bool = false
+    headed: bool = false
+}
+
+// A translated copy has the same company, telephone and labelled address.
+// Inspect just the two terminal cards. Any unrecognized prose, question or
+// conflicting field leaves the original section boundaries unchanged.
+priv fn team_copy(source: str, rows: [Row], first: u64, limit: u64) -> Option<TeamCopy> {
+    let end = limit
+    while end > first && rows[end-1].blank { end -= 1 }
+    let at = end
+    while at > first && end-at < 64 {
+        at -= 1
+        if rows[at].blank { continue }
+        if rows[at].opaque || rows[at].level != 0 || rows[at].kind == 2 { return .None }
+        if signoff(row_line(source, rows, at)) { break }
+    }
+    if at <= first || at + 4 >= end || !rows[at-1].blank || !signoff(row_line(source, rows, at)) { return .None }
+    let card = TeamCopy { first: at, end }
+    let team = false
+    let legal = false
+    let projects = false
+    let fields = false
+    for i in at+1..end {
+        if rows[i].blank { continue }
+        let v = trim_s(row_line(source, rows, i))
+        if v.len() > 320 || has_byte(v, '?') || has_byte(v, '!') { return .None }
+        if !team {
+            if !team_label(v) && !word(TEAMNOUN_WORDS, v[(v.rfind("-") ?? v.len()-1)+1..v.len()]) && !personal_name(v) { return .None }
+            card.headed = title_word(v)
+            team = true
+            continue
+        }
+        let lower = lower_s(v)
+        let colon = find_byte(lower, ':') ?? lower.len()
+        if company(v) {
+            if card.entity.is_empty() { card.entity = lower.clone(); card.firm = i }
+            else if !legal { return .None }
+        } else if telephone(v) && phone_label(v) {
+            if card.phone.is_empty() { card.phone = decimal_key(v) }
+        } else if colon < lower.len() && notice_exact(sub_str(lower, 0, colon), CONTACTWEBLABEL) {
+            let href = from_str(lower, colon + 1).trim().trim_matches("<").trim_matches(">")
+            if web(href) {
+                let url = std.url.parse_view(href) ?? return .None
+                if !url.userinfo.is_empty() || url.path.len() > 1 { return .None }
+                card.site = comparable(url.host).to_owned()
+            } else if starts_bytes(href, "www.") && !has_byte(href, '/') { card.site = comparable(href).to_owned() }
+            else { return .None }
+        } else if !card.entity.is_empty() && word(COUNTRYNAME_WORDS, v) { continue }
+        else if colon < lower.len() && word(FORMMAILLABEL_WORDS, sub_str(lower, 0, colon)) && card.mailbox.is_empty() {
+            let address = from_str(lower, colon+1).trim()
+            if !has_byte(address, '@') || !has_byte(address, '.') || has_byte(address, ' ') { return .None }
+            card.mailbox = address.clone()
+        } else if legal_row(v) || (digit(v) && registered_number(lower.replace("-", ""))) {
+            legal = true
+            if digit(v) { card.record = true }
+        } else if legal && colon < lower.len() && registered_officer(trim_s(from_str(v, colon+1))) &&
+            notice_exact(sub_str(lower, 0, colon), OFFICER) { continue }
+        else if !card.entity.is_empty() && !legal && digit(v) && !authored(v) && !speech(v) &&
+            (postal_locality(v) || numbered_street(v) || has_term(STREETSUFFIX_WORDS, lower)) { card.postal = true; continue }
+        else if legal && colon < lower.len() && notice_exact(sub_str(lower, 0, colon), OFFICER) && ends_byte(lower, ':') { continue }
+        else if legal && ends_byte(v, ':') && v.len() <= 60 && !speech(v) && !notice_request(lower) { projects = true }
+        else if projects && has_bytes(lower, ": <http") && ends_byte(lower, '>') && !speech(v) {
+            if card.links == 0 { card.links = i }
+            fields = true
+        }
+        else if legal && illustrated_rule(v) && i+1 < end && rows[end].start - rows[i].start < 4096 &&
+            notice(notice_text(source, rows, i+1, end)) { break }
+        else { return .None }
+    }
+    if card.entity.is_empty() || card.phone.is_empty() || card.mailbox.is_empty() || (projects && !fields && card.site.is_empty()) || (!card.site.is_empty() && !card.mailbox.ends_with("@${card.site}")) { return .None }
+    .Some(move card)
+}
+
+@inline(never)
+priv fn translated_cards(source: str, mut doc: Document, owner: str) {
+    let n = doc.rows.len()-1
+    if n < 9 || n > 512 { return }
+    if !has_bytes(source, "######") && !has_bytes(source, "==========") {
+        if !has_bytes(source, ": <http") && !has_bytes(source, ": www.") { return }
+        let card = team_copy(source, doc.rows, 0, n) ?? return
+        if !card.postal || card.site.is_empty() || (!owner.is_empty() && !owner_address(owner).ends_with("@${card.site}")) { return }
+        let known = card.mailbox == owner_address(owner)
+        let first = if card.headed || known || card.record { card.first } else { card.firm }
+        let stop = if owner.is_empty() && card.links > 0 { card.links } else { card.end }
+        for i in card.first..stop {
+            doc.rows[i].kind = if i < first { 1 } else { 3 }
+            doc.rows[i].proof = if i < first { 0 } else if known { 4 } else { 1 }
+        }
+        return
+    }
+    for i in 1..n-1 {
+        if !doc.rows[i-1].blank || !doc.rows[i+1].blank || doc.rows[i].opaque { continue }
+        let sep = trim_s(row_line(source, doc.rows, i))
+        if sep.len() < 6 || sep.len() > 160 || (owner.is_empty() && sep.len() < 10) { continue }
+        if !sep.to_owned().trim_matches("#").is_empty() && !sep.to_owned().trim_matches("=").is_empty() { continue }
+        let a = team_copy(source, doc.rows, 0, i) ?? return
+        let b = team_copy(source, doc.rows, i+1, n) ?? return
+        if a.mailbox != b.mailbox || a.phone != b.phone || a.entity != b.entity { return }
+        let sender = owner_address(owner)
+        if !sender.is_empty() {
+            let domain = find_byte(sender, '@') ?? return
+            if !a.mailbox.ends_with(from_str(sender, domain)) { return }
+        }
+        for j in a.first..a.end { doc.rows[j].kind = 3; doc.rows[j].proof = 1 }
+        // A translated contact list can stand on its own. Extra legal
+        // records, sites and projects need sender context to fold them.
+        if sender.is_empty() {
+            if b.record || !b.site.is_empty() || b.links != 0 { card_rows(mut doc,b.first,n,1,0) }
+            else { card_rows(mut doc,b.first,b.end,3,0) }
+        } else {
+            for j in b.first..b.end { doc.rows[j].kind = 3; doc.rows[j].proof = if b.mailbox == sender { if b.site.is_empty() { 0 } else { 4 } } else { 1 } }
+        }
+        return
+    }
+}
+
+test "original a quoted closing plus company registration forms a signed tail" {
+    let source = "Done.\nKind regards\n\nLee\n\nCoast GmbH, Kaiweg 9, 12345 Port, HRB 4321"
+    assert registered_closing(source, rows_of(source), 6) == 1
+}
+
+test "invariant the registry number may precede the company" {
+    let source = "Done.\r\nViele Grüße\r\nMax\r\nHRB 1102, Hafen 2, Hafen GmbH"
+    assert registered_closing(source, rows_of(source), 4) == 1
+}
+
+test "counterexample a question appended to a registry field is not a footer" {
+    let source = "Done.\nKind regards\nLee\nCoast GmbH, can we update HRB 4321?"
+    assert registered_closing(source, rows_of(source), 4) == 4
+}
+
+test "original signed contact card between decorative rules" {
+    let source = "Ready.\n\nRegards\n~~~~~~~~~~\nSam Lane\nHarbor GmbH\n+44 20 1234 5678\nsam@bay.example\n~~~~~~~~~~"
+    let doc = analyze(source, "{\"from\":\"sam@bay.example\"}", [])
+    assert doc.rows[0].kind == 1 && doc.rows[2].kind == 3 && doc.rows[7].proof == 0 && doc.rows[8].proof == 2
+}
+
+test "invariant a full disclaimer inside long rules" {
+    let source = "Ready.\r\n\r\nKind regards\r\nSam Lane\r\n~~~~~~~~~~~~\r\nThis e-mail is confidential and intended solely for the addressee. If you received it in error, please notify the sender and delete it.\r\n~~~~~~~~~~~~"
+    let doc = analyze(source, "", [])
+    assert doc.rows[2].proof == 1 && doc.rows[5].proof == 1 && doc.rows[6].kind == 1
+}
+
+test "counterexample annotated email example stays literal" {
+    let source = "Example.\n\nRegards\n~~~~~~~~~~text\nSam Lane\nHarbor GmbH\n+44 20 1234 5678\nsam@bay.example\n~~~~~~~~~~"
+    let doc = analyze(source, "{\"from\":\"sam@bay.example\"}", [])
+    assert doc.rows[2].kind == 1 && doc.rows[6].kind == 1 && doc.rows[8].kind == 1
+}
+
+test "original translated team cards share exact corporate contacts" {
+    let source = "Ready.\n\nRegards\nBay Team\nBay GmbH\nPhone: 020 1234 5678\nEmail: info@bay.example\n\n########\n\nPasst.\n\nViele Grüße\nBay Team\nBay GmbH\nTelefon: 020 1234 5678\nE-Mail: info@bay.example"
+    let doc = analyze(source, "{\"from\":\"info@bay.example\"}", [])
+    assert doc.rows[2].proof == 1 && doc.rows[8].kind == 1 && doc.rows[12].kind == 3 && doc.rows[16].proof == 0
+}
+
+test "invariant reordered fields and different telephone spacing" {
+    let source = "Ready.\r\n\r\nBest regards\r\nBay Team\r\nBay GmbH\r\nEmail: info@bay.example\r\n02012345678\r\n\r\n############\r\n\r\nPasst.\r\n\r\nViele Grüße\r\nBay Team\r\nBay GmbH\r\nTelefon: 020 1234 5678\r\nE-Mail: info@bay.example"
+    let doc = analyze(source, "{\"from\":\"billing@bay.example\"}", [])
+    assert doc.rows[2].proof == 1 && doc.rows[8].kind == 1 && doc.rows[12].proof == 1 && doc.rows[16].proof == 1
+}
+
+test "counterexample a changed phone cannot corroborate a translated card" {
+    let source = "Ready.\n\nRegards\nBay Team\nBay GmbH\nPhone: 020 6543 5678\nEmail: info@bay.example\n\n########\n\nPasst.\n\nViele Grüße\nBay Team\nBay GmbH\nTelefon: 020 1234 5678\nE-Mail: info@bay.example"
+    let doc = analyze(source, "{\"from\":\"info@bay.example\"}", [])
+    assert doc.rows[2].proof == 1 && doc.rows[8].kind == 1 && doc.rows[12].proof == 1 && doc.rows[16].proof == 1
+}
+
+test "original labelled homepage corroborates the signed mailbox" {
+    let source = "Updated.\n\nKind regards,\nAlex Birch\nElm Ltd\nPort Lane 7\n12345 Harbor\nPhone: 020 1234 5678\nEmail: alex@elm.example\nURL: <https://elm.example>"
+    let doc = analyze(source, "{\"from\":\"alex@elm.example\"}", [])
+    assert doc.rows[0].kind == 1 && doc.rows[2].proof == 4 && doc.rows[9].proof == 4
+}
+
+test "invariant plain website and multiple labelled phone channels" {
+    let source = "Updated.\r\n\r\nKind regards,\r\nAlex Birch\r\nElm Ltd\r\nPort Lane 7\r\n12345 Harbor\r\nPhone: 020 1234 5678\r\nFax: 020 1234 5679\r\nEmail: alex@elm.example\r\nWeb: www.elm.example"
+    let doc = analyze(source, "{\"from\":\"alex@elm.example\"}", [])
+    assert doc.rows[0].kind == 1 && doc.rows[2].proof == 4 && doc.rows[10].proof == 4
+}
+
+test "counterexample website on an unrelated domain does not establish a team card" {
+    let source = "Updated.\n\nKind regards,\nAlex Birch\nElm Ltd\nPort Lane 7\n12345 Harbor\nPhone: 020 1234 5678\nEmail: alex@elm.example\nURL: <https://elsewhere.example>"
+    let rows = rows_of(source)
+    assert team_copy(source, rows, 0, rows.len() - 1) is .None
+}

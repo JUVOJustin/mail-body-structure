@@ -1,0 +1,475 @@
+{
+  "bankLabel": {
+    "name": "bankLabel",
+    "terms": {
+      "de": ["bank\\p{L}*", "konto\\p{L}*", "BLZ", "Blz", "blz"],
+      "en": ["bank\\p{L}*", "account", "sort"],
+      "es": ["banco", "cuenta"],
+      "fr": ["banque", "compte"],
+      "intl": ["iban", "BIC", "Bic", "bic", "swift"],
+      "it": ["banca", "conto"],
+      "nl": ["rekening\\p{L}*"],
+      "pl": ["rachunek", "konto"],
+      "pt": ["banco", "conta"]
+    }
+  },
+  "companyHeading": {
+    "name": "companyHeading",
+    "terms": {
+      "de": [
+        "angaben zum unternehmen",
+        "unternehmensangaben",
+        "unternehmens-?information(?:en)?",
+        "firmeninformation(?:en)?",
+        "pflichtangaben",
+        "firmenangaben"
+      ],
+      "en": ["company information", "company details", "legal information"],
+      "es": ["datos de la empresa", "información legal"],
+      "fr": ["informations légales", "mentions obligatoires"],
+      "it": ["dati societari", "informazioni legali"],
+      "nl": ["bedrijfsgegevens"],
+      "pl": ["dane firmy", "dane spółki"],
+      "pt": ["dados da empresa", "informações legais"]
+    }
+  },
+  "countryName": {
+    "name": "countryName",
+    "terms": {
+      "de": ["deutschland", "österreich", "schweiz"],
+      "en": ["germany", "austria", "switzerland"],
+      "es": ["alemania", "austria", "suiza"],
+      "fr": ["allemagne", "autriche", "suisse"],
+      "it": ["germania", "austria", "svizzera"],
+      "nl": ["duitsland", "oostenrijk", "zwitserland"],
+      "pl": ["niemcy", "austria", "szwajcaria"],
+      "pt": ["alemanha", "áustria", "suíça"]
+    }
+  },
+  "credentialLabel": {
+    "name": "credentialLabel",
+    "terms": {
+      "de": ["benutzer", "passw", "kennw", "zugang", "konto", "schlüssel"],
+      "en": [
+        "log-?in",
+        "account",
+        "user(?:name)?(?!\\p{L})",
+        "pin(?!\\p{L})",
+        "code(?!\\p{L})",
+        "access(?!\\p{L})",
+        "token(?!\\p{L})",
+        "key(?!\\p{L})",
+        "id(?!\\p{L})"
+      ],
+      "es": ["usuario", "contraseña"],
+      "fr": ["identifiant", "mot de passe"],
+      "it": ["nome utente", "utente(?!\\p{L})"],
+      "nl": ["gebruikersnaam", "wachtwoord"],
+      "pl": ["hasło", "użytkownik"],
+      "pt": ["utilizador", "usuário", "senha", "palavra-passe"]
+    }
+  },
+  "deliveryLabel": {
+    "name": "deliveryLabel",
+    "terms": {
+      "de": [
+        "liefer",
+        "versand",
+        "abhol",
+        "rechnungsadress",
+        "treffpunkt",
+        "termin"
+      ],
+      "en": [
+        "delivery(?!\\p{L})",
+        "deliver(?!\\p{L})",
+        "shipping(?!\\p{L})",
+        "ship(?!\\p{L})",
+        "billing(?!\\p{L})",
+        "pickup(?!\\p{L})",
+        "pick-up(?!\\p{L})",
+        "collection(?!\\p{L})",
+        "meeting(?!\\p{L})",
+        "venue(?!\\p{L})",
+        "destination(?!\\p{L})",
+        "site visit(?!\\p{L})"
+      ],
+      "es": ["entrega", "envío"],
+      "fr": ["livraison", "retrait"],
+      "it": ["consegna", "ritiro"],
+      "nl": ["aflever", "bezorg"],
+      "pl": ["dostaw", "odbiór"],
+      "pt": ["entrega", "recolha"]
+    }
+  },
+  "legalForm": {
+    "name": "legalForm",
+    "terms": {
+      "da": ["ApS", "APS", "A/S"],
+      "de": [
+        "GmbH",
+        "mbH",
+        "KGaA",
+        "AG",
+        "KG",
+        "OHG",
+        "oHG",
+        "UG",
+        "GbR",
+        "SE",
+        "e\\.K\\.",
+        "eK",
+        "e\\.V\\."
+      ],
+      "en": [
+        "Ltd",
+        "LTD",
+        "ltd",
+        "limited",
+        "LLC",
+        "LLP",
+        "Inc",
+        "INC",
+        "inc",
+        "PLC",
+        "Plc",
+        "plc",
+        "corp",
+        "corporation",
+        "Co",
+        "CO",
+        "Pty",
+        "PTY",
+        "Pte",
+        "PTE"
+      ],
+      "es": ["S\\.L\\.U\\.", "S\\.L\\.", "S\\.A\\."],
+      "fi": ["Oy", "Oyj"],
+      "fr": ["sarl", "sàrl", "sasu", "SAS", "SA", "eurl"],
+      "it": [
+        "SpA",
+        "SPA",
+        "Srl",
+        "SRL",
+        "srl",
+        "S\\.p\\.A\\.",
+        "S\\.r\\.l\\.",
+        "S\\.n\\.c\\.",
+        "S\\.a\\.s\\."
+      ],
+      "nb": ["AS", "ASA"],
+      "nl": ["BV", "B\\.V\\.", "NV", "N\\.V\\.", "V\\.O\\.F\\.", "VOF"],
+      "pl": [
+        "sp\\.? ?z ?o\\.? ?o",
+        "sp\\. ?k\\.",
+        "sp\\. ?j\\.",
+        "S\\.K\\.A\\."
+      ],
+      "pt": ["Lda", "ltda"],
+      "sv": ["AB"]
+    }
+  },
+  "legalFormName": {
+    "name": "legalFormName",
+    "terms": {
+      "de": [
+        "kommanditgesellschaft",
+        "aktiengesellschaft",
+        "gesellschaft mit beschränkter haftung"
+      ],
+      "en": [
+        "limited liability company",
+        "public limited company",
+        "limited partnership"
+      ],
+      "es": ["sociedad limitada", "sociedad anónima"],
+      "fr": [
+        "société à responsabilité limitée",
+        "société anonyme",
+        "société par actions simplifiée"
+      ],
+      "it": ["società a responsabilità limitata", "società per azioni"],
+      "nl": ["besloten vennootschap", "naamloze vennootschap"],
+      "pl": [
+        "spółka z ograniczoną odpowiedzialnością",
+        "spółka akcyjna",
+        "spółka komandytowa"
+      ],
+      "pt": ["sociedade por quotas", "sociedade anónima", "sociedade limitada"]
+    }
+  },
+  "messageNoun": {
+    "name": "messageNoun",
+    "terms": {
+      "de": ["nachricht"],
+      "en": ["message"],
+      "es": ["mensaje", "correo"],
+      "fr": ["courriel"],
+      "intl": ["e-?mail", "mail"],
+      "it": ["messaggio"],
+      "nl": ["(?<!\\p{L})bericht(?!\\p{L})"],
+      "pl": ["wiadomoś"],
+      "pt": ["mensagem"]
+    }
+  },
+  "messageReferenceLabel": {
+    "name": "messageReferenceLabel",
+    "terms": {
+      "de": ["referenz", "kennung", "nummer"],
+      "en": [
+        "message[- ]?id",
+        "reference",
+        "number",
+        "(?<!\\p{L})ref(?!\\p{L})",
+        "(?<!\\p{L})id(?!\\p{L})"
+      ],
+      "es": ["referencia", "número"],
+      "fr": ["référence", "numéro"],
+      "it": ["riferimento", "numero"],
+      "nl": ["referentie", "kenmerk"],
+      "pl": ["numer", "identyfikator"],
+      "pt": ["referência", "número"]
+    }
+  },
+  "numberWord": {
+    "name": "numberWord",
+    "terms": {
+      "de": ["identifikationsnummer", "idnr", "ident", "nummer", "nr"],
+      "en": ["id", "no", "number", "reg"],
+      "es": ["n[º°]", "núm", "número"],
+      "fr": ["n°", "numéro"],
+      "it": ["n\\.", "numero"],
+      "nl": ["nummer", "nr"],
+      "pl": ["nr", "numer"],
+      "pt": ["n\\.?[º°]", "número"]
+    }
+  },
+  "officeLabel": {
+    "name": "officeLabel",
+    "terms": {
+      "de": [
+        "b[üu]ro",
+        "niederlassung",
+        "standort",
+        "zentrale",
+        "hauptsitz",
+        "filiale",
+        "gesch[äa]ftsstelle",
+        "werk",
+        "lager"
+      ],
+      "en": [
+        "office",
+        "head ?office",
+        "headquarters",
+        "hq",
+        "branch",
+        "site",
+        "location",
+        "studio",
+        "plant",
+        "warehouse"
+      ],
+      "es": ["sede", "oficina", "filial"],
+      "fr": ["bureau", "si[èe]ge", "agence"],
+      "it": ["sede", "ufficio", "filiale"],
+      "nl": ["vestiging", "kantoor"],
+      "pl": ["biuro", "oddział"],
+      "pt": ["sede", "escritório", "filial"]
+    }
+  },
+  "officerAuthority": {
+    "name": "officerAuthority",
+    "terms": {
+      "de": [
+        "vertretungsberechtigt",
+        "vertretungsbefugt",
+        "geschäftsführend",
+        "gesellschafter",
+        "vorsitzend"
+      ],
+      "en": ["authori[sz]ed", "jointly"],
+      "es": ["mancomunad"],
+      "fr": ["conjointement"],
+      "it": ["congiuntamente"],
+      "nl": ["gezamenlijk"],
+      "pl": ["łącznie"],
+      "pt": ["conjuntamente"]
+    }
+  },
+  "officerLabel": {
+    "name": "officerLabel",
+    "terms": {
+      "de": [
+        "(?:vertretungsberechtigte?r? )?gesch[äa]ftsf[üu]hr(?:er(?:in|[:*/]?innen)?|ende[rn]?(?: gesellschafter(?:in)?)?|ung)",
+        "vorstand(?:svorsitzende[rn]?)?",
+        "aufsichtsrat(?:svorsitz(?:ende[rn]?)?)?",
+        "inhaber(?:in)?",
+        "prokurist(?:in)?",
+        "persönlich haftende gesellschafter(?:in)?",
+        "vertreten durch"
+      ],
+      "en": [
+        "managing directors?",
+        "directors?",
+        "CEO",
+        "(?:executive )?board",
+        "personally liable partner",
+        "represented by"
+      ],
+      "es": ["administrador único", "consejero delegado"],
+      "fr": ["gérante?", "directeur général", "représentée? par"],
+      "it": ["amministratore(?: delegato| unico)?", "legale rappresentante"],
+      "nl": ["bestuurder", "statutair directeur", "zaakvoerder"],
+      "pl": ["zarząd", "prezes zarządu", "członek zarządu"],
+      "pt": ["gerência", "sócio-gerente"]
+    }
+  },
+  "postBox": {
+    "name": "postBox",
+    "terms": {
+      "de": ["postfach", "PF", "Pf", "pf"],
+      "en": ["PO", "Po", "po", "P\\.O\\.", "p\\.o\\.", "Box", "box", "BOX"],
+      "es": ["apartado"],
+      "fr": ["BP", "bp", "B\\.P\\."],
+      "it": ["casella"],
+      "nl": ["postbus"],
+      "pl": ["skrytka"],
+      "pt": ["apartado", "caixa postal"]
+    }
+  },
+  "quantityUnit": {
+    "name": "quantityUnit",
+    "terms": {
+      "de": ["stk", "stück", "uhr"],
+      "en": ["pcs", "pieces"],
+      "es": ["piezas", "uds"],
+      "fr": ["pièces", "pces"],
+      "intl": ["eur", "euro", "usd", "chf", "gbp", "kg"],
+      "it": ["pezzi", "pz"],
+      "nl": ["stuks?"],
+      "pl": ["szt", "sztuk", "zł", "pln"],
+      "pt": ["peças", "unid"]
+    }
+  },
+  "roleMailbox": {
+    "name": "roleMailbox",
+    "terms": {
+      "de": [
+        "kontakt",
+        "hallo",
+        "vertrieb",
+        "buero",
+        "büro",
+        "bestellung",
+        "bestellungen",
+        "rechnung",
+        "rechnungen",
+        "buchhaltung",
+        "einkauf",
+        "presse",
+        "datenschutz",
+        "post"
+      ],
+      "en": [
+        "office",
+        "contact",
+        "hello",
+        "welcome",
+        "sales",
+        "orders?",
+        "billing",
+        "invoices?",
+        "accounting",
+        "purchasing",
+        "press",
+        "privacy"
+      ],
+      "es": ["hola", "ventas", "contabilidad", "facturacion", "pedidos"],
+      "fr": [
+        "bonjour",
+        "commercial",
+        "comptabilite",
+        "facturation",
+        "commandes"
+      ],
+      "intl": [
+        "info",
+        "mail",
+        "service",
+        "support",
+        "team",
+        "admin",
+        "noreply",
+        "no-reply",
+        "marketing",
+        "jobs",
+        "hr",
+        "newsletter",
+        "website",
+        "wordpress"
+      ],
+      "it": ["vendite", "amministrazione", "contabilita", "ordini"],
+      "nl": ["verkoop", "administratie", "facturen", "bestellingen"],
+      "pl": ["biuro", "sprzedaz", "ksiegowosc", "zamowienia"],
+      "pt": ["geral", "vendas", "faturacao", "encomendas"]
+    }
+  },
+  "shortAbbreviation": {
+    "name": "shortAbbreviation",
+    "terms": {
+      "de": [
+        "abs",
+        "art",
+        "bzw",
+        "ca",
+        "inkl",
+        "lit",
+        "mio",
+        "mrd",
+        "nr",
+        "ziff",
+        "zzgl"
+      ],
+      "en": ["no", "max", "approx", "incl"],
+      "es": ["aprox", "art", "núm", "pág"],
+      "fr": ["env", "art", "cf"],
+      "it": ["art", "pag", "ecc"],
+      "nl": ["bijv", "art", "nr"],
+      "pl": ["art", "nr", "pkt", "ust"],
+      "pt": ["art", "pág", "aprox"]
+    }
+  },
+  "typedReferenceLabel": {
+    "name": "typedReferenceLabel",
+    "terms": {
+      "de": [
+        "kunde",
+        "bestell(?:ung)?",
+        "rechnung",
+        "auftrag",
+        "vorgang",
+        "aktenzeichen"
+      ],
+      "en": [
+        "order(?!\\p{L})",
+        "customer(?!\\p{L})",
+        "client(?!\\p{L})",
+        "invoice(?!\\p{L})",
+        "ticket(?!\\p{L})",
+        "ref(?!\\p{L})",
+        "reference(?!\\p{L})",
+        "case(?!\\p{L})",
+        "login(?!\\p{L})",
+        "user(?!\\p{L})",
+        "account(?!\\p{L})"
+      ],
+      "es": ["pedido(?!\\p{L})", "factura(?!\\p{L})"],
+      "fr": ["commande(?!\\p{L})", "facture(?!\\p{L})"],
+      "it": ["ordine(?!\\p{L})", "fattura(?!\\p{L})"],
+      "nl": ["bestelling", "factuur"],
+      "pl": ["zamówieni[ae]", "faktur[ay]"],
+      "pt": ["encomenda", "fatura(?!\\p{L})"]
+    }
+  }
+}

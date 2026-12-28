@@ -1,7 +1,5 @@
-import { clampBodyDepth } from "../body-document.ts";
-import type { MailBodyDocument } from "../body-document.ts";
-import { parseBodyHtml } from "../body-html.ts";
-import type { MailBodyOptions } from "./text.ts";
+import { callJson } from "../bridge.ts";
+import type { MailBodyDocument, MailBodyOptions } from "../types.ts";
 
 export type {
   BodyAttributes,
@@ -9,24 +7,14 @@ export type {
   BodyNode,
   BodyTag,
   MailBodyDocument,
-} from "../body-document.ts";
-
-export type { MailParseContext } from "../thread.ts";
-
-export { quoteMailBody } from "../body-quote.ts";
-
-export type {
+  MailBodyOptions,
+  MailParseContext,
   RenderElementContext,
   RenderMailOptions,
-} from "../body-render.ts";
+} from "../types.ts";
 
-export { renderMailBody } from "../body-render.ts";
-
-export type { MailBodyOptions } from "./text.ts";
+export { quoteMailBody, renderMailBody } from "./render.ts";
 
 /** Parse an HTML body; content nested deeper than the renderer allows continues at that level. */
 export const parseHtmlMailBody = (value: string, context?: MailBodyOptions) =>
-  clampBodyDepth(
-    parseBodyHtml(value, context),
-    context?.suspiciousLinks === "remove"
-  ) satisfies MailBodyDocument;
+  callJson<MailBodyDocument>(10, value, context);
