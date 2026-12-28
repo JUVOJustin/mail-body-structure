@@ -3,6 +3,11 @@ namespace mail
 @inline(never)
 priv fn no_contact_close(source: str, mut doc: Document, first: u64, end: u64) {
     if first < 1 || first+1 >= end || end-first > 10 { return }
+    // A delimiter directly above already confirms the closing below it.
+    let rule = first
+    while rule > 0 && doc.rows[rule-1].blank { rule -= 1 }
+    if rule > 0 && doc.rows[first].kind == 3 && doc.rows[first].proof == 0 &&
+        signature_delimiter(sub_str(source, doc.rows[rule-1].start, doc.rows[rule-1].stop)) { return }
     let next = first+1
     let name = trim_s(line(source,doc.rows[next]))
     if name.is_empty() || !personal_name(name) { return }

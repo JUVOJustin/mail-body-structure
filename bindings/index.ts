@@ -1,4 +1,10 @@
-import { callHelper, callJson, callObjectDocument, callRaw } from "./bridge.ts";
+import {
+  callHelper,
+  callJson,
+  callObjectDocument,
+  callRaw,
+  rememberNormalizedRows,
+} from "./bridge.ts";
 import type {
   CardObjection,
   MailAnnotationOptions,
@@ -45,6 +51,8 @@ interface CallbackPrompt {
   kinds: SectionKind[];
   start: number;
   slot: "decision" | "finalDecision";
+  images?: string[];
+  document?: MailDocument;
 }
 
 interface CallbackState extends ParseOptions {
@@ -81,15 +89,19 @@ const parseWithCallbacks = (source: string, options: ParseOptions) => {
       return value as MailDocument;
     }
 
-    const { lines, kinds, start } = value;
+    const { lines, kinds, start, images, document } = value;
+    let agreed = document;
+
+    if (images) {
+      state.footerImages = images.map((line) => isFooterImage?.(line));
+      state.images = false;
+
+      if (state.footerImages.some(Boolean)) {
+        continue;
+      }
+    }
 
     switch (value.request) {
-      case "isFooterImage": {
-        state.footerImages = lines.map((line) => isFooterImage?.(line));
-        state.images = false;
-        break;
-      }
-
       case "refineQuotedFooter": {
         if (options.thread) {
           refineQuotedFooter?.(lines, kinds, start, options.thread);
@@ -100,7 +112,13 @@ const parseWithCallbacks = (source: string, options: ParseOptions) => {
       }
 
       case "canSplit": {
-        state[value.slot] = canSplit?.(lines, kinds);
+        const decision = canSplit?.(lines, kinds);
+        state[value.slot] = decision;
+
+        if (!decision) {
+          agreed = undefined;
+        }
+
         break;
       }
 
@@ -116,6 +134,10 @@ const parseWithCallbacks = (source: string, options: ParseOptions) => {
       default: {
         break;
       }
+    }
+
+    if (agreed) {
+      return agreed;
     }
   }
 };
@@ -312,14 +334,17 @@ export const createMailThreads = (correspondence: readonly ThreadMessage[]) => {
     })
   );
 
-  const payload = messages.map(({ normalizeLine, ...message }) => ({
-    ...message,
-    normalized:
-      normalizeLine &&
-      callHelper<string[]>("callbackLines", message.body).map((line) =>
-        normalizeLine(line)
-      ),
-  }));
+  const payload = messages.map(({ normalizeLine, ...message }, at) => {
+    if (!normalizeLine) {
+      return message;
+    }
+
+    const lines = callHelper<string[]>("callbackLines", message.body);
+    const normalized = lines.map((line) => normalizeLine(line));
+    rememberNormalizedRows(messages, at, lines, normalized);
+
+    return { ...message, normalized };
+  });
 
   const result = callHelper<RawThreadResult>("createMailThreads", "", {
     messages: payload,

@@ -295,7 +295,7 @@ priv fn score_letter(source: str, mut doc: Document, first: u64, end: u64, reach
     if above > first {
         let v = trim_s(layout_text(source,doc.rows[above-1]))
         if v.len() <= 2048 && (ends_byte(v, ':') || ends_bytes(v, "：") ||
-            (row_request(lower_s(v)) && !ends_byte(v, '.')) || card_question(v)) { return }
+            (row_request(lower_s(v)) && !ends_byte(v, '.') && !ends_bytes(v, ".**")) || card_question(v)) { return }
     }
     let index = above
     for _ in 0..3 {

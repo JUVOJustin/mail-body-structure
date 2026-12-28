@@ -295,7 +295,7 @@ priv fn partial_address(source: str, mut doc: Document, index: std.json.Cursor,
     let peers = index.field("messages") ?? return false
     for k in 0..at {
         let peer = (peers.next_elem() ?? .None) ?? break
-        if k + 32 < at || (peer.str_or("author", "") ?? "") != author ||
+        if k + 32 < at || author_name(peer.str_or("author", "") ?? "") != author ||
             logo_mailbox(peer.str_or("from", "") ?? "") != mailbox { continue }
         let body = peer.str_or("body", "") ?? continue
         if body.len() > 32768 || body == source || !body.contains(last) || !body.contains(author) { continue }

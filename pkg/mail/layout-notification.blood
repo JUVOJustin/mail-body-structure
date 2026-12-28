@@ -146,12 +146,34 @@ priv fn fill_signature_gaps(mut doc: Document) {
         if doc.rows[i].kind != 1 || !doc.rows[i].blank || doc.rows[i].opaque { i += 1; continue }
         let first = i
         while i < end && doc.rows[i].blank && !doc.rows[i].opaque && doc.rows[i].kind == 1 { i += 1 }
+        // Whitespace between a folded row and quoted history cannot be a
+        // message. It stays with the row above it.
+        if first > 0 && i < end && doc.rows[first-1].kind != 1 && doc.rows[i].kind == 2 {
+            let above = doc.rows[first-1]
+            for j in first..i { doc.rows[j].kind = above.kind; doc.rows[j].proof = above.proof }
+            continue
+        }
         if (first > 0 && doc.rows[first-1].kind != 3) || (i < end && doc.rows[i].kind != 3) { continue }
         if first == 0 && i == end { continue }
         if first == 0 && doc.rows[i].proof != 0 { continue }
         let proof = if first == 0 { doc.rows[i].proof } else { doc.rows[first-1].proof }
         for j in first..i { doc.rows[j].kind = 3; doc.rows[j].proof = proof }
     }
+}
+
+test "original a gap between a closing and quoted history joins the signature" {
+    let doc = analyze("Agreed.\n\nKind regards\n\nKim Lake\n\nOn Monday, Lee wrote:\n> Earlier","",[])
+    assert doc.rows[1].kind == 1 && doc.rows[4].kind == 3 && doc.rows[5].kind == 3 && doc.rows[6].kind == 2
+}
+
+test "invariant a CRLF gap between adjacent history ranges stays quoted" {
+    let doc = analyze("Agreed.\r\n\r\nKim:\r\n\r\nPlease confirm.","",[Range { first: 2, end: 3, kind: 2, origin: 0 }, Range { first: 4, end: 5, kind: 2, origin: 0 }])
+    assert doc.rows[1].kind == 1 && doc.rows[2].kind == 2 && doc.rows[3].kind == 2 && doc.rows[4].kind == 2
+}
+
+test "counterexample a gap above history stays with the authored text" {
+    let doc = analyze("Agreed.\n\nOn Monday, Lee wrote:\n> Earlier\n\nSee you.","",[])
+    assert doc.rows[1].kind == 1 && doc.rows[2].kind == 2 && doc.rows[4].kind == 1 && doc.rows[5].kind == 1
 }
 
 test "original a device signer remains separate from an automated company footer" {

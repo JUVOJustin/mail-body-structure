@@ -47,6 +47,8 @@ priv struct Document {
     peers: bool = true
     conflict: bool = false
     unmatched: u64 = 0
+    // The first row of a complete copy that has unmatched text below it.
+    review: u64 = 0
     limit: u64 = 8
     layout: bool = true
     nested_mail: bool = false
@@ -252,10 +254,13 @@ priv fn signatures(source: str, mut doc: Document, owner: str, layout: bool) {
     while i < n {
         let row = doc.rows[i]
         if row.intro != 0 && doc.headers[row.intro-1].forward {
-            // An unruled pasted envelope can still end before an explicit
-            // signature or client footer. Do not infer a signer inside it.
-            if doc.headers[row.intro-1].format == 0 || starts_bytes(line(source,row), "--") { break }
+            // A pasted envelope can still end before an explicit signature or
+            // client footer. Do not infer a signer inside it. A rule that
+            // the client put above the fields belongs to the forward itself.
+            if doc.headers[row.intro-1].format == 0 || signature_delimiter(sub_str(source, row.start, row.stop)) { break }
             in_forward = true
+            i = std.num.max(i+1,doc.headers[row.intro-1].body)
+            continue
         }
         if row.opaque || row.kind != 1 || row.level != 0 || row.blank {
             i += 1
@@ -802,7 +807,7 @@ priv fn analyze_context(source: str, options: [u8], ranges: [Range], allow_neste
     for r in ranges { supplied.push(r) }
     for r in supplied { apply_range(source, mut doc, r) }
     if !options.is_empty() && (!doc.headers.is_empty() || has_byte(source, '>')) {
-        if conversation is .Some(thread) { refine(source, mut doc, thread,options,table) }
+        if conversation is .Some(thread) { refine_thread(source, mut doc, thread,options,table) }
     }
     signatures(source, mut doc, owner, layout)
     if layout || !owner.is_empty() { bare_card(source, mut doc, owner) }
@@ -849,7 +854,19 @@ priv fn analyze_context(source: str, options: [u8], ranges: [Range], allow_neste
         contact_context(source,mut doc)
         late_card(source,mut doc)
     }
-    if layout && supplied.is_empty() && conversation is .None { layout_runs(source,mut doc,owner_address(owner)) }
+    if layout && supplied.is_empty() { layout_runs(source,mut doc,owner_address(owner)) }
+    if layout && !protected && supplied.is_empty() { signed_card(source,mut doc,owner) }
+    if layout && !protected && supplied.is_empty() && !owner.is_empty() {
+        unproven_card(source,mut doc)
+        closing_above_delimiter(source,mut doc)
+    }
+    if layout && !options.is_empty() && supplied.is_empty() {
+        if conversation is .Some(thread) {
+            if !owner.is_empty() { shown_rows(source,mut doc,thread,owner_address(owner)) }
+            repeated_name(source,mut doc,thread)
+        }
+    }
+    if doc.rows.len() > 5 { notice_below_history(source,mut doc) }
     fill_signature_gaps(mut doc)
     normalize_signature_gaps(mut doc)
     doc

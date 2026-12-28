@@ -183,7 +183,13 @@ priv fn emit_own(source: str, doc: Document, first: u64, end: u64, owner: str, m
     }
     if layout { layout_runs(source,mut body,owner_address(owner)) }
     fill_signature_gaps(mut body)
-    for i in 0..lead { body.rows[i].kind = 1; body.rows[i].proof = 0 }
+    // An empty marker below a deeper quote is no text of its own. It joins
+    // a signature that follows directly. Elsewhere the gap stays a message.
+    let joins = lead < n && first > 0 && rows[first].level > 0 && rows[first-1].level > rows[first].level && body.rows[lead].kind == 3
+    for i in 0..lead {
+        body.rows[i].kind = if joins { 3 } else { 1 }
+        body.rows[i].proof = if joins { body.rows[lead].proof } else { 0 }
+    }
     if layout && owner.is_empty() && rows[first].intro != 0 && doc.headers[rows[first].intro-1].forward {
         for i in 0..n {
             if body.rows[i].kind == 3 && signoff(row_line(source, body.rows, i)) {
@@ -327,11 +333,18 @@ priv fn emit_mail(source: str, doc: Document, first: u64, limit: u64, depth: u64
             while deeper < end && trim_s(line(source,rows[deeper])).is_empty() { deeper += 1 }
         }
         if deeper < end && rows[deeper].level > level {
+            // An empty marker at the parent's depth already belongs to the
+            // parent. It opens the parent's next section, not the deeper mail.
+            let gap = end
             for i in deeper + 1..end {
-                if rows[i].level > level || history_gap(source, rows[i]) { continue }
+                if rows[i].level > level { gap = end; continue }
+                if history_gap(source, rows[i]) {
+                    if level == 0 || rows[i].level != level { gap = end } else if gap == end { gap = i }
+                    continue
+                }
                 // A new header at the parent's depth starts a sibling
                 // within this quote. Only an own line splits the section.
-                if rows[i].intro == 0 && !inner_banner(source, rows[i]) { stop = i }
+                if rows[i].intro == 0 && !inner_banner(source, rows[i]) { stop = std.num.min(i, gap) }
                 break
             }
         }

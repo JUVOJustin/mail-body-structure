@@ -1,5 +1,44 @@
 namespace mail
 
+// An answer can continue a copied row. Compare each complete-word prefix
+// of at least twelve units, without punctuation that joins the addition.
+priv fn extends_row(prior: Set<str>, key: str) -> bool {
+    if key.len() > 4096 { return false }
+    let at = key.len()
+    let tries: u64 = 0
+    while at > 12 && tries < 256 {
+        at -= 1
+        if key.byte(at) != 32 { continue }
+        tries += 1
+        let end = at
+        while end > 0 {
+            let c = key.byte(end-1)
+            if c != 32 && c != 9 && c != ',' && c != ';' && c != ':' { break }
+            end -= 1
+        }
+        if units(sub_str(key,0,at)) >= 12 && end > 0 && (prior.contains(sub_str(key,0,end)) || prior.contains(sub_str(key,0,at))) { return true }
+    }
+    false
+}
+
+test "original answers appended to numbered questions stay visible" {
+    let source = "Answers below.\nFrom: Kim Lake <kim@dock.example>\nSent: Friday\nSubject: Form\n\nHello Lee,\n\n1\\. Does the form fail in every browser? Only on tablets.\n2\\. Is there a new cookie banner? Yes.\n\nThanks\nKim Lake"
+    let doc = analyze(source,"{\"thread\":{\"at\":1,\"index\":{\"lines\":[[\"hello lee,\",\"1. does the form fail in every browser?\",\"2. is there a new cookie banner?\",\"thanks\",\"kim lake\"]],\"messages\":[{\"body\":\"Hello Lee,\\n\\n1\\\\. Does the form fail in every browser?\\n2\\\\. Is there a new cookie banner?\\n\\nThanks\\nKim Lake\"}]}}}",[])
+    assert doc.rows[5].kind == 2 && doc.rows[7].kind == 1 && doc.rows[8].kind == 1 && doc.rows[11].kind == 2
+}
+
+test "invariant a comma and CRLF before an appended answer" {
+    let source = "Below.\r\nFrom: Kim Lake <kim@dock.example>\r\nSent: Friday\r\nCan we collect on Monday, no, Tuesday."
+    let doc = analyze(source,"{\"thread\":{\"at\":1,\"index\":{\"lines\":[[\"can we collect on monday\"]],\"messages\":[{\"body\":\"Can we collect on Monday\"}]}}}",[])
+    assert doc.rows[1].kind == 2 && doc.rows[3].kind == 1
+}
+
+test "counterexample a longer word does not extend an earlier row" {
+    let source = "Below.\nFrom: Kim Lake <kim@dock.example>\nSent: Friday\nPlease collect the boxes."
+    let doc = analyze(source,"{\"thread\":{\"at\":1,\"index\":{\"lines\":[[\"please collect the box\"]],\"messages\":[{\"body\":\"Please collect the box\"}]}}}",[])
+    assert doc.unmatched == 0 && doc.rows[3].kind == 2
+}
+
 // With no complete copy, require earlier correspondence to anchor at
 // least half of the substantive rows. Short greetings cannot establish
 // the match. Unmatched long answers stay visible inside such a copy.
@@ -22,6 +61,7 @@ priv fn partial_history(source: str, mut doc: Document, first: u64, index: std.j
     }
     let known: Vec<bool> = []
     let positions: Vec<u64> = []
+    let extended: Vec<bool> = []
     for i in first..n {
         let row = doc.rows[i]
         if row.opaque || row.intro != 0 || row.level != 0 || row.kind != 2 { return }
@@ -30,6 +70,7 @@ priv fn partial_history(source: str, mut doc: Document, first: u64, index: std.j
         let key = line_key(text)
         let seen = prior.contains(key)
         known.push(seen)
+        extended.push(!seen && extends_row(prior,key))
         positions.push(i)
     }
     let candidate: u64 = 0
@@ -52,7 +93,9 @@ priv fn partial_history(source: str, mut doc: Document, first: u64, index: std.j
         }
         if units(key) >= 12 && !inline_image(text) {
             candidate += 1
-            if known[j] { matched += 1 }
+            // An answer typed at the end of its question still proves that
+            // the question was copied. The changed row itself stays unknown.
+            if known[j] || extended[j] { matched += 1 }
         }
     }
     if matched == 0 || matched*2 < candidate { return }
@@ -104,12 +147,14 @@ priv fn identify_partial(source: str, mut doc: Document, thread: std.json.Cursor
     let work: u64 = 0
     let best: u64 = 0
     let id = ""
-    for _ in 0..at {
+    let renamed = (try thread.field("normalized")) is .Ok(_)
+    for position in 0..at {
         let prior = (stream.next_elem() ?? .None) ?? break
         let sender = lower_s(prior.str_or("from","") ?? "")
         if !owner.is_empty() && !sender.is_empty() && owner != sender { continue }
         let body = prior.str_or("body","") ?? continue
         if body.is_empty() || body.len() > 262144 { continue }
+        if renamed { body = normalized_text(body,thread,position) }
         if work >= 262144 { break }
         let score = copy_score(source,doc.rows,h,owner,body,rows_of(body),mut work)
         if score > best {
