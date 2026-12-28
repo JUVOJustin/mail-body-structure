@@ -1,0 +1,18 @@
+namespace mail_wasm
+
+priv extern service ResultSink {
+    fn emit(value: [u8]) = "mail_result"
+}
+
+@export("mail_parse")
+pub fn parse(kind: u32, bytes: [u8], options: [u8], mut dest: [u8]) -> u32 {
+    if kind == mail.OP_PREPARE_CONTEXT {
+        return mail.prepare_handle(options, mut dest)
+    }
+    let source = std.text.from_utf8_slice(bytes) ?? return 0
+    let out = std.bytes.Bytes.with_capacity(512 + source.len() + std.num.min(source.len(), 65536))
+    if !mail.dispatch(kind, source, options, mut out) { return 0 }
+    let result = out.view_of()
+    provide { ResultSink } { ResultSink.emit(result) }
+    result.len().to_u32()
+}

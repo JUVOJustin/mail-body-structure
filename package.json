@@ -1,6 +1,6 @@
 {
   "name": "mail-body-structure",
-  "version": "0.15.0",
+  "version": "0.16.0",
   "description": "Parse, quote and render email bodies as HTML, plain text and extensible Markdown, with source-addressable mail sections.",
   "license": "MIT",
   "repository": {
@@ -10,10 +10,19 @@
   "files": [
     "dist",
     "docs/reference.md",
+    "licenses",
+    "LICENSE",
     "README.md"
   ],
   "type": "module",
   "sideEffects": false,
+  "imports": {
+    "#mail-module": {
+      "workerd": "./dist/worker.js",
+      "node": "./dist/node.js",
+      "default": "./dist/browser.js"
+    }
+  },
   "exports": {
     ".": {
       "types": "./dist/index.d.ts",
@@ -42,6 +51,10 @@
     "./body/markdown": {
       "types": "./dist/body/markdown.d.ts",
       "import": "./dist/body/markdown.js"
+    },
+    "./mail.wasm": {
+      "types": "./dist/mail.wasm.d.ts",
+      "default": "./dist/mail.wasm"
     }
   },
   "publishConfig": {
@@ -49,29 +62,24 @@
     "registry": "https://registry.npmjs.org"
   },
   "scripts": {
-    "build": "tsc -p tsconfig.json --emitDeclarationOnly && tsc -p tsconfig.json --declaration false --removeComments && node scripts/pack-dist.mjs",
-    "prepare": "lefthook install && pnpm run build",
+    "build": "node scripts/build.mjs",
+    "prepare": "lefthook install",
     "prepack": "pnpm run build",
-    "check": "ultracite check && tsc --noEmit && tsc -p tsconfig.test.json",
-    "test": "vitest run",
+    "check": "node scripts/catalog.mjs --check && blood check --frozen && blood lint --frozen && ultracite check && tsc --noEmit && tsc -p tsconfig.test.json",
     "fix": "ultracite fix",
-    "test:changed": "vitest run --passWithNoTests --changed",
-    "test:coverage": "vitest run --coverage --exclude \"**/*linear-time.test.ts\" --exclude \"**/node_modules/**\""
-  },
-  "dependencies": {
-    "marked": "18.4.1",
-    "parse5": "8.1.1"
+    "test": "pnpm run test:blood && pnpm run test:js",
+    "test:blood": "blood test --frozen --engine native",
+    "test:js": "node --test test/js/*.test.ts"
   },
   "devDependencies": {
     "@interfere/landmines": "0.1.1",
     "@types/node": "24.19.5",
-    "@vitest/coverage-v8": "5.1.2",
+    "binaryen": "134.0.0",
     "lefthook": "2.2.4",
     "oxfmt": "0.82.0",
     "oxlint": "1.97.0",
     "typescript": "7.0.2",
-    "ultracite": "8.3.2",
-    "vitest": "5.1.2"
+    "ultracite": "8.3.2"
   },
   "engines": {
     "node": ">=22.18.0"

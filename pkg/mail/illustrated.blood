@@ -1,0 +1,321 @@
+namespace mail
+
+// Accept only a row of linked images or each image immediately followed by
+// its visible destination. An added caption, correction or answer vetoes it.
+priv fn illustrated_links(text: str) -> bool {
+    if text.len() > 4096 { return false }
+    let at: u64 = 0
+    let links: u64 = 0
+    while at < text.len() {
+        if whitespace(text.byte(at)) { at += 1; continue }
+        let linked = starts_bytes(from_str(text, at), "[![")
+        if linked { at += 1 }
+        if !starts_bytes(from_str(text, at), "![") { return false }
+        let cut = text.find_from("](", at + 2) ?? return false
+        let image_end = text.find_from(")", cut + 2) ?? return false
+        if image_end <= cut + 2 { return false }
+        at = image_end + 1
+        let label: u64 = 0
+        if !linked {
+            while at < text.len() && whitespace(text.byte(at)) { at += 1 }
+            if at >= text.len() || text.byte(at) != '[' { return false }
+            label = at + 1
+            at = text.find_from("](", label) ?? return false
+        }
+        if !starts_bytes(from_str(text, at), "](") { return false }
+        let end = text.find_from(")", at + 2) ?? return false
+        let url = sub_str(text, at + 2, end)
+        if !web(url) || has_byte(url, ' ') || (label != 0 && sub_str(text, label, at) != url) { return false }
+        at = end + 1
+        links += 1
+    }
+    links >= 2
+}
+
+priv fn illustrated_rule(s: str) -> bool {
+    if s.len() < 3 { return false }
+    let start = if starts_byte(s, '\\') { 1u64 } else { 0u64 }
+    for i in start..s.len() {
+        let c = s.byte(i)
+        if c != '-' && c != '=' && c != '_' { return false }
+    }
+    true
+}
+
+// Require a corporate identity and registry evidence before accepting any
+// additional linked policy paragraphs. Unknown fields invalidate the block.
+priv fn illustrated_legal(source: str, rows: [Row], first: u64, end: u64) -> bool {
+    let identity = false
+    let registered = false
+    let closed = false
+    let address = false
+    for i in first + 1..end {
+        let row = rows[i]
+        if row.opaque || row.level != 0 || row.intro != 0 { return false }
+        if row.blank { continue }
+        let text = trim_s(line(source, row))
+        if text.len() > 1024 || has_byte(text, '?') || has_bytes(text, "？") { return false }
+        if illustrated_rule(text) {
+            if closed || !identity || !registered { return false }
+            closed = true
+            continue
+        }
+        let lower = lower_s(text).trim_matches("*")
+        if closed {
+            if !has_bytes(text, "](http") || !notice_contains(lower, POLICYPAGE, false) ||
+                !has_term(CONFIDENTIALITY_WORDS, lower) || !has_term(ADDRESSEE_WORDS, lower) { return false }
+        } else if company(lower) { identity = true }
+        else if legal_row(text) || (has_byte(lower, '-') && registered_number(lower.replace("-", ""))) { if digit(text) { registered = true } }
+        else if identity && digit(text) && text.len() < 100 && !authored(text) && !speech(text) &&
+            !notice_request(lower) && !notice_contains(lower, MARKETINGCORRECTION, false) { address = true }
+        else { return false }
+    }
+    identity && registered && address && closed
+}
+
+priv fn illustrated_peer(source: str, rows: [Row], first: u64, end: u64, thread: std.json.Cursor) -> u32 {
+    let at = thread.u64_or("at", 0) ?? return 0
+    let sender = thread.str_or("from", "") ?? return 0
+    if sender.is_empty() { return 0 }
+    let index = thread.field("index") ?? return 0
+    let key = thread_image(index, at)
+    let legal = trim_s(sub_str(source, rows[first].start, rows[end].start))
+    let evidence: u32 = 0
+    for candidate in sender_peers(index,at,sender,false) {
+        let k = candidate.at
+        let records = candidate.records
+        let item = (records.next_elem() ?? .None) ?? continue
+        let body = item.str_or("body", "") ?? continue
+        if body.len() > 262144 || body == source { continue }
+        if !body.contains(legal) { continue }
+        if k < at {
+            if !key.is_empty() && key == thread_image(index, k) { return 3 }
+            evidence = 2
+        } else { evidence = std.num.max(evidence, 1) }
+    }
+    evidence
+}
+
+@inline(never)
+priv fn illustrated_card(source: str, mut doc: Document, owner: str, options: [u8]) {
+    let n = doc.rows.len() - 1
+    let end = n
+    while end > 0 && doc.rows[end - 1].kind == 2 { end -= 1 }
+    let site = end
+    let image = end
+    let first = end
+    for i in end - std.num.min(end, 48)..end {
+        let row = doc.rows[i]
+        if row.opaque || row.level != 0 || row.intro != 0 || row.blank { continue }
+        let text = trim_s(line(source, row))
+        if !starts_bytes(text, "[![") && !starts_bytes(text, "![") { continue }
+        if !illustrated_links(text) { continue }
+        let prior = social_previous(doc.rows, i)
+        if prior == i || doc.rows[prior].opaque || doc.rows[prior].level != 0 { continue }
+        let links = lower_s(row_line(source, doc.rows, prior).trim())
+        if social_site(links, owner).is_empty() { continue }
+        let rule = i + 1
+        while rule < end && doc.rows[rule].blank { rule += 1 }
+        if rule == end || !illustrated_rule(trim_s(row_line(source, doc.rows, rule))) { continue }
+        site = prior
+        image = i
+        first = rule
+        break
+    }
+    if site == end || !illustrated_legal(source, doc.rows, first, end) { return }
+    let before = social_previous(doc.rows, site)
+    let strong = doc.rows[site].kind == 3 && doc.rows[site].proof == 0
+    let above = trim_s(row_line(source, doc.rows, before))
+    if !strong && (!doc.layout || before == site || ends_byte(above, ':') || ends_byte(above, '?') ||
+        ends_bytes(above, "？") || notice_request(lower_s(above))) { return }
+    let evidence: u32 = 0
+    if !strong && !options.is_empty() {
+        if (try std.json.Cursor.new(options).field("thread")) is .Ok(thread) {
+            evidence = illustrated_peer(source, doc.rows, first, end, thread)
+        }
+    }
+    let known = if strong { site } else if evidence == 3 { image } else if evidence == 2 { first } else { end }
+    for i in site..end {
+        doc.rows[i].kind = 3
+        doc.rows[i].proof = if i >= known { 0 } else if evidence == 1 { 3 } else { 1 }
+    }
+}
+
+// Officer names may continue onto subsequent rows after a comma.
+priv fn listed_people(text: str) -> bool {
+    let count: u64 = 0
+    for part in text.split(" ") {
+        if part.is_empty() { continue }
+        let name = part.trim_matches(",").trim_matches(".")
+        if !personal_name(name) { return false }
+        count += 1
+        if count > 36 { return false }
+    }
+    count > 0
+}
+
+priv fn policy_line(text: str) -> bool {
+    if text.len() > 900 || !has_bytes(text, "](http") || has_byte(text, '?') { return false }
+    let plain = lower_s(client_label(text))
+    notice_contains(plain, POLICYLINKLEAD, false) && notice_contains(plain, POLICYPAGE, false) &&
+        !notice_contains(plain, MARKETINGCORRECTION, false)
+}
+
+// Classify the enclosed company block before connecting it to a nearby
+// campaign. Neither an isolated rule nor a lone registry label is decisive.
+@inline(never)
+priv fn ruled_card(source: str, mut doc: Document, owner: str) {
+    let n = doc.rows.len() - 1
+    let start = n
+    let rule = n
+    let close = n
+    for i in n - std.num.min(n, 96)..n {
+        let row = doc.rows[i]
+        if row.opaque || row.level != 0 || row.intro != 0 || row.kind == 2 {
+            start = n
+            rule = n
+            close = n
+            continue
+        }
+        if row.kind == 3 && start == n { start = i }
+        if start == n || row.blank { continue }
+        if !illustrated_rule(trim_s(line(source, row))) { continue }
+        if rule == n { rule = i } else if close == n { close = i } else { return }
+    }
+    if close == n || rule <= start || close - rule > 32 || doc.rows[n].unit - doc.rows[start].unit > 10000 { return }
+    if !signoff(trim_s(row_line(source, doc.rows, start))) { return }
+    let company_name = false
+    let registered = false
+    let officer = false
+    let more = false
+    for i in rule + 1..close {
+        if doc.rows[i].blank { continue }
+        let value = trim_s(row_line(source, doc.rows, i))
+        if value.len() > 512 || has_byte(value, '?') || has_bytes(value, "？") { return }
+        let lower = lower_s(value).trim_matches("*")
+        if notice_contains(lower, MARKETINGCORRECTION, false) || notice_request(lower) { return }
+        let colon = find_byte(lower, ':') ?? lower.len()
+        if company(lower) { company_name = true }
+        else if registered_number(lower) { registered = true }
+        else if notice_contains(lower, CORPORATESEAT, true) && !authored(value) { continue }
+        else if colon < value.len() && value.byte(colon) == ':' && notice_exact(sub_str(lower, 0, colon), OFFICER) &&
+            listed_people(trim_s(from_str(value, colon + 1))) {
+            officer = true
+            more = ends_byte(value, ',')
+        } else if more && listed_people(value) { more = ends_byte(value, ',') }
+        else { return }
+    }
+
+    let mailbox = n
+    let phone = n
+    let company_at = n
+    let web_at = n
+    let post = n
+    let question = n
+    let promo = n
+    let prior = start
+    let sender = logo_mailbox(owner)
+    for i in start + 1..rule {
+        if doc.rows[i].blank { continue }
+        let value = trim_s(row_line(source, doc.rows, i))
+        if value.len() > 1800 { return }
+        if ends_byte(value, '?') || ends_bytes(value, "？") { question = i; prior = i; continue }
+        if has_byte(value, '@') && lower_s(value) == sender { mailbox = i }
+        else if starts_bytes(value, "www.") || web(value) { web_at = i }
+        else if telephone(value) && phone_label(value) { phone = i }
+        else if company(value) { company_at = i }
+        else if postal_locality(value) { post = i }
+        else if doc.rows[i].kind == 3 { prior = i; continue }
+        else if campaign_row(value) != 0 {
+            if promo == n { promo = prior + 1 }
+            continue
+        } else if !digit(value) || authored(value) || notice_request(lower_s(value)) || value.len() > 100 { return }
+        if promo != n { return }
+        prior = i
+    }
+    if mailbox == n || phone == n || web_at == n || company_at == n || post == n { return }
+    if question != n && (question >= mailbox || question >= web_at || question >= rule) { return }
+    if !company_name || !registered || !officer {
+        if promo == n && doc.rows[prior].kind == 3 {
+            for i in prior + 1..rule {
+                doc.rows[i].kind = 3
+                doc.rows[i].proof = doc.rows[prior].proof
+            }
+        }
+        return
+    }
+    let after = close + 1
+    let last = close
+    let social = n
+    let correction = n
+    for i in close + 1..n {
+        if doc.rows[i].blank { continue }
+        let value = trim_s(row_line(source, doc.rows, i))
+        if after == close + 1 && policy_line(value) { last = i; continue }
+        let kind = campaign_row(value)
+        if kind == 0 {
+            if !has_byte(value, '?') && !has_bytes(value, "？") && i + 1 == n && last > close && notice_contains(lower_s(value), MARKETINGCORRECTION, false) {
+                correction = i
+                break
+            }
+            return
+        }
+        if kind == 3 { social = i }
+        after = i + 1
+    }
+    if correction != n {
+        for i in close..correction { doc.rows[i].kind = 3; doc.rows[i].proof = 1 }
+        return
+    }
+    let campaign = if promo < n { promo } else if after > close + 1 { last + 1 } else { n }
+    let proof = doc.rows[start].proof
+    if question != n { proof = 1 }
+    else if proof == 1 && mailbox > phone && web_at > mailbox && post < phone { proof = 4 }
+    for i in start..n {
+        if question != n && i < mailbox {
+            doc.rows[i].kind = 1
+            doc.rows[i].proof = 0
+            continue
+        }
+        doc.rows[i].kind = 3
+        doc.rows[i].proof = if i >= campaign { 1 } else if company_at > phone && i >= company_at && proof == 0 { 2 } else { proof }
+    }
+    if campaign < n && proof == 1 { doc.rows[campaign].boundary = true }
+    if social != n && campaign < social { doc.rows[social].boundary = true }
+}
+
+test "original linked logo strip above company register and privacy terms" {
+    let source = "It is confirmed.\n\n[www.birch.example](https://www.birch.example/)\n[![logo](cid:logo)](https://birch.example/) [![profile](cid:social)](https://network.example/birch)\n--------\nBirch Press Ltd\nBirch Lane 2\nRegister court: 1234\n---------\nConfidential for the intended recipient. [Privacy policy](https://birch.example/privacy)."
+    let doc = analyze(source, "{\"from\":\"press@birch.example\"}", [])
+    assert doc.rows[0].kind == 1 && doc.rows[2].proof == 1 && doc.rows[9].proof == 1
+}
+
+test "invariant explicit footer with separate image and link" {
+    let source = "Confirmed.\n\n-- \n[www.birch.example](https://www.birch.example/)\n![logo](cid:logo) [https://birch.example/](https://birch.example/) ![profile](cid:social) [https://network.example/birch](https://network.example/birch)\n--------\nBirch Press Ltd\nBirch Lane 2\nRegister court: 1234\n---------"
+    let doc = analyze(source, "{\"from\":\"press@birch.example\"}", [])
+    assert doc.rows[0].kind == 1 && doc.rows[3].kind == 3 && doc.rows[9].kind == 3
+}
+
+test "counterexample explicit request for review protects an illustrated example" {
+    let source = "Could you review this?\n\n[www.birch.example](https://www.birch.example/)\n[![logo](cid:logo)](https://birch.example/) [![profile](cid:social)](https://network.example/birch)\n--------\nBirch Press Ltd\nBirch Lane 2\nRegister court: 1234\n---------"
+    let doc = analyze(source, "{\"from\":\"press@birch.example\"}", [])
+    assert doc.rows[0].kind == 1 && doc.rows[2].kind == 1 && doc.rows[8].kind == 1
+}
+
+test "original signed contact card with newsletter and complete registry" {
+    let source = "It is confirmed.\n\nBest regards,\nAda Moss\nBirch Press Ltd\nBirch Lane 23\n12345 Birch\nTel: +1 202 555 0134\nada@birch.example\nwww.birch.example\n\nOur [newsletter](https://birch.example/news).\n--------\nBirch Press Ltd\nRegister court: 1234\nManaging director: Ada Moss\n--------"
+    let doc = analyze(source, "{\"from\":\"ada@birch.example\"}", [])
+    assert doc.rows[0].kind == 1 && doc.rows[11].proof == 1 && doc.rows[16].proof == 1
+}
+
+test "invariant company and officers precede the registry number" {
+    let source = "It is confirmed.\n\nBest regards,\nAda Moss\nBirch Press Ltd\nBirch Lane 23\n12345 Birch\nTel: +1 202 555 0134\nada@birch.example\nwww.birch.example\n\nOur [newsletter](https://birch.example/news).\n--------\nBirch Press Ltd\nManaging director: Ada Moss,\nJo Reed\nRegister court: 1234\n--------"
+    let doc = analyze(source, "{\"from\":\"ada@birch.example\"}", [])
+    assert doc.rows[0].kind == 1 && doc.rows[11].proof == 1 && doc.rows[17].proof == 1
+}
+
+test "counterexample question inside a legal block rejects the tail" {
+    let source = "It is confirmed.\n\nBest regards,\nAda Moss\nBirch Press Ltd\nBirch Lane 23\n12345 Birch\nTel: +1 202 555 0134\nada@birch.example\nwww.birch.example\n\nOur [newsletter](https://birch.example/news).\n--------\nBirch Press Ltd\nIs this correct?\nRegister court: 1234\nManaging director: Ada Moss\n--------"
+    let doc = analyze(source, "{\"from\":\"ada@birch.example\"}", [])
+    assert doc.rows[0].kind == 1 && doc.rows[11].kind == 1 && doc.rows[14].kind == 1
+}

@@ -1,0 +1,619 @@
+namespace mail
+
+// Output stays in Blood, including values, nested mails and optional fields.
+priv fn prop(mut out: std.bytes.Bytes, key: str, value: str) {
+    if !value.is_empty() {
+        out.push_bytes(",\"")
+        out.push_str(key)
+        out.push_bytes("\":")
+        std.json.push_str(mut out, value)
+    }
+}
+
+priv fn bounds(mut out: std.bytes.Bytes, start: u64, end: u64) {
+    out.push_bytes(",\"start\":")
+    out.push_u64(start)
+    out.push_bytes(",\"end\":")
+    out.push_u64(end)
+}
+
+priv fn part(mut out: std.bytes.Bytes, kind: u32, start: u64, end: u64, text: str, proof: u32) {
+    out.push_bytes("{\"type\":\"")
+    out.push_str(if kind == 1 { "message" } else if kind == 2 { "quote" } else if kind == 3 { "signature" } else { "mail" })
+    out.push_byte('"')
+    bounds(mut out, start, end)
+    out.push_bytes(",\"value\":")
+    std.json.push_str(mut out, text)
+    if proof != 0 {
+        prop(mut out, "signatureEvidence", match proof {
+            1 => "layout"
+            2 => "position"
+            3 => "recurring"
+            _ => "sender"
+        })
+    }
+}
+
+priv fn mail_fields(mut out: std.bytes.Bytes, forward: bool, depth: u64, level: u64, more: bool) {
+    prop(mut out, "kind", if forward { "forward" } else { "history" })
+    out.push_bytes(",\"depth\":")
+    out.push_u64(depth)
+    out.push_bytes(",\"quoteDepth\":")
+    out.push_u64(level)
+    if more { out.push_bytes(",\"continues\":true") }
+}
+
+priv fn open_header(mut out: std.bytes.Bytes, format: u32, start: u64, end: u64) {
+    out.push_bytes(",\"header\":{\"format\":\"")
+    out.push_str(if format == 1 { "attribution" } else if format == 2 { "banner" } else { "header" })
+    out.push_byte('"')
+    bounds(mut out, start, end)
+}
+
+priv fn sender(mut out: std.bytes.Bytes, raw: str) {
+    if raw.is_empty() || raw.len() > 400 { return }
+    let left = find_byte(raw, '<') ?? raw.len()
+    let right = raw.rfind(">") ?? 0
+    let name = ""
+    let address = ""
+    if left < raw.len() && right == 0 {
+        name = sub_str(raw, 0, left).trim()
+        address = from_str(raw, left+1).trim()
+    } else if left < right {
+        name = sub_str(raw, 0, left).trim()
+        address = sub_str(raw, left + 1, right).trim()
+    } else if has_byte(raw, '@') {
+        address = reply_owner(raw)
+        if (try raw.rfind(" ")) is .Ok(at) { name = sub_str(raw, 0, at).trim() }
+    }
+    else { name = raw.clone() }
+    let valid = has_byte(address, '@') && has_byte(address, '.') && !has_byte(address, ' ')
+    if !valid && name.len() < 2 { return }
+    out.push_bytes(",\"from\":{")
+    if name.len() >= 2 {
+        out.push_bytes("\"name\":")
+        std.json.push_str(mut out, name.trim_matches("\""))
+        if valid { out.push_byte(',') }
+    }
+    if valid {
+        out.push_bytes("\"mailbox\":")
+        std.json.push_str(mut out, lower_s(address))
+    }
+    out.push_byte('}')
+}
+
+priv fn emit_part(source: str, rows: [Row], first: u64, end: u64, kind: u32, proof: u32, mut out: std.bytes.Bytes) {
+    part(mut out, kind, rows[first].unit, rows[end].unit, sub_str(source, rows[first].start, rows[end].start), proof)
+}
+
+priv fn reply_owner(value: str) -> str {
+    if !has_byte(value, '@') || value.len() > 400 { return "" }
+    let left = find_byte(value, '<') ?? value.len()
+    let right = value.rfind(">") ?? 0
+    if left < right { return lower_s(trim_s(sub_str(value, left + 1, right))) }
+    let space = value.rfind(" ") ?? 0
+    lower_s(trim_s(from_str(value, space)))
+}
+
+// Reuse signature detection over the mail's own rows. Only the small row
+// descriptors are copied. Source offsets stay absolute; no body is rebuilt.
+priv fn emit_own(source: str, doc: Document, first: u64, end: u64, owner: str, more: bool, isolated: bool, mut out: std.bytes.Bytes) {
+    let rows = doc.rows.view_of()
+    let n = end - first
+    let layout = doc.layout && !isolated
+    let body = Document { rows: Vec.with_capacity<Row>(n + 1), layout, nested_mail: true }
+    for i in first..end {
+        let row = rows[i]
+        row.start = row.content
+        row.level = 0
+        row.intro = 0
+        row.kind = 1
+        row.proof = 0
+        row.blank = trim_s(line(source, row)).is_empty()
+        body.rows.push(row)
+    }
+    body.rows.push(rows[end])
+    // Blank quote markers and a leading deeper quote are not authored
+    // prose. Resolve a leading named sign-off against this mail's sender
+    // before applying rules which require a preceding paragraph.
+    let lead: u64 = 0
+    while lead < n && body.rows[lead].blank { lead += 1 }
+    if layout && !owner.is_empty() && lead < n && signoff(line(source,body.rows[lead])) {
+        layout_closing(source,mut body,lead,n,owner)
+    }
+    signatures(source, mut body, owner, layout)
+    if layout || !owner.is_empty() {
+        let plain_tail = true
+        for i in 0..n { if body.rows[i].kind == 3 { plain_tail = false; break } }
+        bare_card(source, mut body, owner)
+        let question = false
+        let evidence: u32 = 0
+        for i in 0..n {
+            if body.rows[i].kind == 1 && !body.rows[i].blank {
+                let v = trim_s(row_line(source, body.rows, i))
+                question = ends_byte(v, '?') || ends_bytes(v, "？")
+            }
+            if body.rows[i].proof == 4 && (more || (plain_tail && question && !starts_bytes(row_line(source, body.rows, n-1), "www."))) { body.rows[i].proof = 1 }
+            if !layout && body.rows[i].proof == 1 { body.rows[i].kind = 1; body.rows[i].proof = 0 }
+            if body.rows[i].blank && evidence > 0 && rows[end].intro != 0 {
+                body.rows[i].kind = 3
+                body.rows[i].proof = evidence
+            }
+            evidence = if body.rows[i].kind == 3 { body.rows[i].proof } else { 0 }
+        }
+    }
+    if layout {
+        linked_card(source, mut body, owner)
+        if n >= 8 { inner_brand(source, mut body) }
+        if n >= 4 && has_bytes(sub_str(source, rows[first].start, rows[end].start), "•") {
+            for i in 0..n-3 {
+                if body.rows[i].opaque || body.rows[i + 1].opaque || body.rows[i].blank || body.rows[i + 1].blank { continue }
+                if !signoff(trim_s(row_line(source, body.rows, i))) || !team_label(row_line(source, body.rows, i + 1)) { continue }
+                let stop = department_stop(source, body.rows, i, n, true)
+                for j in i..stop { body.rows[j].kind = 3; body.rows[j].proof = 1 }
+            }
+        }
+    }
+    if layout && body.rows[n - 1].kind == 1 {
+        let closing = closing_at(source, rows, if more && first > 0 { first - 1 } else { first }, end)
+        if closing == end { closing = expanded_contact(source, rows, first, end) }
+        if closing == end { closing = registered_closing(source, body.rows, n) + first }
+        for i in closing..end {
+            body.rows[i - first].kind = 3
+            body.rows[i - first].proof = 1
+        }
+    }
+    // A role alone can look like a personal name to the short closing
+    // scan. Leave title-only and gratitude pairs to the shared closing
+    // pass, which requires a signer and preserves inline replies.
+    let stop = layout_trim(body.rows,0,n)
+    if stop > 1 && body.rows[stop-1].proof == 1 {
+        let before = layout_trim(body.rows,0,stop-1)
+        if before > 0 && body.rows[before-1].proof == 1 {
+            let form = closing_kind(line(source,body.rows[before-1]))
+            let title = false
+            if form == 1 || form == 2 {
+                let raw = line(source,body.rows[stop-1]).trim()
+                title = signer_kind(raw,line_features(raw,stop-1)) == 2
+            }
+            if form == 3 || title {
+                for i in before-1..n { body.rows[i].kind = 1; body.rows[i].proof = 0 }
+            }
+        }
+    }
+    if layout { layout_runs(source,mut body,owner_address(owner)) }
+    fill_signature_gaps(mut body)
+    for i in 0..lead { body.rows[i].kind = 1; body.rows[i].proof = 0 }
+    if layout && owner.is_empty() && rows[first].intro != 0 && doc.headers[rows[first].intro-1].forward {
+        for i in 0..n {
+            if body.rows[i].kind == 3 && signoff(row_line(source, body.rows, i)) {
+                for j in i..n {
+                    if body.rows[j].kind != 3 { break }
+                    body.rows[j].proof = 1
+                }
+                break
+            }
+        }
+    }
+    for card in doc.copies {
+        if card.first >= end || card.end <= first { continue }
+        for i in std.num.max(first, card.first)..std.num.min(end, card.end) {
+            body.rows[i - first].kind = card.kind
+            body.rows[i - first].proof = card.origin
+        }
+    }
+    let at: u64 = 0
+    while at < n {
+        let row = body.rows[at]
+        let stop = at + 1
+        while stop < n && body.rows[stop].kind == row.kind && body.rows[stop].proof == row.proof && !body.rows[stop].boundary { stop += 1 }
+        if at != 0 { out.push_byte(',') }
+        emit_part(source, rows, first + at, first + stop, row.kind, row.proof, mut out)
+        out.push_byte('}')
+        at = stop
+    }
+}
+
+// One mail can have several quoted runs, separated by the author's answers.
+// A reply header opens history at its body's depth. A shallower line closes
+// the mail and can introduce a sibling. Both quote depth and count are capped.
+// Inline answers can interrupt a chain of quotes. Only mail still
+// open at the end of the last history section can supply a sender.
+@derive(Copy)
+priv struct OpenMail {
+    level: u64
+    header: u64
+}
+
+priv fn emit_mail(source: str, doc: Document, first: u64, limit: u64, depth: u64, continuing: bool, mut chain: Vec<OpenMail>, mut budget: u64, mut out: std.bytes.Bytes) -> u64 {
+    let rows = doc.rows.view_of()
+    let more = continuing
+    let head = first
+    while head < limit && rows[head].intro == 0 && trim_s(row_line(source, rows, head)).is_empty() { head += 1 }
+    let id = if head < limit { rows[head].intro } else { 0u64 }
+    let banner = head < limit && id == 0 && inner_banner(source, rows[head])
+    let body = if id != 0 { std.num.min(doc.headers[id - 1].body, limit) } else if banner { head + 1 } else { first }
+    let start = body
+    while start < limit && trim_s(row_line(source, rows, start)).is_empty() { start += 1 }
+    let level = if banner || (id != 0 && doc.headers[id - 1].format != 1) { rows[head].level }
+        else if start < limit { rows[start].level } else { rows[first].level }
+    let carry: u64 = 0
+    if more && id == 0 && !banner {
+        more = false
+        let i = chain.len()
+        while i > 0 {
+            i -= 1
+            if chain[i].level <= level {
+                level = chain[i].level
+                carry = chain[i].header
+                more = true
+                break
+            }
+        }
+    }
+    chain.truncate(depth-1)
+    chain.push(OpenMail { level, header: if carry != 0 { carry } else { id } })
+    let end = limit
+    budget -= 1
+    if level > 0 && budget > 0 {
+        for i in start..limit {
+            if rows[i].level < level && !history_gap(source, rows[i]) { end = i; break }
+        }
+    }
+    let owner = ""
+    emit_part(source, rows, first, end, 4, 0, mut out)
+    if id != 0 {
+        let h = doc.headers[id - 1]
+        if h.format != 0 {
+            let header_start = head
+            let marker = row_line(source, rows, head).trim()
+            if starts_bytes(marker, "___") && marker.trim_matches("_").is_empty() {
+                header_start += 1
+                while header_start < body && rows[header_start].blank { header_start += 1 }
+            }
+            open_header(mut out, h.format, rows[header_start].unit, rows[body].unit)
+            let raw = header_text(h.sender)
+            sender(mut out, raw)
+            owner = reply_owner(raw)
+            prop(mut out, "date", h.date)
+            prop(mut out, "to", h.recipient)
+            prop(mut out, "cc", h.cc)
+            prop(mut out, "subject", h.subject)
+            out.push_byte('}')
+        }
+        prop(mut out, "messageId", h.message_id)
+    } else if banner {
+        open_header(mut out, 2, rows[head].unit, rows[body].unit)
+        out.push_byte('}')
+    } else if more && carry != 0 {
+        let h = doc.headers[carry - 1]
+        owner = reply_owner(header_text(h.sender))
+        prop(mut out, "messageId", h.message_id)
+    }
+    mail_fields(mut out, depth == 1 && rows[first].kind == 1, depth, level, more && id == 0 && !banner)
+    out.push_bytes(",\"children\":[")
+    let at = body
+    let written = false
+    while at < end {
+        let next = at
+        while next < end {
+            let row = rows[next]
+            if row.level > level && trim_s(line(source, row)).is_empty() {
+                let below = next + 1
+                while below < end && trim_s(row_line(source, rows, below)).is_empty() { below += 1 }
+                if below == end || rows[below].level <= level { next = below; continue }
+            }
+            if (next != head && (row.intro != 0 || inner_banner(source, row))) || row.level > level { break }
+            next += 1
+        }
+        if next > at {
+            if at > body { out.push_byte(',') }
+            // History on both sides makes this a middle run. The same
+            // layout guard as layout_runs protects a possible inline answer.
+            chain.truncate(depth)
+            emit_own(source, doc, at, next, owner, more, written && next < end, mut out)
+            if !written {
+                for i in at..next {
+                    if !trim_s(line(source,rows[i])).is_empty() { written = true; break }
+                }
+            }
+        }
+        if next == end { break }
+        if next > body { out.push_byte(',') }
+        let stop = end
+        let deeper = next
+        if rows[next].intro != 0 && doc.headers[rows[next].intro-1].format == 1 {
+            deeper = std.num.min(end,doc.headers[rows[next].intro-1].body)
+            while deeper < end && trim_s(line(source,rows[deeper])).is_empty() { deeper += 1 }
+        }
+        if deeper < end && rows[deeper].level > level {
+            for i in deeper + 1..end {
+                if rows[i].level > level || history_gap(source, rows[i]) { continue }
+                // A new header at the parent's depth starts a sibling
+                // within this quote. Only an own line splits the section.
+                if rows[i].intro == 0 && !inner_banner(source, rows[i]) { stop = i }
+                break
+            }
+        }
+        emit_part(source, rows, next, stop, 2, 0, mut out)
+        if depth < doc.limit && budget > 0 {
+            out.push_bytes(",\"quoted\":[")
+            emit_mails(source, doc, next, stop, depth + 1, false, mut chain, mut budget, mut out)
+            out.push_byte(']')
+        }
+        out.push_byte('}')
+        at = stop
+    }
+    out.push_bytes("]}")
+    end
+}
+
+priv fn emit_mails(source: str, doc: Document, first: u64, end: u64, depth: u64, more: bool, mut chain: Vec<OpenMail>, mut budget: u64, mut out: std.bytes.Bytes) {
+    let at = first
+    while at < end && budget > 0 {
+        if at > first { out.push_byte(',') }
+        at = emit_mail(source, doc, at, end, depth, more && at == first, mut chain, mut budget, mut out)
+    }
+}
+
+priv fn document(source: str, doc: Document, links: Links, mut out: std.bytes.Bytes) {
+    out.push_bytes("{\"type\":\"document\",\"children\":[")
+    let rows = doc.rows.view_of()
+    let n = rows.len() - 1
+    let at: u64 = 0
+    let quoted = false
+    let chain: Vec<OpenMail> = []
+    let budget: u64 = 32
+    while at < n {
+        let kind = rows[at].kind
+        let end = at + 1
+        let forward = n
+        while end < n && !rows[end].boundary && rows[end].kind == kind && rows[end].proof == rows[at].proof { end += 1 }
+        if kind == 1 && doc.limit > 0 && budget > 0 && !doc.headers.is_empty() {
+            for i in at..end {
+                if rows[i].intro != 0 && doc.headers[rows[i].intro - 1].forward {
+                    if doc.headers[rows[i].intro - 1].format != 0 && earlier_envelope(source, rows, at, i) { break }
+                    forward = i
+                    break
+                }
+            }
+        }
+        if at != 0 { out.push_byte(',') }
+        emit_part(source, rows, at, end, kind, rows[at].proof, mut out)
+        if doc.limit != 0 && budget > 0 && (kind == 2 || forward < end) {
+            out.push_bytes(",\"quoted\":[")
+            emit_mails(source, doc, if kind == 2 { at } else { forward }, end, 1, quoted && kind == 2 && rows[at].intro == 0, mut chain, mut budget, mut out)
+            out.push_byte(']')
+            quoted = kind == 2
+        }
+        out.push_byte('}')
+        at = end
+    }
+    if !links.mentions.is_empty() {
+        out.push_bytes("],\"mentions\":[")
+        out.push_str(links.mentions)
+    }
+    out.push_bytes("]}")
+}
+
+priv fn compact(source: str, doc: Document, mut out: std.bytes.Bytes) {
+    let rows = doc.rows.view_of()
+    let n = rows.len() - 1
+    let start: u64 = 0
+    let hidden = false
+    let result = ""
+    for i in 0..=n {
+        if i < n && (rows[i].kind == 1 || rows[i].proof == 1 || rows[i].proof >= 3) { continue }
+        if i < n { hidden = true }
+        while start < i && rows[start].blank { start += 1 }
+        if start < i {
+            if !result.is_empty() { result.push("\n\n") }
+            result.push(sub_str(source, rows[start].start, rows[i].start).trim_end_view())
+        }
+        start = i + 1
+    }
+    if hidden { std.json.push_str(mut out, result) } else { out.push_bytes("null") }
+}
+
+priv fn test_nested(source: str) -> str {
+    let doc = analyze(source, "", [])
+    let output = std.bytes.Bytes.with_capacity(1024)
+    document(source, doc, plain_links(source, doc), mut output)
+    std.text.from_utf8_slice(output.view_of()) ?? ""
+}
+
+test "original nested sender card reuses the message signature rules" {
+    let text = test_nested("Now.\nOn May 2, Robin <robin@dock.example> wrote:\n> Done.\n>\n> Kind regards\n> Robin Lane\n> +44 20 7946 0101\n> robin@dock.example")
+    assert text.contains("\"type\":\"signature\"")
+}
+
+test "invariant nested mobile signature under a header" {
+    let text = test_nested("Now.\r\nFrom: Kim <kim@dock.example>\r\nSent: Friday\r\nDone.\r\n\r\nSent from my iPhone")
+    assert text.contains("\"type\":\"signature\"")
+}
+
+test "counterexample nested question following a closing" {
+    let text = test_nested("Now.\nOn May 2, Robin wrote:\n> Done.\n>\n> Kind regards\n> Can you call me tomorrow?")
+    assert !text.contains("\"type\":\"signature\"")
+}
+
+test "original shallower marker resumes the nested author" {
+    let text = test_nested("Now.\nOn May 2, Robin wrote:\n> Start\n>> Deeper\n> Answer.")
+    assert text.contains("\"value\":\"> Answer.\"")
+}
+
+test "invariant shallower marker after a double quote and CRLF" {
+    let text = test_nested("Now.\r\nOn May 2, Kim wrote:\r\n> Start\r\n> > > Earlier\r\n> Corrected.")
+    assert text.contains("\"value\":\"> Corrected.\"")
+}
+
+test "counterexample equal markers belong to one nested message" {
+    let text = test_nested("Now.\nOn May 2, Kim wrote:\n> Start\n> Earlier\n> Corrected.")
+    assert !text.contains("\"depth\":2")
+}
+
+test "original quoted team with a bullet separated address" {
+    let v = "Regards,\nThe Elm Team\nElm Ltd • Port Lane 11\n12345 Harbor • <https://elm.example/>"
+    assert department_stop(v, rows_of(v), 0, 4, true) == 4
+}
+
+test "invariant quoted team stops at another greeting" {
+    let v = "Regards,\r\nThe Elm Team\r\n\r\nElm Ltd • Port Lane 11\r\n12345 Harbor • <https://elm.example/>\r\n\r\nDear Alex,"
+    assert department_stop(v, rows_of(v), 0, 7, true) == 5
+}
+
+test "counterexample no quoted team extension across a question" {
+    let v = "Regards,\nThe Elm Team\nElm Ltd • Port Lane 11\nDid you move?\n12345 Harbor • <https://elm.example/>"
+    assert department_stop(v, rows_of(v), 0, 5, true) == 0
+}
+
+test "original an adjacent full name matches the nested author" {
+    let text = test_nested("Now.\nOn May 2, Robin <robin@dock.example> wrote:\n> Done?\n> Kind regards\n> Robin Lane")
+    assert text.contains("\"type\":\"signature\"") && !text.contains("signatureEvidence")
+}
+
+test "invariant adjacent full name and a dotted nested mailbox" {
+    let text = test_nested("Now.\r\nOn May 1, Kim <kim.dale@bay.example> wrote:\r\n> Confirmed.\r\n> Kind regards\r\n> Kim Dale")
+    assert text.contains("\"type\":\"signature\"") && !text.contains("signatureEvidence")
+}
+
+test "counterexample a different name only supplies layout evidence" {
+    let text = test_nested("Now.\nOn May 2, Robin <robin@dock.example> wrote:\n> Done?\n> Kind regards\n> Kim Dale")
+    assert text.contains("\"signatureEvidence\":\"layout\"")
+}
+
+test "original an unquoted answer resumes the parent after an inner attribution" {
+    let v = test_nested("Now.\nFrom: Kim <kim@bay.example>\nSent: Friday\nSubject: Re: Shipping\nAre the parts ready?\nOn May 2, Robin wrote:\n> When will the boxes arrive?\nTomorrow afternoon.")
+    assert v.contains("\"value\":\"Tomorrow afternoon.\"") && v.contains("\"depth\":2")
+}
+
+test "invariant a one-word CRLF answer after a deeper message" {
+    let v = test_nested("Done.\r\nFrom: Lee <lee@dock.example>\r\nSent: Monday\r\nSubject: Re: Tickets\r\nIs the file ready?\r\nOn May 1, Alex wrote:\r\n> Is it ready?\r\nYes.")
+    assert v.contains("\"value\":\"Yes.\"") && v.contains("\"depth\":2")
+}
+
+test "counterexample a second quoted line remains inside the attribution" {
+    let v = test_nested("Done.\nFrom: Lee <lee@dock.example>\nSent: Monday\nSubject: Re: Tickets\nIs the file ready?\nOn May 1, Alex wrote:\n> Is it ready?\n> Yes.")
+    assert v.contains("\"value\":\"> Is it ready?\\n> Yes.\"")
+}
+
+test "original continuation preserves the first quoted depth across an answer" {
+    let v = test_nested("My reply.\nOn May 2, Robin wrote:\n> Are the samples ready?\nYes.\n>> Earlier.")
+    assert v.contains("\"value\":\"Yes.\\n\"") && v.contains("\"depth\":2")
+}
+
+test "invariant spaced double markers inside resumed history" {
+    let v = test_nested("Now.\r\nOn May 1, Kim wrote:\r\n> Do you agree?\r\nCertainly.\r\n> > Before.")
+    assert v.contains("\"value\":\"Certainly.\\r\\n\"") && v.contains("\"depth\":2")
+}
+
+test "counterexample a continuation at the same marker depth stays flat" {
+    let v = test_nested("Now.\nOn May 1, Kim wrote:\n> Do you agree?\nCertainly.\n> Before.")
+    assert v.contains("\"value\":\"Certainly.\\n\"") && !v.contains("\"depth\":2")
+}
+
+test "original a reply to a deeper quote does not resume the old sender" {
+    let v = test_nested("Now.\nOn May 2, Robin Lane <robin@dock.example> wrote:\n>> Before?\nYes.\n> After.")
+    assert v.contains("\"quoteDepth\":2") && v.contains("\"quoteDepth\":1") && !v.contains("\"continues\":true")
+}
+
+test "invariant a shallower double quote after an answer starts a new mail" {
+    let v = test_nested("Now.\r\nOn May 1, Alex wrote:\r\n> > > Ready?\r\nTomorrow.\r\n> > The earlier note.")
+    assert v.contains("\"quoteDepth\":3") && v.contains("\"quoteDepth\":2") && !v.contains("\"continues\":true")
+}
+
+test "counterexample an answer between equal quote depths retains the sender" {
+    let v = test_nested("Now.\nOn May 2, Robin Lane <robin@dock.example> wrote:\n>> Before?\nYes.\n>> After.")
+    assert v.contains("\"quoteDepth\":2,\"continues\":true") && v.contains("\"value\":\"Yes.\\n\"")
+}
+
+test "original a blank under an attribution leaves a matching signer confirmed" {
+    let v = test_nested("Now.\nOn May 2, Robin Lane <robin@dock.example> wrote:\n\n> Kind regards,\n> Robin Lane")
+    assert v.contains("\"type\":\"signature\"") && !v.contains("signatureEvidence") && v.contains("\"value\":\"\\n\"")
+}
+
+test "invariant sender confirmation after a deeper quote and an inline answer" {
+    let v = test_nested("Now.\r\nOn May 1, Alex Dale <alex@dock.example> wrote:\r\n> Ready?\r\nYes.\r\n>> Earlier.\r\n> Best regards,\r\n> Alex Dale")
+    assert v.contains("\"type\":\"signature\"") && !v.contains("signatureEvidence") && v.contains("\"value\":\"Yes.\\r\\n\"")
+}
+
+test "counterexample a different surname and first name remain layout only" {
+    let v = test_nested("Now.\nOn May 2, Robin Lane <robin@dock.example> wrote:\n\n> Kind regards,\n> Alex Dale")
+    assert v.contains("\"signatureEvidence\":\"layout\"")
+}
+
+test "original a signoff between two passages of quoted history stays authored" {
+    let v = test_nested("Begin forwarded message:\nNotes.\n>> First.\nKind regards,\nRobin Lane\n> Next.\nBack again.")
+    assert v.contains("\"value\":\"Kind regards,\\nRobin Lane\\n\"") && !v.contains("\"type\":\"signature\"")
+}
+
+test "invariant a multilingual closing in the middle of a conversation stays visible" {
+    let v = test_nested("Begin forwarded message:\r\nUpdate.\r\n> First.\r\nMit freundlichen Grüßen\r\nAlex Dale\r\n>> Next.\r\nThe other side.")
+    assert v.contains("\"value\":\"Mit freundlichen Grüßen\\r\\nAlex Dale\\r\\n\"") && !v.contains("\"type\":\"signature\"")
+}
+
+test "counterexample an initial deeper quote is not prior authored text" {
+    let v = test_nested("Begin forwarded message:\n>> First.\nKind regards,\nRobin Lane\n> Next.\nBack again.")
+    assert v.contains("\"signatureEvidence\":\"layout\"")
+}
+
+test "original gratitude followed by a department title alone is not a signer" {
+    let v = test_nested("Now.\nOn May 1, Robin wrote:\n> Done.\n> Thanks,\n> Head of Sales")
+    assert v.contains("\"value\":\"> Done.\\n> Thanks,\\n> Head of Sales\"") && !v.contains("\"type\":\"signature\"")
+}
+
+test "invariant a role separated by a connective remains authored after thanks" {
+    let v = test_nested("Now.\r\nOn May 1, Alex wrote:\r\n> Confirmed.\r\n> Thanks,\r\n> Office of Policy")
+    assert !v.contains("\"type\":\"signature\"")
+}
+
+test "counterexample a full signer following gratitude supplies layout evidence" {
+    let v = test_nested("Now.\nOn May 1, Robin wrote:\n> Done.\n> Thanks,\n> Robin Lane")
+    assert v.contains("\"signatureEvidence\":\"layout\"")
+}
+
+test "original an unsigned department below a quoted closing stays authored" {
+    let v = test_nested("Now.\nOn May 2, Robin Lane <robin@dock.example> wrote:\n>\n> Kind regards,\n> Department of Shipping")
+    assert v.contains("\"value\":\">\\n> Kind regards,\\n> Department of Shipping\"") && !v.contains("\"type\":\"signature\"")
+}
+
+test "invariant a title alone in resumed history does not identify a signer" {
+    let v = test_nested("Now.\r\nOn May 1, Alex wrote:\r\n> Ready?\r\nYes.\r\n> Best regards,\r\n> Office of Policy")
+    assert v.contains("\"value\":\"Yes.\\r\\n\"") && v.contains("\"continues\":true") && !v.contains("\"type\":\"signature\"")
+}
+
+test "counterexample a signer above the department supplies independent evidence" {
+    let v = test_nested("Now.\nOn May 2, Robin Lane <robin@dock.example> wrote:\n>\n> Kind regards,\n> Alex Dale\n> Department of Shipping")
+    assert v.contains("\"value\":\"> Kind regards,\\n> Alex Dale\\n> Department of Shipping\"") && v.contains("\"signatureEvidence\":\"layout\"")
+}
+
+// JSON omits properties whose value is undefined. For in-process callers,
+// record their paths separately so Object.hasOwn agrees with the release.
+// An initial blank signature above a layout mark is returned as a message
+// with its evidence explicitly cleared.
+priv fn object_document(source: str, doc: Document, mut out: std.bytes.Bytes) {
+    out.push_byte('[')
+    document(source,doc,plain_links(source,doc),mut out)
+    let i: u64 = 0
+    let n = doc.rows.len()-1
+    while i < n && doc.rows[i].blank && doc.rows[i].kind == 1 { i += 1 }
+    if i > 0 && i < n && doc.rows[i].kind == 3 && doc.rows[i].proof == 1 {
+        out.push_bytes(",[\"children\",0,\"signatureEvidence\"]")
+    }
+    out.push_byte(']')
+}
+
+test "original a second interruption resumes the deepest open quote" {
+    let v = test_nested("Now.\nOn May 2, Robin wrote:\n> Is that right?\nYes.\n>> Deeper.\nOK.\n>> And more.")
+    assert v.contains("\"quoteDepth\":2,\"continues\":true") && v.contains("\"value\":\"OK.\\n\"")
+}
+
+test "invariant spaced quote markers keep the current depth after two answers" {
+    let v = test_nested("Now.\r\nOn May 1, Kim wrote:\r\n> Ready?\r\nYes.\r\n> > More.\r\nTomorrow.\r\n> > Earlier.")
+    assert v.contains("\"quoteDepth\":2,\"continues\":true") && v.contains("\"value\":\"Tomorrow.\\r\\n\"")
+}
+
+test "counterexample a shallower marker resumes only its enclosing mail" {
+    let v = test_nested("Now.\nOn May 2, Robin wrote:\n> Ready?\nYes.\n>> Deeper.\nOK.\n> Shallower.")
+    assert !v.contains("\"quoteDepth\":2,\"continues\":true") && v.contains("\"quoteDepth\":1,\"continues\":true")
+}

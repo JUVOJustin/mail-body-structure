@@ -1,0 +1,227 @@
+namespace mail
+
+priv struct SenderIdentity {
+    mailbox: str = ""
+    site: str = ""
+    domain: str = ""
+    name_tokens: Vec<str> = []
+}
+
+priv struct LayoutSplit {
+    start: u64
+    card_end: u64
+    end: u64
+    owned: Vec<u64> = []
+}
+
+
+priv fn target_count(f: LineFeatures) -> u64 {
+    f.mailboxes.len() + f.phones + f.hosts.len()
+}
+
+// A heading opens a list of contacts referred to by the writer. Keep that
+// list visible until an ordinary sentence or a new sign-off resumes the mail.
+@derive(Copy)
+priv struct LayoutPlacement {
+    open: bool = false
+    started: bool = false
+}
+
+priv fn place_feature(run: [LineFeatures], at: u64, lower: str, signs: bool, mut place: LayoutPlacement) -> bool {
+    let f = run[at]
+    let contact = f.prose < 0.75 && (f.contact_only || f.link_only || f.postal || f.street || target_count(f) != 0)
+    if !contact {
+        let near = false
+        for i in at-std.num.min(at,3)..at {
+            let prev = run[i]
+            if prev.prose < 0.5 && (prev.postal || prev.street || target_count(prev) != 0) { near = true; break }
+        }
+        let label = trim_s(lower.trim_matches(":").trim_matches("："))
+        let heading = !near && (word(CONTENTHEADING_WORDS,label) ||
+            (f.ends_colon && !notice_exact(label,OFFICER) && !(f.words <= 8 && notice_contains(label,SOCIALHEADING,false))))
+        if heading || has_term(REFERRALPHRASE_WORDS,lower) || has_term(REFERRAL_WORDS,lower) || script_referral(lower) {
+            place.open = true
+            place.started = false
+            return true
+        }
+    }
+    if place.open {
+        if (!contact && f.prose >= 0.5) || (place.started && signs) { place.open = false }
+        else { place.started = true }
+    }
+    place.open
+}
+
+priv fn layout_image(raw: str, site: str) -> bool {
+    if site.is_empty() { return false }
+    let at: u64 = 0
+    while at < raw.len() {
+        let image = raw.find_from("![", at) ?? return false
+        let target = raw.find_from("](", image+2) ?? return false
+        at = target+2
+        if at < raw.len() && raw.byte(at) == '<' { at += 1 }
+        if starts_bytes(from_str(raw, at), "https://") { at += 8 }
+        else if starts_bytes(from_str(raw, at), "http://") { at += 7 }
+        else { continue }
+        let end = at
+        while end < raw.len() && raw.byte(end) != '/' && raw.byte(end) != ')' && raw.byte(end) != '>' && raw.byte(end) != 32 { end += 1 }
+        if on_domain(sub_str(raw, at, end),site) { return true }
+    }
+    false
+}
+
+priv fn score_feature(f: LineFeatures, sender: SenderIdentity, lower: str, introduced: bool, mut line: LayoutScore) {
+    let count = target_count(f)
+    let places: u64 = (if f.street { 1u64 } else { 0u64 }) + (if f.postal { 1u64 } else { 0u64 })
+    let compact = f.cells >= 3 && !f.question && count+places >= 2
+    let card: f64 = 0.0
+    if line.own_address && f.residue_words <= 6 {
+        card += 8.0
+        line.tags |= CARD_MAIL | OWNER_MAIL
+    } else if f.contact_only {
+        card += 3.0
+        if !f.mailboxes.is_empty() { line.tags |= CARD_MAIL }
+        else if f.phones > 0 { line.tags |= CARD_PHONE }
+        else { line.tags |= CARD_WEB }
+        if line.own_site { card += 1.0; line.tags |= OWNER_DOMAIN }
+    } else if compact || (count > 0 && f.residue_words <= 6 && !f.ends_sentence && !f.question) { card += 1.5 }
+    if places > 0 {
+        card += if f.postal { 2.0 } else { 1.5 }
+        line.tags |= CARD_ADDRESS
+    }
+    if f.name_like {
+        if line.hits > 0 { card += 4.0; line.tags |= OWNER_NAME }
+        else { card -= 0.1; line.tags |= CARD_PERSON }
+    } else if line.hits > 0 && !f.link_only && f.words <= 9 && f.prose < 0.5 {
+        card += 3.0
+        line.tags |= OWNER_NAME
+    } else if f.title_like && places == 0 && !line.signs {
+        card -= 0.3
+        line.tags |= CARD_PERSON
+    }
+    if f.image { card += if line.repeated { 0.4 } else { -1.0 } }
+    else if f.link_only || f.rule { card += 0.4 }
+    if (!f.label.is_empty() || f.commas > 0) && f.digits >= 4 && f.prose < 0.5 && count == 0 && !f.postal { card += 1.0 }
+    let footer: f64 = if card < 2.0 { card } else { 2.0 }
+    let remark = count == 0 && places == 0 && (f.ends_sentence || f.exclamation) && f.label.is_empty()
+    let prose = f.prose >= 0.5
+    if line.repeated {
+        card += if prose { -1.5 } else if remark { -2.0 } else { 4.0 }
+        if !((remark && !prose) || (prose && f.chars < 120)) { footer += 4.0 }
+    } else {
+        if f.repeated_in_history {
+            if !prose { card += 2.0 }
+            footer += 2.0
+        }
+        if !compact && f.prose >= 0.35 {
+            card -= if f.prose >= 0.75 { 7.0 } else if prose { 4.0 } else { 1.5 }
+            footer -= if f.chars >= 120 && !f.exclamation { 1.0 } else { 3.5 }
+        }
+    }
+    if f.question { card -= 10.0; footer -= 10.0 }
+    let request = row_request(lower)
+    if request && !f.contact_only && !f.link_only {
+        card -= 8.0
+        if f.chars < 200 { footer -= 6.0 }
+    }
+    let script = post_script(lower)
+    if script || (f.prose >= 0.35 && f.chars < 200 && notice_contains(lower,FIRSTPERSON,false)) {
+        card -= 3.0
+        footer -= 6.0
+    }
+    let greeting = f.ends_comma && f.digits == 0 && count == 0 && f.words <= 8 && !line.signs
+    let content = f.protected_line || greeting || introduced ||
+        (f.large_image && !line.repeated && !f.repeated_in_history && !layout_image(f.raw, sender.site))
+    if content || (remark && !prose) { card = IMPOSSIBLE; footer = IMPOSSIBLE }
+    if f.prose >= 0.75 && f.words >= 10 && !compact { card = IMPOSSIBLE }
+    if card == 0.0 && !line.repeated { card = -1.0; footer = -1.0 }
+    if !content && !f.question {
+        let legal = !f.image && !script && (template_notice(lower) ||
+            (if has_bytes(f.raw, "](") { layout_footer(f.raw) } else { layout_legal(f.text,lower) }))
+        if legal {
+            footer = if footer > 0.0 { footer+4.0 } else { 4.0 }
+            if card < 1.0 { card = 1.0 }
+        } else if layout_register(f.text,lower) {
+            footer = if footer > 0.0 { footer+1.0 } else { 1.0 }
+        }
+    }
+    line.card = if line.signs { IMPOSSIBLE } else { card }
+    line.footer = footer
+    line.closing = f.closing_form && !content && !request && line.signs
+}
+
+priv fn score_anchor(run: [LineFeatures], mut lines: [LayoutScore]) {
+    let anchor = run.len()
+    for i in 0..run.len() {
+        if run[i].name_like && (lines[i].tags & OWNER_NAME) != 0 { anchor = i; break }
+    }
+    if anchor == 0 || anchor == run.len() { return }
+    let start = anchor
+    if anchor >= 4 && run[anchor-1].rule && run[anchor-2].link_only && !run[anchor-2].large_image &&
+        has_bytes(run[anchor-2].raw, "![") && run[anchor-3].link_only && run[anchor-3].hosts.len() == 1 &&
+        (lines[anchor-3].tags & OWNER_DOMAIN) != 0 {
+        for j in anchor+1..run.len() {
+            if row_registry(lower_s(run[j].text)) { start = anchor-3; break }
+        }
+    }
+    for i in 0..start {
+        let f = run[i]
+        if lines[i].repeated || f.rule || (f.image && !f.large_image) || lines[i].signs || is_team_signature(f.text) { continue }
+        lines[i].card = IMPOSSIBLE
+        lines[i].footer = IMPOSSIBLE
+    }
+}
+
+priv fn score_wrapped(run: [LineFeatures], mut lines: [LayoutScore]) {
+    let start: u64 = 0
+    for end in 1..run.len()+1 {
+        if end < run.len() && run[end].gap == 0 && run[end].index == run[end-1].index+1 { continue }
+        let first = start
+        start = end
+        if end-first < 2 || !wrapped_legal(run[first..end]) { continue }
+        for i in first..end {
+            if lines[i].card < 1.0 { lines[i].card = 1.0 }
+            lines[i].footer = if lines[i].footer > 0.0 { lines[i].footer+4.0 } else { 4.0 }
+        }
+    }
+}
+
+priv fn split_signature(run: [LineFeatures], sender: SenderIdentity, above_forward: bool) -> Option<LayoutSplit> {
+    if run.len() < 2 { return .None }
+    let n = std.num.min(run.len(),40)
+    let offset = run.len()-n
+    let window = run[offset..run.len()]
+    let scores = Vec.with_capacity<LayoutScore>(n)
+    let linked = false
+    let gaps: u64 = 0
+    for f in window {
+        let score = LayoutScore { hits: sender_name_hits(f,sender), own_site: own_domain(f,sender), own_address: own_mailbox(f,sender) }
+        if score.hits > 0 || score.own_site || score.own_address { linked = true }
+        if f.gap > 0 { gaps += 1 }
+        scores.push(score)
+    }
+    if !linked && !sender.name_tokens.is_empty() { return .None }
+    let placement = LayoutPlacement {}
+    for i in 0..run.len() {
+        let f = run[i]
+        let lower = lower_s(f.text)
+        let signs = is_sign_off(f.text)
+        let introduced = place_feature(run,i,lower,signs,mut placement)
+        if i < offset { continue }
+        scores[i-offset].signs = signs
+        scores[i-offset].repeated = linked && f.repeated_by_sender
+        score_feature(f,sender,lower,introduced,mut scores[i-offset])
+    }
+    score_wrapped(window, mut scores)
+    score_anchor(window, mut scores)
+    let path = decode_card(run,offset,scores,gaps*10 >= n*7,above_forward)
+    if path.value <= 0.0 { return .None }
+    if !above_forward && offset == 0 {
+        let authored = false
+        for i in 0..path.first {
+            if !window[i].name_like && !window[i].image && !window[i].rule { authored = true; break }
+        }
+        if !authored { return .None }
+    }
+    card_verdict(window,scores,path,sender)
+}

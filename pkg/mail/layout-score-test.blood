@@ -1,0 +1,41 @@
+namespace mail
+
+priv fn example_split(lines: [str], owner: str) -> Option<LayoutSplit> {
+    let run: Vec<LineFeatures> = []
+    for i in 0..lines.len() { run.push(line_features(lines[i], i)) }
+    split_signature(run, sender_identity(owner, ""), false)
+}
+
+test "original a signed name and two contact channels are the writer's card" {
+    let result = example_split(["The delivery arrived.","Kind regards,","Val Smith","Tel: +44 20 7946 0101","val@bay.example"],"val@bay.example") ?? LayoutSplit {start: 0, card_end: 0, end: 0}
+    assert result.start == 1 && result.card_end == 5 && result.end == 5
+    assert result.owned.len() == 2 && result.owned[0] == 2 && result.owned[1] == 4
+}
+
+test "invariant contact order and a legal paragraph do not change the writer" {
+    let result = example_split(["It arrives on Monday.","Val Smith","val@bay.example","Phone: +44 20 7946 0101","This email is confidential and intended solely for the addressee."],"val@bay.example") ?? LayoutSplit {start: 0, card_end: 0, end: 0}
+    assert result.start == 1 && result.card_end == 4 && result.end == 5
+    assert result.owned.len() == 2 && result.owned[0] == 1 && result.owned[1] == 2
+}
+
+test "counterexample a referral introduces contact information as authored text" {
+    assert example_split(["It arrives on Monday.","Contact:","Val Smith","val@bay.example","Phone: +44 20 7946 0101"],"val@bay.example") is .None
+}
+
+test "original organization domains preserve the registrable public suffix" {
+    let sender = sender_identity("Val@west.bay.co.uk", "Val Smith")
+    assert sender.site == "bay.co.uk" && sender.domain == "bay"
+    assert on_domain("office@east.bay.co.uk",sender.site)
+}
+
+test "invariant subdomains on ordinary top level domains identify one organization" {
+    let sender = sender_identity("leanne@east.port.example", "")
+    assert sender.site == "port.example" && on_domain("west.port.example",sender.site)
+    assert !on_domain("harborport.example",sender.site)
+}
+
+test "counterexample shared mail providers cannot establish an organization" {
+    let sender = sender_identity("shipping@gmail.com", "")
+    assert sender.site.is_empty() && sender.domain.is_empty()
+    assert !on_domain("other@gmail.com",sender.site)
+}

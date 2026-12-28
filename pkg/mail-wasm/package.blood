@@ -1,0 +1,10 @@
+Package {
+    name: "mail_wasm"
+    src: "."
+    caps: []
+    ffi: Ffi {
+        symbols: ["mail_*"]
+        common: Link { ld_flags: ["--allow-undefined"] }
+    }
+    deps: [Dep { name: "mail" }]
+}

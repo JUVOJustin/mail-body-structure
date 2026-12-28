@@ -1,0 +1,211 @@
+namespace mail
+
+// Some clients break a visible mailbox across two or more links. Check
+// both the concatenated display text and every target independently.
+priv fn split_mailbox(value: str, owner: str) -> bool {
+    if !starts_byte(value, '[') || !ends_byte(value, ')') || value.len() > 900 { return false }
+    let shown = ""
+    let count: u64 = 0
+    for part in value.split(" ") {
+        if part.is_empty() { continue }
+        if !starts_byte(part, '[') || !ends_byte(part, ')') { return false }
+        let cut = find_bytes(part, "](mailto:") ?? return false
+        if cut <= 1 || cut + 10 >= part.len() || sub_str(part, cut+9, part.len()-1) != owner { return false }
+        shown.push(sub_str(part, 1, cut))
+        count += 1
+    }
+    count > 1 && shown == owner
+}
+
+priv fn commercial_fields(value: str) -> bool {
+    let count: u64 = 0
+    let row = value.replace(" – ", " | ").replace(" - ", " | ")
+    for part in row.split(" | ") {
+        let v = trim_s(part)
+        if !starts_byte(v, '[') || !ends_byte(v, ')') { return false }
+        let cut = find_bytes(v, "](") ?? return false
+        if cut < 3 || cut + 3 >= v.len() || !has_byte(sub_str(v, 1, cut), '.') || has_byte(v, ' ') ||
+            !web(sub_str(v, cut+2, v.len()-1)) { return false }
+        count += 1
+    }
+    count >= 2
+}
+
+// Establish a company block from independent data in the rows below a
+// visible, matching mailbox. Recognized labels without values do not count.
+priv fn business_tail(source: str, rows: [Row], first: u64, n: u64, site: str, split: bool, labelled: bool) -> bool {
+    let business = false
+    let place = false
+    let street = false
+    let registered = false
+    let phone = false
+    let links = false
+    let brand = false
+    let confidential = false
+    let filed = false
+    for i in first..n {
+        let row = rows[i]
+        if !notice_row(row) || row.stop - row.start > 980 { return false }
+        if row.blank { continue }
+        let v = line(source, row).trim().trim_matches("|").trim().trim_matches("*")
+        if v.is_empty() || eq_bytes(v, "---") { continue }
+        if has_byte(v, '?') || has_bytes(v, "？") { return false }
+        let lower = lower_s(v)
+        if notice(v) || (has_term(CONFIDENTIALITY_WORDS, lower) && misdelivery(lower)) { confidential = true; continue }
+        if notice_request(lower) || notice_contains(lower, MARKETINGCORRECTION, false) { return false }
+        if !labelled && digit(v) && !authored(v) && !has_byte(v, '@') {
+            if registered_number(lower) || registered_number(lower.replace("-", "")) { registered = true; continue }
+            if has_byte(lower, '|') && notice_contains(lower, REGISTERWORD, true) {
+                let found = false
+                for field in lower.split("|") {
+                    let part = trim_s(field)
+                    if registered_number(part.trim().replace("-", "")) { found = true }
+                    else if !notice_contains(part, REGISTERLEAD, false) { return false }
+                }
+                if found { registered = true; continue }
+            }
+        }
+        if speech(v) { return false }
+        if labelled {
+            if word(PHONELABEL_WORDS, v) { continue }
+            if telephone(v) && phone_label(v) { phone = true; continue }
+            if commercial_fields(v) { links = true; continue }
+            if links && starts_bytes(v, "[![") && has_bytes(v, ")](https://") && ends_byte(v, ')') { continue }
+            if !confidential || has_byte(v, '@') || has_bytes(v, "](") { return false }
+            if digit(v) && notice_contains(lower, REGISTERLEAD, false) { filed = true }
+            else if notice_contains(lower, CORPORATESEAT, false) { business = true }
+            else if authored(v) || v.len() > 64 { return false }
+            continue
+        }
+        if split && company_site(v, site, false) { brand = true; continue }
+        if split && starts_bytes(v, "\\_") && v.replace("\\_", "").is_empty() { continue }
+        if company(v) { business = true; continue }
+        if postal_locality(v) { place = true; continue }
+        if numbered_street(v) { street = true; continue }
+        if (try find_bytes(v, ", ")) is .Ok(cut) {
+            if numbered_street(sub_str(v, 0, cut)) && postal_locality(from_str(v, cut+2)) { street = true; place = true; continue }
+        }
+        if authored(v) || digit(v) || has_byte(v, '@') || v.len() > 112 { return false }
+        if has_byte(v, ':') {
+            if !notice_contains(lower, OFFICER, true) && !notice_contains(lower, REGISTERWORD, true) &&
+                !personal_name(trim_s(v[(find_byte(v, ':') ?? return false) + 1..v.len()])) { return false }
+        } else if !title_word(v) { return false }
+    }
+    if labelled { return phone && links && business == filed }
+    registered && street && place && (business || (split && brand && confidential))
+}
+
+@inline(never)
+priv fn business_card(source: str, mut doc: Document, owner: str) {
+    let address = owner_address(owner)
+    let at = find_byte(address, '@') ?? return
+    let site = from_str(address, at+1)
+    let n = doc.rows.len()-1
+    while n > 0 && doc.rows[n-1].kind == 2 { n -= 1 }
+    if n < 7 || !has_bytes(sub_str(source, doc.rows[n - std.num.min(n, 54)].start, doc.rows[n].start), "**") { return }
+    let mail = n
+    let split = false
+    for i in n - std.num.min(n, 54)..n {
+        let row = doc.rows[i]
+        if row.opaque || row.intro != 0 || row.level != 0 || row.blank || row.stop - row.start > 900 { continue }
+        let raw = trim_s(line(source, row))
+        if !has_byte(raw, '@') { continue }
+        if raw == address || (starts_byte(raw, '|') && trim_s(raw.trim().trim_matches("|")) == address) { mail = i; split = false }
+        else if split_mailbox(raw, address) { mail = i; split = true }
+    }
+    if mail == n || mail < 4 { return }
+    let first = mail
+    let name = mail
+    let labelled = false
+    while first > 1 && mail - first < 22 {
+        first -= 1
+        let row = doc.rows[first]
+        if row.opaque || row.level != 0 || row.intro != 0 || row.kind == 2 || row.stop - row.start > 512 { return }
+        if row.blank { continue }
+        let raw = trim_s(line(source, row))
+        if inline_image(raw) { continue }
+        let v = raw.trim().trim_matches("*").trim()
+        if v.is_empty() { continue }
+        if closing_kind(v) != 0 { break }
+        if word(CONTACTMAILLABEL_WORDS, v) { labelled = true; continue }
+        if has_byte(v, '?') || has_byte(v, '@') || has_byte(v, ':') || authored(v) || speech(v) ||
+            notice_request(lower_s(v)) || !title_word(v) || digit(v) { return }
+        if has_byte(v, ' ') && personal_name(v) { name = first }
+        if labelled && starts_bytes(raw, "**") && ends_bytes(raw, "**") && name == first { break }
+    }
+    if name >= mail || first == 0 || !doc.rows[first - 1].blank || (!labelled && closing_kind(trim_s(row_line(source, doc.rows, first))) == 0) { return }
+    if !business_tail(source, doc.rows, mail + 1, n, site, split, labelled) { return }
+    for i in first..n { doc.rows[i].kind = 3; doc.rows[i].proof = 1 }
+}
+
+test "original split display text reconstructs the mailbox" {
+    assert split_mailbox("[sam@](mailto:sam@elm.example) [elm.example](mailto:sam@elm.example)", "sam@elm.example")
+}
+
+test "invariant split display text can break inside the host" {
+    assert split_mailbox("[sam@elm](mailto:sam@elm.example)  [.example](mailto:sam@elm.example)", "sam@elm.example")
+}
+
+test "counterexample one changed target invalidates all fragments" {
+    assert !split_mailbox("[sam@elm](mailto:sam@elm.example) [.example](mailto:info@elm.example)", "sam@elm.example")
+}
+
+// A file-named attachment does not belong to either side of the card.
+// Require an independently confirmed identity and matching contact channels.
+@inline(never)
+priv fn inner_brand(source: str, mut doc: Document) {
+    let n = doc.rows.len()-1
+    if n < 8 || n > 48 || !signoff(trim_s(row_line(source, doc.rows, 0))) { return }
+    let raw = trim_s(row_line(source, doc.rows, n - 1))
+    if !has_bytes(raw, "](<mailto:") || !ends_bytes(raw, ">)") || raw.len() > 512 { return }
+    let value = raw.trim().replace("](<mailto:", "](mailto:").replace(">)", ")")
+    let email = linked_channel(value, true)
+    let at = find_byte(email, '@') ?? return
+    let site = from_str(email, at+1)
+    let name = false
+    let last = n
+    let image = n
+    let firm = n
+    let home = false
+    let phone = false
+    let street = false
+    let place = false
+    for i in 1..n-1 {
+        let row = doc.rows[i]
+        if row.opaque || row.level != 0 || row.intro != 0 || row.stop - row.start > 512 { return }
+        if row.blank { continue }
+        let text = trim_s(line(source, row))
+        if image == n {
+            if inline_image(text) && !small_graphic(text) { image = i; continue }
+            if !personal_name(text) || speech(text) { return }
+            if has_byte(text, ' ') && same_mailbox(text, sub_str(email, 0, at)) { name = true }
+            last = i
+        } else if company(text) { firm = i }
+        else if company_site(text, site, false) { home = true }
+        else if telephone(text) && phone_label(text) { phone = true }
+        else if numbered_street(text) { street = true }
+        else if postal_locality(sub_str(text, 0, find_byte(text, '/') ?? text.len())) { place = true }
+        else if !word(COUNTRYNAME_WORDS, text) { return }
+    }
+    if !name || !home || !phone || !street || !place || last >= image || image >= firm || firm == n { return }
+    for i in 0..n {
+        let logo = i > last && i < firm
+        doc.rows[i].kind = if logo { 1 } else { 3 }
+        doc.rows[i].proof = if logo { 0 } else { 1 }
+    }
+}
+
+test "original file named attachment separates a quoted signed postal card" {
+    let source = "Regards,\nAlex Hall\n\n![image.png](cid:brand)\n\nElm Ltd\nPort Lane 7\n12345 Harbor\n[www.elm.example](<https://www.elm.example/>)\nTel: 020 5555 0140\n[alex.hall@elm.example](<mailto:alex.hall@elm.example>)"
+    let doc = Document { rows: rows_of(source) }
+    inner_brand(source, mut doc)
+    assert doc.rows[0].kind == 3 && doc.rows[3].kind == 1 && doc.rows[10].kind == 3
+}
+
+test "invariant illustrated contact with a short brand role" {
+    assert commercial_fields("[elm.example](https://link.elm.example/home) – [gallery.example](https://link.elm.example/exhibit)")
+}
+
+test "counterexample authored action following an illustrated strip" {
+    assert !commercial_fields("[elm.example](https://link.elm.example/home) - [Upload invoice](https://link.elm.example/exhibit)")
+}

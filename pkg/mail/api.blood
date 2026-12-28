@@ -1,0 +1,70 @@
+namespace mail
+
+pub const OP_PREPARE_CONTEXT: u32 = 65537
+pub const OP_PARSE_CONTEXT: u32 = 65538
+pub const OP_OBJECT_DOCUMENT: u32 = 65539
+
+priv fn render_html(source: str, options: [u8], mut out: std.bytes.Bytes) {
+    let p = project_html(source, options)
+    let doc = analyze_html(mut p, options)
+    out.push_bytes("{\"document\":")
+    document(p.text, doc, p.links, mut out)
+    out.push_bytes(",\"structure\":")
+    structure(p, mut out)
+    out.push_bytes(",\"text\":")
+    std.json.push_str(mut out, p.text)
+    out.push_bytes(",\"mentions\":[")
+    out.push_str(p.links.mentions)
+    out.push_bytes("],\"linkWarnings\":[")
+    out.push_str(p.links.warnings)
+    out.push_bytes("]}")
+}
+
+pub fn prepare_handle(options: [u8], mut dest: [u8]) -> u32 {
+    prepare_context(options, mut dest)
+}
+
+pub fn dispatch(kind: u32, source: str, options: [u8], mut out: std.bytes.Bytes) -> bool {
+    if kind == OP_OBJECT_DOCUMENT {
+        let doc = analyze(source, options, [])
+        object_document(source, doc, mut out)
+        return true
+    }
+    if kind == 2 { render_html(source, options, mut out) }
+    else if kind == 11 { public_helper(source, options, mut out) }
+    else if kind == 3 { snapshot(source, options, mut out) }
+    else if kind == 6 { serialize(source, options, mut out) }
+    else if kind == 7 { annotate(source, options, mut out) }
+    else if kind == 8 { strip_annotations(source, mut out) }
+    else if kind == 12 || kind == 13 { render_tree(source, options, kind, mut out) }
+    else if kind == 9 { rich_body(source, options, mut out) }
+    else if kind == 10 { rich_html(source, options, mut out) }
+    else if kind == 5 { markdown_body(source, options, mut out) }
+    else if kind == 14 { rich_input(source, options, mut out) }
+    else if kind == 15 { html_helper(source, options, mut out) }
+    else if kind == 16 { mention_api(source, options, mut out) }
+    else if kind == 18 { convert_mail(source, options, mut out) }
+    else if kind == 17 { adapt_text(source, options, mut out) }
+    else {
+        let doc = if kind == OP_PARSE_CONTEXT { prepared_document(source, options) ?? return false } else { analyze(source, options, []) }
+        if kind == 1 || kind == OP_PARSE_CONTEXT { document(source, doc, plain_links(source, doc), mut out) }
+        else if kind == 4 { compact(source, doc, mut out) }
+        else { return false }
+    }
+    true
+}
+
+pub fn text_checksum(source: str) -> str {
+    checksum(source)
+}
+
+pub fn run_json(kind: u32, source: str, options: str) -> Option<str> {
+    let out = std.bytes.Bytes.with_capacity(512 + source.len() + std.num.min(source.len(), 65536))
+    if !dispatch(kind, source, options, mut out) { return .None }
+    .Some(out.to_str() ?? return .None)
+}
+
+test "dispatch emits a text document" {
+    let .Some(json) = run_json(1, "Hi", "") else { assert false; return }
+    assert json.contains("\"type\":\"document\"")
+}

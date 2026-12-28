@@ -1,0 +1,422 @@
+namespace mail_tests
+
+priv fn section_outline_buf(sec: std.json.Cursor, mut out: std.bytes.Bytes) {
+    out.push_str(sec.str_or("type", "") ?? "")
+    if (sec.opt_str("signatureEvidence") ?? .None) is .Some(ev) {
+        out.push_byte('.')
+        out.push_str(ev)
+    }
+    if (sec.get_field("quoted") ?? .None) is .Some(q_arr) {
+        out.push_byte('[')
+        let first = true
+        let qc = q_arr
+        while (qc.next_elem() ?? .None) is .Some(qm) {
+            if !first { out.push_byte(' ') }
+            first = false
+            if (qm.str_or("kind", "") ?? "") == "forward" {
+                out.push_bytes("forward/")
+            }
+            let fmt = if (qm.bool_or("continues", false) ?? false) {
+                "continues"
+            } else if (qm.get_field("header") ?? .None) is .Some(h) {
+                h.str_or("format", "none") ?? "none"
+            } else {
+                "none"
+            }
+            out.push_str(fmt)
+            out.push_byte(':')
+            if (qm.get_field("header") ?? .None) is .Some(h) {
+                if (h.get_field("from") ?? .None) is .Some(fr) {
+                    if (fr.opt_str("mailbox") ?? .None) is .Some(mb) {
+                        out.push_str(mb)
+                    } else if (fr.opt_str("name") ?? .None) is .Some(nm) {
+                        out.push_str(nm)
+                    }
+                }
+            }
+            if (qm.opt_str("messageId") ?? .None) is .Some(mid) {
+                out.push_byte('#')
+                out.push_str(mid)
+            }
+            out.push_byte('(')
+            let cf = true
+            if (qm.get_field("children") ?? .None) is .Some(ch_arr) {
+                let cc = ch_arr
+                while (cc.next_elem() ?? .None) is .Some(child) {
+                    if !cf { out.push_byte(' ') }
+                    cf = false
+                    section_outline_buf(child, mut out)
+                }
+            }
+            out.push_byte(')')
+        }
+        out.push_byte(']')
+    }
+}
+
+priv fn document_outline(sections_raw: [u8]) -> str {
+    let out = std.bytes.Bytes.new()
+    let first = true
+    let sc = std.json.Cursor.new(sections_raw)
+    while (sc.next_elem() ?? .None) is .Some(sec) {
+        if !first { out.push_byte(' ') }
+        first = false
+        section_outline_buf(sec, mut out)
+    }
+    out.to_str() ?? ""
+}
+
+priv fn at_line_start_u16(source: str, offset: u64) -> bool {
+    if offset == 0 { return true }
+    let prev = utf16_slice(source, offset - 1, offset)
+    let cur = utf16_slice(source, offset, offset + 1)
+    (prev == "\n" || prev == "\r") && !(prev == "\r" && cur == "\n")
+}
+
+priv fn has_non_quote_ws(s: str) -> bool {
+    for c in s.chars() {
+        if c != '>' && c != ' ' && c != '\t' && c != '\n' && c != '\r' && c != 0x00A0 {
+            return true
+        }
+    }
+    false
+}
+
+priv fn tree_check_cover(source: str, list: std.json.Cursor, from: u64, to: u64, where_lbl: str, mut found: Vec<str>) {
+    let at = from
+    let c = list
+    while (c.next_elem() ?? .None) is .Some(r) {
+        let s = r.u64_or("start", 0) ?? 0
+        let e = r.u64_or("end", 0) ?? 0
+        let v = r.str_or("value", "") ?? ""
+        if s != at { found.push("$where_lbl: gap at $at") }
+        if e <= s { found.push("$where_lbl: empty at $at") }
+        if v != utf16_slice(source, s, e) { found.push("$where_lbl: value at $at") }
+        if !at_line_start_u16(source, s) { found.push("$where_lbl: inside a line at $at") }
+        at = e
+    }
+    if at != to { found.push("$where_lbl: covers to $at, not $to") }
+}
+
+priv fn tree_check_sections(source: str, list: std.json.Cursor, depth: u64, max_depth: u64, mut count: u64, mut found: Vec<str>) {
+    let src_len = utf16_len(source)
+    let sc = list
+    while (sc.next_elem() ?? .None) is .Some(sec) {
+        let kind = sec.str_or("type", "") ?? ""
+        let s_start = sec.u64_or("start", 0) ?? 0
+        let s_end = sec.u64_or("end", 0) ?? 0
+        let s_val = sec.str_or("value", "") ?? ""
+        if kind == "signature" && !has_non_quote_ws(s_val) {
+            found.push("signature: blank")
+        }
+        let forwards = kind == "message" && depth == 1
+        if (sec.get_field("quoted") ?? .None) is .Some(q_arr) {
+            let qc0 = q_arr
+            let q_len: u64 = 0
+            let first_start = s_start
+            while (qc0.next_elem() ?? .None) is .Some(qm) {
+                if q_len == 0 { first_start = qm.u64_or("start", 0) ?? 0 }
+                q_len += 1
+            }
+            if q_len == 0 || first_start < s_start || !(kind == "quote" || forwards) {
+                found.push("quoted: on a $kind section at depth $depth")
+            }
+            tree_check_cover(source, q_arr, if forwards { first_start } else { s_start }, s_end, "mails", mut found)
+            let expected_kind = if forwards { "forward" } else { "history" }
+            let qc = q_arr
+            while (qc.next_elem() ?? .None) is .Some(qm) {
+                count += 1
+                let qk = qm.str_or("kind", "") ?? ""
+                let qd = qm.u64_or("depth", 0) ?? 0
+                let qs = qm.u64_or("start", 0) ?? 0
+                let qe = qm.u64_or("end", 0) ?? 0
+                if qk != expected_kind || qd != depth {
+                    found.push("mail: kind $qk at depth $qd")
+                }
+                if depth > max_depth {
+                    found.push("mail: deeper than $max_depth")
+                }
+                let child_start = qs
+                let has_hdr = false
+                if (qm.get_field("header") ?? .None) is .Some(h) {
+                    has_hdr = true
+                    let hs = h.u64_or("start", 0) ?? 0
+                    let he = h.u64_or("end", 0) ?? 0
+                    child_start = he
+                    let between = utf16_slice(source, qs, hs)
+                    let hdr_text = utf16_slice(source, hs, he)
+                    let nl = hdr_text.find("\n") catch { NotFound {} => hdr_text.len() }
+                    let cr = hdr_text.find("\r") catch { NotFound {} => hdr_text.len() }
+                    let first_end = std.num.min(nl, cr)
+                    if hs < qs || has_non_quote_ws(between) || !has_non_quote_ws(hdr_text[0..first_end])
+                        || !at_line_start_u16(source, hs) || he <= hs || he > qe
+                        || !(he == src_len || at_line_start_u16(source, he)) {
+                        found.push("header: range at $qs")
+                    }
+                    if (qm.bool_or("continues", false) ?? false) {
+                        found.push("header: on a mail that continues")
+                    }
+                }
+                if (qm.get_field("children") ?? .None) is .Some(ch_arr) {
+                    let cc0 = ch_arr
+                    let ch_len: u64 = 0
+                    while (cc0.next_elem() ?? .None) is .Some(_) { ch_len += 1 }
+                    if !has_hdr && ch_len == 0 { found.push("mail: holds nothing") }
+                    tree_check_cover(source, ch_arr, child_start, qe, "children", mut found)
+                    tree_check_sections(source, ch_arr, depth + 1, max_depth, mut count, mut found)
+                }
+            }
+        }
+    }
+}
+
+priv fn tree_problems(source: str, sections_raw: [u8], max_depth: u64) -> Vec<str> {
+    let found: Vec<str> = []
+    let count: u64 = 0
+    tree_check_sections(source, std.json.Cursor.new(sections_raw), 1, max_depth, mut count, mut found)
+    if count > 32 { found.push("mails: $count") }
+    found
+}
+
+priv fn collect_flat_quoted(sections: std.json.Cursor, mut out: Vec<str>) {
+    let sc = sections
+    while (sc.next_elem() ?? .None) is .Some(sec) {
+        if (sec.get_field("quoted") ?? .None) is .Some(q_arr) {
+            let qc = q_arr
+            while (qc.next_elem() ?? .None) is .Some(qm) {
+                out.push(std.text.from_utf8_slice(qm.raw() ?? []) ?? "{}")
+                if (qm.get_field("children") ?? .None) is .Some(ch) {
+                    collect_flat_quoted(ch, mut out)
+                }
+            }
+        }
+    }
+}
+
+priv fn json_matches_subset(actual: std.json.Cursor, expected: std.json.Cursor) -> bool {
+    let ek = expected.kind() ?? .Null
+    if ek is .Null { return (actual.kind() ?? .Null) is .Null }
+    if ek is .Bool { return (actual.as_bool() ?? false) == (expected.as_bool() ?? false) }
+    if ek is .Number { return (actual.as_i64() ?? -999999) == (expected.as_i64() ?? -888888) }
+    if ek is .Str { return (actual.as_str() ?? "") == (expected.as_str() ?? "") }
+    if ek is .Array {
+        let ac = actual
+        let ec = expected
+        while (ec.next_elem() ?? .None) is .Some(ev) {
+            let .Some(av) = (ac.next_elem() ?? .None) else { return false }
+            if !json_matches_subset(av, ev) { return false }
+        }
+        return (ac.next_elem() ?? .None) is .None
+    }
+    if ek is .Object {
+        let ec = expected
+        while (ec.next_field() ?? .None) is .Some(ef) {
+            let k = std.text.from_utf8_slice(ef.key_raw) ?? ""
+            let .Some(av) = (actual.get_field(k) ?? .None) else { return false }
+            if !json_matches_subset(av, ef.value) { return false }
+        }
+        return true
+    }
+    false
+}
+
+priv fn build_nested_options(item: std.json.Cursor, body: str, override_hist: str) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_byte('{')
+    let first = true
+    if (item.get_field("options") ?? .None) is .Some(opts) {
+        let oc = opts
+        while (oc.next_field() ?? .None) is .Some(f) {
+            let k = std.text.from_utf8_slice(f.key_raw) ?? ""
+            if k == "history" && !override_hist.is_empty() { continue }
+            if !first { out.push_byte(',') }
+            first = false
+            std.json.push_str(mut out, k)
+            out.push_byte(':')
+            out.push_bytes(f.value.raw() ?? [])
+        }
+    }
+    if !override_hist.is_empty() {
+        if !first { out.push_byte(',') }
+        first = false
+        out.push_bytes("\"history\":")
+        out.push_str(override_hist)
+    }
+    if (item.get_field("structure") ?? .None) is .Some(st) {
+        if !first { out.push_byte(',') }
+        first = false
+        out.push_bytes("\"structure\":")
+        out.push_str(structure_json(body, st.raw() ?? []))
+    }
+    if (item.get_field("thread") ?? .None) is .Some(th) {
+        let target_id = th.str_or("at", "") ?? ""
+        let msgs = std.bytes.Bytes.new()
+        msgs.push_byte('[')
+        let m_first = true
+        if (th.get_field("mails") ?? .None) is .Some(m_arr) {
+            let mc = m_arr
+            while (mc.next_elem() ?? .None) is .Some(m) {
+                if !m_first { msgs.push_byte(',') }
+                m_first = false
+                let m_body = m.str_or("body", body) ?? body
+                msgs.push_byte('{')
+                let f_first = true
+                let fc = m
+                while (fc.next_field() ?? .None) is .Some(mf) {
+                    let mk = std.text.from_utf8_slice(mf.key_raw) ?? ""
+                    if mk == "body" || mk == "structure" { continue }
+                    if !f_first { msgs.push_byte(',') }
+                    f_first = false
+                    std.json.push_str(mut msgs, mk)
+                    msgs.push_byte(':')
+                    msgs.push_bytes(mf.value.raw() ?? [])
+                }
+                if !f_first { msgs.push_byte(',') }
+                msgs.push_bytes("\"body\":")
+                std.json.push_str(mut msgs, m_body)
+                if (m.get_field("structure") ?? .None) is .Some(ms) {
+                    msgs.push_bytes(",\"structure\":")
+                    msgs.push_str(structure_json(m_body, ms.raw() ?? []))
+                }
+                msgs.push_byte('}')
+            }
+        }
+        msgs.push_byte(']')
+        let th_json = build_thread_json(msgs.to_str() ?? "[]", target_id)
+        if !first { out.push_byte(',') }
+        first = false
+        out.push_bytes("\"thread\":")
+        out.push_str(th_json)
+    }
+    let _ = first
+    out.push_byte('}')
+    out.to_str() ?? "{}"
+}
+
+test "nested quoted mails fixture suite (159 cases)" {
+    provide { std.sys.Host } {
+        let json = read_repo_file("test/fixtures/nested.json")
+        assert !json.is_empty()
+        let arr = std.json.Cursor.new(json)
+        let seen = Set.new<str>()
+        let count: u64 = 0
+        while (arr.next_elem() ?? .None) is .Some(item) {
+            count += 1
+            let id = item.str_or("id", "") ?? ""
+            if !seen.insert(id.clone()) { dbg("Duplicate nested id: $id"); assert false }
+            let has_body = (item.opt_str("body") ?? .None) is .Some(_)
+            let has_stored = (item.opt_str("stored") ?? .None) is .Some(_)
+            if has_body == has_stored { dbg("Nested $id must have body XOR stored"); assert false }
+            let body = if (item.opt_str("stored") ?? .None) is .Some(st) {
+                stored_html_markdown(st)
+            } else {
+                item.str_or("body", "") ?? ""
+            }
+            let no_ref = item.bool_or("noRefinement", false) ?? false
+            let opts = build_nested_options(item, body, "")
+            let doc_json = parse_email_raw(body, opts, no_ref)
+            let dc = std.json.Cursor.new(doc_json)
+            let ch_raw = (dc.field("children") ?? dc).raw() ?? []
+            let actual_outline = document_outline(ch_raw)
+            let expected_outline = item.str_or("outline", "") ?? ""
+
+            // Annotation roundtrip on every case (including gaps)
+            let ann_opts = std.bytes.Bytes.with_capacity(ch_raw.len() + 16)
+            ann_opts.push_bytes("{\"sections\":")
+            ann_opts.push_bytes(ch_raw)
+            ann_opts.push_byte('}')
+            let ann_json = call_mail(7, body, ann_opts.to_str() ?? "{}")
+            let ann_str = std.json.Cursor.new(ann_json).as_str() ?? ""
+            let stripped_json = call_mail(8, ann_str, "{}")
+            let stripped = std.json.Cursor.new(stripped_json).as_str() ?? ""
+            if stripped != body { dbg("Annotation roundtrip failed for nested $id"); assert false }
+
+            let has_gap = (item.get_field("gap") ?? .None) is .Some(_)
+            if has_gap {
+                let wanted = (item.field("gap") ?? item).str_or("wanted", "") ?? ""
+                if wanted == expected_outline { dbg("Nested gap wants same outline: $id"); assert false }
+                if actual_outline == wanted { dbg("Nested gap fixed: $id"); assert false }
+                if actual_outline != expected_outline { dbg("Nested gap changed: $id got $actual_outline"); assert false }
+            } else {
+                if actual_outline != expected_outline {
+                    dbg("Nested outline mismatch in $id:\n  exp: $expected_outline\n  act: $actual_outline")
+                    assert false
+                }
+                let max_d: u64 = 8
+                if (item.get_field("options") ?? .None) is .Some(op) {
+                    if (op.get_field("history") ?? .None) is .Some(h) {
+                        max_d = h.u64_or("maxDepth", 8) ?? 8
+                    }
+                }
+                let tprobs = tree_problems(body, ch_raw, max_d)
+                if !tprobs.is_empty() { dbg("Nested tree_problems in $id: ${tprobs[0]}"); assert false }
+
+                // Check pinned mails subset
+                if (item.get_field("mails") ?? .None) is .Some(m_arr) {
+                    let flat_q: Vec<str> = []
+                    collect_flat_quoted(std.json.Cursor.new(ch_raw), mut flat_q)
+                    let mc = m_arr
+                    let mi: u64 = 0
+                    while (mc.next_elem() ?? .None) is .Some(exp_m) {
+                        if mi >= flat_q.len() { dbg("Nested $id missing pinned mail $mi"); assert false }
+                        if !json_matches_subset(std.json.Cursor.new(flat_q[mi]), exp_m) {
+                            dbg("Nested $id pinned mail $mi mismatch")
+                            assert false
+                        }
+                        mi += 1
+                    }
+                }
+                // Check values prefix
+                if (item.get_field("values") ?? .None) is .Some(v_arr) {
+                    let vc = v_arr
+                    let sc = std.json.Cursor.new(ch_raw)
+                    while (vc.next_elem() ?? .None) is .Some(ev) {
+                        let .Some(sec) = (sc.next_elem() ?? .None) else { dbg("Nested $id missing section for values"); assert false; break }
+                        let got_v = (sec.str_or("value", "") ?? "").trim()
+                        if got_v != (ev.as_str() ?? "") { dbg("Nested $id value mismatch"); assert false }
+                    }
+                }
+                // Check messages list
+                if (item.get_field("messages") ?? .None) is .Some(msg_arr) {
+                    let mc = msg_arr
+                    let sc = std.json.Cursor.new(ch_raw)
+                    let got_msgs: Vec<str> = []
+                    while (sc.next_elem() ?? .None) is .Some(sec) {
+                        if (sec.str_or("type", "") ?? "") == "message" {
+                            got_msgs.push((sec.str_or("value", "") ?? "").trim())
+                        }
+                    }
+                    let exp_msgs: Vec<str> = []
+                    while (mc.next_elem() ?? .None) is .Some(em) {
+                        exp_msgs.push(em.as_str() ?? "")
+                    }
+                    if got_msgs.len() != exp_msgs.len() { dbg("Nested $id messages count mismatch"); assert false }
+                    for i in 0..exp_msgs.len() {
+                        if got_msgs[i] != exp_msgs[i] { dbg("Nested $id message $i mismatch"); assert false }
+                    }
+                }
+                // Check additive (nested: false agrees on outer sections)
+                if (item.bool_or("additive", false) ?? false) {
+                    let flat_opts = build_nested_options(item, body, "{\"nested\":false}")
+                    let flat_doc = parse_email_raw(body, flat_opts, no_ref)
+                    let fc = std.json.Cursor.new(flat_doc)
+                    let f_ch = (fc.field("children") ?? fc).raw() ?? []
+                    let s1 = std.json.Cursor.new(ch_raw)
+                    let s2 = std.json.Cursor.new(f_ch)
+                    while (s1.next_elem() ?? .None) is .Some(c1) {
+                        let .Some(c2) = (s2.next_elem() ?? .None) else { dbg("Nested $id additive length mismatch"); assert false; break }
+                        if (c1.str_or("type", "") ?? "") != (c2.str_or("type", "") ?? "")
+                            || (c1.u64_or("start", 0) ?? 0) != (c2.u64_or("start", 0) ?? 0)
+                            || (c1.u64_or("end", 0) ?? 0) != (c2.u64_or("end", 0) ?? 0)
+                            || (c1.str_or("signatureEvidence", "") ?? "") != (c2.str_or("signatureEvidence", "") ?? "") {
+                            dbg("Nested $id additive section mismatch")
+                            assert false
+                        }
+                    }
+                    if (s2.next_elem() ?? .None) is .Some(_) { dbg("Nested $id additive extra flat section"); assert false }
+                }
+            }
+        }
+        assert count == 159
+    }
+}

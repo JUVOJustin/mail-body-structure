@@ -1,0 +1,60 @@
+Lock {
+  deps: [
+    LockedDep {
+      name: "ansi"
+      url: "https://github.com/anomalyco/blood.git"
+      version: "0.1.0"
+      commit: "427981f4d5a53da52eaa1f70b75170bd23c2de46"
+      hash: "blake3:6288eb46ff4aa7d3f93197f80cbd12d68df81f75f21918159efac4388dd7db5c"
+      path: "pkg/ansi"
+    }
+    LockedDep {
+      name: "html"
+      url: "https://github.com/anomalyco/blood.git"
+      version: "0.1.0"
+      ref: "refs/tags/v0.0.25"
+      commit: "427981f4d5a53da52eaa1f70b75170bd23c2de46"
+      hash: "blake3:e81883eccacc6e33d32738ae484c0ca77c5849687976d7fe8bc678f8ce5fa0f7"
+      path: "pkg/html"
+    }
+    LockedDep {
+      name: "htmlparser"
+      url: "https://github.com/Citation-Media/html-parser.git"
+      version: "0.10.0"
+      ref: "refs/tags/v0.10.0"
+      commit: "fe80c8014e4bf38e9e1d2cc3116bc416870e28db"
+      hash: "blake3:a2fe786ce89adf9a1bde3e2fb22075ece80da1f99e5e5ef5504880b183132f09"
+      path: "pkg/htmlparser"
+      deps: ["html", "htmltokens"]
+    }
+    LockedDep {
+      name: "htmltokens"
+      url: "https://github.com/Citation-Media/html-parser.git"
+      version: "0.10.0"
+      ref: "refs/tags/v0.10.0"
+      commit: "fe80c8014e4bf38e9e1d2cc3116bc416870e28db"
+      hash: "blake3:8a5c5dc6d7137da31561fda805fceccaddf3ca29cf10fded4582e140f6f7b4d5"
+      path: "pkg/htmltokens"
+    }
+    LockedDep {
+      name: "htmlwalk"
+      url: "https://github.com/Citation-Media/html-parser.git"
+      version: "0.10.0"
+      ref: "refs/tags/v0.10.0"
+      commit: "fe80c8014e4bf38e9e1d2cc3116bc416870e28db"
+      hash: "blake3:dbace74647d6227775c3ca5c3e4be0f0c36fe41ecc0ac21daaa4899997194528"
+      path: "pkg/htmlwalk"
+      deps: ["html", "htmltokens"]
+    }
+    LockedDep {
+      name: "md"
+      url: "https://github.com/anomalyco/blood.git"
+      version: "0.1.0"
+      ref: "refs/tags/v0.0.25"
+      commit: "427981f4d5a53da52eaa1f70b75170bd23c2de46"
+      hash: "blake3:658604ab074e8631cd06d278c3351673c0e7c4b86c58a11131d5d508eff5985a"
+      path: "pkg/md"
+      deps: ["ansi", "html"]
+    }
+  ]
+}

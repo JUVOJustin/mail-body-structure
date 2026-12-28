@@ -1,0 +1,71 @@
+namespace mail_tests
+
+test "language catalogs cover every supported language with unique concept names" {
+    provide { std.sys.Host } {
+        let grammar_json = read_repo_file("lexicon/grammar.json")
+        assert !grammar_json.is_empty()
+        let gc = std.json.Cursor.new(grammar_json)
+        let langs: Vec<str> = []
+        if (gc.get_field("languages") ?? .None) is .Some(l_arr) {
+            let lc = l_arr
+            while (lc.next_elem() ?? .None) is .Some(l) {
+                langs.push(l.as_str() ?? "")
+            }
+        }
+        assert langs.len() == 8
+
+        let domains = ["clients", "closings", "company", "contact", "headers", "legal", "notices", "register", "speech"]
+        let seen = Set.new<str>()
+        let concepts: u64 = 0
+        for domain in domains {
+            let json = read_repo_file("lexicon/$domain.json")
+            if json.is_empty() { dbg("Missing lexicon/$domain.json"); assert false }
+            let obj = std.json.Cursor.new(json)
+            while (obj.next_field() ?? .None) is .Some(entry) {
+                concepts += 1
+                let cname = entry.value.str_or("name", "") ?? ""
+                if cname.is_empty() { dbg("Empty concept name in $domain"); assert false }
+                if !seen.insert(cname.clone()) { dbg("Duplicate concept name: $cname"); assert false }
+                let .Some(terms_obj) = (entry.value.get_field("terms") ?? .None) else {
+                    dbg("Missing terms in $domain:$cname")
+                    assert false
+                    continue
+                }
+                for lang in langs {
+                    let .Some(val) = (terms_obj.get_field(lang) ?? .None) else {
+                        dbg("Missing language $lang in $domain:$cname")
+                        assert false
+                        continue
+                    }
+                    let k = val.kind() ?? .Null
+                    if k is .Object {
+                        let reason = val.str_or("notApplicable", "") ?? ""
+                        if reason.trim_view().len() <= 8 {
+                            dbg("Short notApplicable reason in $domain:$cname:$lang")
+                            assert false
+                        }
+                    } else if k is .Array {
+                        let ac = val
+                        let tcount: u64 = 0
+                        while (ac.next_elem() ?? .None) is .Some(t) {
+                            let s = t.as_str() ?? ""
+                            if s.is_empty() || s.trim() != s {
+                                dbg("Blank or untrimmed term in $domain:$cname:$lang")
+                                assert false
+                            }
+                            tcount += 1
+                        }
+                        if tcount == 0 {
+                            dbg("Empty terms array in $domain:$cname:$lang")
+                            assert false
+                        }
+                    } else {
+                        dbg("Unexpected terms type in $domain:$cname:$lang")
+                        assert false
+                    }
+                }
+            }
+        }
+        assert concepts == 181
+    }
+}

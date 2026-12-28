@@ -1,0 +1,300 @@
+namespace mail
+
+// Contact details and a separate statutory paragraph must corroborate each
+// other. A new delivery address or an unrelated heading starts a new message.
+@inline(never)
+priv fn statutory_paragraph(source: str, mut doc: Document, owner: str, i: u64, n: u64) {
+    let start = i + 1
+    while start < n && doc.rows[start].blank && notice_row(doc.rows[start]) { start += 1 }
+    if start == n || !notice_row(doc.rows[start]) { return }
+    let heading = trim_s(row_line(source, doc.rows, start))
+    if heading.len() > 320 || !has_byte(heading, ':') { return }
+    let label = lower_s(trim_s(sub_str(heading, 0, find_byte(heading, ':') ?? heading.len())))
+    let seat = notice_exact(label, CORPORATESEAT)
+    if !seat && !notice_exact(label, OFFICER) { return }
+    let office = false
+    let court = false
+    let officer = false
+    let number = false
+    let tax = false
+    let end = start
+    while end < n && !doc.rows[end].blank && end - start < 16 {
+        let row = doc.rows[end]
+        if !notice_row(row) { break }
+        let text = trim_s(line(source, row))
+        if text.len() > 320 || authored(text) || has_byte(text, '@') { return }
+        let lower = lower_s(text)
+        if notice_request(lower) { return }
+        let colon = find_byte(lower, ':') ?? lower.len()
+        let key = trim_s(sub_str(lower, 0, colon))
+        if notice_exact(key, OFFICER) && legal_row(text) { officer = true }
+        else if notice_exact(key, CORPORATESEAT) && has_bytes(text, ", ") && decimal_key(text).len() >= 3 { office = true }
+        else if colon < lower.len() && registered_location(key) &&
+            registered_number(trim_s(from_str(lower, colon + 1))) { number = true }
+        else if notice_contains(lower, REGISTERLEAD, true) && registered_number(lower) { court = true }
+        else if numbered_tax(lower) || (word(TAX_WORDS, key) && decimal_key(text).len() >= 6) { tax = true }
+        else { return }
+        end += 1
+    }
+    let incorporated = office && number && tax
+    if !incorporated && !(court && officer) { return }
+    let first = i
+    while first > 0 && i - first < 40 && doc.rows[first - 1].proof == 1 { first -= 1 }
+    if first == 0 || !signoff(trim_s(row_line(source, doc.rows, first))) { return }
+    let phone = false
+    let address = false
+    let matched = false
+    let business = false
+    let postal = false
+    let sender = owner_address(owner)
+    for j in first + 1..i + 1 {
+        let text = trim_s(row_line(source, doc.rows, j))
+        if text.len() > 512 || doc.rows[j].opaque { return }
+        if company(text) { business = true }
+        if postal_locality(text) { postal = true }
+        if telephone(text) && phone_label(text) { phone = true }
+        if has_byte(text, '@') {
+            let at = find_byte(text, ':') ?? text.len()
+            let value = if at < text.len() { trim_s(from_str(text, at + 1)) } else { text }
+            if has_byte(value, ' ') || has_byte(value, '[') { return }
+            address = true
+            matched = !sender.is_empty() && std.text.eq_fold(value, sender)
+        }
+    }
+    if !phone || !address || !business || (!sender.is_empty() && !matched) { return }
+    let proof: u32 = if incorporated { 0 } else if matched && postal { 4 } else { 1 }
+    for j in first..end { doc.rows[j].kind = 3; doc.rows[j].proof = proof }
+}
+
+// A numbered incorporation statement may substantiate a signed card with
+// several labelled telephone numbers and a website on the sender's domain.
+@inline(never)
+priv fn incorporation_card(source: str, mut doc: Document, owner: str, i: u64) {
+    let sender = owner_address(owner)
+    let at = find_byte(sender, '@') ?? return
+    let text = trim_s(row_line(source, doc.rows, i))
+    if text.len() > 320 || !ends_byte(text, '.') || !digit(text) { return }
+    let lower = lower_s(text)
+    let comma = find_bytes(lower, ", ") ?? return
+    if !notice_contains(sub_str(lower, 0, comma), REGISTRATIONSENTENCE, false) ||
+        !registered_number(sub_str(lower, comma + 2, lower.len() - 1)) || notice_request(lower) { return }
+    let domain = from_str(sender, at + 1)
+    let j = i
+    let site = false
+    let phone = false
+    let title = false
+    let name = false
+    while j > 1 && i - j < 20 {
+        j -= 1
+        let row = doc.rows[j]
+        if !notice_row(row) { return }
+        if row.blank { continue }
+        let value = trim_s(line(source, row))
+        if value.len() > 240 || has_byte(value, '?') || authored(value) { return }
+        if signoff(value) {
+            if !site || !phone || !title || !name { return }
+            for k in j..i + 1 { doc.rows[k].kind = 3 }
+            return
+        }
+        if starts_bytes(value, "www.") && site_match(value, domain) { site = true; continue }
+        if personal_name(value) && same_mailbox(value, sub_str(sender, 0, at)) { name = true; continue }
+        let part = find_bytes(value, " | ") ?? return
+        if telephone(sub_str(value, 0, part)) && phone_label(sub_str(value, 0, part)) &&
+            telephone(from_str(value, part + 3)) && phone_label(from_str(value, part + 3)) { phone = true }
+        else if text.starts_with(from_str(value, part + 3)) && !notice_request(lower_s(value)) { title = true }
+        else { return }
+    }
+}
+
+// Treat a logo and social strip below an intervening note as a separate
+// footer. Unrecognized or conversational rows invalidate the whole extension.
+priv fn group_brand(source: str, rows: [Row], at: u64, n: u64, domain: str) -> bool {
+    let accounts = false
+    let court = false
+    let legal = false
+    for i in at..n {
+        let row = rows[i]
+        if !notice_row(row) { return false }
+        if row.blank { continue }
+        let text = trim_s(line(source, row))
+        if text.len() > 1600 || has_byte(text, '?') { return false }
+        if i == at && inline_image(text) && linked_site(text, domain) { continue }
+        if illustrated_links(text) { accounts = true; continue }
+        let lower = lower_s(text)
+        if notice_request(lower) || notice_contains(lower, MARKETINGCORRECTION, false) { return false }
+        if ends_byte(text, ':') && notice_contains(lower, SOCIALHEADING, false) { continue }
+        if has_bytes(text, " | ") && notice_contains(lower, OFFICER, false) && notice_contains(lower, REGISTERLEAD, false) &&
+            has_term(REGISTERCODE_WORDS, lower) && decimal_key(text).len() >= 4 { court = true; continue }
+        if has_term(CONFIDENTIALITY_WORDS, lower) && misdelivery(lower) &&
+            notice_contains(lower, PRINTEDMAIL, false) { legal = true; continue }
+        if (notice_contains(lower, PRIVACYHEADING, true) ||
+            (notice_contains(lower, DATAPROTECTIONLAW, false) && statute(lower))) &&
+            linked_site(lower, domain) { continue }
+        return false
+    }
+    accounts && court && legal
+}
+
+// Punctuation-separated abbreviations alone do not establish that the
+// preceding personal closing is part of the sender's business address.
+priv fn separate_degrees(text: str) -> bool {
+    if text.len() > 80 || !ends_byte(text, '.') || !has_bytes(text, "., ") { return false }
+    let run: u64 = 0
+    for i in 0..text.len() {
+        let c = text.byte(i)
+        if std.text.is_ascii_alpha(c) { run += 1; if run > 5 { return false } }
+        else if c == '.' || c == ',' || c == ' ' || c == '-' { run = 0 }
+        else { return false }
+    }
+    true
+}
+
+@inline(never)
+priv fn labelled_locations(source: str, mut doc: Document, owner: str, i: u64, n: u64) {
+    let sender = owner_address(owner)
+    let at = find_byte(sender, '@') ?? return
+    let domain = from_str(sender, at + 1)
+    let j = i + 1
+    let mail = false
+    let site = false
+    let address = n
+    let labelled = false
+    let locations: u64 = 0
+    let last = j
+    while j < n && j - i <= 32 {
+        let row = doc.rows[j]
+        if !notice_row(row) { return }
+        if row.blank { j += 1; continue }
+        let text = trim_s(line(source, row))
+        if text.len() > 512 || has_byte(text, '?') { return }
+        if address == n && has_bytes(text, "](mailto:") && linked_channel(text, true) == sender { mail = true }
+        else if address == n && company_site(text, domain, false) { site = true }
+        else if !labelled && ends_byte(text, ':') && has_address(lower_s(text)) {
+            if address == n { address = j }
+            labelled = true
+        } else if labelled && has_bytes(text, " | ") && !authored(text) && !notice_request(lower_s(text)) {
+            let split = find_bytes(text, " | ") ?? return
+            if !digit(sub_str(text, 0, split)) || !postal_locality(from_str(text, split + 3)) { return }
+            locations += 1
+            last = j + 1
+            labelled = false
+        } else { break }
+        j += 1
+    }
+    if !mail || !site || labelled || locations < 2 { return }
+    let first = i
+    while first > 0 && i - first < 40 && doc.rows[first - 1].proof == 1 { first -= 1 }
+    if first == 0 || !signoff(trim_s(row_line(source, doc.rows, first))) { return }
+    let separate = first
+    for k in first + 1..i {
+        if doc.rows[k - 1].blank && doc.rows[k + 1].blank && separate_degrees(trim_s(row_line(source, doc.rows, k))) {
+            separate = k + 1
+            while separate < i && doc.rows[separate].blank { separate += 1 }
+            break
+        }
+    }
+    for k in first..last {
+        doc.rows[k].kind = 3
+        doc.rows[k].proof = if separate != first { if k < separate { 1 } else { 4 } }
+            else if k < address { 0 } else { 1 }
+    }
+    while j < n && j - i <= 48 {
+        if inline_image(trim_s(row_line(source, doc.rows, j))) {
+            if group_brand(source, doc.rows.view_of(), j, n, domain) {
+                for k in j..n { doc.rows[k].kind = 3; doc.rows[k].proof = 1 }
+            }
+            break
+        }
+        j += 1
+    }
+}
+
+test "original officer and register corroborate a company contact" {
+    let source = "Approved.\n\nBest regards,\n\nEva Lenz\n\nRiver GmbH\nHafenstraße 3\n20095 Hamburg\n\nTel: +49 40 4581234\nEmail: eva@river.example\nWeb: www.river.example\n\nGeschäftsführer: Emil Lenz\nAmtsgericht Hamburg HRB 123456"
+    let doc = analyze(source, "{\"from\":\"eva@river.example\"}", [])
+    assert doc.rows[0].kind == 1 && doc.rows[2].proof == 4 && doc.rows[15].proof == 4
+}
+
+test "invariant statutory row with tax number omits the sender" {
+    let source = "Approved.\r\n\r\nBest regards,\r\n\r\nEva Lenz\r\n\r\nRiver GmbH\r\nHafenstraße 3\r\n20095 Hamburg\r\n\r\nTel: +49 40 4581234\r\nEmail: eva@river.example\r\nWeb: www.river.example\r\n\r\nGeschäftsführer: Emil Lenz\r\nVAT ID: DE294675210\r\nAmtsgericht Hamburg HRB 123456"
+    let doc = analyze(source, "", [])
+    assert doc.rows[0].kind == 1 && doc.rows[2].proof == 1 && doc.rows[16].proof == 1
+}
+
+test "counterexample separate delivery instructions stay visible below the register" {
+    let source = "Approved.\n\nBest regards,\n\nEva Lenz\n\nRiver GmbH\nHafenstraße 3\n20095 Hamburg\n\nTel: +49 40 4581234\nEmail: eva@river.example\nWeb: www.river.example\n\nGeschäftsführer: Emil Lenz\nAmtsgericht Hamburg HRB 123456\n\nPlease deliver to the other site."
+    let doc = analyze(source, "{\"from\":\"eva@river.example\"}", [])
+    assert doc.rows[15].proof == 4 && doc.rows[16].kind == 1 && doc.rows[17].kind == 1
+}
+
+test "original two numbers and a repeated company identify incorporation" {
+    let source = "Ready.\n\nKind regards,\nEva Lenz\nSales | River Tools\nT: +44 113 464 0113 | M: +44 7700 900111\nwww.river.example\n\nRiver Tools Ltd is registered in England and Wales, company number 12345678."
+    let doc = Document { rows: rows_of(source) }
+    incorporation_card(source, mut doc, "eva.lenz@river.example", 8)
+    assert doc.rows[0].kind == 1 && doc.rows[2].kind == 3 && doc.rows[8].kind == 3
+}
+
+test "invariant company website can precede both numbers" {
+    let source = "Ready.\r\n\r\nBest regards,\r\nEmil Lenz\r\nSupport | River Tools\r\nwww.river.example\r\nT: +44 113 464 0113 | M: +44 7700 900111\r\n\r\nRiver Tools Ltd is registered in Scotland, company number 87654321."
+    let doc = Document { rows: rows_of(source) }
+    incorporation_card(source, mut doc, "emil.lenz@river.example", 8)
+    assert doc.rows[2].kind == 3 && doc.rows[8].kind == 3
+}
+
+test "counterexample contact domain disagrees with company record" {
+    let source = "Ready.\n\nKind regards,\nEva Lenz\nSales | River Tools\nT: +44 113 464 0113 | M: +44 7700 900111\nwww.else.example\n\nRiver Tools Ltd is registered in England and Wales, company number 12345678."
+    let doc = Document { rows: rows_of(source) }
+    incorporation_card(source, mut doc, "eva.lenz@river.example", 8)
+    assert doc.rows[2].kind == 1 && doc.rows[8].kind == 1
+}
+
+test "original separate degree line preceding a postal contact" {
+    assert separate_degrees("M.Sc., Dipl.-Ing.")
+}
+
+test "invariant two academic abbreviations with varied spacing" {
+    assert separate_degrees("Dr.,  M.A.")
+}
+
+test "counterexample degree and authored profession together" {
+    assert !separate_degrees("Dr., Engineer, M.A.")
+}
+
+test "original two labelled offices stop before an authored note" {
+    let source = "Approved.\n\nBest regards\nEva Lenz\nTel: +49 40 4581234\n\nEmail: [eva@river.example](mailto:eva@river.example)\n[www.river.example](https://www.river.example)\n\nOffice address:\nHafenweg 4 | 20095 Hamburg\n\nPostal address:\nDock 9 | 10115 Berlin\n\nPlease use the other door."
+    let doc = Document { rows: rows_of(source) }
+    for i in 2..5 { doc.rows[i].kind = 3; doc.rows[i].proof = 1 }
+    labelled_locations(source, mut doc, "eva@river.example", 4, 16)
+    assert doc.rows[2].proof == 0 && doc.rows[9].proof == 1 && doc.rows[15].kind == 1
+}
+
+test "invariant office addresses in German with reversed contact channels" {
+    let source = "Approved.\r\n\r\nBest regards\r\nEva Lenz\r\nTel: +49 40 4581234\r\n\r\n[www.river.example](https://www.river.example)\r\nEmail: [eva@river.example](mailto:eva@river.example)\r\n\r\nPostanschrift:\r\nDock 9 | 10115 Berlin\r\n\r\nBesucheradresse:\r\nHafenweg 4 | 20095 Hamburg"
+    let doc = Document { rows: rows_of(source) }
+    for i in 2..5 { doc.rows[i].kind = 3; doc.rows[i].proof = 1 }
+    labelled_locations(source, mut doc, "eva@river.example", 4, 14)
+    assert doc.rows[2].proof == 0 && doc.rows[9].proof == 1 && doc.rows[13].proof == 1
+}
+
+test "counterexample sender mismatch cannot substantiate the address block" {
+    let source = "Approved.\n\nBest regards\nEva Lenz\nTel: +49 40 4581234\n\nEmail: [eva@river.example](mailto:eva@river.example)\n[www.river.example](https://www.river.example)\n\nOffice address:\nHafenweg 4 | 20095 Hamburg\n\nPostal address:\nDock 9 | 10115 Berlin"
+    let doc = Document { rows: rows_of(source) }
+    for i in 2..5 { doc.rows[i].kind = 3; doc.rows[i].proof = 1 }
+    labelled_locations(source, mut doc, "someone@river.example", 4, 14)
+    assert doc.rows[2].proof == 1 && doc.rows[9].kind == 1
+}
+
+test "original group footer has accounts, court record and legal warning" {
+    let s = "![](https://river.example/logo.png)\n[![Icon](https://river.example/a)](https://profile.example/river) [![Icon](https://river.example/b)](https://social.example/river)\nRiver GmbH | Geschäftsführer: Emil Lenz | Amtsgericht Hamburg HRB 33554\nThis message is confidential. If received in error, notify the sender."
+    assert group_brand(s, rows_of(s), 0, 4, "river.example")
+}
+
+test "invariant group footer includes a separate privacy notice" {
+    let s = "![](https://river.example/logo.png)\r\nRiver GmbH | Geschäftsführer: Emil Lenz | Amtsgericht Hamburg HRB 33554\r\n[![Icon](https://river.example/a)](https://profile.example/river) [![Icon](https://river.example/b)](https://social.example/river)\r\nThis message is confidential. If received in error, notify the sender.\r\nPrivacy notice: [Read](https://river.example/privacy)"
+    assert group_brand(s, rows_of(s), 0, 5, "river.example")
+}
+
+test "counterexample question below an otherwise valid footer prevents extension" {
+    let s = "![](https://river.example/logo.png)\n[![Icon](https://river.example/a)](https://profile.example/river) [![Icon](https://river.example/b)](https://social.example/river)\nRiver GmbH | Geschäftsführer: Emil Lenz | Amtsgericht Hamburg HRB 33554\nThis message is confidential. If received in error, notify the sender.\nDid you get the attachment?"
+    assert !group_brand(s, rows_of(s), 0, 5, "river.example")
+}

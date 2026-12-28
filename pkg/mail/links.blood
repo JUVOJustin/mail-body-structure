@@ -1,0 +1,226 @@
+namespace mail
+
+priv struct Links {
+    mentions: str = ""
+    warnings: str = ""
+}
+
+priv fn units(s: str) -> u64 {
+    let count: u64 = 0
+    for ch in s.chars() { count += if ch >= 65536 { 2 } else { 1 } }
+    count
+}
+
+priv fn mention(mut links: Links, label: str, start: u64, href: str, marked: str) {
+    if label.is_empty() || has_byte(label, '\n') || has_byte(label, '\r') || has_byte(href, '\\') { return }
+    for ch in href.chars() {
+        if ch <= 32 || (ch >= 127 && ch <= 159) || std.text.is_whitespace(ch) || ch == 65279 { return }
+    }
+    let prefixed = (starts_byte(label, '@') || starts_byte(label, '+')) && label.len() > 1 &&
+        std.text.is_alphanumeric(std.text.decode_char(label, 1).c)
+    if !prefixed && marked.is_empty() { return }
+    let out = std.bytes.Bytes.new()
+    out.push_bytes("{\"label\":")
+    std.json.push_str(mut out, label)
+    bounds(mut out, start, start + units(label))
+    out.push_bytes(",\"target\":{")
+    if href.len() >= 7 && std.text.eq_ignore_ascii_case(href[0..href.floor_char_boundary(7)], "mailto:") {
+        if !marked.is_empty() || has_byte(href, '?') || has_byte(href, '#') { return }
+        let address = ""
+        std.url.decode_segment(href[7..href.len()], mut address) ?? return
+        let sep = find_byte(address, '@') ?? return
+        if sep == 0 || units(address[0..sep]) > 64 || units(address) > 254 || has_bytes(address, "..") || starts_byte(address, '.') ||
+            address.byte(sep - 1) == '.' { return }
+        for i in 0..sep {
+            let c = address.byte(i)
+            if c < 128 && !std.text.is_ascii_alpha(c) && !std.text.is_ascii_digit(c) {
+                match c {
+                    '!' | '$' | '%' | '&' | 39 | '*' | '+' | '-' | '.' | '/' | '=' |
+                    '^' | '_' | 96 | '{' | '|' | '}' | '~' => {}
+                    _ => return
+                }
+            }
+        }
+        for ch in address[0..sep].chars() {
+            if ch >= 128 && !std.text.is_alphabetic(ch) && !combining_point(ch) { return }
+        }
+        let domain = address[sep + 1..address.len()].clone()
+        if !has_byte(domain, '.') || has_byte(domain, '@') { return }
+        for item in domain.split(".") {
+            if item.is_empty() || units(item) > 63 || starts_byte(item, '-') || ends_byte(item, '-') { return }
+            for c in item.chars() {
+                if c != 45 && !std.text.is_alphabetic(c) && !(c >= 48 && c <= 57) { return }
+            }
+        }
+        let visible = label[1..label.len()]
+        if has_byte(address, ' ') || (has_byte(visible, '@') && std.text.lower(visible) != std.text.lower(address)) { return }
+        out.push_bytes("\"kind\":\"mailbox\"")
+        prop(mut out, "address", address)
+    } else {
+        let id = marked.clone()
+        let origin = ""
+        if !href.is_empty() {
+            let hash = find_bytes(href, "#user/profile/") ?? return
+            id = href[hash + 14..href.len()].clone()
+            if !marked.is_empty() && marked != id { return }
+            if hash > 1 {
+                let url = std.url.parse_view(href) ?? return
+                if !url.userinfo.is_empty() || !eq_bytes(url.path, "/") || url.query is .Some(_) ||
+                    (!eq_bytes(url.scheme, "https") && !eq_bytes(url.scheme, "http")) { return }
+                origin = std.text.ascii_lower_str(href[0..hash].clone().trim_matches("/"))
+            } else if hash == 1 && !starts_byte(href, '/') { return }
+        }
+        if id.is_empty() || starts_byte(id, '0') { return }
+        for i in 0..id.len() { if !std.text.is_ascii_digit(id.byte(i)) { return } }
+        out.push_bytes("\"kind\":\"zammad-user\"")
+        prop(mut out, "userId", id)
+        if origin.is_empty() { out.push_bytes(",\"origin\":null") } else { prop(mut out, "origin", origin) }
+    }
+    out.push_bytes("}}")
+    if !links.mentions.is_empty() { links.mentions.push(",") }
+    links.mentions.push(out.to_str() ?? return)
+}
+
+priv fn comparable(host: str) -> view str {
+    if starts_bytes(host, "www.") { from_str(host, 4) } else { from_str(host, 0) }
+}
+
+priv fn web(s: str) -> bool { starts_bytes(s, "https://") || starts_bytes(s, "http://") }
+
+priv fn warning(mut links: Links, label: str, href: str) {
+    if !has_byte(label, '.') || !web(std.text.ascii_lower_str(href)) { return }
+    let address = std.text.ascii_lower_str(label)
+    let absolute = if web(address) { address.clone() } else { "https://${address}" }
+    let shown = std.url.parse_view(absolute) ?? return
+    let dest = std.url.parse_view(href) ?? return
+    if !shown.userinfo.is_empty() || shown.host.is_empty() || dest.host.is_empty() { return }
+    let a = shown.host.to_owned().trim_matches(".")
+    let b = std.text.ascii_lower_str(dest.host.to_owned().trim_matches("."))
+    let redirect = ""
+    if comparable(a) == comparable(b) {
+        let query = dest.query ?? return
+        let at: u64 = 0
+        while at < query.len() {
+            let param = std.url.next_param(query, mut at) ?? break
+            match std.text.ascii_lower_str(param.key) {
+                "url" | "target" | "dest" | "destination" | "next" | "redirect" | "redirect_url" | "redirecturl" => {}
+                _ => continue
+            }
+            let target = std.text.ascii_lower_str(param.value)
+            if !web(target) && !starts_bytes(target, "//") { continue }
+            let next = std.url.parse_view(target) ?? continue
+            if !next.host.is_empty() && comparable(next.host) != comparable(a) {
+                redirect = next.host.to_owned()
+                break
+            }
+        }
+        if redirect.is_empty() { return }
+    }
+    let out = std.bytes.Bytes.new()
+    out.push_bytes("{\"reason\":")
+    std.json.push_str(mut out, if redirect.is_empty() { "host-mismatch" } else { "redirect-target" })
+    prop(mut out, "displayedHost", a)
+    prop(mut out, "targetHost", b)
+    prop(mut out, "redirectHost", redirect)
+    out.push_byte('}')
+    if !links.warnings.is_empty() { links.warnings.push(",") }
+    links.warnings.push(out.to_str() ?? return)
+}
+
+priv fn combining_point(c: std.text.Char) -> bool {
+    (c >= 768 && c <= 879) || (c >= 6832 && c <= 6911) || (c >= 7616 && c <= 7679) ||
+        (c >= 8400 && c <= 8447) || (c >= 65056 && c <= 65071)
+}
+
+priv fn preview_links(mut links: Links, text: str, origin: u64) {
+    let at: u64 = 0
+    let offset = origin
+    while at < text.len() {
+        let start = text.find_from("@", at) ?? break
+        offset += units(sub_str(text, at, start))
+        let first = start + 1
+        at = first
+        let base = offset
+        offset += 1
+        if first >= text.len() || !std.text.is_alphanumeric(std.text.decode_char(text, first).c) { continue }
+        if start > 0 {
+            let prev = std.text.decode_char(text, std.text.char_start_before(text, start)).c
+            if std.text.is_alphanumeric(prev) || combining_point(prev) || prev == 95 || prev == 64 ||
+                prev == 46 || prev == 43 || prev == 45 { continue }
+        }
+        let open = first
+        let width: u64 = 0
+        while open < text.len() && width < 128 {
+            let d = std.text.decode_char(text, open)
+            let c = d.c
+            if !std.text.is_alphanumeric(c) && !combining_point(c) && c != 32 && c != 46 && c != 39 && c != 8217 && c != 45 { break }
+            open += d.len
+            width += 1
+        }
+        if open + 8 >= text.len() || text.byte(open) != '<' ||
+           !std.text.eq_ignore_ascii_case(sub_str(text, open+1, text.floor_char_boundary(open+8)), "mailto:") { continue }
+        let end = open + 8
+        while end < text.len() && text.byte(end) != '>' && text.byte(end) != '<' && !whitespace(text.byte(end)) { end += 1 }
+        if end == text.len() || text.byte(end) != '>' { continue }
+        mention(mut links, std.text.trim_end_view(sub_str(text, start, open)), base, sub_str(text, open+1, end), "")
+        offset += units(sub_str(text, at, end+1))
+        at = end + 1
+    }
+}
+
+priv fn plain_links(source: str, doc: Document) -> Links {
+    let links = Links {}
+    if !has_byte(source, '<') || !has_byte(source, '@') { return links }
+    for row in doc.rows {
+        if row.opaque { continue }
+        preview_links(mut links, sub_str(source, row.start, row.stop), row.unit)
+    }
+    links
+}
+
+priv fn mention_api(source: str, options: [u8], mut out: std.bytes.Bytes) {
+    let opts = std.json.Cursor.new(options)
+    let links = Links {}
+    if (try opts.field("href")) is .Ok(target) {
+        let marked = opts.str_or("zammadUserId", "") ?? ""
+        if !marked.is_empty() || (try opts.field("zammadUserId")) is .Err(_) {
+            mention(mut links, trim_s(source), 0, target.as_str() ?? "", marked)
+        }
+        let data = std.json.Cursor.new(links.mentions)
+        if (try data.field("target")) is .Ok(value) {
+            out.push_str(std.text.from_utf8_slice(value.raw() ?? []) ?? "null")
+        } else { out.push_bytes("null") }
+    } else {
+        preview_links(mut links, source, 0)
+        out.push_byte('[')
+        out.push_str(links.mentions)
+        out.push_byte(']')
+    }
+}
+
+test "original a preview mention can start after punctuation" {
+    let links = Links {}
+    preview_links(mut links, "(@Jo Smith<mailto:person@example.test>)", 0)
+    assert links.mentions.contains("\"start\":1") && links.mentions.contains("@Jo Smith")
+}
+
+test "invariant preview positions count UTF-16 and ignore trailing space" {
+    let links = Links {}
+    preview_links(mut links, "🌻 @Léo  <MAILTO:leo@example.test>", 0)
+    assert links.mentions.contains("\"start\":3,\"end\":7")
+}
+
+test "counterexample adjacent alias and invalid display punctuation" {
+    let links = Links {}
+    preview_links(mut links, "a@Jo<mailto:jo@example.test> @Jo?<mailto:jo@example.test>", 0)
+    assert links.mentions.is_empty()
+}
+
+test "mailbox mention is bound to the label, not a second address" {
+    let links = Links {}
+    mention(mut links, "@A", 0, "mailto:ada%40dock.example", "")
+    assert links.mentions.contains("ada@dock.example")
+    let n = links.mentions.len()
+    mention(mut links, "@b@dock.example", 0, "mailto:ada@dock.example", "")
+    assert links.mentions.len() == n
+}

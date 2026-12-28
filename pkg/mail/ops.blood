@@ -1,0 +1,104 @@
+namespace mail
+
+// Shared byte-slice and string helpers avoid repeating inline 24-byte str
+// headers and bounds/UTF-8 checks at every call site in Wasm.
+@inline(never)
+priv fn has_bytes(s: [u8], n: [u8]) -> bool {
+    n.len() <= s.len() && std.bytes.find(s, 0, s.len(), n) < s.len()
+}
+
+@inline(never)
+priv fn has_byte(s: [u8], n: u8) -> bool {
+    std.bytes.find_byte(s, 0, s.len(), n) < s.len()
+}
+
+@inline(never)
+priv fn starts_bytes(s: [u8], n: [u8]) -> bool {
+    n.len() <= s.len() && s[0..n.len()] == n
+}
+
+@inline(never)
+priv fn starts_byte(s: [u8], n: u8) -> bool {
+    s.len() > 0 && s[0] == n
+}
+
+@inline(never)
+priv fn ends_bytes(s: [u8], n: [u8]) -> bool {
+    n.len() <= s.len() && s[s.len() - n.len()..s.len()] == n
+}
+
+@inline(never)
+priv fn ends_byte(s: [u8], n: u8) -> bool {
+    s.len() > 0 && s[s.len() - 1] == n
+}
+
+@inline(never)
+priv fn find_bytes(s: [u8], n: [u8]) -> u64 fails { NotFound } {
+    let i = std.bytes.find(s, 0, s.len(), n)
+    if i >= s.len() { fail NotFound {} }
+    i
+}
+
+@inline(never)
+priv fn find_byte(s: [u8], n: u8) -> u64 fails { NotFound } {
+    let i = std.bytes.find_byte(s, 0, s.len(), n)
+    if i >= s.len() { fail NotFound {} }
+    i
+}
+
+@inline(never)
+priv fn eq_bytes(s: [u8], n: [u8]) -> bool {
+    s.len() == n.len() && s == n
+}
+
+@inline(never)
+priv fn sub_str(s: view str, a: u64, b: u64) -> view str {
+    s[a..b]
+}
+
+@inline(never)
+priv fn from_str(s: view str, a: u64) -> view str {
+    s[a..s.len()]
+}
+
+@inline(never)
+priv fn trim_s(s: view str) -> view str {
+    s.trim_view()
+}
+
+@inline(never)
+priv fn lower_s(s: view str) -> str {
+    std.text.lower(s)
+}
+
+@inline(never)
+priv fn row_line(s: view str, rows: [Row], i: u64) -> view str {
+    let r = rows[i]
+    s[r.content..r.stop]
+}
+
+test "original string and slice helpers match standard operations" {
+    assert has_bytes("hello world", "world") && !has_bytes("hello", "world")
+    assert has_byte("a@b", '@') && !has_byte("ab", '@')
+    assert starts_bytes("https://x", "https://") && starts_byte("> hi", '>')
+    assert ends_bytes("file.pdf", ".pdf") && ends_byte("Note:", ':')
+    assert (find_bytes("a::b", "::") ?? 99) == 1
+    assert (find_byte("a:b", ':') ?? 99) == 1
+    assert eq_bytes("quote", "quote") && !eq_bytes("quote", "quoted")
+    assert sub_str("abcdef", 1, 4) == "bcd" && from_str("abcdef", 4) == "ef"
+}
+
+test "invariant string helpers handle empty and multibyte UTF-8 text" {
+    assert !starts_byte("", 'a') && !ends_byte("", 'a') && !has_byte("", 'a')
+    assert has_bytes("Grüße", "ü") && ends_bytes("Grüße", "ße")
+    assert (find_bytes("a→b", "→") ?? 99) == 1
+    assert trim_s("  Grüße \t") == "Grüße"
+    assert lower_s("GRÜSSE") == "grüsse"
+}
+
+test "counterexample out-of-range needle or empty prefix mismatches" {
+    assert !has_bytes("hi", "longer") && !starts_bytes("hi", "longer") && !ends_bytes("hi", "longer")
+    assert (try find_bytes("hi", "longer")).is_err()
+    assert (try find_byte("hi", 'z')).is_err()
+    assert !eq_bytes("hi", "hi!")
+}

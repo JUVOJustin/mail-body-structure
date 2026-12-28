@@ -1,0 +1,280 @@
+namespace mail
+
+priv fn thread_address(raw: str) -> str {
+    if !has_byte(raw, '@') || units(raw) > 512 { return "" }
+    let input = trim_s(raw)
+    let value = owner_address(input)
+    if value.len() != input.len() {
+        let name = sub_str(input, 0, input.len()-value.len()-2)
+        if has_byte(name, '@') || has_byte(name, '<') || has_byte(name, '>') ||
+            has_byte(name, ',') || has_byte(name, ';') || has_byte(name, '\n') || has_byte(name, '\r') { return "" }
+    }
+    let at = find_byte(value, '@') ?? return ""
+    let dot = value.rfind(".") ?? return ""
+    if at == 0 || dot <= at + 1 || units(from_str(value, dot+1)) < 2 || units(value) > 320 { return "" }
+    let domain = false
+    for ch in value.chars() {
+        if std.text.is_alphabetic(ch) || ch >= 768 && ch <= 879 || (ch >= 48 && ch <= 57) || ch == 46 || ch == 45 { continue }
+        if domain { return "" }
+        if ch == 64 { domain = true }
+        else if ch != 95 && ch != 37 && ch != 43 && ch != 39 { return "" }
+    }
+    for ch in from_str(value, dot+1).chars() { if !std.text.is_alphabetic(ch) && !(ch >= 768 && ch <= 879) { return "" } }
+    lower_s(value)
+}
+
+priv fn footer_token(value: str) -> str {
+    let v = lower_s(value)
+    if starts_bytes(v, "tel:") { return v }
+    if starts_bytes(v, "mailto:") {
+        let end = std.num.min(find_byte(v, '?') ?? v.len(), find_byte(v, '#') ?? v.len())
+        if !thread_address(sub_str(v, 7, end)).is_empty() { return "${v[0..end]}${value[end..value.len()]}" }
+    }
+    if has_byte(value, '@') && !has_byte(value, '<') && !thread_address(value).is_empty() { return v }
+    if web(v) || starts_bytes(v, "www.") {
+        let from: u64 = if web(v) { (find_bytes(value, "://") ?? return value.clone()) + 3 } else { 0 }
+        let i = from
+        while i < value.len() && value.byte(i) != '/' && value.byte(i) != '?' && value.byte(i) != '#' { i += 1 }
+        return "${lower_s(value[0..i])}${value[i..value.len()]}"
+    }
+    value.clone()
+}
+
+priv fn footer_contact(s: str) -> str {
+    let out = ""
+    let i: u64 = 0
+    while i < s.len() {
+        let start = i
+        let image = s.byte(i) == '!'
+        if plain_link(s, i + if image { 1 } else { 0 }) is .Some(part) {
+            i = part.stop + 1
+            if image { out.push(sub_str(s, start, i)); continue }
+            let label = s[part.label..part.end].clone()
+            let target = s[part.end+2..part.stop].clone()
+            let raw = target.trim_matches("<").trim_matches(">")
+            let lower = lower_s(label)
+            let url = lower_s(raw)
+            let shown = if has_byte(label, '.') && web(url) &&
+                (url == "https://${lower}" || url == "http://${lower}" || url.starts_with("https://${lower}/") ||
+                 url.starts_with("http://${lower}/")) { lower.clone() } else { footer_token(label) }
+            out.push("[${shown}](")
+            if starts_byte(target, '<') { out.push("<") }
+            out.push(footer_token(raw))
+            if ends_byte(target, '>') { out.push(">") }
+            out.push(")")
+            continue
+        }
+        while i < s.len() && s.byte(i) != 32 && s.byte(i) != 9 { i += 1 }
+        let token = s[start..i].clone()
+        if starts_byte(token, '<') && ends_byte(token, '>') { out.push("<${footer_token(token[1..token.len()-1].clone())}>") }
+        else { out.push(footer_token(token)) }
+        if i < s.len() { out.push(sub_str(s, i, i+1)); i += 1 }
+    }
+    out
+}
+
+priv fn thread_footer(source: str, rows: [Row], normalized: [str]) -> str {
+    if !has_bytes(source, "-- ") { return "" }
+    let n = rows.len()-1
+    let at: u64 = 0
+    for i in 0..n {
+        let row = rows[i]
+        let raw = sub_str(source, row.start, row.stop)
+        let v = raw.trim_start_view()
+        if starts_byte(v, '>') || starts_bytes(v, "```") || starts_bytes(v, "~~~") || public_header(v,true) { return "" }
+        let banner = v.to_owned().trim_matches("-").trim_matches("_").trim()
+        if word(FORWARDED_WORDS,banner) || word(ORIGINAL_WORDS,banner) { return "" }
+        if eq_bytes(raw, "-- ") { at = i }
+    }
+    if at == 0 { return "" }
+    let before = at
+    while before > 0 && rows[before-1].blank { before -= 1 }
+    if before == 0 { return "" }
+    let prev = sub_str(source, rows[before-1].start, rows[before-1].stop).trim_end_view()
+    if ends_byte(prev, ':') || ends_bytes(prev, "：") { return "" }
+    let start = at+1
+    while start < n && rows[start].blank { start += 1 }
+    while n > start && rows[n-1].blank { n -= 1 }
+    if n - start < 3 || n - start > 24 { return "" }
+    let key = ""
+    let count: u64 = 0
+    let length: u64 = 0
+    for i in start..n {
+        let s = trim_s(sub_str(source, rows[i].start, rows[i].stop))
+        length += units(s)+1
+        if length > 4096 || has_bytes(s, "\x00") { return "" }
+        if s.is_empty() { continue }
+        if count > 0 { key.push("\n") }
+        if i < normalized.len() && inline_image(s) { key.push(normalized[i]) }
+        else { key.push(footer_contact(s)) }
+        count += 1
+    }
+    if count < 3 { "" } else { key }
+}
+
+priv fn callback_lines(source: str, mut out: std.bytes.Bytes) {
+    let rows = rows_of(source)
+    out.push_byte(91)
+    for i in 0..rows.len()-1 {
+        if i > 0 { out.push_byte(44) }
+        std.json.push_str(mut out,sub_str(source, rows[i].start, rows[i].stop))
+    }
+    if ends_byte(source, '\n') || ends_byte(source, '\r') { out.push_bytes(",\"\"") }
+    out.push_byte(93)
+}
+
+priv fn get_lines(args: std.json.Cursor, key: str) -> Vec<str> {
+    let rows: Vec<str> = []
+    let values = args.field(key) ?? return rows
+    while (values.next_elem() ?? break) is .Some(row) { rows.push(row.as_str() ?? "") }
+    rows
+}
+
+// Keep occurrence lists in first-seen order, with only one hash lookup per
+// distinct line on the common path. All messages share this index in the host.
+priv struct KeyedList {
+    keys: Map<str,u64> = Map.new<str,u64>()
+    values: Vec<std.bytes.Bytes> = []
+}
+
+priv fn entry_slot(mut lists: KeyedList, key: str) -> u64 {
+    if lists.keys.lookup(key) is .Some(idx) { return idx }
+    let slot = lists.values.len()
+    lists.keys.insert(key.clone(),slot)
+    lists.values.push(std.bytes.Bytes.new())
+    slot
+}
+
+priv fn send_lists(lists: KeyedList, mut out: std.bytes.Bytes) {
+    out.push_byte(91)
+    let keys = lists.keys.keys_view()
+    for i in 0..keys.len() {
+        if i > 0 { out.push_byte(44) }
+        out.push_byte(91)
+        std.json.push_str(mut out,keys[i])
+        out.push_bytes(",[")
+        out.push_bytes(lists.values[i].view_of())
+        out.push_bytes("]]")
+    }
+    out.push_byte(93)
+}
+
+priv fn make_threads(args: std.json.Cursor, mut out: std.bytes.Bytes) fails { std.json.Bad } {
+    let messages = args.field("messages")?
+    let seen = Set.new<str>()
+    let lengths = Set.new<u64>()
+    let occurrences = KeyedList {}
+    let footers = KeyedList {}
+    let known = Set.new<str>()
+    let tails = std.bytes.Bytes.new()
+    let authors = std.bytes.Bytes.new()
+    let owners = std.bytes.Bytes.new()
+    let threads = std.bytes.Bytes.new()
+    out.push_bytes("{\"lines\":[")
+    let at: u64 = 0
+    while messages.next_elem()? is .Some(message) {
+        let id = message.str_or("id", "")?
+        if seen.contains(id) {
+            out.truncate(0)
+            out.push_bytes("{\"error\":\"Thread message identifiers must be unique\"}")
+            return
+        }
+        let _ = seen.insert(id.clone())
+        let source = message.str_or("body", "")?
+        let sender = thread_address(message.str_or("from", "")?)
+        let normalized = get_lines(message,"normalized")
+        let rows = rows_of(source)
+        if at != 0 {
+            authors.push_byte(44)
+            owners.push_byte(44)
+            tails.push_byte(44)
+            threads.push_byte(44)
+            out.push_byte(44)
+        }
+        if (try message.field("author")) is .Ok(author) { authors.push_bytes(author.raw()?) } else { authors.push_bytes("null") }
+        if sender.is_empty() && (message.str_or("from", "-")? != "") { owners.push_bytes("null") }
+        else { std.json.push_str(mut owners,sender) }
+        threads.push_byte(91)
+        std.json.push_str(mut threads,id)
+        threads.push_bytes(",{\"at\":")
+        threads.push_u64(at)
+        prop(mut threads,"from",sender)
+        threads.push_bytes("}]")
+        if !sender.is_empty() {
+            let key = thread_footer(source,rows,normalized)
+            if !key.is_empty() && known.insert("${sender}\n${key}") {
+                let slot = entry_slot(mut footers,sender)
+                if !footers.values[slot].is_empty() { footers.values[slot].push_byte(44) }
+                footers.values[slot].push_byte(91)
+                std.json.push_str(mut footers.values[slot],key)
+                footers.values[slot].push_byte(44)
+                footers.values[slot].push_u64(at)
+                footers.values[slot].push_byte(93)
+            }
+        }
+        let pos: u64 = 0
+        let tail: u64 = 0
+        out.push_byte(91)
+        for i in 0..std.num.max(rows.len()-1,normalized.len()) {
+            let row = rows[std.num.min(i, rows.len()-1)]
+            let raw = sub_str(source, row.start, row.stop)
+            let key = if i < normalized.len() { line_key(normalized[i]) } else { line_key(raw) }
+            if !key.is_empty() {
+                if pos != 0 { out.push_byte(44) }
+                std.json.push_str(mut out,key)
+                let slot = entry_slot(mut occurrences,key)
+                if !occurrences.values[slot].is_empty() { occurrences.values[slot].push_byte(44) }
+                else { let _ = lengths.insert(units(key)) }
+                occurrences.values[slot].push_str("[${at},${pos}]")
+                pos += 1
+            }
+            if starts_byte(raw.trim_start_view(), '>') { tail = pos }
+        }
+        out.push_byte(93)
+        tails.push_u64(tail)
+        at += 1
+    }
+    out.push_bytes("],\"authors\":[")
+    out.push_bytes(authors.view_of())
+    out.push_bytes("],\"mailboxes\":[")
+    out.push_bytes(owners.view_of())
+    out.push_bytes("],\"unquotedTailStarts\":[")
+    out.push_bytes(tails.view_of())
+    out.push_bytes("],\"lengths\":[")
+    let first = true
+    for x in lengths.items_view() {
+        if !first { out.push_byte(44) }
+        first = false
+        out.push_u64(x)
+    }
+    out.push_bytes("],\"occurrences\":")
+    send_lists(occurrences,mut out)
+    out.push_bytes(",\"footers\":")
+    send_lists(footers,mut out)
+    out.push_bytes(",\"threads\":[")
+    out.push_bytes(threads.view_of())
+    out.push_bytes("]}")
+}
+
+priv fn extends_prior(source: str, args: std.json.Cursor) -> bool {
+    if source.len() <= 12 { return false }
+    let messages = args.field("lines") ?? return false
+    let at = args.u64_or("at",0) ?? return false
+    for _ in 0..at {
+        if (messages.next_elem() ?? break) is .Some(msg) {
+            let lines = msg
+            while (lines.next_elem() ?? break) is .Some(row) {
+                let key = row.as_str() ?? continue
+                if key.is_empty() || key.len() >= source.len() || !source.starts_with(key) { continue }
+                let i = key.len()
+                while i < source.len() {
+                    let c = source.byte(i)
+                    if c == 32 && units(sub_str(source, 0, i)) >= 12 { return true }
+                    if c != 32 && c != ',' && c != ';' && c != ':' && c != 9 { break }
+                    i += 1
+                }
+            }
+        } else { break }
+    }
+    false
+}

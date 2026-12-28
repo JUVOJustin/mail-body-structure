@@ -1,0 +1,62 @@
+namespace mail
+
+// Retain the eight nearest matching records without copying their bodies.
+// At equal distance the earlier message comes first. A mailbox disagreement
+// is decisive even if both headers use the same display name.
+@derive(Copy)
+priv struct SenderPeer {
+    at: u64
+    distance: u64
+    records: std.json.Cursor
+}
+
+priv fn sender_peers(index: std.json.Cursor, at: u64, owner: str, prior_only: bool) -> Vec<SenderPeer> from {index} {
+    let found = Vec.with_capacity<SenderPeer>(8)
+    let records = index.field("messages") ?? return found
+    let current = records.index(at) ?? std.json.Cursor.new("{}")
+    let mine = if owner.is_empty() { thread_address(current.str_or("from","") ?? "") } else { thread_address(owner) }
+    let author = current.str_or("author","") ?? ""
+    if mine.is_empty() && author.is_empty() { return found }
+    let next: u64 = 0
+    while true {
+        let i = next
+        let distance = if i < at { at-i } else { i-at }
+        if i >= at && (prior_only || (found.len() == 8 && distance >= found[7].distance)) { break }
+        let previous = records
+        let item = (records.next_elem() ?? .None) ?? break
+        next += 1
+        if i == at { continue }
+        let theirs = thread_address(item.str_or("from","") ?? "")
+        if !mine.is_empty() && !theirs.is_empty() {
+            if theirs != mine { continue }
+        } else if author.is_empty() || (item.str_or("author","") ?? "") != author { continue }
+        let slot = SenderPeer {at:i,distance,records:previous}
+        let pos = std.num.min(found.len(),7)
+        if found.len() < 8 { found.push(slot) }
+        while pos > 0 && distance < found[pos-1].distance {
+            found[pos] = found[pos-1]
+            pos -= 1
+        }
+        found[pos] = slot
+    }
+    found
+}
+
+test "nearest peer replaces an old sender match when the window is full" {
+    let input = "{\"messages\":[{\"author\":\"A\"},{\"author\":\"A\"},{\"author\":\"A\"},{\"author\":\"A\"},{\"author\":\"A\"},{\"author\":\"A\"},{\"author\":\"A\"},{\"author\":\"A\"},{\"author\":\"A\"},{\"author\":\"A\"}]}"
+    let peers = sender_peers(std.json.Cursor.new(input),9,"",false)
+    assert peers.len() == 8 && peers[0].at == 8 && peers[7].at == 1
+}
+
+test "invariant future mailbox match with a different display name" {
+    let input = "{\"messages\":[{\"author\":\"A\",\"from\":\"a@b.test\"},{\"author\":\"A\",\"from\":\"A <A@B.Test>\"},{\"author\":\"Alex\",\"from\":\"a@b.test\"}]}"
+    let peers = sender_peers(std.json.Cursor.new(input),1,"",false)
+    assert peers.len() == 2 && peers[0].at == 0 && peers[1].at == 2
+}
+
+test "counterexample names do not override conflicting sender mailboxes" {
+    let input = "{\"messages\":[{\"author\":\"A\",\"from\":\"a@b.test\"},{\"author\":\"A\",\"from\":\"a@c.test\"},{\"author\":\"A\"}]}"
+    let prior = sender_peers(std.json.Cursor.new(input),1,"",true)
+    let peers = sender_peers(std.json.Cursor.new(input),1,"",false)
+    assert prior.is_empty() && peers.len() == 1 && peers[0].at == 2
+}

@@ -1,0 +1,236 @@
+namespace mail
+
+// Match only complete greetings. The low tiers describe a greeting alone.
+// Adding four means that a name on this row supplies the signer.
+priv fn closing_bare(v: str) -> u64 {
+    let end = v.len()
+    while end > 0 {
+        let c = v.floor_char_boundary(end-1)
+        if !" ,;:!.。！，、".contains(sub_str(v, c, end)) { break }
+        end = c
+    }
+    end
+}
+
+priv fn closing_atom(v: str) -> u32 {
+    let label = trim_s(sub_str(v, 0, closing_bare(v)))
+    if label.is_empty() { return 0 }
+    let end = label.floor_char_boundary(label.len()-1)
+    let raw = sub_str(label, 0, if "،۔।：".contains(from_str(label, end)) { end } else { label.len() })
+    if indexed_lower(CLOSING_WORDS,CLOSING_INDEX,raw) { return 1 }
+    if word(ABBREVIATION_WORDS,label) || notice_exact(label,LOOSECLOSING) { return 2 }
+    if indexed_lower(THANKS_WORDS,THANKS_INDEX,label) { return 3 }
+    if notice_exact(label,FAREWELL) { return 4 }
+    0
+}
+
+priv fn compound_closing(label: str) -> u32 {
+    let single = closing_atom(label)
+    if single != 0 || !has_byte(label, ' ') { return single }
+    let start: u64 = 0
+    let at: u64 = 0
+    let count: u64 = 0
+    let exact = true
+    let any = false
+    while at < label.len() {
+        let space = label.find_from(" ",at) ?? label.len()
+        let part = sub_str(label, at, space)
+        let comma = ends_byte(part, ',')
+        let joined = comma || (!part.is_empty() && ("&+/–—-".contains(part) || word(CLOSING_JOINERS,part)))
+        if space == label.len() || joined {
+            if !joined && start == 0 { return 0 }
+            let end = if comma || !joined { space } else { at }
+            if end > start {
+                let tier = closing_atom(sub_str(label, start, end))
+                if tier == 0 { return 0 }
+                any = any || tier <= 2
+                exact = exact && tier == 1
+                count += 1
+                if count > 3 { return 0 }
+            }
+            start = space+1
+        }
+        at = space+1
+    }
+    if count < 2 || !any { 0 } else if exact { 1 } else { 2 }
+}
+
+// A lowercase description cannot introduce a place. A named place with
+// a determiner supports only a loose closing, even after an exact greeting.
+priv fn closing_place(v: str) -> u32 {
+    let pos = find_byte(v, ' ') ?? return 0
+    while pos < v.len() {
+        let stop = v.find_from(" ",pos+1) ?? break
+        if word(PLACE_WORDS,sub_str(v, pos+1, stop)) {
+            let place = from_str(v, stop+1)
+            let upper = false
+            let count: u64 = 1
+            for ch in place.chars() {
+                if ch == 32 { count += 1 }
+                else if lf_upper(ch) { upper = true }
+                else if !lf_alpha(ch) && ch != 39 && ch != 0x2019 && ch != '.' && ch != '-' { return 0 }
+            }
+            if !upper || count > 4 { return 0 }
+            let tier = compound_closing(lower_s(sub_str(v, 0, pos)))
+            if tier != 1 && tier != 2 { return 0 }
+            let gap = find_byte(place, ' ') ?? return tier
+            if notice_exact(lower_s(sub_str(place, 0, gap)),DETERMINER) { return 2 }
+            return tier
+        }
+        pos = stop
+    }
+    0
+}
+
+priv fn closing_name_word(v: str) -> bool {
+    if v.is_empty() || !lf_upper(std.text.decode_char(v,0).c) { return false }
+    let end = if ends_byte(v, '.') { v.len()-1 } else { v.len() }
+    for ch in sub_str(v, 0, end).chars() {
+        if !lf_alpha(ch) && ch != 39 && ch != 0x2019 && ch != '-' { return false }
+    }
+    true
+}
+
+priv fn layout_closing_kind(text: str) -> u32 {
+    if text.is_empty() || text.len() > 640 || has_byte(text, '@') || has_byte(text, '?') || has_bytes(text, "？") ||
+        has_byte(text, '|') || digit(text) { return 0 }
+    let raw = trim_s(text)
+    let special = has_bytes(raw, "  ") || has_byte(raw, '\t')
+    if !special && !std.text.is_ascii(raw) {
+        for c in raw.chars() {
+            if c != 32 && std.text.is_whitespace(c) { special = true; break }
+        }
+    }
+    let spaced = if special { client_label(raw) } else { "" }
+    let value = if special { trim_s(spaced) } else { trim_s(raw) }
+    let v = sub_str(value, 0, closing_bare(value))
+    if v.is_empty() || (v.len() > 80 && units(v) > 80) { return 0 }
+    if v.byte(0) >= 224 && hangul_identity(v) { return 5 }
+    // Every remaining form starts with a catalog phrase. Checking the
+    // initial token avoids parsing prose as a compound, place or name.
+    let lower = lower_s(v)
+    let stop: u64 = 0
+    while stop < lower.len() {
+        let c = lower.byte(stop)
+        if c == 32 || c == ',' || c == ';' || c == ':' || c == '!' { break }
+        stop += 1
+    }
+    let first = sub_str(lower, 0, stop)
+    if !indexed_lower(CLOSINGLEAD_WORDS,CLOSINGLEAD_INDEX,first) {
+        if first.is_empty() || std.text.is_ascii(first) && !ends_byte(first, '.') { return 0 }
+        let end = first.floor_char_boundary(first.len()-1)
+        if !"।،۔：。！.、，".contains(from_str(first, end)) || !indexed_lower(CLOSINGLEAD_WORDS,CLOSINGLEAD_INDEX,sub_str(first, 0, end)) { return 0 }
+    }
+    let tier = compound_closing(lower)
+    if tier != 0 { return tier }
+    if has_byte(v, ' ') {
+        let place = closing_place(v)
+        if place != 0 { return place }
+    }
+    if (try v.rfind(",")) is .Ok(comma) {
+        let tail = from_str(v, comma+1).trim()
+        let words: u64 = 0
+        for part in tail.split(" ") {
+            if !closing_name_word(part) { return 0 }
+            words += 1
+        }
+        if words > 3 || hint_note(tail) { return 0 }
+        let head = trim_s(sub_str(v, 0, comma))
+        let left = compound_closing(lower_s(head))
+        if left != 0 { return left+4 }
+        let placed = closing_place(head)
+        if placed != 0 { return placed+4 }
+    }
+    // Only German forms and registered abbreviations admit a writer
+    // without an intervening comma.
+    let end = v.len()
+    for _ in 0..2 {
+        let space = sub_str(v, 0, end).rfind(" ") ?? break
+        if !closing_name_word(sub_str(v, space+1, end)) || hint_note(from_str(v, space+1)) { break }
+        let head = lower_s(sub_str(v, 0, space))
+        if word(ABBREVIATION_WORDS,head) { return 6 }
+        if notice_exact(head,GERMANCLOSING) { return 5 }
+        if notice_exact(head,LOOSEGERMANCLOSING) { return 6 }
+        end = space
+    }
+    0
+}
+
+priv fn is_sign_off(v: str) -> bool {
+    let tier = layout_closing_kind(v)
+    tier == 1 || tier == 2 || tier == 5 || tier == 6
+}
+
+priv fn is_team_signature(v: str) -> bool {
+    if v.is_empty() || v.len() > 320 || units(v) > 80 { return false }
+    let at = lead_size(YOURDETERMINER_WORDS,v,false)
+    if at == 0 { return false }
+    let end = v.len()
+    while end > at {
+        let c = v.floor_char_boundary(end-1)
+        if !" ,;:!.。！，、".contains(sub_str(v, c, end)) { break }
+        end = c
+    }
+    if at >= end { return false }
+    let brand = v[at..end]
+    let start = (brand.rfind(" ") ?? brand.len())
+    let suffix = if start == brand.len() { brand } else { brand[start+1..brand.len()] }
+    let team = word(TEAMNOUN_WORDS,suffix)
+    if !team {
+        for stem in SUPPORTNOUN_WORDS.split("|") {
+            if stem.is_empty() || suffix.len() <= stem.len() || suffix.floor_char_boundary(stem.len()) != stem.len() { continue }
+            if !std.text.eq_fold(sub_str(suffix, 0, stem.len()),stem) { continue }
+            let pos = stem.len()
+            if suffix.byte(pos) == '-' { pos += 1 }
+            if word(TEAMNOUN_WORDS,from_str(suffix, pos)) { team = true; break }
+        }
+    }
+    if !team || start == brand.len() { return team }
+    let count: u64 = 0
+    for part in brand[0..start].clone().split(" ") {
+        if part.is_empty() { return false }
+        count += 1
+        if count > 5 && (count > 6 || !word(SUPPORTNOUN_WORDS,part)) { return false }
+        for ch in part.chars() {
+            if !std.text.is_alphabetic(ch) && !(ch >= 48 && ch <= 57) &&
+                ch != '&' && ch != '.' && ch != '+' && ch != 39 && ch != 0x2019 && ch != '-' { return false }
+        }
+    }
+    true
+}
+
+test "original a possessive identifies a named support team" {
+    assert is_team_signature("Your River Support Team")
+}
+
+test "invariant a hyphen joins the service and team words" {
+    assert is_team_signature("Ihr Service-Team")
+}
+
+test "counterexample a question about a team cannot sign" {
+    assert !is_team_signature("Your River Team?")
+}
+
+test "original an abbreviated closing may name the writer without a comma" {
+    assert is_sign_off("LG Mira")
+}
+
+test "invariant an exact German phrase may precede the writer" {
+    assert is_sign_off("Viele Grüße Mira")
+}
+
+test "counterexample other closings need a comma before a name" {
+    assert !is_sign_off("Kind regards Mira")
+}
+
+test "original a place must include a proper name" {
+    assert is_sign_off("Cheers from London")
+}
+
+test "invariant an article may introduce a named destination" {
+    assert is_sign_off("Cheers from the Harbour")
+}
+
+test "counterexample lower-case description is not a named place" {
+    assert !is_sign_off("Cheers from the harbour")
+}

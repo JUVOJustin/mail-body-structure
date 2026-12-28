@@ -1,0 +1,1301 @@
+namespace mail
+
+priv fn notice_letter(s: str, i: u64) -> bool {
+    if i == s.len() { return false }
+    let b = s.byte(i)
+    if b < 128 { return std.text.is_ascii_alpha(b) }
+    std.text.is_alphabetic(std.text.decode_char(s, i).c)
+}
+
+// Literal bytes are matched directly. '?' tries both branches and '>' skips the
+// remaining alternatives. All jumps run forward over trusted catalog data.
+// Only the catalog controls recursion depth, and a shared budget bounds work.
+priv fn notice_end(s: str, from: u64, program: str, start: u64, mut budget: u64) -> u64 {
+    let i = from
+    let pc = start
+    while pc < program.len() {
+        if budget == 0 { return 0 }
+        budget -= 1
+        let op = program.byte(pc)
+        pc += 1
+        if op == '?' || op == '>' {
+            let skip = (program.byte(pc).to_u64() - 32) * 95 + program.byte(pc + 1).to_u64() - 32
+            pc += 2
+            if op == '?' {
+                let found = notice_end(s, i, program, pc, mut budget)
+                if found != 0 { return found }
+            }
+            pc += skip
+        } else if op == '*' || op == '+' {
+            let first = i
+            while notice_letter(s, i) { i += std.text.scalar_len(s.byte(i)) }
+            if op == '+' && i == first { return 0 }
+        } else if op == '%' {
+            let end: u64 = 0
+            let base = NOTICE_BASE[PRINTEDMAIL].to_u64()
+            for k in NOTICE_TAB[PRINTEDMAIL].to_u64()..NOTICE_TAB[PRINTEDMAIL + 1].to_u64() - 1 {
+                end = notice_end(s, i, notice_item(NOTICE_DATA, base, k), 0, mut budget)
+                if end != 0 { break }
+            }
+            if end == 0 { return 0 }
+            i = end
+        } else if i == s.len() { return 0 }
+        else if op == '#' {
+            if !std.text.is_ascii_digit(s.byte(i)) { return 0 }
+            i += 1
+        } else {
+            if s.byte(i) != op { return 0 }
+            i += 1
+        }
+    }
+    if notice_letter(s, i) { 0 } else { i }
+}
+
+priv fn notice_off(idx: u64) -> u64 {
+    let at = idx * 2
+    NOTICE_OFF.byte(at).to_u64() + (NOTICE_OFF.byte(at + 1).to_u64() << 7)
+}
+
+priv fn notice_item(data: view str, base: u64, idx: u64) -> view str {
+    sub_str(data, base + notice_off(idx), base + notice_off(idx + 1))
+}
+
+// programs() groups alternatives and word stems first, then literals by
+// their leading UTF-8 byte. Skip nonmatching runs in the larger catalogs.
+priv fn notice_probe_range(s: str, i: u64, base: u64, first: u64, stop: u64, exact: bool, mut budget: u64) -> bool {
+    let b = s.byte(i)
+    let low = first
+    while low < stop {
+        let item = notice_item(NOTICE_DATA, base, low)
+        let lead = item.byte(0)
+        if lead != '?' && lead != '*' { break }
+        let end = notice_end(s, i, item, 0, mut budget)
+        if end != 0 && (!exact || end == s.len()) { return true }
+        if budget == 0 { return false }
+        low += 1
+    }
+    let high = stop
+    while high > low + 6 {
+        let mid = (low + high) / 2
+        if notice_item(NOTICE_DATA, base, mid).byte(0) < b { low = mid + 1 } else { high = mid }
+    }
+    while low < stop {
+        let item = notice_item(NOTICE_DATA, base, low)
+        let lead = item.byte(0)
+        if lead > b { break }
+        if lead == b {
+            let end = notice_end(s, i, item, 0, mut budget)
+            if end != 0 && (!exact || end == s.len()) { return true }
+            if budget == 0 { return false }
+        }
+        low += 1
+    }
+    false
+}
+
+priv fn notice_contains_range(s: str, base: u64, first: u64, stop: u64, anchored: bool) -> bool {
+    let budget: u64 = 32768
+    let i: u64 = 0
+    while i < s.len() {
+        if notice_probe_range(s, i, base, first, stop, false, mut budget) { return true }
+        if anchored || budget == 0 { break }
+        while notice_letter(s, i) { i += std.text.scalar_len(s.byte(i)) }
+        if i < s.len() { i += std.text.scalar_len(s.byte(i)) }
+    }
+    false
+}
+
+priv fn notice_contains(s: str, table: u64, anchored: bool) -> bool {
+    notice_contains_range(s, NOTICE_BASE[table].to_u64(), NOTICE_TAB[table].to_u64(), NOTICE_TAB[table + 1].to_u64() - 1, anchored)
+}
+
+priv fn misdelivery(s: str) -> bool {
+    notice_contains(s, MISTAKE, false) && notice_contains(s, MISDELIVERYACTION, false)
+}
+
+priv fn notice_request(lower: str) -> bool {
+    let i: u64 = 0
+    while i < lower.len() {
+        let end = lower.find_from(". ", i) ?? lower.len()
+        let s = trim_s(sub_str(lower, i, end))
+        i = end + 2
+        if !notice_contains(s, NOTICEREQUESTS, true) { continue }
+        if notice_contains(s, NOTICEFRAMING, true) ||
+            (notice_contains(s, RISKNOUNS, false) && notice_contains(s, PRINTEDMAIL, false)) { continue }
+        let base = NOTICE_BASE[POLICYCONDITIONS].to_u64()
+        for k in NOTICE_TAB[POLICYCONDITIONS].to_u64()..NOTICE_TAB[POLICYCONDITIONS + 1].to_u64() - 1 {
+            if !notice_contains_range(s, base, k, k + 1, false) { return true }
+        }
+    }
+    false
+}
+
+priv fn notice_protected(s: str) -> bool {
+    has_byte(s, '?') || has_bytes(s, "？") || has_byte(s, '@') || ends_byte(s, ':') ||
+        notice_contains(s, CHANGEREQUEST, false) || notice_contains(s, EXAMPLEFRAMING, false)
+}
+
+priv fn automated_statement(s: str) -> bool {
+    notice_contains(s, AUTOMATEDNOTICE, true) ||
+        (notice_contains(s, MACHINEGENERATED, false) && notice_contains(s, PRINTEDMAIL, false))
+}
+
+priv fn automated_notice(lower: str) -> bool {
+    if !automated_statement(lower) || notice_protected(lower) || notice_contains(lower, FIRSTPERSON, false) { return false }
+    let no_reply = false
+    let at: u64 = 0
+    while at < lower.len() {
+        let end = at
+        while end < lower.len() && lower.byte(end) != '.' && lower.byte(end) != '!' && lower.byte(end) != 10 { end += 1 }
+        let sentence = trim_s(sub_str(lower, at, end))
+        at = end + 1
+        if sentence.is_empty() { continue }
+        if has_byte(sentence, ';') || ends_byte(sentence, ':') { return false }
+        if notice_contains(sentence, NOREPLYREQUEST, false) { no_reply = true }
+        else if !automated_statement(sentence) { return false }
+    }
+    no_reply
+}
+
+priv fn subscription_notice(s: str) -> bool {
+    if notice_protected(s) { return false }
+    if starts_bytes(s, "©") && digit(s) && notice_contains(s, COPYRIGHT, false) { return true }
+    if s.len() <= 100 && !has_bytes(s, ". ") && notice_contains(s, POWEREDBY, true) { return true }
+    notice_contains(s, SUBSCRIPTIONREASON, false) && notice_contains(s, UNSUBSCRIBE, false)
+}
+
+// A company, street address and postal locality separated into cells support
+// the previous subscription notice. A numeric postcode can also stand alone.
+priv fn notice_address(s: str) -> u32 {
+    if s.len() > 320 || has_byte(s, '?') || has_byte(s, '@') { return 0 }
+    for sep in [" · ", " | ", " • "] {
+        let first = s.find(sep) ?? continue
+        let last = s.find_from(sep, first + sep.len()) ?? continue
+        if !company(sub_str(s, 0, first)) || !digit(sub_str(s, first, last)) { continue }
+        let tail = from_str(s, last + sep.len())
+        if !digit(tail) { continue }
+        let len: u64 = 0
+        while len < tail.len() && std.text.is_ascii_digit(tail.byte(len)) { len += 1 }
+        let street = sub_str(s, first + sep.len(), last)
+        let split = find_byte(street, ' ') ?? street.len()
+        let numbered = digit(sub_str(street, 0, split))
+        let title = split < street.len() && split + 1 < street.len() && std.text.is_ascii_upper(street.byte(split + 1))
+        if (!numbered || title) && len >= 4 && len <= 6 && len < tail.len() && tail.byte(len) == ' ' { return 2 }
+        return 1
+    }
+    0
+}
+
+priv fn notice_row(row: Row) -> bool {
+    row.kind == 1 && row.level == 0 && !row.opaque && row.intro == 0
+}
+
+priv fn notice_blank_start(rows: [Row], end: u64) -> u64 {
+    let i = end
+    while i > 0 && rows[i - 1].blank && notice_row(rows[i - 1]) && end - i < 40 { i -= 1 }
+    i
+}
+
+priv fn notice_paragraph(rows: [Row], end: u64) -> u64 {
+    let i = end
+    while i > 0 && !rows[i - 1].blank && notice_row(rows[i - 1]) && end - i < 40 { i -= 1 }
+    i
+}
+
+priv fn notice_exact(text: str, table: u64) -> bool {
+    let budget: u64 = 32768
+    !text.is_empty() && notice_probe_range(text, 0, NOTICE_BASE[table].to_u64(), NOTICE_TAB[table].to_u64(), NOTICE_TAB[table + 1].to_u64() - 1, true, mut budget)
+}
+
+// A statement of terms may be followed by a numbered clause that repeats
+// the same terms code and gives a numeric limit. Never absorb a request.
+priv fn terms_clause(s: str) -> bool {
+    if s.len() > 480 || !digit(s) { return false }
+    let at = find_bytes(s, ". ") ?? return false
+    let first = sub_str(s, 0, at)
+    if !notice_exact(first, TERMSREFERENCE) { return false }
+    let terms = from_str(s, at + 2)
+    if notice_protected(terms) || notice_request(terms) || notice_contains(terms, FIRSTPERSON, true) ||
+        notice_contains(terms, NOTICEREQUESTS, false) { return false }
+    let base = NOTICE_BASE[TERMSACRONYM].to_u64()
+    for k in NOTICE_TAB[TERMSACRONYM].to_u64()..NOTICE_TAB[TERMSACRONYM + 1].to_u64() - 1 {
+        let code = notice_item(NOTICE_DATA, base, k)
+        if first.contains(code) {
+            if (try terms.find(" ${code} ")) is .Ok(index) && digit(sub_str(terms, 0, index)) &&
+                digit(from_str(terms, index + code.len() + 2)) { return true }
+        }
+    }
+    false
+}
+
+priv fn template_notice(s: str) -> bool {
+    if notice_exact(s.trim_matches("."), TERMSREFERENCE) || terms_clause(s) { return true }
+    if s.len() > 800 { return false }
+    let at: u64 = 0
+    let printed = false
+    while at < s.len() {
+        let end = at
+        while end < s.len() && s.byte(end) != '.' && s.byte(end) != '!' && s.byte(end) != '|' { end += 1 }
+        let piece = trim_s(sub_str(s, at, end))
+        at = end + 1
+        if piece.is_empty() { continue }
+        if notice_exact(piece, PRINTNOTICE) { printed = true }
+        else if !indexed_word(THANKS_WORDS, THANKS_INDEX, piece) { return false }
+    }
+    printed
+}
+
+priv fn statute(s: str) -> bool {
+    let i: u64 = 0
+    while i < s.len() {
+        if i > 0 && std.text.is_ascii_digit(s.byte(i)) {
+            let stop = i
+            while stop > 0 && (s.byte(stop - 1) == ' ' || s.byte(stop - 1) == '.') { stop -= 1 }
+            let start = stop
+            while start > 0 && s.byte(start - 1) != ' ' && s.byte(start - 1) != 39 { start -= 1 }
+            if notice_exact(sub_str(s, start, stop), STATUTEARTICLE) { return true }
+        }
+        i += 1
+    }
+    false
+}
+
+priv fn notice_links(s: str) -> bool {
+    if !has_byte(s, '|') || s.len() > 512 { return false }
+    let i: u64 = 0
+    while i < s.len() {
+        let end = s.find_from("|", i) ?? s.len()
+        let label = trim_s(sub_str(s, i, end))
+        if !notice_exact(label, FOOTERPAGELABEL) && !notice_exact(label, POLICYPAGE) && !notice_exact(label, UNSUBSCRIBE) { return false }
+        i = end + 1
+    }
+    !ends_byte(s, '|')
+}
+
+priv fn court_evidence(source: str, rows: [Row], first: u64) -> bool {
+    let i = first
+    while i > 0 && first - i < 12 {
+        i -= 1
+        if rows[i].kind != 3 || rows[i].proof != 1 { return false }
+        let text = row_line(source, rows, i)
+        if text.len() <= 320 && digit(text) && has_term(REGISTERCOURT_WORDS, lower_s(text)) { return true }
+    }
+    false
+}
+
+// Only a standalone declaration about this message can follow a confirmed
+// contact card. A request, correction, extra sentence or example stays put.
+priv fn short_notice(s: str) -> bool {
+    if s.len() > 152 || !ends_byte(s, '.') || has_byte(s, ',') || has_byte(s, ';') || has_byte(s, ':') ||
+        has_bytes(s, ". ") || !notice_contains(s, THISMESSAGE, true) { return false }
+    let restricted = has_term(CONFIDENTIALITY_WORDS, s) ||
+        (has_term(ADDRESSEE_WORDS, s) && notice_contains(s, MEANTFOR, false))
+    restricted && !notice_contains(s, FIRSTPERSON, false) && !notice_contains(s, NOTICEREQUESTS, false)
+}
+
+priv fn card_notice(s: str, proof: u32) -> u32 {
+    if notice_protected(s) { return 0 }
+    if template_notice(s) { return if proof == 0 { 2 } else { 3 } }
+    if proof == 0 && short_notice(s) { return 1 }
+    if proof != 1 { return 0 }
+    if notice_links(s) { return 3 }
+    if notice_contains(s, PRIVACYNOTICE, true) && notice_contains(s, DATAPROTECTIONLAW, false) && statute(s) { return 1 }
+    if has_bytes(s, "](https://") && ends_bytes(s, ").") && notice_contains(s, POLICYLINKLEAD, false) &&
+        notice_contains(s, COMPANYPOSSESSIVE, false) && notice_contains(s, POLICYPAGE, false) { return 3 }
+    0
+}
+
+// Wrapped text may end mid-sentence immediately before an inline reply.
+priv fn safe_disclaimer_rows(source: str, rows: [Row], first: u64, end: u64) -> bool {
+    for j in first + 1..end {
+        let lower = lower_s(trim_s(row_line(source, rows, j)))
+        if notice_contains(lower, FIRSTPERSON, true) { return false }
+        if notice_request(lower) && !notice_contains(lower, MISDELIVERYREMEDY, false) &&
+            !notice_contains(lower, MISDELIVERYACTION, false) {
+            let previous = trim_s(row_line(source, rows, j - 1))
+            if ends_byte(previous, '.') || previous.len() > 512 || !notice_contains(lower_s(previous), MISDELIVERYACTION, false) ||
+                !std.text.is_ascii_lower(trim_s(row_line(source, rows, j)).byte(0)) { return false }
+        }
+    }
+    true
+}
+
+priv fn disclaimer_tail(s: str) -> bool {
+    for frame in ["***", "\\*\\*\\*"] {
+        if !s.starts_with(frame) { continue }
+        let close = s.find_from(frame, frame.len()) ?? s.len()
+        if close < s.len() && close + frame.len() != s.len() { return false }
+        return disclaimer_sentences(trim_s(sub_str(s, frame.len(), close)))
+    }
+    disclaimer_sentences(s)
+}
+
+priv fn notice_thanks(s: str) -> bool {
+    if s.len() > 80 { return false }
+    let i = s.len()
+    while i > 0 && (s.byte(i - 1) == '.' || s.byte(i - 1) == '!' || s.byte(i - 1) == '*') { i -= 1 }
+    indexed_word(THANKS_WORDS, THANKS_INDEX, sub_str(s, 0, i))
+}
+
+priv fn disclaimer_sentences(s: str) -> bool {
+    if !has_term(CONFIDENTIALITY_WORDS, s) || !has_term(ADDRESSEE_WORDS, s) ||
+        !notice_contains(s, PRINTEDMAIL, false) || !misdelivery(s) || notice_protected(s) { return false }
+    let at: u64 = 0
+    while at < s.len() {
+        let end = s.find_from(". ", at) ?? s.len()
+        let part = sub_str(s, at, end)
+        if notice_contains(part, FIRSTPERSON, true) { return false }
+        if notice_request(part) {
+            if !misdelivery(part) && (!notice_contains(part, MISDELIVERYREMEDY, false) || !notice_contains(part, THISMESSAGE, false)) { return false }
+        } else if !has_term(CONFIDENTIALITY_WORDS, part) && !has_term(ADDRESSEE_WORDS, part) &&
+            !notice_contains(part, MISTAKE, false) && !notice_contains(part, MISDELIVERYACTION, false) &&
+            !notice_thanks(part) {
+            if !notice_contains(part, THISMESSAGE, false) ||
+                (!notice_contains(part, PERSONALOPINION, true) && !notice_contains(part, PROHIBITED, false)) { return false }
+        }
+        at = end + 2
+    }
+    true
+}
+
+priv fn notice_text(source: str, rows: [Row], first: u64, end: u64) -> str {
+    if first + 1 == end { return lower_s(trim_s(row_line(source, rows, first))) }
+    let out = ""
+    for i in first..end {
+        if i > first { out.push(" ") }
+        out.push(trim_s(row_line(source, rows, i)))
+    }
+    lower_s(out)
+}
+
+priv fn notice_closing(source: str, rows: [Row], end: u64) -> u64 {
+    let identity = false
+    let business = false
+    let i = end
+    while i > 0 && end - i < 12 {
+        i -= 1
+        let row = rows[i]
+        if !notice_row(row) { break }
+        if row.blank { continue }
+        let text = line(source, row)
+        if signoff(text) {
+            if identity && business { return i }
+            break
+        }
+        if text.len() > 96 || has_byte(text, '?') || has_byte(text, ':') { break }
+        if company(text) { business = true }
+        else if has_byte(text, ' ') && !authored(text) && !speech(text) && !digit(text) { identity = true }
+        else { break }
+    }
+    end
+}
+
+@inline(never)
+priv fn automatic_tail(source: str, mut doc: Document, first: u64, end: u64, s: str) -> bool {
+    let before = notice_blank_start(doc.rows.view_of(), first)
+    if before == 0 || before == first { return false }
+    if !automated_notice(s) { return false }
+    let lead = row_line(source, doc.rows, before - 1)
+    if ends_byte(lead, ':') || (lead.len() <= 512 && notice_contains(lower_s(lead), EXAMPLEFRAMING, false)) { return false }
+    let start = first
+    let upper = notice_paragraph(doc.rows.view_of(), before)
+    let legal = false
+    if upper > 0 && doc.rows[before].start - doc.rows[upper].start <= 2500 {
+        let prev = notice_text(source, doc.rows.view_of(), upper, before)
+        if notice_contains(prev, AUTOMATEDNOTICE, true) && notice_contains(prev, MACHINEGENERATED, false) &&
+            !notice_protected(prev) && !has_bytes(prev, ". ") { start = upper }
+        else if disclaimer_tail(prev) && safe_disclaimer_rows(source, doc.rows.view_of(), upper, before) { start = upper; legal = true }
+    }
+    let card = notice_closing(source, doc.rows.view_of(), start)
+    let finish = end
+    while finish < doc.rows.len() - 1 && doc.rows[finish].blank { finish += 1 }
+    for i in card..doc.rows.len() - 1 {
+        doc.rows[i].kind = 3
+        doc.rows[i].proof = if legal && i >= start && i < first { 0 }
+            else if i < finish { 1 } else { 0 }
+    }
+    doc.rows[first].boundary = end == doc.rows.len() - 1
+    doc.rows[start].boundary = true
+    true
+}
+
+@inline(never)
+priv fn notice_before_card(source: str, mut doc: Document, end: u64) {
+    let card = end
+    while card > 0 && end - card < 40 && doc.rows[card - 1].proof == 1 { card -= 1 }
+    if card == 0 || card == end || doc.rows[card - 1].kind != 1 { return }
+    let last = notice_blank_start(doc.rows.view_of(), card)
+    let first = notice_paragraph(doc.rows.view_of(), last)
+    if first < 2 || last <= first || doc.rows[last].start - doc.rows[first].start > 2500 { return }
+    let above = notice_blank_start(doc.rows.view_of(), first)
+    if above == 0 || above == first || !notice_row(doc.rows[above - 1]) ||
+        !signoff(trim_s(row_line(source, doc.rows, above - 1))) { return }
+    if !automated_notice(notice_text(source, doc.rows.view_of(), first, last)) { return }
+    for i in above - 1..card {
+        doc.rows[i].kind = 3
+        doc.rows[i].proof = 1
+    }
+    doc.rows[first].boundary = true
+    doc.rows[card].boundary = true
+}
+
+priv fn team_closing(source: str, rows: [Row], end: u64) -> u64 {
+    if end < 3 || !notice_row(rows[end - 1]) || !notice_row(rows[end - 2]) { return end }
+    let name = trim_s(row_line(source, rows, end - 1))
+    let closing = trim_s(row_line(source, rows, end - 2))
+    if has_byte(name, '?') || has_byte(name, ':') || !team_label(name) || !signoff(closing) { return end }
+    if notice_request(lower_s(name)) || authored(name) { return end }
+    end - 2
+}
+
+@inline(never)
+priv fn mailing_tail(source: str, mut doc: Document, start: u64, previous: u64, end: u64) -> bool {
+    if start + 2 >= end || !has_bytes(row_line(source, doc.rows, end - 1), "©") { return false }
+    let closing = team_closing(source, doc.rows.view_of(), previous)
+    if closing == previous { return false }
+    let lead = lower_s(trim_s(row_line(source, doc.rows, start)))
+    if notice_protected(lead) || !notice_contains(lead, AUTOMATEDNOTICE, true) ||
+        !notice_contains(lead, SUBSCRIPTIONREASON, false) { return false }
+    let pages = false
+    for i in start + 1..end - 1 {
+        let row = lower_s(trim_s(row_line(source, doc.rows, i)))
+        if !notice_links(row) { return false }
+        if notice_contains(row, UNSUBSCRIBE, false) { pages = true }
+    }
+    let mark = trim_s(row_line(source, doc.rows, end - 1))
+    if !pages || !starts_bytes(mark, "©") || has_byte(mark, '?') || !digit(mark) || notice_request(lower_s(mark)) { return false }
+    for i in closing..end {
+        doc.rows[i].kind = 3
+        doc.rows[i].proof = 1
+    }
+    doc.rows[start].boundary = true
+    doc.rows[start + 1].boundary = true
+    true
+}
+
+// A ruled automatic attribution needs the sender's name in both its
+// generated-by line and the host of the final link.
+@inline(never)
+priv fn attributed_notice(source: str, mut doc: Document, first: u64, previous: u64, end: u64) -> bool {
+    if previous < 3 || first + 2 != end || !company_rule(trim_s(row_line(source, doc.rows, first))) { return false }
+    if !notice_row(doc.rows[previous - 2]) || !signoff(trim_s(row_line(source, doc.rows, previous - 2))) { return false }
+    let actor = trim_s(row_line(source, doc.rows, previous - 1))
+    if actor.len() < 3 || actor.len() > 64 || !personal_name(actor) { return false }
+    let text = lower_s(trim_s(row_line(source, doc.rows, first + 1)))
+    let at = find_bytes(text, "https://") ?? return false
+    let name = lower_s(actor)
+    if !from_str(text, at + 8).starts_with("${name}.") || !sub_str(text, 0, at).contains(name) ||
+        notice_protected(text) || !notice_contains(text, AUTOMATEDNOTICE, true) || has_bytes(text, ". ") ||
+        notice_contains(text, FIRSTPERSON, false) || !ends_byte(text, '>') && !ends_bytes(text, ">)") { return false }
+    for i in previous - 2..end { doc.rows[i].kind = 3; doc.rows[i].proof = 1 }
+    doc.rows[first + 1].boundary = true
+    true
+}
+
+// Confirm each field independently. Corporate seats are only accepted
+// alongside an identified officer and a numbered registration or tax row.
+priv fn register_fields(text: str) -> bool {
+    if text.len() > 1024 || !has_bytes(text, " | ") || !digit(text) || has_byte(text, '?') || has_byte(text, '!') { return false }
+    let officer = false
+    let number = false
+    for cell in text.split(" | ") {
+        let field = trim_s(cell)
+        let colon = find_byte(field, ':') ?? return false
+        let label = lower_s(trim_s(sub_str(field, 0, colon)))
+        let value = trim_s(from_str(field, colon + 1))
+        if notice_exact(label, OFFICER) && registered_officer(value) { officer = true }
+        else if notice_exact(label, CORPORATESEAT) && personal_name(value) { continue }
+        else if registered_number(lower_s(field)) || numbered_tax(lower_s(field)) { number = true }
+        else { return false }
+    }
+    officer && number
+}
+
+priv fn position_notice(text: str) -> bool {
+    if !has_term(CONFIDENTIALITY_WORDS, text) || !has_term(ADDRESSEE_WORDS, text) ||
+        notice_protected(text) || !notice_contains(text, PRINTEDMAIL, false) { return false }
+    if !notice_contains(text, MISDELIVERYACTION, false) ||
+        (!notice_contains(text, MISTAKE, false) && !notice_contains(text, DELIVERYERROR, false) &&
+            !notice_contains(text, PROHIBITED, false)) { return false }
+    let i: u64 = 0
+    while i < text.len() {
+        let end = text.find_from(". ", i) ?? text.len()
+        let clause = trim_s(sub_str(text, i, end))
+        if notice_contains(clause, FIRSTPERSON, true) ||
+            (notice_request(clause) && !notice_contains(clause, MISDELIVERYACTION, false)) { return false }
+        if !has_term(CONFIDENTIALITY_WORDS, clause) && !has_term(ADDRESSEE_WORDS, clause) &&
+            !notice_contains(clause, MISTAKE, false) && !notice_contains(clause, MISDELIVERYACTION, false) &&
+            !notice_contains(clause, NOTICEFRAMING, true) && !notice_contains(clause, RISKNOUNS, false) &&
+            !notice_contains(clause, PROHIBITED, false) && !notice_thanks(clause) { return false }
+        i = end + 2
+    }
+    true
+}
+
+priv fn company_registration(source: str, rows: [Row], first: u64, n: u64) -> u64 {
+    let end = first
+    let business = false
+    let registry = false
+    let director = false
+    while end < n && !rows[end].blank && notice_row(rows[end]) && end - first < 16 {
+        let text = trim_s(row_line(source, rows, end))
+        if text.len() > 240 || authored(text) || has_byte(text, '@') { return first }
+        let lower = lower_s(text)
+        if company(text) { business = true }
+        else if digit(text) && notice_contains(lower, REGISTERLEAD, false) && has_term(REGISTERCODE_WORDS, lower) &&
+            (notice_contains(lower, CORPORATESEAT, true) || registered_number(lower)) { registry = true }
+        else if notice_contains(lower, OFFICER, true) && legal_row(text) { director = true }
+        else { return first }
+        end += 1
+    }
+    if business && registry && director { end } else { first }
+}
+
+priv fn delimited_card(source: str, rows: [Row], end: u64) -> bool {
+    let i = end
+    let phone = false
+    let site = false
+    while i > 0 && end - i < 40 {
+        i -= 1
+        let row = rows[i]
+        if row.kind != 3 || row.proof != 0 { return false }
+        let text = trim_s(line(source, row))
+        if eq_bytes(text, "--") { return phone && site }
+        if telephone(text) && phone_label(text) { phone = true }
+        if starts_bytes(text, "www.") || starts_bytes(text, "https://") || has_byte(text, '@') { site = true }
+    }
+    false
+}
+
+@inline(never)
+priv fn notice_fragment(source: str, mut doc: Document, first: u64, start: u64, n: u64) -> bool {
+    if !doc.layout || start + 2 >= n || !doc.rows[start + 1].blank || !notice_row(doc.rows[n - 1]) ||
+        !tail_fragment(row_line(source, doc.rows, n - 1)) { return false }
+    let text = trim_s(row_line(source, doc.rows, start))
+    if text.len() > 320 || !template_notice(lower_s(text)) { return false }
+    for j in start + 1..n - 1 { if !doc.rows[j].blank || !notice_row(doc.rows[j]) { return false } }
+    for j in first..n {
+        doc.rows[j].kind = 3
+        doc.rows[j].proof = if j < start { 0 } else if j + 1 == n { 1 } else { 2 }
+    }
+    true
+}
+
+@inline(never)
+priv fn positioned_notice(source: str, mut doc: Document, i: u64, n: u64, proof: u32) {
+    let start = i
+    while start < n && doc.rows[start].blank && notice_row(doc.rows[start]) { start += 1 }
+    if start == n || !notice_row(doc.rows[start]) { return }
+    let lead = trim_s(row_line(source, doc.rows, start))
+    if proof == 0 && notice_fragment(source, mut doc, i, start, n) { return }
+    let fields = proof == 0 && register_fields(lead)
+    let explicit = proof == 0 && !fields && delimited_card(source, doc.rows.view_of(), i)
+    if explicit && company_rule(lead) { start += 1 }
+    if fields {
+        for j in i..start + 1 { doc.rows[j].kind = 3 }
+        start += 1
+    } else if proof == 1 && company(lead) {
+        start = company_registration(source, doc.rows.view_of(), start, n)
+    }
+    while start < n && doc.rows[start].blank && notice_row(doc.rows[start]) { start += 1 }
+    if start == n || !notice_row(doc.rows[start]) { return }
+    let heading = trim_s(row_line(source, doc.rows, start))
+    let titled = heading.len() <= 100 && ends_byte(heading, ':') &&
+        word(DISCLAIMERHEADING_WORDS, sub_str(heading, 0, heading.len() - 1))
+    if !fields && !titled && !starts_byte(heading, '*') &&
+        ((!explicit && proof == 0) || heading.len() > 4096 || !notice_contains(lower_s(heading), THISMESSAGE, true)) { return }
+    let content = if titled { start + 1 } else { start }
+    if content >= n { return }
+    let next = content
+    while next < n {
+        let end = next
+        while end < n && notice_row(doc.rows[end]) && !doc.rows[end].blank { end += 1 }
+        if end == next || doc.rows[end].start - doc.rows[content].start > 6000 { return }
+        if explicit && end == n && end > next + 1 && doc.layout {
+            let fragment = trim_s(row_line(source, doc.rows, end - 1))
+            if !fragment.is_empty() && std.text.is_ascii_lower(fragment.byte(0)) && tail_fragment(fragment) &&
+                ends_byte(trim_s(row_line(source, doc.rows, end - 2)), '.') &&
+                position_notice(notice_text(source, doc.rows.view_of(), next, end - 1)) &&
+                safe_disclaimer_rows(source, doc.rows.view_of(), next, end - 1) {
+                for j in i..end { doc.rows[j].kind = 3; doc.rows[j].proof = if j + 1 == end { 1 } else { 0 } }
+                return
+            }
+        }
+        let lower = notice_text(source, doc.rows.view_of(), next, end)
+        if !position_notice(lower) || !safe_disclaimer_rows(source, doc.rows.view_of(), next, end) { return }
+        next = end
+        while next < n && notice_row(doc.rows[next]) && doc.rows[next].blank { next += 1 }
+        if next == n || doc.rows[next].kind == 2 || doc.rows[next].intro != 0 ||
+            (doc.rows[next].kind == 3 && eq_bytes(trim_s(row_line(source, doc.rows, next)), "--")) { break }
+    }
+    for j in i..next {
+        doc.rows[j].kind = 3
+        doc.rows[j].proof = if j < content || proof != 0 || explicit { proof } else { 2 }
+    }
+}
+
+priv fn machine_reference(text: str) -> bool {
+    if text.len() > 200 || !digit(text) { return false }
+    let at = text.rfind(":") ?? return false
+    if at == 0 || at > 120 { return false }
+    let value = from_str(text, at + 1).trim().replace("\\_", "_")
+    if value.len() < 12 || value.len() > 64 { return false }
+    let letters = false
+    let digits: u64 = 0
+    for i in 0..value.len() {
+        let c = value.byte(i)
+        if std.text.is_ascii_alpha(c) { letters = true }
+        else if std.text.is_ascii_digit(c) { digits += 1 }
+        else if c != '-' && c != '_' && c != '.' { return false }
+    }
+    if !letters || digits < 2 { return false }
+    let label = lower_s(sub_str(text, 0, at))
+    notice_contains(label, MESSAGEREFERENCE, true) && notice_contains(label, PRINTEDMAIL, false) &&
+        !notice_contains(label, FIRSTPERSON, false) && !notice_request(label) && !notice_protected(label)
+}
+
+priv fn notice_place(text: str, registered: bool) -> bool {
+    if text.len() > 320 || has_byte(text, '?') || has_byte(text, '@') || has_byte(text, ':') || authored(text) { return false }
+    let comma = find_bytes(text, ", ") ?? return false
+    if !company(sub_str(text, 0, comma)) && (registered || !personal_name(sub_str(text, 0, comma))) { return false }
+    let next = text.find_from(", ", comma + 2) ?? return false
+    digit(sub_str(text, comma + 2, next)) && digit(from_str(text, next + 2)) && !notice_request(lower_s(text))
+}
+
+// A delivery explanation with a linked mailbox needs a company address and
+// two links on the sender's domain. A bare inline mention remains authored.
+priv fn shared_delivery(text: str, site: str, owner: str) -> bool {
+    if text.len() > 1400 || !has_bytes(text, "](mailto:") || has_byte(text, '?') || !ends_byte(text, ')') ||
+        !starts_byte(site, '[') || !ends_byte(site, ')') { return false }
+    let sender = owner_address(owner)
+    let at = find_byte(sender, '@') ?? return false
+    let domain = from_str(sender, at + 1)
+    let link = text.rfind("](") ?? return false
+    if !linked_site(site, domain) || !linked_site(from_str(text, link), domain) { return false }
+    let lower = lower_s(text)
+    notice_contains(lower, AUTOMATEDNOTICE, true) && notice_contains(lower, REASONCLAUSE, false) &&
+        !notice_request(lower) && !notice_contains(lower, CHANGEREQUEST, false) &&
+        !notice_contains(lower, FIRSTPERSON, false)
+}
+
+@inline(never)
+priv fn service_notice(source: str, mut doc: Document, owner: str, first: u64, previous: u64, n: u64) -> bool {
+    let last = trim_s(row_line(source, doc.rows, first))
+    if last.len() > 512 || previous == 0 { return false }
+    let start = first
+    if has_byte(last, ':') && machine_reference(last) {
+        if previous < 2 || !doc.rows[previous - 2].blank || !notice_place(trim_s(row_line(source, doc.rows, previous - 1)), false) { return false }
+        start = previous - 1
+    } else if starts_byte(last, '[') && ends_byte(last, ')') && previous > 2 {
+        if !notice_row(doc.rows[previous - 2]) || !doc.rows[previous - 3].blank ||
+            !notice_place(trim_s(row_line(source, doc.rows, previous - 2)), true) ||
+            !shared_delivery(trim_s(row_line(source, doc.rows, previous - 1)), last, owner) { return false }
+        start = previous - 2
+    } else {
+        if last.len() > 160 || !ends_byte(last, '.') || has_byte(last, ',') || has_bytes(last, ". ") ||
+            has_byte(last, ':') || has_byte(last, ';') || has_byte(last, '?') { return false }
+        let lower = lower_s(last)
+        if !notice_contains(lower, AUTOMATEDNOTICE, true) || !notice_contains(lower, THISMESSAGE, true) ||
+            !notice_contains(lower, MACHINEGENERATED, false) || notice_protected(lower) ||
+            notice_contains(lower, FIRSTPERSON, false) || notice_contains(lower, NOTICEREQUESTS, false) { return false }
+        let lead = trim_s(row_line(source, doc.rows, previous - 1))
+        if ends_byte(lead, ':') || lead.len() > 512 || notice_contains(lower_s(lead), EXAMPLEFRAMING, false) { return false }
+    }
+    for i in start..n { doc.rows[i].kind = 3; doc.rows[i].proof = 1 }
+    true
+}
+
+@inline(never)
+priv fn fold_notices(source: str, mut doc: Document, owner: str) {
+    let n = doc.rows.len() - 1
+    let end = notice_blank_start(doc.rows.view_of(), n)
+    if end < 2 { return }
+    if doc.layout && owner.is_empty() && service_contacts(source,mut doc,end) { return }
+    if doc.layout && doc.rows[end - 1].proof == 1 { notice_before_card(source, mut doc, end); return }
+    if !notice_row(doc.rows[end - 1]) { return }
+    let start = notice_paragraph(doc.rows.view_of(), end)
+    if start == 0 || source.len() - doc.rows[start].start > 8192 { return }
+    let previous = notice_blank_start(doc.rows.view_of(), start)
+    if previous == 0 { return }
+    if previous < start && previous > 1 && notice_row(doc.rows[previous - 1]) {
+        let marker = trim_s(row_line(source, doc.rows, previous - 1))
+        if marker.len() >= 3 && marker.len() <= 120 && (starts_bytes(marker, "***") ||
+            starts_bytes(marker, "---")) && marker.to_owned().trim_matches("*").trim_matches("-").is_empty() {
+            start = previous - 1
+            previous = notice_blank_start(doc.rows.view_of(), start)
+            if previous == 0 { return }
+        }
+    }
+    let prev = doc.rows[previous - 1]
+    let text = trim_s(sub_str(source, doc.rows[start].start, doc.rows[end].start))
+    let opening = trim_s(row_line(source, doc.rows, start))
+    if prev.kind == 2 {
+        if text.len() <= 2500 && starts_bytes(opening, "---") && opening.to_owned().trim_matches("-").is_empty() &&
+            disclaimer_tail(notice_text(source, doc.rows.view_of(), start, end)) &&
+            safe_disclaimer_rows(source, doc.rows.view_of(), start, end) {
+            for j in start..n { doc.rows[j].kind = 3 }
+        }
+        return
+    }
+    if prev.kind == 3 {
+        let heading = if start + 1 < end && opening.len() <= 120 && notice_exact(lower_s(opening), PRIVACYHEADING) { start + 1 } else { start }
+        let kind = card_notice(notice_text(source, doc.rows.view_of(), heading, end), prev.proof)
+        // A device line establishes no company identity for a short
+        // confidentiality statement below it.
+        if kind == 1 && prev.proof == 0 && mobile_line(line(source,prev)) { return }
+        if kind == 1 && heading == start && prev.proof == 1 {
+            let label = line(source, prev)
+            if label.len() <= 120 && notice_exact(lower_s(label), PRIVACYHEADING) &&
+                !court_evidence(source, doc.rows.view_of(), previous - 1) {
+                doc.rows[previous - 1].kind = 1
+                doc.rows[previous - 1].proof = 0
+                return
+            }
+        }
+        if kind == 0 || (kind == 1 && !doc.layout) { return }
+        for j in previous..n {
+            doc.rows[j].kind = 3
+            doc.rows[j].proof = if j < heading || kind == 3 { prev.proof } else { kind }
+        }
+        doc.rows[heading].boundary = kind == 1
+        return
+    }
+    if !doc.layout || previous == start || !notice_row(prev) { return }
+    if start + 1 == end && service_notice(source, mut doc, owner, start, previous, n) { return }
+    if mailing_tail(source, mut doc, start, previous, end) || attributed_notice(source, mut doc, start, previous, end) { return }
+    if previous >= 3 && doc.rows[previous - 3].blank && opening.len() <= 256 {
+        let closing = team_closing(source, doc.rows.view_of(), previous)
+        if closing < previous && notice_request(lower_s(opening)) {
+            for j in closing..previous { doc.rows[j].kind = 3; doc.rows[j].proof = 1 }
+            return
+        }
+    }
+    let address = notice_address(text)
+    let first = start
+    if address != 0 {
+        first = notice_paragraph(doc.rows.view_of(), previous)
+        if first == 0 || !doc.rows[first - 1].blank || source.len() - doc.rows[first].start > 8192 { return }
+        let notice = lower_s(trim_s(sub_str(source, doc.rows[first].start, doc.rows[previous].start)))
+        if !subscription_notice(notice) { return }
+        let heading = notice_blank_start(doc.rows.view_of(), first)
+        if heading > 0 && notice_row(doc.rows[heading - 1]) {
+            let title = row_line(source, doc.rows, heading - 1)
+            if title.len() <= 160 && ends_byte(title, '?') && notice_contains(lower_s(title), WHYRECEIVED, true) { first = heading - 1 }
+        }
+        doc.rows[start].boundary = address == 2
+    } else {
+        if text.len() < 12 { return }
+        let lower = notice_text(source, doc.rows.view_of(), start, end)
+        if automatic_tail(source, mut doc, start, end, lower) { return }
+        if text.len() <= 2500 && disclaimer_tail(lower) && safe_disclaimer_rows(source, doc.rows.view_of(), start, end) {
+            let upper = notice_paragraph(doc.rows.view_of(), previous)
+            if upper > 0 && doc.rows[previous].start - doc.rows[upper].start <= 2500 {
+                let prior = notice_text(source, doc.rows.view_of(), upper, previous)
+                if automatic_tail(source, mut doc, upper, previous, prior) { return }
+            }
+        }
+        return
+    }
+    for j in first..n {
+        doc.rows[j].kind = 3
+        doc.rows[j].proof = 1
+    }
+}
+
+test "original automated message and no reply clauses form a layout footer" {
+    let doc = analyze("Your order is ready.\n\nThis email was generated automatically. Please do not reply.", "", [])
+    assert doc.rows[0].kind == 1 && doc.rows[2].kind == 3 && doc.rows[2].proof == 1
+}
+
+test "invariant wrapped automated notice with CRLF stays together" {
+    let doc = analyze("Ready.\r\n\r\nThis is an automatically generated\r\nnotification.\r\nDo not reply.", "", [])
+    assert doc.rows[0].kind == 1 && doc.rows[2].kind == 3 && doc.rows[4].proof == 1
+}
+
+test "counterexample authored first person correction after no reply stays visible" {
+    let doc = analyze("Ready.\n\nThis message was generated automatically. Please do not reply, call me instead.", "", [])
+    assert doc.rows[0].kind == 1 && doc.rows[2].kind == 1
+}
+
+test "original opt out and subscription reason support the company footer" {
+    let doc = analyze("News.\n\nYou receive this newsletter because you subscribed. Unsubscribe here.\n\nHarbor Ltd · 12 River Road · 60311 Frankfurt", "", [])
+    assert doc.rows[0].kind == 1 && doc.rows[2].proof == 1 && doc.rows[4].proof == 1 && doc.rows[4].boundary
+}
+
+test "invariant subscription footer accepts reversed opt out and reason with CRLF" {
+    let doc = analyze("News.\r\n\r\nUnsubscribe here. You receive this because you signed up.\r\n\r\nRiver Ltd | West Street 7 | 20148 Hamburg", "", [])
+    assert doc.rows[0].kind == 1 && doc.rows[2].proof == 1 && doc.rows[4].proof == 1
+}
+
+test "counterexample unsubscribe question and delivery address stay visible" {
+    let doc = analyze("News.\n\nShould I unsubscribe because you signed up?\n\nHarbor Ltd · 12 River Road · 60311 Frankfurt", "", [])
+    assert doc.rows[2].kind == 1 && doc.rows[4].kind == 1
+}
+
+test "original privacy notice requires processing plus statute and numbered article" {
+    assert card_notice("we process your personal data to answer your request under art. 6 gdpr.", 1) == 1
+}
+
+test "invariant article spelling and language vary" {
+    assert card_notice("wir verarbeiten ihre personenbezogenen daten zur bearbeitung ihrer anfrage nach artikel 13 dsgvo.", 1) == 1
+}
+
+test "counterexample request without the statute stays authored" {
+    assert card_notice("we process your personal data to answer your request. please confirm article 6.", 1) == 0
+}
+
+test "original print notice inherits the layout card" {
+    assert card_notice("please consider the environment before printing this email.", 1) == 3
+}
+
+test "invariant print reminder with thanks stays in the layout card" {
+    assert card_notice("think before printing! thanks.", 1) == 3
+}
+
+test "counterexample authored deadline beside a print reminder stays visible" {
+    assert card_notice("think before printing! send the draft before noon.", 1) == 0
+}
+
+test "original misdelivery and confidentiality support a legal notice" {
+    assert notice("This email is confidential. If received by mistake, notify the sender.")
+}
+
+test "invariant legal clauses can be reordered" {
+    assert notice("If received in error, delete this message. This email is confidential.")
+}
+
+test "counterexample a confidential file and a resend request remain authored" {
+    assert !notice("This file is confidential for the intended recipient.")
+    assert !notice("This email is confidential: Pat is not the recipient, please resend the invoice.")
+}
+
+test "original ruled legal notice below quoted correspondence" {
+    let doc = analyze("Agreed.\n\nOn Monday, Kim wrote:\n> Is that final?\n\n---\nThis email is confidential and intended only for the recipient. If received in error, notify the sender.", "", [])
+    assert doc.rows[3].kind == 2 && doc.rows[5].kind == 3 && doc.rows[6].proof == 0
+}
+
+test "invariant ruled legal notice supports line breaks and longer rules" {
+    let doc = analyze("Agreed.\r\n\r\nOn Tuesday, Jordan wrote:\r\n> Is that final?\r\n\r\n------\r\nThis email is confidential and intended only for the recipient.\r\nIf received by mistake, delete it.", "", [])
+    assert doc.rows[3].kind == 2 && doc.rows[5].kind == 3 && doc.rows[7].kind == 3
+}
+
+test "counterexample request after a closing frame stays authored" {
+    assert !disclaimer_tail("*** this email is confidential and intended only for the recipient. if received by mistake, notify the sender. *** please delete my account.")
+}
+
+test "original footer page labels follow a layout card" {
+    assert card_notice("legal notice | privacy | contact", 1) == 3
+}
+
+test "invariant translated footer page labels may change order and spacing" {
+    assert card_notice("kontakt|datenschutz|impressum", 1) == 3
+}
+
+test "counterexample authored reminder in a page menu stays visible" {
+    assert card_notice("legal notice | call the office | privacy", 1) == 0
+}
+
+test "original escaped emphasis surrounds a confidentiality notice" {
+    assert disclaimer_tail("\\*\\*\\* this email is confidential and intended only for the recipient. if received by mistake, notify the sender. \\*\\*\\*")
+}
+
+test "invariant plain emphasis around reordered legal clauses" {
+    assert disclaimer_tail("*** if received by mistake, notify the sender. this email is confidential and intended only for the recipient. ***")
+}
+
+test "counterexample correction following escaped closing marker stays visible" {
+    assert !disclaimer_tail("\\*\\*\\* this email is confidential and intended only for the recipient. if received by mistake, notify the sender. \\*\\*\\* i need the original.")
+}
+
+test "original no reply notice between closing and contact card" {
+    let doc = analyze("Your order is ready.\n\nRegards,\n\nThis email was generated automatically. Please do not reply.\n\nHarbor Alerts\nRiver Ltd.\nTel. +49 40 4581234\nwww.river.example", "{\"from\":\"harbor.alerts@river.example\"}", [])
+    assert doc.rows[0].kind == 1 && doc.rows[2].proof == 1 && doc.rows[4].boundary && doc.rows[6].boundary
+}
+
+test "invariant notice immediately preceding a contact card with CRLF" {
+    let doc = analyze("Your order is ready.\r\n\r\nBest regards,\r\n\r\nThis is an automatically generated notification.\r\nDo not reply.\r\nHarbor Alerts\r\nRiver Ltd.\r\nTel. +49 40 4581234\r\nwww.river.example", "{\"from\":\"harbor.alerts@river.example\"}", [])
+    assert doc.rows[0].kind == 1 && doc.rows[2].proof == 1 && doc.rows[4].boundary && doc.rows[6].boundary
+}
+
+test "counterexample authored question leading into a contact card" {
+    let doc = analyze("Your order is ready.\n\nRegards,\n\nThis email was generated automatically. Please do not reply. Can we call?\n\nHarbor Alerts\nRiver Ltd.\nTel. +49 40 4581234\nwww.river.example", "", [])
+    assert doc.rows[0].kind == 1 && doc.rows[4].kind == 1
+}
+
+test "original subscription reason, menu and copyright follow team closing" {
+    let doc = analyze("Ready.\n\nThanks,\nThe River Team\n\nYou are receiving this email because you have an account on River.\nHelp Center | Privacy | Unsubscribe\n© 2025 River Ltd.", "", [])
+    assert doc.rows[0].kind == 1 && doc.rows[2].proof == 1 && doc.rows[5].boundary && doc.rows[6].boundary && doc.rows[7].proof == 1
+}
+
+test "invariant subscription menu may be reordered with CRLF" {
+    let doc = analyze("Ready.\r\n\r\nThanks,\r\nThe Harbor Team\r\n\r\nYou are receiving this email because you have an account on Harbor.\r\nUnsubscribe | Help Center | Privacy\r\n© 2024 Harbor Ltd.", "", [])
+    assert doc.rows[0].kind == 1 && doc.rows[2].proof == 1 && doc.rows[5].boundary && doc.rows[6].boundary && doc.rows[7].proof == 1
+}
+
+test "counterexample question in a subscription menu remains visible" {
+    let doc = analyze("Ready.\n\nThanks,\nThe River Team\n\nYou are receiving this email because you have an account on River.\nHelp Center | Should I unsubscribe?\n© 2025 River Ltd.", "", [])
+    assert doc.rows[5].kind == 1 && doc.rows[6].kind == 1
+}
+
+test "original ruled system attribution corroborated by the sender link" {
+    let doc = analyze("The export is complete.\n\nRegards,\nRiver\n\n\\----\nThis message was generated by the River mailer (<https://river.example/>)", "", [])
+    assert doc.rows[0].kind == 1 && doc.rows[2].proof == 1 && doc.rows[6].boundary
+}
+
+test "invariant plain separator with a different system name" {
+    let doc = analyze("The report is ready.\r\n\r\nBest regards,\r\nHarbor\r\n\r\n------\r\nThis email was generated by Harbor (<https://harbor.example/>)", "", [])
+    assert doc.rows[0].kind == 1 && doc.rows[2].proof == 1 && doc.rows[6].boundary
+}
+
+test "counterexample mismatched domain in a system attribution" {
+    let doc = analyze("The export is complete.\n\nRegards,\nRiver\n\n\\----\nThis message was generated by the River mailer (<https://lake.example/>)", "", [])
+    assert doc.rows[6].kind == 1
+}
+
+test "original request below a team closing remains authored" {
+    let doc = analyze("Ready.\n\nBest,  \nThe Harbor Team\n\nPlease call me back about the number.", "", [])
+    assert doc.rows[0].kind == 1 && doc.rows[2].proof == 1 && doc.rows[3].proof == 1 && doc.rows[5].kind == 1
+}
+
+test "invariant request below a team closing with CRLF" {
+    let doc = analyze("Sent.\r\n\r\nBest,  \r\nThe River Team\r\n\r\nPlease check the amount again.", "", [])
+    assert doc.rows[0].kind == 1 && doc.rows[2].proof == 1 && doc.rows[3].proof == 1 && doc.rows[5].kind == 1
+}
+
+test "counterexample team question stays with the following request" {
+    let doc = analyze("Ready.\n\nBest,  \nThe Harbor Team?\n\nPlease call me back about the number.", "", [])
+    assert doc.rows[3].kind == 1 && doc.rows[5].kind == 1
+}
+
+test "original short confidentiality declaration after confirmed contact details" {
+    let doc = analyze("Approved.\n\n-- \nEmil Lenz\nRiver Ltd\nTel. +49 40 4581234\nemil@river.example\n\nThis email is confidential.", "", [])
+    assert doc.rows[0].kind == 1 && doc.rows[2].kind == 3 && doc.rows[8].proof == 1
+}
+
+test "invariant restricted addressee directly following the contact card" {
+    let doc = analyze("Approved.\r\n\r\n-- \r\nEmil Lenz\r\nRiver Ltd\r\nTel. +49 40 4581234\r\nemil@river.example\r\nThis message is intended only for the recipient.", "", [])
+    assert doc.rows[0].kind == 1 && doc.rows[2].kind == 3 && doc.rows[7].proof == 1
+}
+
+test "counterexample authored appointment after a confidential statement" {
+    let doc = analyze("Approved.\n\n-- \nEmil Lenz\nRiver Ltd\nTel. +49 40 4581234\nemil@river.example\n\nThis email is confidential, please call me tomorrow.", "", [])
+    assert doc.rows[8].kind == 1
+}
+
+test "original confidentiality paragraph separated from rule by a blank" {
+    let doc = analyze("Sent.\n\nOn Monday, Kim wrote:\n> Is that final?\n\n---\n\nThis email is confidential and intended only for the recipient. If received in error, notify the sender.", "", [])
+    assert doc.rows[3].kind == 2 && doc.rows[5].kind == 3 && doc.rows[7].kind == 3
+}
+
+test "invariant indented rule and wrapped confidentiality paragraph" {
+    let doc = analyze("Sent.\r\n\r\nOn Monday, Kim wrote:\r\n> Is that final?\r\n\r\n   ---  \r\nThis email is confidential and intended only for the recipient.\r\nIf received in error, notify the sender.", "", [])
+    assert doc.rows[3].kind == 2 && doc.rows[5].kind == 3 && doc.rows[7].kind == 3
+}
+
+test "counterexample authored request below an unfinished legal sentence" {
+    let doc = analyze("Sent.\n\nOn Monday, Kim wrote:\n> Is that final?\n\n---\n\nThis email is confidential and intended only for the recipient. If received in error, notify the sender\nPlease send my invoice.", "", [])
+    assert doc.rows[3].kind == 2 && doc.rows[7].kind == 1 && doc.rows[8].kind == 1
+}
+
+test "original framed notice includes an attribution and thanks" {
+    assert disclaimer_tail("*** this email is confidential and intended only for the addressee. if received by mistake, notify the sender. views in this email belong to the sender. thank you. ***")
+}
+
+test "invariant framed notice includes a distribution prohibition" {
+    assert disclaimer_tail("*** this email is confidential and intended only for the addressee. if received by mistake, notify the sender. distribution of this email is forbidden. ***")
+}
+
+test "counterexample personal opinion following a framed notice" {
+    assert !disclaimer_tail("*** this email is confidential and intended only for the addressee. if received by mistake, notify the sender. i agree with the opinion in this email. ***")
+}
+
+test "original aligned register fields have an officer and number" {
+    assert register_fields("Managing director: Emil Lenz | Registered office: Hamburg | VAT ID: DE294675210")
+}
+
+test "invariant registration fields accept a different ordering and language" {
+    assert register_fields("USt-ID: DE294675210 | Geschäftsführer: Eva Franck | Sitz: München")
+}
+
+test "counterexample unrelated action in a registration table" {
+    assert !register_fields("Managing director: Emil Lenz | Please confirm tomorrow | VAT ID: DE294675210")
+}
+
+test "original registered company below a layout card" {
+    let source = "River GmbH\nSitz Hamburg, Handelsregister Hamburg HRB 345674\nGeschäftsführer: Emil Lenz"
+    assert company_registration(source, rows_of(source), 0, 3) == 3
+}
+
+test "invariant registration and director can be exchanged" {
+    let source = "River GmbH\r\nGeschäftsführer: Emil Lenz\r\nAmtsgericht Hamburg HRB 345674"
+    assert company_registration(source, rows_of(source), 0, 3) == 3
+}
+
+test "counterexample company and director lack registration evidence" {
+    let source = "River GmbH\nGeschäftsführer: Emil Lenz\nMeeting at 14:30"
+    assert company_registration(source, rows_of(source), 0, 3) == 0
+}
+
+test "original legal statement gives a remedy for misdelivery" {
+    assert position_notice("this email is confidential and intended only for the addressee. if received in error, notify the sender.")
+}
+
+test "invariant legal statement includes a prohibition in another language" {
+    assert position_notice("diese nachricht ist vertraulich und nur für den empfänger bestimmt. falls sie diese nachricht irrtümlich erhalten, löschen sie sie. kopieren ist verboten.")
+}
+
+test "counterexample document update below a legal statement" {
+    assert !position_notice("this email is confidential and intended only for the addressee. if received in error, notify the sender. i updated the file.")
+}
+
+test "original numbered clause cites the same standard terms" {
+    let line = "wir arbeiten nur auf basis der adsp, jeweils aktuelle fassung. ziffer 7 adsp begrenzt die haftung auf 4 mio. euro."
+    assert notice_exact("wir arbeiten nur auf basis der adsp, jeweils aktuelle fassung", TERMSREFERENCE)
+    assert terms_clause(line)
+    assert card_notice(line, 1) == 3
+}
+
+test "invariant standard terms and liability amount in English" {
+    let line = "we work under the adsp. section 9 adsp limits liability to 2300 euros."
+    assert terms_clause(line)
+}
+
+test "counterexample personal reminder following the standard terms" {
+    assert !terms_clause("we work under the adsp. please check section 9 adsp by 2 pm.")
+}
+
+test "original unverified contact card precedes a separate authored request" {
+    let source = "Approved.\n\nBest regards,\nEva Brandt\nHafen GmbH\nPhone: +49 40 4581234\neva@hafen.example\n\nThis email is confidential. Please send the amended invoice."
+    let doc = analyze(source, "", [])
+    assert doc.rows[0].kind == 1 && doc.rows[2].proof == 1 && doc.rows[8].kind == 1
+}
+
+test "invariant unverified contact card before a new question" {
+    let source = "Approved.\r\n\r\nKind regards,\r\nEmil Lenz\r\nRiver Ltd\r\nPhone: +49 40 4581234\r\nemil@river.example\r\n\r\nDid we send the updated file?"
+    let doc = analyze(source, "", [])
+    assert doc.rows[0].kind == 1 && doc.rows[2].proof == 1 && doc.rows[8].kind == 1
+}
+
+test "counterexample sender corroborates the card but never its trailing request" {
+    let source = "Approved.\n\nBest regards,\nEva Brandt\nHafen GmbH\nPhone: +49 40 4581234\neva@hafen.example\n\nThis email is confidential. Please send the amended invoice."
+    let doc = analyze(source, "{\"from\":\"eva@hafen.example\"}", [])
+    assert doc.rows[0].kind == 1 && doc.rows[2].kind == 3 && doc.rows[2].proof == 0 && doc.rows[8].kind == 1
+}
+
+test "original legal notice includes the gap before quoted history" {
+    let doc = analyze("Approved.\n\nBest regards,\nEva Brandt\nHafen GmbH\nPhone: +49 40 4581234\neva@hafen.example\n\nThis email is confidential. If received in error, notify the sender.\n\nOn Monday, Kim wrote:\n> Any news?", "{\"from\":\"eva@hafen.example\"}", [])
+    assert doc.rows[8].proof == 2 && doc.rows[9].proof == 2 && doc.rows[10].kind == 2
+}
+
+test "invariant translated legal notice and repeated CRLF before history" {
+    let doc = analyze("Approved.\r\n\r\nBest regards,\r\nEva Brandt\r\nHafen GmbH\r\nPhone: +49 40 4581234\r\neva@hafen.example\r\n\r\nEste mensaje es confidencial. Si lo ha recibido por error, elimínelo.\r\n\r\n\r\nOn Monday, Kim wrote:\r\n> Any news?", "{\"from\":\"eva@hafen.example\"}", [])
+    assert doc.rows[8].proof == 2 && doc.rows[10].proof == 2 && doc.rows[11].kind == 2
+}
+
+test "counterexample authored sentence after notice stays separate from history" {
+    let doc = analyze("Approved.\n\nBest regards,\nEva Brandt\nHafen GmbH\nPhone: +49 40 4581234\neva@hafen.example\n\nThis email is confidential. If received in error, notify the sender.\n\nPlease send the invoice.\nOn Monday, Kim wrote:\n> Any news?", "{\"from\":\"eva@hafen.example\"}", [])
+    assert doc.rows[8].proof == 2 && doc.rows[9].kind == 1 && doc.rows[10].kind == 1 && doc.rows[11].kind == 2
+}
+
+test "original ruled disclaimer follows a delimited contact card" {
+    let source = "Attached.\n\n-- \nEva Brandt\nTel: +49 40 4581234\nwww.river.example\n\n------\n\nThis message is confidential. If you are not the intended recipient, notify the sender."
+    let doc = analyze(source, "", [])
+    assert doc.rows[0].kind == 1 && doc.rows[7].kind == 3 && doc.rows[9].kind == 3 && doc.rows[9].proof == 0
+}
+
+test "invariant wrapped disclaimer stops at an ambiguous short note" {
+    let source = "Attached.\r\n\r\n-- \r\nEva Brandt\r\nTel: +49 40 4581234\r\nwww.river.example\r\n\r\nThis message is confidential. If you are not\r\nthe intended recipient, notify the sender.\r\nok for now"
+    let doc = analyze(source, "", [])
+    assert doc.rows[0].kind == 1 && doc.rows[7].kind == 3 && doc.rows[7].proof == 0 && doc.rows[9].proof == 1
+}
+
+test "counterexample authored request following a delimited card stays separate" {
+    let source = "Attached.\n\n-- \nEva Brandt\nTel: +49 40 4581234\nwww.river.example\n\n------\n\nThis message is confidential. Please send it to the correct recipient."
+    let doc = analyze(source, "", [])
+    assert doc.rows[0].kind == 1 && doc.rows[9].kind == 1
+}
+
+test "original print notice and code are separate after the signed card" {
+    let source = "Attached.\n\nBest regards\nEva Brandt\nRiver GmbH\neva@river.example\n+49 40 4581234\n\nPlease consider the environment before printing this email.\n\nDoor 301"
+    let doc = analyze(source, "{\"from\":\"eva@river.example\"}", [])
+    assert doc.rows[8].proof == 2 && doc.rows[9].proof == 2 && doc.rows[10].proof == 1
+}
+
+test "invariant print notice and short comment with CRLF" {
+    let source = "Sent.\r\n\r\nBest regards\r\nEva Brandt\r\nRiver GmbH\r\neva@river.example\r\n+49 40 4581234\r\n\r\nPlease consider the environment before printing this e-mail.\r\n\r\nNorth entrance"
+    let doc = analyze(source, "{\"from\":\"eva@river.example\"}", [])
+    assert doc.rows[8].proof == 2 && doc.rows[9].proof == 2 && doc.rows[10].proof == 1
+}
+
+test "counterexample request after a print notice remains authored" {
+    let source = "Sent.\n\nBest regards\nEva Brandt\nRiver GmbH\neva@river.example\n+49 40 4581234\n\nPlease consider the environment before printing this e-mail.\n\nPlease bring it upstairs."
+    let doc = analyze(source, "{\"from\":\"eva@river.example\"}", [])
+    assert doc.rows[10].kind == 1
+}
+
+test "original sender evidence extends through the legal notice" {
+    let source = "Approved.\n\nKind regards\n\nEva Brandt\nRiver Tools\nLindenweg 1\n20095 Hamburg\n+49 40 4581234\neva@river.example\n\nThis email is confidential and intended only for the recipient. If received in error, notify the sender."
+    let doc = analyze(source, "{\"from\":\"eva@river.example\"}", [])
+    assert doc.rows[2].proof == 4 && doc.rows[11].proof == 4
+}
+
+test "invariant sender notice may span several rows" {
+    let source = "Approved.\r\n\r\nKind regards\r\n\r\nEva Brandt\r\nRiver Tools\r\nLindenweg 1\r\n20095 Hamburg\r\n+49 40 4581234\r\neva@river.example\r\n\r\nThis email is confidential and intended only for the recipient.\r\nIf received in error, notify the sender."
+    let doc = analyze(source, "{\"from\":\"eva@river.example\"}", [])
+    assert doc.rows[2].proof == 4 && doc.rows[12].proof == 4
+}
+
+test "counterexample uncorroborated sentence after sender contact remains authored" {
+    let source = "Approved.\n\nKind regards\n\nEva Brandt\nRiver Tools\nLindenweg 1\n20095 Hamburg\n+49 40 4581234\neva@river.example\n\nThis email is confidential and intended only for the recipient. Please send the draft to Alex."
+    let doc = analyze(source, "{\"from\":\"eva@river.example\"}", [])
+    assert doc.rows[2].proof == 4 && doc.rows[11].kind == 1
+}
+
+test "original processor reference follows an independent postal address" {
+    let source = "Payment scheduled.\n\nRiver, 22 Harbour Road, Dublin 3 D02 XY12\n\nMessage ID for this email: em\\_A4t82mkq021728"
+    let doc = analyze(source, "", [])
+    assert doc.rows[0].kind == 1 && doc.rows[2].proof == 1 && doc.rows[4].proof == 1
+}
+
+test "invariant localized reference with mixed letters and digits" {
+    let source = "Abbuchung geplant.\r\n\r\nUfer, Hafenstraße 2, 20095 Hamburg\r\n\r\nReferenz zu dieser Nachricht: F3A77q3g453vv021"
+    let doc = analyze(source, "", [])
+    assert doc.rows[0].kind == 1 && doc.rows[2].proof == 1 && doc.rows[4].proof == 1
+}
+
+test "counterexample personal reference without a processor address" {
+    let source = "Payment scheduled.\n\nPlease use the new code.\n\nMessage ID for this email: em\\_A4t82mkq021728"
+    let doc = analyze(source, "", [])
+    assert doc.rows[2].kind == 1 && doc.rows[4].kind == 1
+}
+
+test "original terminal declaration identifies machine generated report" {
+    let source = "Report ready.\n\nDiese Nachricht wurde automatisch erstellt."
+    let doc = analyze(source, "", [])
+    assert doc.rows[0].kind == 1 && doc.rows[2].proof == 1
+}
+
+test "invariant translated terminal report declaration" {
+    let source = "New report available.\r\n\r\nThis email was generated automatically."
+    let doc = analyze(source, "", [])
+    assert doc.rows[0].kind == 1 && doc.rows[2].proof == 1
+}
+
+test "counterexample quoted example of an automatic declaration stays authored" {
+    let source = "Here is an example:\n\nThis email was generated automatically."
+    let doc = analyze(source, "", [])
+    assert doc.rows[0].kind == 1 && doc.rows[2].kind == 1
+}
+
+test "original service explanation links a sharing account and a tenant portal" {
+    let source = "Shared.\n\nRiver Ltd, 4 Oak Road, Hamburg 20095\nYou received this message because [tom@harbor.example](mailto:tom@harbor.example) shared a file. [Leave](https://account.river.example/settings)\n\n[River Workspace](https://app.river.example/)"
+    let doc = analyze(source, "{\"from\":\"notify@river.example\"}", [])
+    assert doc.rows[0].kind == 1 && doc.rows[2].proof == 1 && doc.rows[5].proof == 1
+}
+
+test "invariant localized explanation and names on a different portal" {
+    let source = "Geteilt.\r\n\r\nHarbor GmbH, Lindenweg 8, 20095 Hamburg\r\nSie erhalten diese E-Mail, weil [eva@river.example](mailto:eva@river.example) ein Dokument geteilt hat. [Beenden](https://account.harbor.example/settings)\r\n\r\n[Harbor](https://app.harbor.example/)"
+    let doc = analyze(source, "{\"from\":\"notify@harbor.example\"}", [])
+    assert doc.rows[0].kind == 1 && doc.rows[2].proof == 1 && doc.rows[5].proof == 1
+}
+
+test "counterexample unrelated portal in a service explanation" {
+    let source = "Shared.\n\nRiver Ltd, 4 Oak Road, Hamburg 20095\nYou received this message because [tom@harbor.example](mailto:tom@harbor.example) shared a file. [Leave](https://account.else.example/settings)\n\n[River Workspace](https://app.river.example/)"
+    let doc = analyze(source, "{\"from\":\"notify@river.example\"}", [])
+    assert doc.rows[2].kind == 1 && doc.rows[3].kind == 1 && doc.rows[5].kind == 1
+}
+
+test "original short no-reply explanation followed by a framed misdelivery notice" {
+    let doc = analyze("Update.\n\nAutomated message. Do not reply.\n\n*** Confidential email for the intended recipient. Notify the sender in case of error. ***","",[])
+    assert doc.rows[0].kind == 1 && doc.rows[2].kind == 3 && doc.rows[2].proof == 1
+    assert doc.rows[4].kind == 3 && doc.rows[4].proof == 0
+}
+
+test "invariant short automation notice and disclaimer retain their evidence across CRLF" {
+    let doc = analyze("Done.\r\n\r\nAutomated email. Do not reply.\r\n\r\n*** Confidential message for the intended recipient. Notify the sender in case of error. ***","",[])
+    assert doc.rows[0].kind == 1 && doc.rows[2].kind == 3 && doc.rows[2].proof == 1
+    assert doc.rows[4].kind == 3 && doc.rows[4].proof == 0
+}
+
+test "counterexample authored question in a framed legal example" {
+    let doc = analyze("Draft.\n\nAutomated message. Do not reply.\n\n*** Confidential email for the intended recipient. Should I notify the sender in case of error? ***","",[])
+    assert doc.rows[0].kind == 1 && doc.rows[2].kind == 1 && doc.rows[4].kind == 1
+}
+
+// A brand above a company may belong to a different service. In a
+// senderless notification only the legal entity and its contact rows
+// corroborate one another unless the name also identifies the site.
+@inline(never)
+priv fn service_contacts(source: str, mut doc: Document, end: u64) -> bool {
+    let phone = false
+    let site = ""
+    let i = end
+    while i > 0 && end-i < 12 {
+        let row = doc.rows[i-1]
+        if row.opaque || row.kind == 2 || row.intro != 0 || row.level != 0 || row.stop-row.start > 200 { return false }
+        let text = trim_s(line(source,row))
+        if telephone(text) && phone_label(text) { phone = true }
+        else if starts_bytes(text, "www.") && !has_byte(text, ' ') && !has_byte(text, '/') { site = lower_s(text) }
+        else { break }
+        i -= 1
+    }
+    if !phone || site.is_empty() || i < 4 { return false }
+    let company_row = i-1
+    let title = company_row-1
+    let company_name = trim_s(line(source,doc.rows[company_row]))
+    if !company(company_name) || notice_request(lower_s(company_name)) || speech(company_name) { return false }
+    let brand = trim_s(line(source,doc.rows[title]))
+    if !personal_name(brand) || brand.len() > 80 { return false }
+    let split = find_byte(company_name, ' ') ?? company_name.len()
+    if split >= 3 && site.contains(lower_s(sub_str(company_name, 0, split))) { return false }
+    let before = notice_blank_start(doc.rows.view_of(),title)
+    let start = before
+    while start > 0 && before-start < 12 && !doc.rows[start-1].blank { start -= 1 }
+    if start == before || start == 0 || doc.rows[before].start-doc.rows[start].start > 1024 { return false }
+    if !automated_notice(notice_text(source,doc.rows.view_of(),start,before)) { return false }
+    let above = notice_blank_start(doc.rows.view_of(),start)
+    let head = if above > 1 && signoff(line(source,doc.rows[above-1])) { above-1 } else { start }
+    for j in head..i {
+        let row = doc.rows[j]
+        if row.opaque || row.level != 0 || row.intro != 0 || row.kind == 2 || (row.kind == 3 && row.proof != 1) { return false }
+    }
+    for j in head..end {
+        doc.rows[j].kind = if j >= company_row { 3 } else { 1 }
+        doc.rows[j].proof = if j >= company_row { 1 } else { 0 }
+        doc.rows[j].boundary = false
+    }
+    true
+}
+
+test "original separate brand without sender leaves only company contacts in layout" {
+    let doc = analyze("Ready.\n\nRegards,\n\nThis is an automatically generated notification.\nPlease do not reply to this email.\n\nHarbor Alerts\nQuarry Ltd.\nTel. +49 30 5550188\nwww.harbor.example","",[])
+    assert doc.rows[2].kind == 1 && doc.rows[7].kind == 1 && doc.rows[8].proof == 1 && doc.rows[10].kind == 3
+}
+
+test "invariant adjacent notice and reversed contact channels" {
+    let doc = analyze("Now.\r\n\r\nRegards,\r\n\r\nAutomated message. Do not reply.\r\nHarbor Alerts\r\nQuarry Ltd.\r\nwww.harbor.example\r\nPhone: +49 30 5550188","",[])
+    assert doc.rows[2].kind == 1 && doc.rows[5].kind == 1 && doc.rows[6].proof == 1 && doc.rows[8].kind == 3
+}
+
+test "counterexample an authored request to call a company is not a contact card" {
+    let doc = analyze("Ready.\n\nRegards,\n\nAutomated message. Do not reply.\n\nPlease call Harbor Ltd.\nTel. +49 30 5550188\nwww.harbor.example","",[])
+    assert doc.rows[2].kind == 1 && doc.rows[6].kind == 1 && doc.rows[8].kind == 1
+}
+
+test "original a device footer cannot corroborate a short confidentiality statement" {
+    let source = "We can proceed.\nSent from my iPhone\nThis email is confidential and intended solely for the addressee."
+    let doc = analyze(source,"",[])
+    assert doc.rows[0].kind == 1 && doc.rows[1].kind == 3 && doc.rows[1].proof == 0 && doc.rows[2].kind == 1
+}
+
+test "invariant app promotion and an alternate notice stay separate" {
+    let source = "We can proceed.\r\nGet Outlook for iOS\r\nThis communication is confidential and intended solely for the addressee."
+    let doc = analyze(source,"{\"from\":\"robin@station.example\"}",[])
+    assert doc.rows[0].kind == 1 && doc.rows[1].kind == 3 && doc.rows[2].kind == 1
+}
+
+test "counterexample a full signed card lends evidence to a short notice" {
+    let source = "We can proceed.\nBest regards,\nRobin Lane\nTel: +44 20 7946 0101\nrobin@station.example\nThis email is confidential and intended solely for the addressee."
+    let doc = analyze(source,"{\"from\":\"robin@station.example\"}",[])
+    assert doc.rows[0].kind == 1 && doc.rows[1].kind == 3 && doc.rows[5].kind == 3
+}

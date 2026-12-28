@@ -1,0 +1,243 @@
+namespace mail_tests
+
+test "link inspection handles host mismatch, redirect hints, IDNA, and invisible separators" {
+    let target = "https://portal.example.other.test/open?token=private"
+    let html = "<a href=\"$target\"><strong>portal</strong>.example</a>"
+
+    // parseHtmlEmailBody reports host-mismatch warning
+    let res = call_mail(2, html, "{}")
+    let rc = std.json.Cursor.new(res)
+    let lw = (rc.field("linkWarnings") ?? rc)
+    let .Some(w0) = (lw.next_elem() ?? .None) else { assert false; return }
+    assert (w0.str_or("reason", "") ?? "") == "host-mismatch"
+    assert (w0.str_or("displayedHost", "") ?? "") == "portal.example"
+    assert (w0.str_or("targetHost", "") ?? "") == "portal.example.other.test"
+
+    // suspiciousLinks: "remove" strips href while preserving visible formatting
+    let removed = call_mail(10, html, "{\"suspiciousLinks\":\"remove\"}")
+    let ren_html = std.json.Cursor.new(call_mail(12, removed, "{}")).as_str() ?? ""
+    assert ren_html.contains("<strong>portal</strong>.example")
+    assert !ren_html.contains("href=")
+    let ren_md = std.json.Cursor.new(call_mail(12, removed, "{\"format\":\"markdown\"}")).as_str() ?? ""
+    assert ren_md.contains("**portal**")
+    assert !ren_md.contains("other.test")
+
+    // Counterexamples: ordinary / IDNA / non-host labels produce no warning
+    let safe_pairs = [
+        ["HTTPS://WWW.Portal.Example./account", "https://portal.example/login"],
+        ["bücher.example", "https://xn--bcher-kva.example"],
+        ["invoice.pdf", target.clone()],
+        ["Version 2.1", target.clone()],
+        ["Download", target.clone()],
+        ["one@portal.example", target.clone()],
+        ["portal.example", "mailto:hello@other.test"],
+        ["portal.example", "https://portal.example/?next=/local"],
+    ]
+    for p in safe_pairs {
+        let extra = std.bytes.Bytes.new()
+        extra.push_bytes("\"href\":")
+        std.json.push_str(mut extra, p[1])
+        let out = helper_json("inspectMailLink", p[0], extra.to_str() ?? "")
+        assert out == "null"
+    }
+
+    // Invisible separator zero-width space still detects host-mismatch
+    let zw = helper_json("inspectMailLink", "por\u{200B}tal.example", "\"href\":\"$target\"")
+    let zwc = std.json.Cursor.new(zw)
+    assert (zwc.str_or("reason", "") ?? "") == "host-mismatch"
+
+    // Userinfo spoofing
+    let ui = helper_json("inspectMailLink", "portal.example", "\"href\":\"https://portal.example@other.test/\"")
+    assert (std.json.Cursor.new(ui).str_or("targetHost", "") ?? "") == "other.test"
+
+    // Redirect hint
+    let rd = helper_json("inspectMailLink", "portal.example", "\"href\":\"https://portal.example/?url=https%3A%2F%2Fother.test%2Flogin\"")
+    let rdc = std.json.Cursor.new(rd)
+    assert (rdc.str_or("reason", "") ?? "") == "redirect-target"
+    assert (rdc.str_or("redirectHost", "") ?? "") == "other.test"
+
+    // Removal keeps URL labels inert in Markdown
+    for label in ["https://portal.example/", "www.portal.example"] {
+        let src = "<a href=\"$target\">$label</a>"
+        let doc = call_mail(10, src, "{\"suspiciousLinks\":\"remove\"}")
+        let md = std.json.Cursor.new(call_mail(12, doc, "{\"format\":\"markdown\"}")).as_str() ?? ""
+        let reparsed = call_mail(5, md, "{}")
+        let out_html = std.json.Cursor.new(call_mail(12, reparsed, "{}")).as_str() ?? ""
+        assert out_html.contains(label)
+        assert !out_html.contains("href=")
+    }
+}
+
+test "mentions preserve UTF-16 offsets, mailbox targets, Zammad IDs, and reject malformed links" {
+    let html = "<p>🌊 @Sam, <a href=\"mailto:sam.one@example.test\"><b>@Sa</b>m</a> and <a href=\"MAILTO:sam%2Btwo@example.test\">@Sam</a>.</p>"
+    let res = call_mail(2, html, "{}")
+    let rc = std.json.Cursor.new(res)
+    let text = rc.str_or("text", "") ?? ""
+    assert text == "🌊 @Sam, @Sam and @Sam."
+    let mc = rc.field("mentions") ?? rc
+    let .Some(m0) = (mc.next_elem() ?? .None) else { assert false; return }
+    assert (m0.u64_or("start", 0) ?? 0) == 9 && (m0.u64_or("end", 0) ?? 0) == 13
+    assert ((m0.field("target") ?? m0).str_or("address", "") ?? "") == "sam.one@example.test"
+    let .Some(m1) = (mc.next_elem() ?? .None) else { assert false; return }
+    assert (m1.u64_or("start", 0) ?? 0) == 18 && (m1.u64_or("end", 0) ?? 0) == 22
+    assert ((m1.field("target") ?? m1).str_or("address", "") ?? "") == "sam+two@example.test"
+    assert (mc.next_elem() ?? .None) is .None
+
+    // Zammad user IDs and foreign origin
+    let z1 = call_mail(16, "@River", "{\"href\":\"https://foreign.example.test/#user/profile/61\"}")
+    let z1c = std.json.Cursor.new(z1)
+    assert (z1c.str_or("kind", "") ?? "") == "zammad-user"
+    assert (z1c.str_or("userId", "") ?? "") == "61"
+    assert (z1c.str_or("origin", "") ?? "") == "https://foreign.example.test"
+
+    let z2 = call_mail(16, "River", "{\"href\":\"\",\"zammadUserId\":\"61\"}")
+    assert (std.json.Cursor.new(z2).str_or("userId", "") ?? "") == "61"
+    assert call_mail(16, "River", "{\"href\":\"https://desk.example.test/#user/profile/61\"}") == "null"
+
+    // Malformed hrefs rejected
+    let bad_hrefs = [
+        "data:text/plain,example",
+        "mailto:one@example.test,two@example.test",
+        "mailto:one@example.test?bcc=other@example.test",
+        "mailto:one%0A@example.test",
+        "mailto:%C3%@example.test",
+        "mailto:bad..local@example.test",
+        "mailto:x@-broken.test",
+        "https://user@desk.example.test/#user/profile/1",
+    ]
+    for href in bad_hrefs {
+        let opts = std.bytes.Bytes.new()
+        opts.push_bytes("{\"href\":")
+        std.json.push_str(mut opts, href)
+        opts.push_byte('}')
+        assert call_mail(16, "@Fern", opts.to_str() ?? "{}") == "null"
+    }
+
+    // Graph preview mentions with CRLF + protectedLines
+    let graph = "🌊 @Jo Doe<mailto:jo@example.test> says @Doe and a@example.test.\r\n@Ru<mailto:ru@example.test>"
+    let gdoc = call_mail(1, graph, "{\"protectedLines\":[[1,2]]}")
+    let gmc = (std.json.Cursor.new(gdoc).field("mentions") ?? std.json.Cursor.new(gdoc))
+    let .Some(gm0) = (gmc.next_elem() ?? .None) else { assert false; return }
+    assert (gm0.u64_or("start", 0) ?? 0) == 3 && (gm0.u64_or("end", 0) ?? 0) == 10
+    assert (gmc.next_elem() ?? .None) is .None
+
+    let all_m = call_mail(16, graph, "{}")
+    let amc = std.json.Cursor.new(all_m)
+    let m_count: u64 = 0
+    while (amc.next_elem() ?? .None) is .Some(_) { m_count += 1 }
+    assert m_count == 2
+}
+
+test "annotations, directives, and error validation cover valid and malformed inputs" {
+    let signed = "Ready.\n-- \nJuniper desk"
+    let doc = call_mail(1, signed, "{}")
+    let ch_raw = ((std.json.Cursor.new(doc).field("children") ?? std.json.Cursor.new(doc)).raw() ?? [])
+    let sec_str = std.text.from_utf8_slice(ch_raw) ?? "[]"
+
+    // Annotate & strip
+    let ann_json = call_mail(7, signed, "{\"sections\":$sec_str}")
+    let ann = std.json.Cursor.new(ann_json).as_str() ?? ""
+    assert ann == "Ready.\n:::signature\n-- \nJuniper desk\n:::"
+    assert (std.json.Cursor.new(call_mail(8, ann, "{}")).as_str() ?? "") == signed
+
+    // omitHidden
+    let omitted = std.json.Cursor.new(call_mail(7, signed, "{\"sections\":$sec_str,\"omitHidden\":true}")).as_str() ?? ""
+    assert omitted == "Ready.\n"
+
+    // Directives roundtrip & truncation rejection
+    let dir_json = call_mail(6, signed, sec_str)
+    let dir = std.json.Cursor.new(dir_json).as_str() ?? ""
+    assert call_mail(3, signed, dir) != "null"
+    assert call_mail(3, signed, dir[0..dir.len() - 1]) == "null"
+    assert call_mail(3, signed, "not a directive") == "null"
+    assert call_mail(3, signed, ":::mail-body{version=99}\n:::") == "null"
+
+    // Non-tiling sections fail writeMailDirectives cleanly
+    let bad = call_mail(6, signed, "[{\"type\":\"message\",\"start\":0,\"end\":3,\"value\":\"Rea\"}]")
+    assert bad.contains("\"error\"")
+}
+
+test "body parsing, quoting, rendering, and direct conversion preserve safety and formatting" {
+    // Table roundtrip
+    let tbl = call_mail(5, "| Bay | Tide |\n| --- | --- |\n| West | High |", "{}")
+    let tbl_html = std.json.Cursor.new(call_mail(12, tbl, "{}")).as_str() ?? ""
+    assert tbl_html.contains("<table>")
+    let quoted = call_mail(13, tbl, "{}")
+    let q_txt = std.json.Cursor.new(call_mail(12, quoted, "{\"format\":\"text\"}")).as_str() ?? ""
+    assert q_txt.contains("> West | High")
+
+    // Unsafe URLs stripped
+    let bad_a = call_mail(10, "<a href=\"javascript:alert(1)\">Open</a>", "{}")
+    assert (std.json.Cursor.new(call_mail(12, bad_a, "{\"format\":\"markdown\"}")).as_str() ?? "") == "Open"
+    let bad_img = call_mail(10, "<img src=\"javascript:alert(1)\" alt=\"Pic\">", "{}")
+    assert (std.json.Cursor.new(call_mail(12, bad_img, "{\"format\":\"markdown\"}")).as_str() ?? "") == "Pic"
+
+    // Unsupported input format returns null
+    assert call_mail(14, "{\"format\":\"rtf\",\"value\":\"hi\"}", "{}") == "null"
+
+    // Direct conversion (op 18) matches parse + render
+    let html = "<p>Booked.</p><blockquote type=\"cite\">Friday?</blockquote>"
+    let direct = std.json.Cursor.new(call_mail(18, html, "{\"input\":\"html\",\"output\":\"markdown\"}")).as_str() ?? ""
+    let two_step = std.json.Cursor.new(call_mail(12, call_mail(10, html, "{}"), "{\"format\":\"markdown\"}")).as_str() ?? ""
+    assert direct == two_step
+    assert direct == "Booked.\n\n> Friday?"
+}
+
+test "public helper operations work across text, HTML, and thread APIs" {
+    assert helper_json("isMobileClientLine", "Sent from my iPhone", "") == "true"
+    assert helper_json("isMobileClientLine", "Please send from my office.", "") == "false"
+    assert helper_json("isMeetingLink", "https://teams.microsoft.com/l/meetup-join/19%3aabc", "") == "true"
+    assert helper_json("isMeetingLink", "https://example.com/meeting", "") == "false"
+    assert helper_json("keepsAuthoredText", "layout", "") == "true"
+    assert helper_json("keepsAuthoredText", "position", "") == "false"
+    assert helper_json("signatureDelimiter", "-- ", "") == "true"
+    assert helper_json("signatureDelimiter", "hello", "") == "false"
+    assert (std.json.Cursor.new(helper_json("singleSignatureSeparator", "-- \n-- \nAda", "")).as_str() ?? "") == "-- \nAda"
+    assert helper_json("startsWithHistory", "On Tue, 4 Mar 2025 at 09:12, Ada wrote:\n> Hi", "") == "true"
+    assert helper_json("startsWithHistory", "Hi there", "") == "false"
+    assert html_helper_json("isSignatureElement", "gmail_signature", "") == "true"
+    assert html_helper_json("isSignatureElement", "article-body", "") == "false"
+    assert html_helper_json("isTrailingSignature", "Thanks", "") == "false"
+    assert html_helper_json("isTrailingSignature", "   ", "") == "true"
+}
+
+test "pathological inputs stay bounded and reconstruct their source" {
+    // 1. 120 nested HTML blockquotes
+    let deep = std.bytes.Bytes.new()
+    for _ in 0..120 { deep.push_bytes("<blockquote><p>Reply</p>") }
+    for _ in 0..120 { deep.push_bytes("</blockquote>") }
+    let deep_html = deep.to_str() ?? ""
+    let deep_res = call_mail(2, deep_html, "{}")
+    assert deep_res.contains("\"document\"")
+    let deep_md = call_mail(18, deep_html, "{\"input\":\"html\",\"output\":\"markdown\"}")
+    assert !deep_md.is_empty()
+
+    // 2. 120 consecutive tables
+    let tabs = std.bytes.Bytes.new()
+    for i in 0..120 {
+        tabs.push_bytes("<table><tr><td>Row ")
+        tabs.push_u64(i)
+        tabs.push_bytes("</td></tr></table>")
+    }
+    let tabs_html = tabs.to_str() ?? ""
+    assert call_mail(2, tabs_html, "{}").contains("\"document\"")
+
+    // 3. 500 repeated sign-off lines
+    let rep = std.bytes.Bytes.new()
+    rep.push_bytes("Hello.\n\n")
+    for _ in 0..500 {
+        rep.push_bytes("Kind regards\nAda Lind\n")
+    }
+    let rep_text = rep.to_str() ?? ""
+    let rep_doc = call_mail(1, rep_text, "{}")
+    let rep_ch = ((std.json.Cursor.new(rep_doc).field("children") ?? std.json.Cursor.new(rep_doc)).raw() ?? [])
+    assert restore_problems(rep_text, rep_ch).is_empty()
+
+    // 4. Single 100 KiB line
+    let long_buf = std.bytes.Bytes.with_capacity(102400)
+    for _ in 0..10240 { long_buf.push_bytes("abcdefghij") }
+    let long_text = long_buf.to_str() ?? ""
+    let long_doc = call_mail(1, long_text, "{}")
+    let long_ch = ((std.json.Cursor.new(long_doc).field("children") ?? std.json.Cursor.new(long_doc)).raw() ?? [])
+    assert restore_problems(long_text, long_ch).is_empty()
+}

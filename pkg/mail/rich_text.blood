@@ -1,0 +1,82 @@
+namespace mail
+
+priv fn rich_line(text: str, opaque: bool, mut r: Rich, mut out: std.bytes.Bytes) {
+    let from: u64 = 0
+    if !opaque && has_byte(text, '@') {
+        let at: u64 = 0
+        while at < text.len() {
+            let open = text.find_from("<", at) ?? break
+            let end = text.find_from(">", open) ?? break
+            let left = sub_str(text, at, open).rfind("@") ?? (open-at)
+            let start = at+left
+            if start < open && open-start <= 512 && (start == 0 || whitespace(text.byte(start-1))) &&
+                !whitespace(text.byte(open-1)) && end-open > 8 && std.text.eq_ignore_ascii_case(sub_str(text, open+1, text.floor_char_boundary(open+8)), "mailto:") {
+                let label = sub_str(text, start, open)
+                let attr = rich_anchor(label, sub_str(text, open+1, end), "", false, false, "")
+                if has_bytes(attr, "\"mention\":") {
+                    rich_text(mut r, mut out, sub_str(text, from, start))
+                    rich_open_attrs(mut r, mut out, "a", attr)
+                    rich_text(mut r, mut out, label)
+                    rich_close(mut r, mut out, "")
+                    from = end+1
+                }
+            }
+            at = end+1
+        }
+    }
+    rich_text(mut r, mut out, from_str(text, from))
+}
+
+priv fn rich_section(source: str, rows: [Row], mut r: Rich, mut out: std.bytes.Bytes) {
+    let history = rows[0].kind == 2
+    let signature = rows[0].kind == 3
+    let paragraph = false
+    let depth: u64 = 0
+    if signature { rich_open_attrs(mut r, mut out, "signature", rich_proof(rows[0].proof)) }
+    for row in rows {
+        let at = row.start
+        while at < row.stop && at-row.start < 3 && source.byte(at) == ' ' { at += 1 }
+        let level: u64 = 0
+        while at < row.stop && source.byte(at) == '>' && level < 64 {
+            at += 1
+            if at < row.stop && source.byte(at) == ' ' { at += 1 }
+            level += 1
+        }
+        if level == 0 { at = row.start; if history { level = 1 } }
+        let text = sub_str(source, at, row.stop)
+        let blank = trim_s(text).is_empty()
+        if paragraph && (level != depth || blank) { rich_close(mut r, mut out, ""); paragraph = false }
+        while depth > level { rich_close(mut r, mut out, ""); depth -= 1 }
+        while depth < level {
+            rich_open_attrs(mut r, mut out, "blockquote", if history { "\"replyHistory\":true" } else { "" })
+            depth += 1
+        }
+        if blank { continue }
+        if paragraph { rich_void(mut r, mut out, "br") }
+        else { rich_open(mut r, mut out, "p"); paragraph = true }
+        rich_line(text, row.opaque, mut r, mut out)
+    }
+    if paragraph { rich_close(mut r, mut out, "") }
+    for _ in 0..depth { rich_close(mut r, mut out, "") }
+    if signature { rich_close(mut r, mut out, "") }
+}
+
+priv fn rich_body(source: str, options: [u8], mut out: std.bytes.Bytes) {
+    let r = Rich {}
+    import_mail_text(source, options, mut r, mut out)
+}
+
+priv fn import_mail_text(source: str, options: [u8], mut r: Rich, mut out: std.bytes.Bytes) {
+    let doc = analyze_with_history(source, options, [], false)
+    begin_body(mut r, mut out)
+    let at: u64 = 0
+    let n = doc.rows.len()-1
+    while at < n {
+        let end = at+1
+        let first = doc.rows[at]
+        while end < n && !doc.rows[end].boundary && doc.rows[end].kind == first.kind && doc.rows[end].proof == first.proof { end += 1 }
+        rich_section(source, doc.rows[at..end], mut r, mut out)
+        at = end
+    }
+    finish_body(mut r, mut out)
+}

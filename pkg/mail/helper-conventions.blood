@@ -1,0 +1,136 @@
+namespace mail
+
+priv fn signature_delimiter(s: str) -> bool {
+    let at: u64 = 0
+    for _ in 0..2 {
+        if at < s.len() && s.byte(at) == 92 { at += 1 }
+        if at == s.len() || s.byte(at) != 45 { return false }
+        at += 1
+    }
+    while at < s.len() && (s.byte(at) == 32 || s.byte(at) == 9) { at += 1 }
+    at == s.len()
+}
+
+priv fn single_separator(s: str) -> str {
+    if !has_byte(s, '-') { return s.clone() }
+    let rows = rows_of(s)
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    let at: u64 = 0
+    let before = s.len()
+    for i in 0..rows.len()-1 {
+        let row = rows[i]
+        let raw = sub_str(s, row.start, row.stop)
+        if signature_delimiter(raw) && row.stop < s.len() {
+            if before < row.start { out.push_str(sub_str(s, at, before)); at = row.start }
+            before = row.start
+        } else if !trim_s(raw).is_empty() { before = s.len() }
+    }
+    out.push_str(from_str(s, at))
+    out.to_str() ?? ""
+}
+
+priv fn quote_rule(s: str) -> bool {
+    if s.len() < 3 { return false }
+    if starts_bytes(s, "--") && ends_bytes(s, "--") && word(ORIGINAL_WORDS, s.trim_matches("-").trim()) { return true }
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if c != '-' && c != '=' && c != '_' && c != '*' { return false }
+    }
+    true
+}
+
+priv fn public_header(s: str, sender: bool) -> bool {
+    let sep = find_byte(s, ':') ?? (find_bytes(s, "：") ?? return false)
+    let key = trim_s(sub_str(s, 0, sep))
+    word(FROM_WORDS,key) || (!sender && (word(DATE_WORDS,key) || word(RECIPIENT_WORDS,key) ||
+        word(COPY_WORDS,key) || word(SUBJECT_WORDS,key) || word(PRIORITY_WORDS,key)))
+}
+
+priv fn header_forward(source: str, mail: std.json.Cursor) -> bool {
+    if !eq_bytes((mail.str_or("kind", "") ?? ""), "forward") { return false }
+    let body = indexed(source)
+    let start = mail.u64_or("start", 0) ?? return false
+    let end = mail.u64_or("end", body.size) ?? return false
+    if (try mail.field("children")) is .Ok(cursor) {
+        let parts = cursor
+        if (parts.next_elem() ?? return false) is .Some(first) { end = first.u64_or("start", end) ?? return false }
+    }
+    if start >= end || end > body.size { return false }
+    let s = trim_s(sub_str(source, pos(body,start), pos(body,end)))
+    public_header(plain_line(sub_str(s, 0, (find_byte(s, '\n') ?? s.len()))), true)
+}
+
+priv fn is_attribution(s: str, rows: [Row], at: u64) -> bool {
+    if at+1 >= rows.len() || rows[at].blank { return false }
+    let row = rows[at]
+    if row.stop - row.start > 1200 { return false }
+    let label = plain_line(sub_str(s, row.start, row.stop))
+    if attribution(label, at+1) is .Some(_) { return true }
+    row.level == 0 && reply_header(s, rows, at, rows.len()-1, false) is .Some(_)
+}
+
+priv fn starts_history(s: str) -> bool {
+    let rows = rows_of(s)
+    for i in 0..rows.len()-1 {
+        let row = rows[i]
+        if row.level > 0 { return true }
+        if row.blank { continue }
+        return is_attribution(s, rows, i) || is_attribution(s, rows, i+1) ||
+            header_block(s, rows, i) is .Some(_) || quote_rule(plain_line(sub_str(s, row.start, row.stop)))
+    }
+    true
+}
+
+priv fn quote_content(s: str, mut out: std.bytes.Bytes) {
+    let rows = rows_of(s)
+    out.push_byte(91)
+    let first = true
+    let current = is_attribution(s, rows, 0)
+    for i in 0..rows.len()-1 {
+        let skip = current
+        current = is_attribution(s, rows, i+1)
+        if skip || current { continue }
+        let row = rows[i]
+        let value = plain_line(sub_str(s, row.start, row.stop))
+        if value.is_empty() || public_header(value, false) || quote_rule(value) { continue }
+        if !first { out.push_byte(44) }
+        first = false
+        std.json.push_str(mut out, value)
+    }
+    out.push_byte(93)
+}
+
+priv fn mark_text(source: str, signature: str) -> str {
+    let rows = rows_of(signature)
+    let key = ""
+    for i in 0..rows.len()-1 {
+        key = line_key(sub_str(signature, rows[i].start, rows[i].stop))
+        if !key.is_empty() { break }
+    }
+    if units(key) < 3 { return source.clone() }
+    let body = rows_of(source)
+    let last: u64 = 0
+    let quoted = false
+    for i in 0..body.len()-1 {
+        let row = body[i]
+        let raw = sub_str(source, row.start, row.stop)
+        if eq_bytes(raw, "--") || eq_bytes(raw, "-- ") { return source.clone() }
+        if quoted || row.blank { continue }
+        if row.level != 0 || is_attribution(source, body, i) || (has_byte(raw, ':') && header_block(source, body, i) is .Some(_)) {
+            quoted = true
+        } else if i > 0 && line_key(raw) == key { last = i }
+    }
+    if last == 0 { return source.clone() }
+    let at = body[last].start
+    "${source[0..at]}-- ${source[body[last-1].stop..source.len()]}"
+}
+
+test "signature separator preserves original line endings" {
+    assert single_separator("Hi\r\n-- \r\n\r\n-- \r\nMe") == "Hi\r\n-- \r\nMe"
+}
+test "signature separator invariant escaped hyphens" {
+    assert single_separator("Hi\n\\-\\- \n-- \nMe") == "Hi\n-- \nMe"
+}
+test "signature separator counterexample indented example" {
+    assert single_separator("Hi\n-- \n -- \nMe") == "Hi\n-- \n -- \nMe"
+}

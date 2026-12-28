@@ -319,7 +319,7 @@ The annotated text is a snapshot of one parse, valid for the thread state and li
 
 ## Quoting and rendering
 
-`parseMailBody({ format, value })` accepts decoded text, HTML or GitHub Flavored Markdown. Format-specific entry points (`mail-body-structure/body/text`, `mail-body-structure/body/html`, `mail-body-structure/body/markdown`) avoid loading parsers for unused formats. Markdown parses directly from `marked` tokens without loading `parse5`, supports GFM pipe tables, and treats raw HTML as literal text. The result is a JSON-compatible tree of text and elements.
+`parseMailBody({ format, value })` accepts decoded text, HTML or GitHub Flavored Markdown. Format-specific entry points (`mail-body-structure/body/text`, `mail-body-structure/body/html`, `mail-body-structure/body/markdown`) remain available alongside the unified `/body` entry point. All three formats execute inside a single WebAssembly module compiled from Blood (with GFM pipe tables and raw HTML in Markdown treated as literal text). The result is a JSON-compatible tree of text and elements.
 
 `quoteMailBody(document)` copies the selected content into a new quotation. By default it keeps nested quotes and omits recognized signatures. Use `includeQuotes: false` for a short reply or `includeSignatures: true` to quote a signature. Rendering and quoting allow up to 256 element levels. `parseMailBody` keeps a body within 255, one level fewer for the reply quotation: deeper elements are left out and their text continues in the deepest element that holds text. A document you build yourself that nests deeper makes rendering and quoting throw a `RangeError`.
 
@@ -442,7 +442,7 @@ pnpm run build
 
 ### Patterns
 
-Patterns that hold words of the language catalogs are a `Pattern` from `src/pattern.ts`, written as `new Pattern(() => source, flags)`. The source is spelled and compiled on first use. V8 needs far longer to compile hundreds of words than to search a row for them, so `test` reads the alternation as parts and compiles and runs a part only when the row holds its letters. Every part together matches exactly what the whole matches; `test/pattern.test.ts` compares both. A pattern of up to 700 characters runs as a whole after 400 tests, once compiling it pays off.
+Words from the language catalogs in `lexicon/*.json` are compiled by `scripts/catalog.mjs` into packed lookup tables (`NOTICE_DATA`, closing indexes, and finite byte-slice matchers) in `pkg/mail/catalog.blood`. Matching runs directly in Blood without JavaScript `RegExp` compilation overhead, and `node scripts/catalog.mjs --check` ensures the generated tables remain in sync with the catalogs.
 
 A short pattern without catalog words stays a literal, which V8 compiles on first use by itself. A module must not have side effects: `package.json` says so, and bundlers then drop the parser from code that imports only `readMailDirectives`, `compactMailText`, `inspectMailLink` or `renderMailBody`.
 

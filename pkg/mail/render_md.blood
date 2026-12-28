@@ -1,0 +1,103 @@
+namespace mail
+
+priv fn md_escape(value: str) -> str {
+    let result = ""
+    let first: u64 = 0
+    for i in 0..value.len() {
+        let c = value.byte(i)
+        if c != 92 && c != 96 && c != '*' && c != '_' && c != '[' && c != ']' && c != '<' { continue }
+        result.push(sub_str(value, first, i))
+        if c == '<' { result.push("&lt;") }
+        else { result.push("\\"); result.push(sub_str(value, i, i+1)) }
+        first = i + 1
+    }
+    if first == 0 { return value.clone() }
+    result.push(from_str(value, first))
+    result
+}
+
+priv fn md_raw(nodes: [RenderNode], i: u64) -> str {
+    let value = ""
+    for j in i + 1..nodes[i].end { if nodes[j].text { value.push(nodes[j].value) } }
+    value
+}
+
+priv fn md_image(src: str, alt: str) -> str {
+    if src.is_empty() { return md_escape(alt) }
+    let label = ""
+    let space = false
+    let at: u64 = 0
+    while at < alt.len() {
+        let d = std.text.decode_char(alt, at)
+        let end = at + d.len
+        let c = sub_str(alt, at, end)
+        if trim_s(c).is_empty() { space = true }
+        else {
+            if space && !label.is_empty() { label.push(" ") }
+            if eq_bytes(c, "[") || eq_bytes(c, "]") || eq_bytes(c, "\\") { label.push("\\") }
+            label.push(c)
+            space = false
+        }
+        at = end
+    }
+    let dest = src.replace("(", "%28").replace(")", "%29")
+    "![${label}](${dest})"
+}
+
+priv fn md_code(raw: str, fenced: bool) -> str {
+    let max: u64 = if fenced { 2 } else { 0 }
+    let run: u64 = 0
+    for i in 0..raw.len() {
+        if raw.byte(i) != 96 { run = 0; continue }
+        run += 1
+        if run > max { max = run }
+    }
+    let ticks = std.text.repeat("`", max + 1)
+    if fenced {
+        let body = sub_str(raw, 0, raw.len() - if ends_byte(raw, '\n') { 1 } else { 0 })
+        return "${ticks}\n${body}\n${ticks}"
+    }
+    if starts_byte(raw, '`') || ends_byte(raw, '`') || (starts_byte(raw, ' ') && ends_byte(raw, ' ') && !trim_s(raw).is_empty()) {
+        return "${ticks} ${raw} ${ticks}"
+    }
+    "${ticks}${raw}${ticks}"
+}
+
+priv fn md_inert(value: str) -> str {
+    let lower = std.text.ascii_lower_str(value)
+    let rest = ""
+    let start: u64 = 0
+    for i in 0..value.len() {
+        let c = value.byte(i)
+        if c == ':' && i + 2 < value.len() && value.byte(i+1) == '/' && value.byte(i+2) == '/' {
+            if !ends_bytes(sub_str(lower, 0, i), "http") && !ends_bytes(sub_str(lower, 0, i), "https") && !ends_bytes(sub_str(lower, 0, i), "ftp") { continue }
+        } else if c != '.' || !ends_bytes(sub_str(lower, 0, i), "www") { continue }
+        rest.push(sub_str(value, start, i))
+        rest.push("\\")
+        start = i
+    }
+    rest.push(from_str(value, start))
+    rest
+}
+
+priv fn md_render_inline(nodes: [RenderNode], i: u64, a: std.json.Cursor, content: str, level: u64) -> str {
+    let tag = nodes[i].tag
+    if level != 0 { return std.text.repeat("#", level).concat(" ").concat(trim_s(content)) }
+    if eq_bytes(tag, "a") {
+        let href = render_href(a)
+        if href.is_empty() {
+            if (try a.field("linkWarning")) is .Ok(_) { return md_inert(content) }
+            return content.clone()
+        }
+        let label = if content.is_empty() { md_escape(href) } else { content.clone() }
+        let dest = href.replace("(", "%28").replace(")", "%29")
+        return "[${label}](${dest})"
+    }
+    if eq_bytes(tag, "code") || eq_bytes(tag, "pre") { return md_code(md_raw(nodes, i), eq_bytes(tag, "pre")) }
+    let marker = match tag { "strong" => "**", "em" => "*", "s" => "~~", _ => return content.clone() }
+    let inner = trim_s(content)
+    if inner.is_empty() { return content.clone() }
+    let before = sub_str(content, 0, content.len() - std.text.trim_start_view(content).len())
+    let after = from_str(content, before.len() + inner.len())
+    "${before}${marker}${inner}${marker}${after}"
+}

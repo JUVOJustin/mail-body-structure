@@ -1,0 +1,353 @@
+namespace mail_tests
+
+priv fn unescape_simple_regex(pat: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(pat.len())
+    let i: u64 = 0
+    while i < pat.len() {
+        if pat.byte(i) == '\\' && i + 1 < pat.len() {
+            out.push_byte(pat.byte(i + 1))
+            i += 2
+        } else {
+            out.push_byte(pat.byte(i))
+            i += 1
+        }
+    }
+    out.to_str() ?? ""
+}
+
+priv fn matches_client_regex(text: str, pattern: str) -> bool {
+    if pattern.starts_with("^") {
+        return text.starts_with(unescape_simple_regex(pattern[1..pattern.len()]))
+    }
+    // Support ordered substrings separated by [\s\S]*
+    let parts = pattern.split("[\\s\\S]*")
+    let pos: u64 = 0
+    for p in parts {
+        let lit = unescape_simple_regex(p)
+        let found = text.find_from(lit, pos) catch { NotFound {} => return false }
+        pos = found + lit.len()
+    }
+    true
+}
+
+priv fn check_text_matcher(text: str, matcher: std.json.Cursor) -> bool {
+    let k = matcher.kind() ?? .Null
+    if k is .Str {
+        return text == (matcher.as_str() ?? "")
+    }
+    if k is .Object {
+        if (matcher.opt_str("$$regex") ?? .None) is .Some(pat) {
+            return matches_client_regex(text, pat)
+        }
+    }
+    false
+}
+
+priv fn check_texts_obj(text: str, spec: std.json.Cursor, label: str) {
+    if (spec.get_field("has") ?? .None) is .Some(h_arr) {
+        let hc = h_arr
+        while (hc.next_elem() ?? .None) is .Some(h) {
+            let needle = h.as_str() ?? ""
+            if !text.contains(needle) {
+                dbg("$label missing expected substring: $needle")
+                assert false
+            }
+        }
+    }
+    if (spec.get_field("lacks") ?? .None) is .Some(l_arr) {
+        let lc = l_arr
+        while (lc.next_elem() ?? .None) is .Some(l) {
+            let needle = l.as_str() ?? ""
+            if text.contains(needle) {
+                dbg("$label contains forbidden substring: $needle")
+                assert false
+            }
+        }
+    }
+}
+
+priv fn check_sections_spec(sections_raw: [u8], spec_arr: std.json.Cursor, label: str) {
+    let sc = std.json.Cursor.new(sections_raw)
+    let ec = spec_arr
+    let idx: u64 = 0
+    while (ec.next_elem() ?? .None) is .Some(pair) {
+        let .Some(sec) = (sc.next_elem() ?? .None) else {
+            dbg("$label: fewer sections than expected at $idx")
+            assert false
+            return
+        }
+        let pc = pair
+        let exp_kind = if (pc.next_elem() ?? .None) is .Some(k0) { k0.as_str() ?? "" } else { "" }
+        let act_kind = sec.str_or("type", "") ?? ""
+        if act_kind != exp_kind {
+            dbg("$label: section $idx kind expected $exp_kind got $act_kind")
+            assert false
+        }
+        if (pc.next_elem() ?? .None) is .Some(exp_val) {
+            let act_val = (sec.str_or("value", "") ?? "").trim()
+            if !check_text_matcher(act_val, exp_val) {
+                dbg("$label: section $idx value mismatch: $act_val")
+                assert false
+            }
+        }
+        idx += 1
+    }
+    if (sc.next_elem() ?? .None) is .Some(_) {
+        dbg("$label: more sections than expected")
+        assert false
+    }
+}
+
+priv fn collect_history_nodes(node: std.json.Cursor, mut out: Vec<str>) {
+    let kind = node.str_or("type", "") ?? ""
+    if kind == "text" { return }
+    if kind == "element" {
+        if (node.get_field("attributes") ?? .None) is .Some(a) {
+            if (a.bool_or("replyHistory", false) ?? false) {
+                out.push(std.text.from_utf8_slice(node.raw() ?? []) ?? "{}")
+            }
+        }
+    }
+    if (node.get_field("children") ?? .None) is .Some(ch) {
+        let cc = ch
+        while (cc.next_elem() ?? .None) is .Some(child) {
+            collect_history_nodes(child, mut out)
+        }
+    }
+}
+
+priv fn rich_history_html(html: str) -> str {
+    let doc = call_mail(10, html, "{}")
+    let nodes: Vec<str> = []
+    collect_history_nodes(std.json.Cursor.new(doc), mut nodes)
+    let out = std.bytes.Bytes.new()
+    for n in nodes {
+        let wrap = "{\"type\":\"document\",\"children\":[$n]}"
+        let rendered = call_mail(12, wrap, "{}")
+        out.push_str(std.json.Cursor.new(rendered).as_str() ?? "")
+    }
+    out.to_str() ?? ""
+}
+
+test "HTML client fixtures suite (124 cases)" {
+    provide { std.sys.Host } {
+        let json = read_repo_file("test/fixtures/clients.json")
+        assert !json.is_empty()
+        let arr = std.json.Cursor.new(json)
+        let count: u64 = 0
+        while (arr.next_elem() ?? .None) is .Some(item) {
+            count += 1
+            let id = item.str_or("id", "") ?? ""
+            let html = item.str_or("html", "") ?? ""
+            // 1. parseHtmlEmailBody (op 2)
+            let parsed = call_mail(2, html, "{}")
+            let pc = std.json.Cursor.new(parsed)
+            let text = pc.str_or("text", "") ?? ""
+            let doc = pc.field("document") ?? pc
+            let ch_raw = (doc.field("children") ?? doc).raw() ?? []
+            // Verify joined & sliced
+            let joined = std.bytes.Bytes.new()
+            let vis_msg = std.bytes.Bytes.new()
+            let sc = std.json.Cursor.new(ch_raw)
+            while (sc.next_elem() ?? .None) is .Some(sec) {
+                let s = sec.u64_or("start", 0) ?? 0
+                let e = sec.u64_or("end", 0) ?? 0
+                let v = sec.str_or("value", "") ?? ""
+                if utf16_slice(text, s, e) != v {
+                    dbg("Client $id slice mismatch at $s-$e")
+                    assert false
+                }
+                joined.push_str(v)
+                if (sec.str_or("type", "") ?? "") == "message" {
+                    vis_msg.push_str(v)
+                }
+            }
+            if (joined.to_str() ?? "") != text {
+                dbg("Client $id joined mismatch")
+                assert false
+            }
+            if (item.get_field("sections") ?? .None) is .Some(sec_spec) {
+                check_sections_spec(ch_raw, sec_spec, "$id sections")
+            }
+            if (item.get_field("visible") ?? .None) is .Some(vis_spec) {
+                check_texts_obj(vis_msg.to_str() ?? "", vis_spec, "$id visible")
+            }
+            if (item.get_field("mentions") ?? .None) is .Some(m_spec) {
+                let mc = pc.field("mentions") ?? pc
+                let ec = m_spec
+                while (ec.next_elem() ?? .None) is .Some(em) {
+                    let .Some(am) = (mc.next_elem() ?? .None) else { dbg("Client $id missing mention"); assert false; break }
+                    let ms = am.u64_or("start", 0) ?? 0
+                    let me = am.u64_or("end", 0) ?? 0
+                    if utf16_slice(text, ms, me) != (em.as_str() ?? "") {
+                        dbg("Client $id mention mismatch")
+                        assert false
+                    }
+                }
+                if (mc.next_elem() ?? .None) is .Some(_) { dbg("Client $id extra mention"); assert false }
+            }
+
+            // 2. Rich tree views
+            if (item.get_field("rich") ?? .None) is .Some(r_spec) {
+                let rh = rich_history_html(html)
+                if (r_spec.kind() ?? .Null) is .Str {
+                    if !rh.is_empty() { dbg("Client $id expected no rich history, got $rh"); assert false }
+                } else {
+                    check_texts_obj(rh, r_spec, "$id rich")
+                }
+            }
+            if (item.opt_str("rendered") ?? .None) is .Some(needle) {
+                let doc10 = call_mail(10, html, "{}")
+                let ren = std.json.Cursor.new(call_mail(12, doc10, "{}")).as_str() ?? ""
+                if !ren.contains(needle) { dbg("Client $id rendered missing $needle"); assert false }
+            }
+
+            // 3. Stored views
+            if (item.get_field("storedText") ?? .None) is .Some(st_spec) {
+                let st_res = std.json.Cursor.new(html_helper_json("htmlMailText", html, "")).as_str() ?? ""
+                if !check_text_matcher(st_res, st_spec) { dbg("Client $id storedText mismatch"); assert false }
+            }
+            if (item.get_field("plain") ?? .None) is .Some(pl_spec) {
+                let pl_in = pl_spec.str_or("text", "") ?? ""
+                let pl_exp = pl_spec.str_or("expected", "") ?? ""
+                let extra = std.bytes.Bytes.new()
+                extra.push_bytes("\"html\":")
+                std.json.push_str(mut extra, html)
+                let pl_got = std.json.Cursor.new(html_helper_json("plainMailText", pl_in, extra.to_str() ?? "")).as_str() ?? ""
+                if pl_got != pl_exp { dbg("Client $id plainMailText mismatch"); assert false }
+            }
+            if (item.get_field("structured") ?? .None) is .Some(st_spec) {
+                let extra = std.bytes.Bytes.new()
+                if (item.opt_str("subject") ?? .None) is .Some(subj) {
+                    extra.push_bytes("\"subject\":")
+                    std.json.push_str(mut extra, subj)
+                }
+                let hs = html_helper_json("htmlMailStructure", html, extra.to_str() ?? "")
+                let hc = std.json.Cursor.new(hs)
+                let h_text = hc.str_or("text", "") ?? ""
+                let h_struct = (hc.field("structure") ?? hc).raw() ?? []
+                let opt_buf = std.bytes.Bytes.with_capacity(h_struct.len() + 20)
+                opt_buf.push_bytes("{\"structure\":")
+                opt_buf.push_bytes(h_struct)
+                opt_buf.push_byte('}')
+                let d_res = call_mail(1, h_text, opt_buf.to_str() ?? "{}")
+                let dc = std.json.Cursor.new(d_res)
+                let d_ch = (dc.field("children") ?? dc).raw() ?? []
+                if (st_spec.get_field("ranges") ?? .None) is .Some(r_arr) {
+                    let s_ranges = (hc.field("structure") ?? hc).field("ranges") ?? hc
+                    let rc = s_ranges
+                    let ec = r_arr
+                    while (ec.next_elem() ?? .None) is .Some(exp_r) {
+                        let .Some(act_r) = (rc.next_elem() ?? .None) else { dbg("Client $id missing range"); assert false; break }
+                        let erc = exp_r
+                        let ek = if (erc.next_elem() ?? .None) is .Some(k0) { k0.as_str() ?? "" } else { "" }
+                        if (act_r.str_or("kind", "") ?? "") != ek { dbg("Client $id range kind mismatch"); assert false }
+                        if (erc.next_elem() ?? .None) is .Some(es) {
+                            if (act_r.str_or("source", "") ?? "") != (es.as_str() ?? "") { dbg("Client $id range source mismatch"); assert false }
+                        }
+                    }
+                    if (rc.next_elem() ?? .None) is .Some(_) { dbg("Client $id extra range"); assert false }
+                }
+                if (st_spec.get_field("parts") ?? .None) is .Some(p_arr) {
+                    check_sections_spec(d_ch, p_arr, "$id structured parts")
+                }
+                let auth_parts: Vec<str> = []
+                let dsc = std.json.Cursor.new(d_ch)
+                while (dsc.next_elem() ?? .None) is .Some(sec) {
+                    if (sec.str_or("type", "") ?? "") == "message" {
+                        auth_parts.push((sec.str_or("value", "") ?? "").trim())
+                    }
+                }
+                let authored = std.text.join(auth_parts, "\n")
+                if (st_spec.opt_str("authoredIs") ?? .None) is .Some(exp_a) {
+                    if authored != exp_a { dbg("Client $id authoredIs mismatch"); assert false }
+                }
+                if (st_spec.get_field("authored") ?? .None) is .Some(a_spec) {
+                    check_texts_obj(authored, a_spec, "$id structured authored")
+                }
+                if (st_spec.get_field("text") ?? .None) is .Some(t_arr) {
+                    let tc = t_arr
+                    while (tc.next_elem() ?? .None) is .Some(needle) {
+                        if !h_text.contains(needle.as_str() ?? "") { dbg("Client $id structured text missing"); assert false }
+                    }
+                }
+            }
+
+            // 4. Stored types (and known gap check)
+            if (item.get_field("stored") ?? .None) is .Some(st_types) {
+                let st_text = std.json.Cursor.new(html_helper_json("htmlMailText", html, "")).as_str() ?? ""
+                let st_doc = call_mail(1, st_text, "{}")
+                let sdc = std.json.Cursor.new(st_doc)
+                let act_types: Vec<str> = []
+                if (sdc.get_field("children") ?? .None) is .Some(ch) {
+                    let cc = ch
+                    while (cc.next_elem() ?? .None) is .Some(sec) {
+                        act_types.push(sec.str_or("type", "") ?? "")
+                    }
+                }
+                let exp_types: Vec<str> = []
+                let etc = st_types
+                while (etc.next_elem() ?? .None) is .Some(et) { exp_types.push(et.as_str() ?? "") }
+                if (item.get_field("gap") ?? .None) is .Some(g) {
+                    let w_types: Vec<str> = []
+                    if (g.get_field("wanted") ?? .None) is .Some(wa) {
+                        let wc = wa
+                        while (wc.next_elem() ?? .None) is .Some(wt) { w_types.push(wt.as_str() ?? "") }
+                    }
+                    let same_w = act_types.len() == w_types.len()
+                    if same_w {
+                        for i in 0..w_types.len() { if act_types[i] != w_types[i] { same_w = false } }
+                    }
+                    if same_w { dbg("Client gap fixed: $id"); assert false }
+                }
+                if act_types.len() != exp_types.len() { dbg("Client $id stored types count mismatch"); assert false }
+                for i in 0..exp_types.len() {
+                    if act_types[i] != exp_types[i] { dbg("Client $id stored type $i mismatch"); assert false }
+                }
+            }
+        }
+        assert count == 124
+    }
+}
+
+test "render fixture suite (12 cases)" {
+    provide { std.sys.Host } {
+        let json = read_repo_file("test/fixtures/render.json")
+        assert !json.is_empty()
+        let arr = std.json.Cursor.new(json)
+        let count: u64 = 0
+        while (arr.next_elem() ?? .None) is .Some(item) {
+            count += 1
+            let name = item.str_or("name", "") ?? ""
+            let body_raw = if (item.get_field("body") ?? .None) is .Some(b) {
+                std.text.from_utf8_slice(b.raw() ?? []) ?? "{}"
+            } else {
+                call_mail(10, item.str_or("source", "") ?? "", "{}")
+            }
+            let got_html = std.json.Cursor.new(call_mail(12, body_raw, "{}")).as_str() ?? ""
+            if (item.opt_str("html") ?? .None) is .Some(exp_html) {
+                if got_html != exp_html { dbg("Render HTML mismatch in $name"); assert false }
+            }
+            if (item.get_field("contains") ?? .None) is .Some(c_arr) {
+                let cc = c_arr
+                while (cc.next_elem() ?? .None) is .Some(part) {
+                    let needle = part.as_str() ?? ""
+                    if !got_html.contains(needle) { dbg("Render contains missing in $name: $needle"); assert false }
+                }
+            }
+            if (item.get_field("count") ?? .None) is .Some(cnt) {
+                let cc = cnt
+                let frag = if (cc.next_elem() ?? .None) is .Some(f0) { f0.as_str() ?? "" } else { "" }
+                let times = if (cc.next_elem() ?? .None) is .Some(f1) { f1.as_u64() ?? 0 } else { 0 }
+                let parts = got_html.split(frag)
+                let actual_times = if parts.len() > 0 { parts.len() - 1 } else { 0 }
+                if actual_times != times { dbg("Render count mismatch in $name: got $actual_times expected $times"); assert false }
+            }
+            if (item.opt_str("text") ?? .None) is .Some(exp_text) {
+                let got_text = std.json.Cursor.new(call_mail(12, body_raw, "{\"format\":\"text\"}")).as_str() ?? ""
+                if got_text != exp_text { dbg("Render text mismatch in $name"); assert false }
+            }
+        }
+        assert count == 12
+    }
+}

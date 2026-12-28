@@ -1,0 +1,93 @@
+namespace mail
+
+// Repeated text is not sufficient. Require a pre-existing, signed card and
+// the same text below that card in earlier mail from this sender. Authored
+// questions and instructions end the template even when also sent before.
+priv fn campaign_paragraph(value: str) -> bool {
+    if value.len() > 1600 || starts_byte(value, '[') || signoff(value) { return false }
+    let lower = lower_s(value)
+    let text = client_label(lower)
+    if text.is_empty() || has_byte(text, '?') || has_bytes(text, "？") || has_byte(text, '@') || has_bytes(text, "：") ||
+        (has_byte(text, ':') && !has_bytes(value, "](")) || starts_bytes(text, "ps ") ||
+        starts_bytes(text, "p.s.") || notice_contains(text, FIRSTPERSON, false) ||
+        notice_contains(text, EXAMPLEFRAMING, false) || notice_contains(text, MARKETINGCORRECTION, false) ||
+        notice_contains(text, NOTICEREQUESTS, false) || notice_contains(text, OBLIGATIONWORD, false) { return false }
+    if has_byte(text, '#') && !has_bytes(value, "](") { return false }
+    true
+}
+
+@inline(never)
+priv fn repeated_campaign(source: str, mut doc: Document, thread: std.json.Cursor, owner: str) {
+    if owner.is_empty() || doc.headers.is_empty() { return }
+    let end = doc.rows.len() - 1
+    while end > 0 && doc.rows[end - 1].kind == 2 { end -= 1 }
+    if end == doc.rows.len() - 1 || doc.rows[end].intro == 0 { return }
+    let start = end
+    while start > 0 && notice_row(doc.rows[start - 1]) {
+        start -= 1
+        if end - start > 32 || doc.rows[end].unit - doc.rows[start].unit > 1200 { return }
+    }
+    if start < 3 || start == end || doc.rows[start - 1].kind != 3 || doc.rows[start - 1].proof != 0 { return }
+    let card = start
+    while card > 0 && doc.rows[card - 1].kind == 3 && doc.rows[card - 1].proof == 0 { card -= 1 }
+    if card == 0 || doc.rows[start].start - doc.rows[card].start > 4096 ||
+        !sub_str(source, doc.rows[card].start, doc.rows[start].start).contains(owner_address(owner)) { return }
+    let cursor = start
+    let finish = start
+    let count: u64 = 0
+    let authored = false
+    while cursor < end {
+        if doc.rows[cursor].blank { cursor += 1; continue }
+        count += 1
+        if count > 3 { return }
+        let first = cursor
+        while cursor < end && !doc.rows[cursor].blank { cursor += 1 }
+        let paragraph = sub_str(source, doc.rows[first].start, doc.rows[cursor - 1].stop)
+        if !campaign_paragraph(paragraph) { authored = true; break }
+        finish = cursor
+    }
+    if finish == start { return }
+    let sample = sub_str(source, doc.rows[card].start, doc.rows[finish - 1].stop)
+    if !earlier_campaign(source, sample, thread, owner) { return }
+    let first = start
+    while first < finish && doc.rows[first].blank { doc.rows[first].kind = 3; first += 1 }
+    for i in first..(if authored { finish } else { end }) {
+        doc.rows[i].kind = 3
+        doc.rows[i].proof = 1
+    }
+}
+
+priv fn earlier_campaign(source: str, sample: str, thread: std.json.Cursor, owner: str) -> bool {
+    let at = thread.u64_or("at", 0) ?? return false
+    if at == 0 { return false }
+    let index = thread.field("index") ?? return false
+    for candidate in sender_peers(index,at,owner,true) {
+        let records = candidate.records
+        let earlier = (records.next_elem() ?? .None) ?? continue
+        let body = earlier.str_or("body", "") ?? continue
+        if body.len() > 262144 || body.is_empty() || source.contains(trim_s(body)) { continue }
+        let found = body.find(sample) ?? continue
+        if found == 0 || body.byte(found - 1) != 10 { continue }
+        let after = found + sample.len()
+        if after < body.len() && body.byte(after) != 10 && body.byte(after) != 13 { continue }
+        return true
+    }
+    false
+}
+
+test "original recurring announcement between owned signature and history" {
+    let source = "Updated.\n\nBest regards,\nAlex Lane\nalex@birch.example // +1 202 555 0105 // https://birch.example\n\nOur summer exhibition opens next month.\n\nOn Monday, Kim wrote:\n> Which day?"
+    let options = "{\"thread\":{\"at\":1,\"from\":\"alex@birch.example\",\"index\":{\"messages\":[{\"from\":\"alex@birch.example\",\"body\":\"Discussed.\\nBest regards,\\nAlex Lane\\nalex@birch.example // +1 202 555 0105 // https://birch.example\\n\\nOur summer exhibition opens next month.\"}]}}}"
+    let doc = analyze(source, options, [])
+    assert doc.rows[0].kind == 1 && doc.rows[6].kind == 3 && doc.rows[6].proof == 1 && doc.rows[8].kind == 2
+}
+
+test "invariant campaign accepts linked text across a line break" {
+    assert campaign_paragraph("**#OpenDoors** Visit the fall exhibition.\nDetails at [gallery](https://gallery.example/?show=fall).")
+}
+
+test "counterexample recurring action requests stay visible" {
+    assert !campaign_paragraph("**#OpenDoors** Please upload the signed agreement.")
+    assert !campaign_paragraph("May we see you this Friday?")
+    assert !campaign_paragraph("PS: The shipment is delayed.")
+}

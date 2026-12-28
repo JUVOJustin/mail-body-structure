@@ -1,0 +1,202 @@
+namespace mail
+
+test "original a signed company name forms a visible notification footer" {
+    let doc = analyze("Done.\nKind regards,\nCanal Ltd","",[])
+    assert doc.rows[0].kind == 1 && doc.rows[1].proof == 1 && doc.rows[2].proof == 1
+}
+
+test "invariant a short thank you above a company name in a notification" {
+    let doc = analyze("Ready.\r\nThanks,\r\nCedar GmbH","",[])
+    assert doc.rows[0].kind == 1 && doc.rows[1].proof == 1 && doc.rows[2].proof == 1
+}
+
+test "counterexample a delivery address alone stays in the message" {
+    let doc = analyze("Shipping address:\nCedar GmbH\n12 Bay Street","",[])
+    assert doc.rows[0].kind == 1 && doc.rows[1].kind == 1 && doc.rows[2].kind == 1
+}
+
+test "original a street and a misdelivery instruction corroborate each other" {
+    let doc = analyze("Station.\n12 Canal Road\nIf you received this email in error, please delete it.","",[])
+    assert doc.rows[0].kind == 1 && doc.rows[1].proof == 1 && doc.rows[2].proof == 1
+}
+
+test "invariant postal locality and a misdelivery notice can form a footer" {
+    let doc = analyze("Confirmed.\n\n12345 Dockside\nIf you received this email in error, please delete it.","",[])
+    assert doc.rows[0].kind == 1 && doc.rows[2].proof == 1 && doc.rows[3].proof == 1
+}
+
+test "counterexample asking about a street retains the question and its subject" {
+    let doc = analyze("Station.\n12 Canal Road\nCan you delete it?","",[])
+    assert doc.rows[0].kind == 1 && doc.rows[1].kind == 1 && doc.rows[2].kind == 1
+}
+
+test "original a leading blank before a delimited signature shares its section" {
+    let doc = analyze("\n-- \nKim","",[])
+    assert doc.rows[0].kind == 3 && doc.rows[1].kind == 3 && doc.rows[2].kind == 3
+}
+
+test "invariant a gap between a device footer and a delimiter shares its section" {
+    let doc = analyze("Sent from my iPhone\r\n\r\n--\r\nKim","",[])
+    assert doc.rows[0].kind == 3 && doc.rows[1].kind == 3 && doc.rows[3].kind == 3
+}
+
+test "counterexample a gap above the signature belongs to authored text" {
+    let doc = analyze("Sent yesterday.\n\n-- \nKim","",[])
+    assert doc.rows[0].kind == 1 && doc.rows[1].kind == 1 && doc.rows[2].kind == 3
+}
+
+// A bare site, a logo or a short tracking number can join an existing
+// notification but contributes no evidence by itself.
+priv fn notification_signal(v: str) -> u32 {
+    if v.is_empty() || v.len() > 4096 || starts_byte(v, '>') { return 0 }
+    if company_rule(v) { return 1 }
+    if inline_image(v) || ((web(v) || starts_bytes(v, "www.")) && !has_byte(v, ' ')) { return 2 }
+    if ends_byte(v, ':') || has_byte(v, '?') || has_bytes(v, "？") { return 0 }
+    if company(v) && short_field(v,6) && !has_byte(v, ':') && !has_byte(v, '@') { return 4 }
+    if postal_locality(v) || lf_street(v) { return 8 }
+    if v.len() < 12 && !digit(v) { return 0 }
+    if has_byte(v, '@') && !has_byte(v, ' ') { return 0 }
+    if registration_clause(v) || notice(v) || layout_footer(v) { return 16 }
+    if v.len() > 1024 { return 0 }
+    let lower = lower_s(v)
+    if misdelivery(lower) && !notice_contains(lower,FIRSTPERSON,false) && !notice_contains(lower,EXAMPLEFRAMING,false) { return 16 }
+    if legal_row(v) { return 32 }
+    0
+}
+
+@inline(never)
+priv fn notification_block(source: str, mut doc: Document, first: u64, limit: u64) {
+    let end = layout_trim(doc.rows,first,limit)
+    if end <= first+1 { return }
+    let i = end
+    let count: u64 = 0
+    let evidence: u32 = 0
+    let logo = false
+    let top = end
+    let ruled = false
+    let underlined = false
+    while i > first && count < 40 {
+        i -= 1
+        let row = doc.rows[i]
+        if row.blank { continue }
+        if row.opaque || row.level > 0 { break }
+        let v = trim_s(layout_text(source,row))
+        let signal = notification_signal(v)
+        if signal == 0 { break }
+        if signal == 1 {
+            if count == 0 { underlined = true; continue }
+            if underlined { return }
+            if layout_trim(doc.rows,first,top) == i+1 { top = i; ruled = true }
+            break
+        }
+        count += 1
+        if signal == 2 {
+            if inline_image(v) { top = i; logo = true }
+            continue
+        }
+        top = i
+        evidence |= signal
+    }
+    if evidence == 0 { return }
+    let previous = layout_trim(doc.rows,first,top)
+    if previous > first {
+        let v = trim_s(layout_text(source,doc.rows[previous-1]))
+        if v.len() <= 240 && closing_kind(v) != 0 { top = previous-1 }
+        else if personal_name(v) && line_features(v.to_owned(),previous-1).name_like {
+            let at = layout_trim(doc.rows,first,previous-1)
+            if at > first && closing_kind(trim_s(layout_text(source,doc.rows[at-1]))) != 0 { top = at-1 }
+        }
+        if !ruled && top < previous { evidence |= 64 }
+    }
+    if (evidence & (evidence-1)) == 0 || (evidence == 12 && !ruled && !logo) { return }
+    let above = layout_trim(doc.rows,first,top)
+    if above > first {
+        let v = trim_s(layout_text(source,doc.rows[above-1]))
+        if ends_byte(v, ':') || ends_bytes(v, "：") { return }
+    }
+    // A standalone final request can follow an automated block. A
+    // policy link or an established footer paragraph stays with it.
+    if !doc.nested_mail && end > top+1 && doc.rows[end-2].blank && limit == doc.rows.len()-1 {
+        let v = trim_s(layout_text(source,doc.rows[end-1]))
+        let reason = objection_reason(v)
+        if (eq_bytes(reason, "request") || eq_bytes(reason, "question") || eq_bytes(reason, "postscript")) &&
+            !has_bytes(v, "](") && !editorial_footer(lower_s(v),lower_s(visible_row(v))) { end -= 1 }
+    }
+    // Keep distinct marks on either side of an already scored card,
+    // even when both spans have the same kind of evidence.
+    let adding = false
+    for j in top..end {
+        if doc.rows[j].kind != 1 || doc.rows[j].opaque {
+            if adding && doc.rows[j].kind == 3 { doc.rows[j].boundary = true }
+            adding = false
+            continue
+        }
+        if !adding && j > first && doc.rows[j-1].kind == 3 { doc.rows[j].boundary = true }
+        adding = true
+        doc.rows[j].kind = 3
+        doc.rows[j].proof = 1
+    }
+}
+
+@inline(never)
+priv fn fill_signature_gaps(mut doc: Document) {
+    let i: u64 = 0
+    let end = doc.rows.len()-1
+    while i < end {
+        if doc.rows[i].kind != 1 || !doc.rows[i].blank || doc.rows[i].opaque { i += 1; continue }
+        let first = i
+        while i < end && doc.rows[i].blank && !doc.rows[i].opaque && doc.rows[i].kind == 1 { i += 1 }
+        if (first > 0 && doc.rows[first-1].kind != 3) || (i < end && doc.rows[i].kind != 3) { continue }
+        if first == 0 && i == end { continue }
+        if first == 0 && doc.rows[i].proof != 0 { continue }
+        let proof = if first == 0 { doc.rows[i].proof } else { doc.rows[first-1].proof }
+        for j in first..i { doc.rows[j].kind = 3; doc.rows[j].proof = proof }
+    }
+}
+
+test "original a device signer remains separate from an automated company footer" {
+    let source = "Done.\nCanal GmbH\nIf you received this email in error, please delete it.\nMira Lane\nSent from my iPhone"
+    let doc = analyze(source,"{\"from\":\"mira@dock.example\"}",[])
+    assert doc.rows[0].kind == 1 && doc.rows[1].proof == 1 && doc.rows[3].boundary && doc.rows[4].proof == 1
+}
+
+test "invariant retain the separate device boundary with a closing before the name" {
+    let source = "Done.\nDock Ltd\nIf you received this email in error, please delete it.\nKind regards,\nRobin Lane\nSent from my iPhone"
+    let doc = analyze(source,"{\"from\":\"kim@dock.example\"}",[])
+    assert doc.rows[0].kind == 1 && doc.rows[1].proof == 1 && doc.rows[3].boundary && doc.rows[5].proof == 1
+}
+
+test "counterexample a question below a device line keeps the message open" {
+    let doc = analyze("Hi.\nKind regards,\nMira Lane\nSent from my iPhone\nCan we talk?","{\"from\":\"kim@dock.example\"}",[])
+    assert doc.rows[1].kind == 1 && doc.rows[3].kind == 1 && doc.rows[4].kind == 1
+}
+
+test "original retain a final request separated from the closing" {
+    let doc = analyze("Hi.\nKind regards,\n\nIf you received this email in error, please delete it.","",[])
+    assert doc.rows[1].proof == 1 && doc.rows[2].kind == 3 && doc.rows[3].kind == 1
+}
+
+test "invariant a detached request after a CRLF break stays authored" {
+    let doc = analyze("Hi.\r\nKind regards,\r\n\r\nIf you received this message in error, please delete it.","",[])
+    assert doc.rows[1].proof == 1 && doc.rows[2].kind == 3 && doc.rows[3].kind == 1
+}
+
+test "counterexample an attached misdelivery notice stays with the closing" {
+    let doc = analyze("Hi.\nKind regards,\nIf you received this email in error, please delete it.","",[])
+    assert doc.rows[1].proof == 1 && doc.rows[2].proof == 1
+}
+
+test "original a forwarded misdelivery notice stays with its automated closing" {
+    let v = test_nested("Begin forwarded message:\n\nThanks,\n\nIf you received this email in error, please delete it.")
+    assert v.contains("\"signatureEvidence\":\"layout\"") && v.contains("\"value\":\"Thanks,\\n\\nIf you received this email in error, please delete it.\"")
+}
+
+test "invariant CRLF and another closing preserve a forwarded notice" {
+    let v = test_nested("Begin forwarded message:\r\nKind regards,\r\n\r\nIf you received this email in error, please delete it.")
+    assert v.contains("\"signatureEvidence\":\"layout\"") && v.contains("\"value\":\"Kind regards,\\r\\n\\r\\nIf you received this email in error, please delete it.\"")
+}
+
+test "counterexample a final standalone instruction stays visible in the current mail" {
+    let v = analyze("Thanks,\n\nIf you received this email in error, please delete it.","",[])
+    assert v.rows[0].proof == 1 && v.rows[2].kind == 1
+}

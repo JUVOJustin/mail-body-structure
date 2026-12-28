@@ -1,0 +1,30 @@
+namespace mail
+
+test "original exact catalog lookup folds mixed ASCII case" {
+    assert word("|abcxy|abc|", "AbC")
+}
+
+test "invariant exact catalog lookup folds Unicode and the last entry" {
+    assert word("|ício|íña|", "ÍÑA")
+}
+
+test "counterexample exact catalog lookup rejects fragments and joined entries" {
+    let table = "|abcxy|xabc|íña|"
+    assert !word(table, "abc")
+    assert !word(table, "xabc|ÍÑA")
+    assert !word(table, "ÍÑA|")
+    assert !word(table, "")
+}
+
+test "original substring catalog finds a term inside a longer token" {
+    assert has_term("|abc|def|", "xabcxy")
+}
+
+test "invariant substring catalog finds a Unicode suffix after longer entries" {
+    assert has_term("|abčxyz|íñ|", "aíñ")
+}
+
+test "counterexample substring catalog rejects an empty or partial term" {
+    assert !has_term("|abc|def|", "ab")
+    assert !has_term("||", "abc")
+}

@@ -1,0 +1,135 @@
+namespace mail
+
+priv fn html_field(mut out: std.bytes.Bytes, name: str, value: str, raw: bool) {
+    if out.len() > 0 { out.push_byte(',') }
+    std.json.push_str(mut out, name)
+    out.push_byte(':')
+    if raw { out.push_str(value) } else { std.json.push_str(mut out, value) }
+}
+
+priv fn html_number(mut out: std.bytes.Bytes, name: str, value: str, min: u64, max: u64) {
+    let v = trim_s(value)
+    let negative = starts_byte(v, '-')
+    let at: u64 = if negative { 1 } else { 0 }
+    if at == v.len() { return }
+    let n: u64 = 0
+    for i in at..v.len() {
+        let c = v.byte(i)
+        if !std.text.is_ascii_digit(c) { return }
+        n = n*10 + (c-48).to_u64()
+        if n > max && !(negative && eq_bytes(name, "start") && n == 2147483648) { return }
+    }
+    if n < min || (negative && n != 0 && !eq_bytes(name, "start")) { return }
+    if negative && n != 0 { html_field(mut out, name, "-${n}", true) }
+    else { html_field(mut out, name, "${n}", true) }
+}
+
+priv fn html_size(attrs: str, css: str, name: str) -> str {
+    if !css.is_empty() {
+        let size = safe_dimension(css_value(css, name))
+        if !size.is_empty() { return size }
+    }
+    safe_dimension(attr(attrs, name))
+}
+
+priv fn presentation(nodes: [Imported], i: u64, attrs: str) -> bool {
+    let role = std.text.ascii_lower_str(attr(attrs, "role").trim())
+    if !role.is_empty() { return eq_bytes(role, "none") || eq_bytes(role, "presentation") }
+    if !eq_bytes(attr(attrs, "border"), "0") || !eq_bytes(attr(attrs, "cellspacing"), "0") || attr(attrs, "width").is_empty() { return false }
+    let visual = false
+    let multiple = false
+    let columns: u64 = 0
+    let rows: u64 = 0
+    let j = i+1
+    while j < nodes[i].after {
+        let node = nodes[j]
+        match node.tag {
+            "tr" => { rows += 1; columns = 0 }
+            "td" => { columns += 1; if columns > 1 { multiple = true } }
+            "caption" | "thead" | "th" => return false
+            "table" | "img" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => {
+                visual = true
+                j = node.after
+                continue
+            }
+            _ => {}
+        }
+        j += 1
+    }
+    visual && (rows == 1 || !multiple)
+}
+
+priv fn html_prefix(tail: str) -> str {
+    if !ends_byte(tail, '@') && !ends_byte(tail, '+') { return "" }
+    let prefix = sub_str(tail, 0, tail.len()-1)
+    if prefix.is_empty() || whitespace(prefix.byte(prefix.len()-1)) || ends_byte(prefix, '(') ||
+        ends_byte(prefix, '[') || ends_byte(prefix, '{') || ends_bytes(prefix, "“") ||
+        ends_bytes(prefix, "‘") || ends_bytes(prefix, "„") { return tail[tail.len()-1..tail.len()].clone() }
+    ""
+}
+
+priv fn html_attributes(src: str, nodes: [Imported], i: u64, r: Rich) -> str {
+    let node = nodes[i]
+    if node.attrs == node.end && !node.history { return "" }
+    let attrs = sub_str(src, node.attrs, node.end)
+    let tag = node.tag
+    if eq_bytes(tag, "a") {
+        let label = ""
+        let opaque = node.literal || node.opaque
+        for j in i+1..node.after {
+            let item = nodes[j]
+            if eq_bytes(item.tag, "img") {
+                opaque = true
+                let alt = attr(sub_str(src, item.attrs, item.end),"alt")
+                if !alt.is_empty() { label.push(" "); label.push(html.decode_entities(alt.to_owned())); label.push(" ") }
+            } else if html_block(item.tag) { opaque = true; label.push(" ") }
+            else { label.push(item.value) }
+        }
+        let target = html.decode_entities(attr(attrs,"href").to_owned())
+        return rich_anchor(label, target, html_prefix(r.tail), opaque, r.remove, attr(attrs,"data-mention-user-id"))
+    }
+    let a = std.bytes.Bytes.new()
+    let cell = eq_bytes(tag, "th") || eq_bytes(tag, "td")
+    let css = if cell || eq_bytes(tag, "img") || eq_bytes(tag, "table") || eq_bytes(tag, "p") || eq_bytes(tag, "div") {
+        std.text.ascii_lower_str(attr(attrs,"style").to_owned())
+    } else { "" }
+    if cell || eq_bytes(tag, "img") || eq_bytes(tag, "table") {
+        let width = html_size(attrs,css,"width")
+        let height = html_size(attrs,css,"height")
+        if !width.is_empty() { html_field(mut a, "width", width, !ends_byte(width, '%')) }
+        if !height.is_empty() { html_field(mut a, "height", height, !ends_byte(height, '%')) }
+    }
+    if eq_bytes(tag, "img") {
+        let source = safe_image(html.decode_entities(attr(attrs,"src").to_owned()))
+        if !source.is_empty() { html_field(mut a, "src", source, false) }
+        if htmltokens.attribute(attrs,"alt") is .Some(alt) { html_field(mut a,"alt",html.decode_entities(alt.to_owned()),false) }
+    } else if eq_bytes(tag, "table") {
+        html_number(mut a, "cellPadding", attr(attrs, "cellpadding"), 0, 65535)
+        html_number(mut a, "cellSpacing", attr(attrs, "cellspacing"), 0, 65535)
+        html_number(mut a, "border", attr(attrs, "border"), 0, 65535)
+        if presentation(nodes,i,attrs) { html_field(mut a,"role","presentation",false) }
+    } else if cell {
+        html_number(mut a, "rowSpan", attr(attrs,"rowspan"),0,65534)
+        html_number(mut a, "colSpan", attr(attrs,"colspan"),1,1000)
+        let valign = std.text.ascii_lower_str(attr(attrs,"valign").trim())
+        if eq_bytes(valign, "top") || eq_bytes(valign, "middle") || eq_bytes(valign, "bottom") || eq_bytes(valign, "baseline") {
+            html_field(mut a,"vAlign",valign,false)
+        }
+        if eq_bytes(tag, "th") {
+            let scope = std.text.ascii_lower_str(attr(attrs,"scope").to_owned())
+            if eq_bytes(scope, "col") || eq_bytes(scope, "row") || eq_bytes(scope, "colgroup") || eq_bytes(scope, "rowgroup") {
+                html_field(mut a,"scope",scope,false)
+            }
+        }
+    } else if eq_bytes(tag, "blockquote") {
+        let cite = safe_quote_source(html.decode_entities(attr(attrs,"cite").to_owned()))
+        if !cite.is_empty() { html_field(mut a,"cite",cite,false) }
+        if node.history { html_field(mut a,"replyHistory","true",true) }
+    } else if eq_bytes(tag, "ol") { html_number(mut a, "start", attr(attrs,"start"),0,2147483647) }
+    if cell || eq_bytes(tag, "table") || eq_bytes(tag, "p") || eq_bytes(tag, "div") {
+        let align = css_value(css,"text-align")
+        if align.is_empty() { align = std.text.ascii_lower_str(attr(attrs,"align").to_owned()) }
+        if eq_bytes(align, "left") || eq_bytes(align, "right") || eq_bytes(align, "center") { html_field(mut a,"align",align,false) }
+    }
+    a.to_str() ?? ""
+}

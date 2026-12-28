@@ -1,25 +1,29 @@
 # Tests
 
-The suite runs with `pnpm test`. `pnpm run test:coverage` runs it with V8 coverage of `src/` and fails below 97 % of lines and statements, 98 % of functions and 94 % of branches. The coverage run leaves out the `*linear-time` files, because their growth checks measure CPU time and V8 instrumentation slows them past the 5 s default.
+`pnpm test` runs two layers:
+
+1. **Parser, fixture, lexicon, and invariant tests in Blood** (`pnpm run test:blood` / `blood test --frozen --engine native`): all unit tests inside `pkg/mail/` plus the fixture, lexicon, API, and invariant suites in `test/blood/`.
+2. **JS/Wasm ABI, callback, and trap-recovery tests in Node** (`pnpm run test:js` / `node --test test/js/*.test.ts`): thin integration tests covering all seven npm entry points, caller callbacks, Wasm bridge recovery, and TypeScript declarations (`tsc --noEmit`).
 
 ## Where a case goes
 
-Tests are grouped by behaviour. A `*.fixture.ts` file holds cases as data, and the `*.test.ts` file of the same name runs them. Shared helpers live in `*.test-utils.ts`.
+Parser tests are grouped by behaviour. A `test/fixtures/*.json` file holds cases as data, and the Blood runners in `test/blood/` execute them natively.
 
 | Behaviour | Cases | Runner |
 | --- | --- | --- |
-| Sign-offs, names and closings | `closings.fixture.ts` | `closings.test.ts` |
-| Contact cards, footers, registers and disclaimers | `cards.fixture.ts` | `cards.test.ts` |
-| Typed text near a signature that must stay visible | `typed-text.fixture.ts` | `typed-text.test.ts` |
-| Cards and blocks the reader saw earlier in a thread | `threads.fixture.ts` | `threads.test.ts` |
-| Reply history, attributions and header blocks | `quotes.fixture.ts` | `quotes.test.ts` |
-| Quoted mails inside history | `nested.fixture.ts` | `nested.test.ts` |
-| HTML of mail clients | `clients.fixture.ts` | `clients.test.ts` |
-| Markdown conversion | `markdown.fixture.ts` | `markdown.test.ts` |
-| Rendering a body tree | `render.fixture.ts` | `body.test.ts` |
-| Words of the language catalogs, per concept and language | `lexicon-*.fixture.ts` | `lexicon.test.ts` |
+| Sign-offs, names and closings | `test/fixtures/closings.json` | `test/blood/sections_tests.blood` |
+| Contact cards, footers, registers and disclaimers | `test/fixtures/cards.json` | `test/blood/sections_tests.blood` |
+| Typed text near a signature that must stay visible | `test/fixtures/typed-text.json` | `test/blood/sections_tests.blood` |
+| Cards and blocks the reader saw earlier in a thread | `test/fixtures/threads.json` | `test/blood/sections_tests.blood` |
+| Reply history, attributions and header blocks | `test/fixtures/quotes.json`, `test/fixtures/malformed-history.json` | `test/blood/sections_tests.blood` |
+| Quoted mails inside history | `test/fixtures/nested.json` | `test/blood/nested_tests.blood` |
+| HTML of mail clients | `test/fixtures/clients.json` | `test/blood/clients_tests.blood` |
+| Rendering a body tree | `test/fixtures/render.json` | `test/blood/clients_tests.blood` |
+| Words of the language catalogs, per concept and language | `lexicon/*.json`, `test/fixtures/lexicon-*.json` | `test/blood/lexicon_tests.blood`, `test/blood/sections_tests.blood` |
+| Public API, links, mentions, annotations, linear-time & invariants | `test/blood/api_tests.blood`, `test/blood/invariants_tests.blood` | `blood test --frozen --engine native` |
+| JS/Wasm ABI, callbacks, trap recovery & Worker smoke | `test/js/*.test.ts`, `scripts/worker-smoke.mjs` | `node --test test/js/*.test.ts` |
 
-Add a mail example as a case in the fixture of its behaviour. Write a focused test only for the public API, rendering, invariants over many bodies, a helper on its own, or a linear-time check.
+Add a mail example as a case in the fixture of its behaviour. Write a focused test in `test/blood/` for API behaviour, rendering, invariants over many bodies, or linear-time checks, and in `test/js/` only for JS/Wasm boundary contracts.
 
 ## Section cases
 
@@ -42,9 +46,9 @@ Prefer `F` or `H` to `S` where the docs promise one of them. A row can carry ano
 
 ## Language catalogs
 
-The vocabulary lives in `src/lexicon/`: one `concept` per meaning, a table of its words keyed by language. Every concept covers German, English, French, Spanish, Italian, Dutch, Portuguese and Polish, or gives the reason why a language has no such words as `{ notApplicable: "…" }`. `lexicon.test.ts` checks this, checks that every word compiles without capturing groups, and fails when a file in `src/` outside `src/lexicon/` holds a regular expression or string that alternates natural-language words; its `structural` list allows HTML, CSS, URL and other syntax, each with a reason.
+The vocabulary lives in `lexicon/*.json`: one concept per meaning, a table of its words keyed by language. Every concept covers German, English, French, Spanish, Italian, Dutch, Portuguese and Polish, or gives the reason why a language has no such words as `{ "notApplicable": "…" }`. After editing `lexicon/*.json`, regenerate `pkg/mail/catalog.blood` with `node scripts/catalog.mjs`. `test/blood/lexicon_tests.blood` checks catalog completeness, and `node scripts/catalog.mjs --check` verifies the generated Blood tables match `lexicon/*.json`.
 
-The `lexicon-*.fixture.ts` files hold section cases with the id `<concept>:<language>:<kind>`, optionally followed by `:<variant>`. For every language with words, a concept needs an `original` case, where the word does its job in its usual structure, and a `counterexample`, where the same word stands in typed text and must not decide. Each concept also needs an `invariant`: the original with a change that must not matter, such as CRLF line endings, another name or an extra blank line. A language that does not work yet keeps its cases with a `gap`. A short, generic or ambiguous word needs a counterexample of its own before it joins a catalog.
+The `test/fixtures/lexicon-*.json` files hold section cases with the id `<concept>:<language>:<kind>`, optionally followed by `:<variant>`. For every language with words, a concept needs an `original` case, where the word does its job in its usual structure, and a `counterexample`, where the same word stands in typed text and must not decide. Each concept also needs an `invariant`: the original with a change that must not matter, such as CRLF line endings, another name or an extra blank line. A language that does not work yet keeps its cases with a `gap`. A short, generic or ambiguous word needs a counterexample of its own before it joins a catalog.
 
 ## Known gaps
 

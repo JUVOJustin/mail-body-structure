@@ -1,0 +1,119 @@
+namespace mail
+
+// Callers may supply format-specific callbacks. Blood chooses which
+// rows and boundaries to ask about, including the fallback after a veto.
+// The binding runs only the caller's function and returns its answer.
+priv fn adapter_rows(source: str, doc: Document, request: str, at: u64, mut out: std.bytes.Bytes) {
+    out.push_bytes("{\"request\":")
+    std.json.push_str(mut out, request)
+    if eq_bytes(request, "canSplit") { prop(mut out, "slot", if at == 1 { "decision" } else { "finalDecision" }) }
+    out.push_bytes(",\"start\":")
+    out.push_u64(at)
+    out.push_bytes(",\"lines\":")
+    callback_lines(source, mut out)
+    out.push_bytes(",\"kinds\":[")
+    let n = doc.rows.len() - 1
+    let count = if ends_byte(source, '\n') || ends_byte(source, '\r') { n + 1 } else { n }
+    for i in 0..count {
+        if i > 0 { out.push_byte(44) }
+        let row = doc.rows[std.num.min(i, n - 1)]
+        out.push_str(match row.kind { 2 => "\"quote\"", 3 => "\"signature\"", _ => "\"message\"" })
+    }
+    out.push_bytes("]}")
+}
+
+priv fn adapt_text(source: str, options: [u8], mut out: std.bytes.Bytes) {
+    let opts = std.json.Cursor.new(options)
+    let retry = !(opts.bool_or("decision", true) ?? true)
+    let doc = analyze_options(source, options, [], true, !retry)
+    let n = doc.rows.len() - 1
+    if opts.bool_or("images", false) ?? false {
+        out.push_bytes("{\"request\":\"isFooterImage\",\"lines\":[")
+        let first = true
+        for i in 0..n {
+            let r = doc.rows[i]
+            if r.kind == 2 || r.opaque || r.level != 0 || r.intro != 0 { continue }
+            if !first { out.push_byte(44) }
+            first = false
+            std.json.push_str(mut out, trim_s(line(source, r)))
+        }
+        out.push_bytes("]}")
+        return
+    }
+    if (try opts.field("footerImages")) is .Ok(values) {
+        let images = values
+        let start = n
+        let image = false
+        for i in 0..n {
+            let r = doc.rows[i]
+            if r.kind == 2 || r.opaque || r.level != 0 || r.intro != 0 { start = n; image = false; continue }
+            let answer = (images.next_elem() ?? .None) ?? break
+            if r.kind != 3 { start = n; image = false; continue }
+            if start == n { start = i }
+            if !image && (answer.as_bool() ?? false) && !r.blank {
+                image = true
+                for j in start..i { doc.rows[j].proof = 0 }
+            }
+            if image { doc.rows[i].proof = 0 }
+        }
+    }
+    if (try opts.field("refined")) is .Ok(values) {
+        let answers = values
+        for i in 0..n {
+            let answer = (answers.next_elem() ?? .None) ?? break
+            if doc.rows[i].opaque { continue }
+            let kind: u32 = match answer.as_str() ?? "" {
+                "message" => 1, "quote" => 2, "signature" => 3, _ => continue
+            }
+            if doc.rows[i].kind == kind { continue }
+            doc.rows[i].kind = kind
+            doc.rows[i].proof = 0
+            doc.rows[i].intro = 0
+            doc.rows[i].boundary = false
+        }
+        if (try opts.field("thread")) is .Ok(thread) { identify_partial(source,mut doc,thread) }
+    } else if (opts.bool_or("refine",false) ?? false) && doc.unmatched > 0 {
+        adapter_rows(source,doc,"refineQuotedFooter",doc.unmatched,mut out)
+        return
+    }
+    if opts.bool_or("extend", false) ?? false {
+        let from = opts.u64_or("after", 1) ?? 1
+        for i in from..n {
+            if doc.rows[i-1].kind == 3 && doc.rows[i].kind == 1 && !doc.rows[i].opaque {
+                adapter_rows(source, doc, "contactExtensionEnd", i, mut out)
+                return
+            }
+        }
+    }
+    if (try opts.field("extensions")) is .Ok(raw) {
+        let items = raw
+        while (items.next_elem() ?? .None) is .Some(item) {
+            let start = item.u64_or("start", n) ?? n
+            let end = item.u64_or("end", start) ?? start
+            if start == 0 || start >= n || end > n || doc.rows[start-1].kind != 3 { continue }
+            for i in start..end {
+                if doc.rows[i].opaque || doc.rows[i].kind != 1 { break }
+                doc.rows[i].kind = 3
+                doc.rows[i].proof = doc.rows[start-1].proof
+            }
+        }
+    }
+    let split = false
+    let layout = false
+    for i in 0..n {
+        if doc.rows[i].kind != 1 { split = true }
+        if doc.rows[i].kind == 3 && doc.rows[i].proof != 0 { layout = true }
+    }
+    if split && (opts.bool_or("split", false) ?? false) {
+        let slot = if !retry && layout && doc.layout { "decision" } else { "finalDecision" }
+        if (try opts.field(slot)) is .Ok(response) {
+            if !(response.as_bool() ?? false) {
+                for i in 0..n { doc.rows[i].kind = 1; doc.rows[i].proof = 0; doc.rows[i].boundary = false; doc.rows[i].intro = 0 }
+            }
+        } else {
+            adapter_rows(source, doc, "canSplit", if eq_bytes(slot, "decision") { 1 } else { 0 }, mut out)
+            return
+        }
+    }
+    document(source, doc, plain_links(source, doc), mut out)
+}

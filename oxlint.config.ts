@@ -7,5 +7,5 @@ export default defineConfig({
   env: core.env,
   extends: [core, antiSlop, landmines],
   jsPlugins: landmines.jsPlugins,
-  ignorePatterns: [...core.ignorePatterns, "dist/**"],
+  ignorePatterns: [...core.ignorePatterns, "dist/**", "bindings/*.d.ts"],
 });

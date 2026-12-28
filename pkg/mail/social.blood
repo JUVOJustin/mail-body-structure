@@ -1,0 +1,222 @@
+namespace mail
+
+// Match complete host labels. A display label may name either the entire
+// host or its subdomain. Links to an arbitrary subpage are weaker evidence.
+priv fn site_match(host: str, domain: str) -> bool {
+    if domain.is_empty() || host.len() < domain.len() { return false }
+    host == domain || (host.ends_with(domain) && host.byte(host.len() - domain.len() - 1) == '.')
+}
+
+priv fn social_site(s: str, owner: str) -> str {
+    let split = owner.rfind("@") ?? return ""
+    let sender = from_str(owner, split + 1).trim().trim_matches(">")
+    let site = ""
+    let count: u64 = 0
+    for raw in s.split("|") {
+        count += 1
+        let text = trim_s(raw)
+        if count > 4 || !starts_byte(text, '[') || !ends_byte(text, ')') { return "" }
+        let cut = find_bytes(text, "](") ?? return ""
+        if cut <= 1 || cut > 65 || cut + 3 >= text.len() { return "" }
+        let label = sub_str(text, 1, cut)
+        let url = sub_str(text, cut + 2, text.len() - 1)
+        if !web(url) || has_byte(url, '?') || has_byte(url, '#') || has_byte(url, '@') { return "" }
+        let host = url[(find_bytes(url, "://") ?? return "") + 3..url.len()].clone().trim_matches("/")
+        if has_byte(host, '/') || has_byte(host, ' ') { return "" }
+        if host == label {
+            let domain = comparable(host)
+            if !has_byte(domain, '.') || !site_match(sender, domain) { return "" }
+            if site.is_empty() { site = domain.to_owned() }
+            else if !site_match(host, site) { return "" }
+        } else if !host.starts_with("${label}.") || !site_match(sender, from_str(host, label.len() + 1)) { return "" }
+    }
+    site
+}
+
+priv fn owned_icon(text: str, domain: str, suffix: str) -> str {
+    let dot = find_byte(domain, '.') ?? return ""
+    let brand = domain[0..dot]
+    let label_end = find_bytes(text, "](") ?? return ""
+    let middle = find_bytes(text, ")](") ?? return ""
+    if !starts_bytes(text, "[![") || label_end < 4 || label_end + 2 >= middle || !ends_byte(text, ')') { return "" }
+    let label = text[3..label_end]
+    let image = std.url.parse_view(text[label_end + 2..middle]) ?? return ""
+    if !site_match(image.host, domain) || !image.userinfo.is_empty() { return "" }
+    let target = text[middle + 3..text.len() - 1]
+    if has_byte(target, '?') || has_byte(target, '#') || has_byte(target, '@') { return "" }
+    let profile = std.url.parse_view(target) ?? return ""
+    let host = comparable(profile.host)
+    let split = find_byte(host, '.') ?? return ""
+    if has_byte(host[split + 1..host.len()], '.') { return "" }
+    let network = host[0..split]
+    if !notice_exact(network, SOCIALNETWORK) || (label != network && !(eq_bytes(label, "x") && eq_bytes(network, "twitter"))) { return "" }
+    let path = profile.path.to_owned().trim_matches("/")
+    if path == brand { return network.clone() }
+    if !suffix.is_empty() && starts_bytes(path, "company/") {
+        let handle = path[8..path.len()].clone().trim_matches("-")
+        if handle == "${brand}-${suffix}" || handle == brand { return network.clone() }
+    }
+    ""
+}
+
+priv fn company_profiles(source: str, rows: [Row], first: u64, end: u64, domain: str, team: str, mark: str) -> bool {
+    if domain.is_empty() { return false }
+    let dot = find_byte(domain, '.') ?? return false
+    let brand = domain[0..dot]
+    let label = std.text.lower(team).replace("-", " ")
+    let sep = label.rfind(" ") ?? return false
+    let name = label[0..sep]
+    if name != brand {
+        let space = find_byte(name, ' ') ?? return false
+        if !notice_exact(name[0..space], DETERMINER) || name[space + 1..name.len()] != brand { return false }
+    }
+    let symbol = find_bytes(mark, "©") ?? return false
+    let after = mark[symbol + 2..mark.len()].clone().replace(" ", " ").trim()
+    let space = find_byte(after, ' ') ?? return false
+    if space != 4 { return false }
+    for i in 0..space { if !std.text.is_ascii_digit(after.byte(i)) { return false } }
+    let company = std.text.lower(after[space + 1..after.len()].trim())
+    let split = find_byte(company, ' ') ?? company.len()
+    if company[0..split].clone().trim_matches(",") != brand { return false }
+    let form = ""
+    if split < company.len() {
+        form = company[split + 1..company.len()].clone().trim_matches(".")
+        if !word(FORM_WORDS, form) { return false }
+    }
+    let seen = "|"
+    for i in first..end {
+        if rows[i].blank { continue }
+        let icon = owned_icon(std.text.lower(line(source, rows[i]).trim()), domain, form)
+        if icon.is_empty() || seen.contains("|${icon}|") { return false }
+        seen.push(icon)
+        seen.push("|")
+    }
+    true
+}
+
+priv fn profile_address(text: str) -> bool {
+    if text.len() < 12 || text.len() > 160 || !std.text.is_ascii_digit(text.byte(0)) || has_byte(text, '?') { return false }
+    let city = find_byte(text, ',') ?? return false
+    let area = text.find_from(",", city + 1) ?? return false
+    let zip = trim_s(from_str(text, area + 1))
+    if zip.len() < 8 || zip.byte(2) != 32 || !std.text.is_ascii_upper(zip.byte(0)) || !std.text.is_ascii_upper(zip.byte(1)) { return false }
+    for i in 3..zip.len() {
+        if !std.text.is_ascii_digit(zip.byte(i)) && zip.byte(i) != '-' { return false }
+    }
+    true
+}
+
+priv fn social_previous(rows: [Row], at: u64) -> u64 {
+    let j = at
+    while j > 0 && rows[j - 1].blank { j -= 1 }
+    if j == 0 { at } else { j - 1 }
+}
+
+// Strong evidence requires the same brand across sender, website, company,
+// team and every social account. Inconsistent links retain layout evidence
+// only, so compact text keeps them available for inspection.
+@inline(never)
+priv fn fold_profiles(source: str, mut doc: Document, owner: str) {
+    let n = doc.rows.len() - 1
+    let end = n
+    while end > 0 && doc.rows[end - 1].kind == 2 { end -= 1 }
+    let last = social_previous(doc.rows, end)
+    if last >= end { return }
+    let trailing = !starts_bytes(trim_s(row_line(source, doc.rows, last)), "[![")
+    if trailing {
+        if owner.is_empty() { return }
+        end = last
+        last = social_previous(doc.rows, end)
+    }
+    if last >= end || !starts_bytes(trim_s(row_line(source, doc.rows, last)), "[![") { return }
+    if trailing { end = last + 1 }
+    let site = last
+    let icons: u64 = 0
+    while site > 0 && last - site < 64 {
+        let row = doc.rows[site]
+        let v = trim_s(line(source, row))
+        if row.opaque || row.level != 0 || v.len() > 2048 || !profile_row(v, true) { break }
+        icons += 1
+        let next = social_previous(doc.rows, site)
+        if next == site { return }
+        site = next
+    }
+    if icons < 2 || site == 0 || doc.rows[site].opaque { return }
+    let links = lower_s(row_line(source, doc.rows, site).trim()).replace(" ", " ")
+    if !starts_byte(links, '[') || !ends_byte(links, ')') || !has_bytes(links, "](http") ||
+        has_byte(links, '?') || links.len() > 2048 { return }
+    let above = social_previous(doc.rows, site)
+    let address = profile_address(trim_s(row_line(source, doc.rows, above)))
+    let prior = social_previous(doc.rows, above)
+    let request = !address && !has_bytes(row_line(source, doc.rows, above), "©") && has_bytes(row_line(source, doc.rows, prior), "©")
+    let mark = if address || request { prior } else { above }
+    if mark == 0 { return }
+    let team = social_previous(doc.rows, mark)
+    let salutation = social_previous(doc.rows, team)
+    let before = social_previous(doc.rows, salutation)
+    if before == salutation { return }
+    let previous = trim_s(row_line(source, doc.rows, before))
+    if ends_byte(previous, ':') || word(FORWARDED_WORDS, previous) || word(ORIGINAL_WORDS, previous) { return }
+    let signed = signoff(trim_s(row_line(source, doc.rows, salutation)))
+    let name = row_line(source, doc.rows, team).trim()
+    let copyright = trim_s(row_line(source, doc.rows, mark))
+    if !signed || !team_label(name.replace("-", " ")) { return }
+    let recognized = has_bytes(copyright, "©") && digit(copyright) && !has_byte(copyright, '?')
+    let available = !request && !doc.rows[team].opaque && !doc.rows[mark].opaque && !doc.rows[above].opaque
+    let solid = available && recognized && !trailing && company_profiles(source, doc.rows, site + 1, end,
+        social_site(links, owner), name, copyright)
+    if !solid && !doc.layout { return }
+    let start = team
+    let separate = false
+    if !available || !recognized { start = if address && !doc.rows[above].opaque { above } else { site } }
+    else if !solid && !trailing {
+        start = salutation
+        let at = find_byte(owner, '@') ?? 0
+        separate = !word(ROLEMAILBOX_WORDS, sub_str(owner, 0, at))
+        if owner.is_empty() {
+            for item in links.split("|") {
+                let cut = find_bytes(item, "](") ?? break
+                if has_byte(trim_s(sub_str(item, 0, cut)), ' ') { separate = false }
+            }
+            for i in site+1..end {
+                if doc.rows[i].blank { continue }
+                let v = line(source,doc.rows[i])
+                let middle = v.rfind("](") ?? break
+                let url = std.url.parse_view(sub_str(v, middle+2, v.len()-1)) ?? break
+                let host = comparable(url.host)
+                let network = false
+                for part in host.to_owned().split(".") {
+                    if notice_exact(lower_s(part),SOCIALNETWORK) { network = true; break }
+                }
+                if !network { separate = false }
+            }
+        }
+    }
+    for i in start..end {
+        if doc.rows[i].opaque || doc.rows[i].intro != 0 || doc.rows[i].level != 0 { return }
+    }
+    for i in start..end {
+        doc.rows[i].kind = 3
+        doc.rows[i].proof = if solid { 0 } else { 1 }
+    }
+    if separate { doc.rows[team].boundary = true }
+    if start == above && !owner.is_empty() { doc.rows[site].boundary = true }
+}
+
+test "original independent social accounts match the sender and team" {
+    let source = "It is confirmed.\n\nThanks,\nThe Spruce Team\n\n© 2030 Spruce, Ltd.\n\n[www.spruce.example](https://www.spruce.example/)\n[![GitHub](https://img.spruce.example/github.png)](https://github.example/spruce)\n[![Instagram](https://img.spruce.example/instagram.png)](https://instagram.example/spruce)"
+    let doc = analyze(source, "{\"from\":\"updates@news.spruce.example\"}", [])
+    assert doc.rows[2].kind == 1 && doc.rows[3].kind == 3 && doc.rows[3].proof == 0
+}
+
+test "invariant display name and nonbreaking copyright spaces" {
+    let source = "Confirmed.\n\nDanke,  \nSpruce-Team\n\n© 2030 Spruce, Ltd.\n\n[www.spruce.example](https://www.spruce.example/)  |  [Help](https://help.spruce.example/)\n[![GitHub](https://img.spruce.example/github.png)](https://github.example/spruce)\n[![Instagram](https://img.spruce.example/instagram.png)](https://instagram.example/spruce)"
+    let doc = analyze(source, "{\"from\":\"Team <HELLO@SPRUCE.EXAMPLE>\"}", [])
+    assert doc.rows[2].kind == 1 && doc.rows[3].kind == 3 && doc.rows[3].proof == 0
+}
+
+test "counterexample links to another account remain in compact text" {
+    let source = "Ready.\n\nThanks,\nThe Spruce Team\n\n© 2030 Spruce, Ltd.\n\n[www.spruce.example](https://www.spruce.example/)\n[![GitHub](https://img.spruce.example/github.png)](https://github.example/spruce)\n[![Instagram](https://img.spruce.example/instagram.png)](https://instagram.example/other)"
+    let doc = analyze(source, "{\"from\":\"updates@news.spruce.example\"}", [])
+    assert doc.rows[0].kind == 1 && doc.rows[3].proof == 1 && doc.rows[9].proof == 1
+}

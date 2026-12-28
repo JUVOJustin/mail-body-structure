@@ -1,0 +1,168 @@
+namespace mail
+
+test "original initial blanks belong to the first quoted mail" {
+    let source = "\nOn Monday, Lee wrote:\n> Which port?"
+    let doc = analyze(source, "", [])
+    assert doc.rows[0].kind == 2 && doc.rows[1].kind == 2
+    assert test_nested(source).contains("\"format\":\"attribution\",\"start\":1")
+}
+
+test "invariant a gap between successive quoted runs stays in history" {
+    let doc = analyze("Now.\r\nOn Monday, Lee wrote:\r\n>> Where?\r\n\r\n> The port.\r\nConfirmed.","",[])
+    assert doc.rows[2].kind == 2 && doc.rows[3].kind == 2 && doc.rows[4].kind == 2
+    assert doc.rows[5].kind == 1
+}
+
+test "counterexample a blank after an authored line stays with its message" {
+    let doc = analyze("Confirmed.\n\nOn Monday, Lee wrote:\n> Is that right?", "", [])
+    assert doc.rows[0].kind == 1 && doc.rows[1].kind == 1 && doc.rows[2].kind == 2
+}
+
+test "original a dated pasted envelope opens a forward when recipient replaces subject" {
+    let source = "From: Jo <jo@bay.example>\nSent: Friday 10:00\nTo: Sam\nCopy."
+    let text = test_nested(source)
+    assert text.contains("\"kind\":\"forward\"") && text.contains("\"to\":\"Sam\"")
+    assert analyze(source,"",[]).rows[2].kind == 1
+}
+
+test "invariant a pasted timestamp before the sender keeps a visible copy" {
+    let source = "Please review.\r\nSent: Friday 10:00\r\nFrom: Jo <jo@bay.example>\r\nTo: Sam\r\nCopy."
+    let text = test_nested(source)
+    assert text.contains("\"kind\":\"forward\"") && text.contains("\"mailbox\":\"jo@bay.example\"")
+    assert analyze(source,"",[]).rows[1].kind == 1
+}
+
+test "counterexample two fields without a previous message are insufficient" {
+    let source = "From: Jo <jo@bay.example>\nSent: Friday 10:00\nCopy."
+    assert !test_nested(source).contains("\"quoted\"")
+    assert analyze(source,"",[]).rows[0].kind == 1
+}
+
+test "original recipient continuation before the date prevents a history boundary" {
+    let source = "For review.\nFrom: Jo <jo@bay.example>\nTo: Sam\nTo: Mark\npat@bay.example\nSent: Friday 10:00\nAnswer."
+    let text = test_nested(source)
+    assert text.contains("\"kind\":\"forward\"") && text.contains("\"to\":\"Sam\"")
+    assert analyze(source,"",[]).rows[5].kind == 1
+}
+
+test "invariant a reordered fragment under a rule is not a sender-led reply" {
+    let source = "For review.\r\n--\r\nSent: Friday 10:00\r\nFrom: Jo <jo@bay.example>"
+    assert !test_nested(source).contains("\"quoted\"")
+    assert analyze(source,"",[]).rows[2].kind == 1
+}
+
+test "counterexample sender and date before duplicate recipients confirm history" {
+    let source = "Draft.\nFrom: Jo <jo@bay.example>\nSent: 09:00\nTo: Sam\nTo: Pat\nAnswer."
+    let text = test_nested(source)
+    assert text.contains("\"kind\":\"history\"") && text.contains("\"to\":\"Sam\"")
+    assert analyze(source,"",[]).rows[2].kind == 2
+}
+
+test "original a broken pasted header prevents attributing a later banner to this message" {
+    let source = "From: Robin <robin@bay.example>\nPlease confirm.\nSent: Friday 10:00\nSubject: Trip\nBegin forwarded message:\nNote."
+    assert !test_nested(source).contains("\"quoted\"")
+    assert analyze(source,"",[]).rows[1].kind == 1
+}
+
+test "invariant an unfamiliar field beside a timestamp and mailbox prevents partial attribution" {
+    let source = "Subject: Sails\r\nSent: Friday 10:00\r\nReply: Jo <jo@bay.example>\r\nBegin forwarded message:\r\nDetail."
+    assert !test_nested(source).contains("\"quoted\"")
+    assert analyze(source,"",[]).rows[2].kind == 1
+}
+
+test "counterexample two isolated header-like fields leave a later banner intact" {
+    let source = "From: Robin <robin@bay.example>\nPlease confirm.\nSent: Friday 10:00\nBegin forwarded message:\nNote."
+    assert test_nested(source).contains("\"kind\":\"forward\"")
+    assert analyze(source,"",[]).rows[1].kind == 1
+}
+
+// A message can own at most one pasted introduction. If its first candidate
+// is an incomplete block, the splitter does not jump to a later banner.
+priv fn pasted_label(value: str) -> bool {
+    let at = find_byte(value, ':') ?? return false
+    if at == 0 || at > 100 || trim_s(from_str(value, at+1)).is_empty() { return false }
+    let label = trim_s(sub_str(value, 0, at))
+    let count: u64 = 0
+    let words: u64 = 1
+    for ch in label.chars() {
+        if count == 25 { return false }
+        if !std.text.is_alphabetic(ch) {
+            if count == 0 { return false }
+            if ch == 32 { words += 1 }
+            else if ch != 45 && ch != 46 && !(ch >= 768 && ch <= 879) { return false }
+        }
+        count += 1
+    }
+    count > 0 && words <= 3
+}
+
+// Sender-led mail can supply known labels anywhere in the next eight
+// nonempty rows. Generic labels require a contiguous block with an actual
+// timestamp. Both paths need a mailbox, independently of field order.
+priv fn earlier_envelope(source: str, rows: [Row], first: u64, banner: u64) -> bool {
+    for i in first..banner {
+        let start = rows[i]
+        if start.opaque || start.blank || start.stop-start.content > 1600 { continue }
+        let raw = line(source, start)
+        if !has_byte(raw, ':') && !has_bytes(raw, "：") { continue }
+        let label = header_field(raw)
+        let from = public_header(label, true)
+        if !from && !pasted_label(label) { continue }
+        let count: u64 = 0
+        let fields: u64 = 0
+        let mailbox = false
+        let dated = false
+        let block = true
+        let numbered = false
+        for j in i..rows.len()-1 {
+            let row = rows[j]
+            if count == 8 || row.opaque || row.stop-row.content > 1600 { break }
+            let v = trim_s(line(source, row))
+            if v.is_empty() { continue }
+            let text = plain_line(v)
+            if text.is_empty() { continue }
+            block = block && pasted_label(text)
+            if !from && !block { break }
+            if public_header(text, false) { fields += 1 }
+            if !mailbox && has_byte(text, '@') {
+                for part in text.split(" ") {
+                    let at = find_byte(part, '@') ?? continue
+                    let dot = part.rfind(".") ?? continue
+                    if at > 0 && dot > at+1 && dot+1 < part.len() { mailbox = true; break }
+                }
+            }
+            count += 1
+            if !dated && digit(text) {
+                numbered = true
+                if block {
+                    let at = find_byte(text, ':') ?? 0
+                    dated = stamped_time(text) != 0 || numeric_date(trim_s(from_str(text, at+1)))
+                }
+            }
+            if mailbox && ((from && fields >= 3 && numbered) || (block && count >= 3 && dated)) { return true }
+        }
+    }
+    false
+}
+
+test "original a date before a sender is a nested boundary within an existing forward" {
+    let source = "Begin forwarded message:\nFor review.\nSent: Friday 10:00\nFrom: Lee <lee@bay.example>\nCan you meet?"
+    let text = test_nested(source)
+    assert text.contains("\"kind\":\"history\",\"depth\":2")
+    assert text.contains("\"mailbox\":\"lee@bay.example\"")
+    assert analyze(source,"",[]).rows[2].kind == 1
+}
+
+test "invariant an alternate dated sender block under a forwarded banner" {
+    let source = "---- Forwarded message ----\r\nReview please.\r\nDate: Friday 09:00\r\nFrom: Mira <mira@port.example>\r\nIs this ready?"
+    let text = test_nested(source)
+    assert text.contains("\"kind\":\"history\",\"depth\":2")
+    assert text.contains("\"mailbox\":\"mira@port.example\"")
+    assert analyze(source,"",[]).rows[2].kind == 1
+}
+
+test "counterexample a scheduling field without a sender is not an envelope" {
+    let source = "Begin forwarded message:\nFor review.\nSent: Friday 10:00\nCould you confirm?"
+    assert !test_nested(source).contains("\"kind\":\"history\"")
+    assert analyze(source,"",[]).rows[3].kind == 1
+}

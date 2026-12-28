@@ -1,0 +1,693 @@
+namespace mail
+
+priv fn company_rule(s: str) -> bool {
+    if s.len() > 512 { return false }
+    let text = s.trim_matches("\\")
+    for marker in ["-", "=", "═", "─", "_"] {
+        if text.len() >= 3 * marker.len() && text.starts_with(marker) && text.trim_matches(marker).is_empty() { return true }
+    }
+    false
+}
+
+priv fn officer_name(raw: str, titled: bool) -> bool {
+    let name = trim_s(raw)
+    let first = find_byte(name, ' ') ?? return false
+    let label = lower_s(sub_str(name, 0, first)).trim_matches(".")
+    let title = notice_exact(label, ACADEMICTITLE)
+    if titled && !title { return false }
+    let rest = if title { first + 1 } else { 0 }
+    let end = find_byte(name, ',') ?? name.len()
+    if end <= rest || !has_byte(sub_str(name, rest, end), ' ') || !personal_name(sub_str(name, rest, end)) { return false }
+    if end == name.len() { return true }
+    let suffix = trim_s(from_str(name, end + 1))
+    if suffix.len() < 2 || suffix.len() > 16 || !ends_byte(suffix, '.') { return false }
+    for i in 0..suffix.len() {
+        let c = suffix.byte(i)
+        if c != '.' && !std.text.is_ascii_alpha(c) { return false }
+    }
+    true
+}
+
+priv fn officer_list(text: str, titled: bool) -> bool {
+    let i: u64 = 0
+    while i < text.len() {
+        let mid = text.find_from("·", i) ?? text.len()
+        let dot = text.find_from("•", i) ?? text.len()
+        let end = std.num.min(mid, dot)
+        if !officer_name(sub_str(text, i, end), titled) { return false }
+        if end == text.len() { return true }
+        i = end + std.text.scalar_len(text.byte(end))
+    }
+    false
+}
+
+// A registration block needs a legal name, registration details and named
+// officers. Unlabelled names can continue only an identified officers list.
+priv fn register_complete(source: str, rows: [Row], first: u64, end: u64) -> bool {
+    let legal = false
+    let registration = false
+    let officers = false
+    for i in first..end {
+        let row = rows[i]
+        if row.blank { continue }
+        let text = trim_s(line(source, row))
+        if text.len() > 512 || has_byte(text, '?') || has_byte(text, '!') { return false }
+        if starts_bytes(text, "**") && ends_bytes(text, "**") && text.len() > 4 && company(sub_str(text, 2, text.len() - 2)) {
+            legal = true
+            continue
+        }
+        let lower = lower_s(text)
+        if registered_number(lower) { registration = true; continue }
+        if (try find_byte(text, ':')) is .Ok(colon) {
+            if !notice_exact(lower_s(sub_str(text, 0, colon)), OFFICER) || !officer_list(from_str(text, colon + 1), false) { return false }
+            officers = true
+            continue
+        }
+        if !officers || !officer_list(text, true) { return false }
+    }
+    legal && registration && officers
+}
+
+@inline(never)
+priv fn framed_register(source: str, mut doc: Document, first: u64, end: u64) {
+    let rule = end
+    let closing = end
+    for j in first..end {
+        let row = doc.rows[j]
+        if row.opaque || row.intro != 0 || row.level != 0 || row.kind == 2 || (row.kind == 3 && row.proof != 1) { return }
+        let text = trim_s(line(source, row))
+        if text.len() > 1024 { return }
+        if company_rule(text) {
+            if rule == end { rule = j }
+            else { closing = j; break }
+        }
+    }
+    if closing == end { return }
+    let heading = trim_s(row_line(source, doc.rows, rule + 1))
+    if heading.len() <= 4 || !starts_bytes(heading, "**") || !ends_bytes(heading, "**") || !company(sub_str(heading, 2, heading.len() - 2)) { return }
+    let include = rule == first && register_complete(source, doc.rows.view_of(), rule + 1, closing)
+    for i in first..closing + 1 {
+        doc.rows[i].kind = if include { 3 } else { 1 }
+        doc.rows[i].proof = if include { 1 } else { 0 }
+    }
+    if closing + 1 < end && doc.rows[closing + 1].kind == 2 && starts_bytes(row_line(source, doc.rows, closing), "\\-") {
+        doc.rows[closing].kind = 2
+        doc.rows[closing].proof = 0
+        doc.rows[closing].intro = doc.rows[closing + 1].intro
+        doc.rows[closing + 1].intro = 0
+    }
+}
+
+// A house number followed by a lowercase street description is address
+// evidence for the company, but cannot independently identify the signer.
+// Preserve an unrecognised postal format unless the legal tail stands alone.
+priv fn uncertain_address(s: str) -> u32 {
+    if s.len() > 200 || has_byte(s, '@') || has_byte(s, '?') { return 0 }
+    let comma = find_bytes(s, ", ") ?? return 0
+    let place = from_str(s, comma + 2)
+    let i: u64 = 0
+    while i < place.len() && std.text.is_ascii_digit(place.byte(i)) { i += 1 }
+    if i < 4 || i > 6 || i >= place.len() || !digit(sub_str(s, 0, comma)) { return 0 }
+    if place.byte(i) == '-' && i + 1 < place.len() && std.text.is_ascii_digit(place.byte(i + 1)) { return 2 }
+    if place.byte(i) != ' ' || !std.text.is_ascii_digit(s.byte(0)) { return 0 }
+    let gap = find_byte(s, ' ') ?? return 0
+    if gap + 1 < comma && std.text.is_ascii_lower(s.byte(gap + 1)) { return 1 }
+    0
+}
+
+@inline(never)
+priv fn postal_company(source: str, mut doc: Document, address: u64, code: u32) {
+    let n = doc.rows.len() - 1
+    let first = address
+    let name = n
+    let phone = false
+    while first > 0 && address - first < 32 {
+        let row = doc.rows[first - 1]
+        if row.kind != 3 || row.proof != 1 || row.opaque || row.level != 0 { break }
+        first -= 1
+        let text = line(source, row)
+        if has_byte(text, '@') { return }
+        if company(text) { name = first }
+        if telephone(text) { phone = true }
+    }
+    if !phone || name == n || name == first { return }
+    let registration = address + 1
+    while registration < n && doc.rows[registration].blank { registration += 1 }
+    if registration == n || doc.rows[registration].proof != 1 { return }
+    let field = row_line(source, doc.rows, registration)
+    if field.len() > 320 || !registered_number(lower_s(field)) { return }
+    let footer = registration + 1
+    while footer < n && doc.rows[footer].blank { footer += 1 }
+    let keep = if code == 1 { name } else { n }
+    if footer < n {
+        let tail = row_line(source, doc.rows, footer)
+        if tail.len() > 512 || doc.rows[footer].opaque || doc.rows[footer].level != 0 { return }
+        let lower = lower_s(tail)
+        if notice_exact(lower, PRIVACYHEADING) { keep = n }
+        else if doc.rows[footer].proof == 1 && (notice_links(lower) || card_notice(lower, 1) != 0) {
+            if code == 2 { keep = registration }
+            doc.rows[footer].boundary = false
+        } else if !starts_byte(tail, '[') { return }
+    }
+    for i in first..keep {
+        if doc.rows[i].kind != 3 || doc.rows[i].proof != 1 { break }
+        doc.rows[i].proof = 0
+        doc.rows[i].kind = 1
+    }
+}
+
+// A signed department may precede the sender's registered address in a
+// separate paragraph. Require the complete address and website, and stop
+// before the salutation of a second letter or a quote.
+priv fn department_end(source: str, rows: [Row], first: u64, n: u64) -> u64 {
+    department_stop(source, rows, first, n, false)
+}
+
+priv fn department_stop(source: str, rows: [Row], first: u64, n: u64, quoted: bool) -> u64 {
+    let employer = false
+    let site = false
+    let street = false
+    let locality = false
+    let registry = false
+    let last = first
+    for i in first + 2..std.num.min(n, first + 24) {
+        let row = rows[i]
+        if row.kind == 2 { last = i; break }
+        if row.opaque || row.intro != 0 || row.level != 0 || (row.kind == 3 && row.proof != 1) { return first }
+        if row.blank { continue }
+        let text = trim_s(line(source, row))
+        if text.len() > 480 || has_byte(text, '?') || has_byte(text, '!') || has_byte(text, '@') { break }
+        if (registry || (quoted && site && locality)) && (company_rule(text) || notice_contains(lower_s(text), SALUTATION, true)) { break }
+        if digit(text) && registered_number(lower_s(text).replace("-", " ")) {
+            registry = true
+            last = i + 1
+            continue
+        }
+        let k: u64 = 0
+        while k < text.len() {
+            let split = text.find_from("•", k) ?? text.len()
+            let part = trim_s(sub_str(text, k, split))
+            if company(part) { employer = true }
+            else if web(part) || (starts_byte(part, '<') && ends_byte(part, '>') && web(from_str(part, 1))) {
+                if has_byte(part, ' ') { return first }
+                site = true
+            } else if postal_locality(part) { locality = true }
+            else if part.len() <= 80 && digit(part) && has_byte(part, ' ') && !has_byte(part, ':') &&
+                !notice_request(lower_s(part)) && !authored(part) { street = true }
+            else { return first }
+            k = split + "•".len()
+        }
+        last = i + 1
+    }
+    if employer && site && street && locality && (registry || quoted || (last < n && rows[last].kind == 2)) { last } else { first }
+}
+
+// A bare reference number under a multiword institution label remains
+// authored unless a registration word or an explicit code supports it.
+priv fn registry_reference(label: str) -> bool {
+    let lower = lower_s(label)
+    let split = lower.rfind(" ") ?? return false
+    let name = if notice_exact(from_str(lower, split + 1), NUMBERWORD) { split } else { lower.len() }
+    word(REGISTRY_WORDS, sub_str(lower, 0, name)) && !notice_contains(lower, REGISTERWORD, false)
+}
+
+priv fn registry_evidence(s: str) -> bool {
+    if !digit(s) || has_byte(s, '?') || notice_request(s) { return false }
+    let numbered = notice_contains(s, REGISTRATIONSENTENCE, false) && notice_contains(s, NUMBERWORD, false)
+    let at: u64 = 0
+    while at < s.len() {
+        let end = s.find_from(",", at) ?? s.len()
+        let field = trim_s(sub_str(s, at, end))
+        at = end + 1
+        if !numbered && !registered_number(field) { continue }
+        let length: u64 = 0
+        for i in 0..field.len() {
+            if std.text.is_ascii_digit(field.byte(i)) {
+                length += 1
+                if length >= 4 { return true }
+            } else { length = 0 }
+        }
+    }
+    false
+}
+
+priv fn authority_row(lower: str) -> bool {
+    if !ends_byte(lower, ')') { return false }
+    let at = lower.rfind("(") ?? return false
+    let clause = sub_str(lower, at + 1, lower.len() - 1)
+    if clause.is_empty() || clause.len() > 96 { return false }
+    has_term(OFFICERAUTHORITY_WORDS, clause) && !notice_contains(clause, NOTICEREQUESTS, false)
+}
+
+priv fn unidentified_office(source: str, rows: [Row], at: u64, n: u64) -> bool {
+    if at + 2 >= n || rows[at + 1].proof != 1 || rows[at + 2].proof != 1 { return false }
+    let street = row_line(source, rows, at + 1)
+    if street.len() > 160 || !postal_locality(row_line(source, rows, at + 2)) { return false }
+    let gap = find_byte(street, ' ') ?? return false
+    gap + 1 < street.len() && std.text.is_ascii_digit(street.byte(0)) && std.text.is_ascii_lower(street.byte(gap + 1))
+}
+
+@inline(never)
+priv fn company_details(source: str, mut doc: Document, first: u64, n: u64) {
+    if first >= n { return }
+    let row = doc.rows[first]
+    if row.blank || row.level != 0 || row.intro != 0 || row.opaque ||
+        (row.kind != 1 && (row.kind != 3 || row.proof != 1)) { return }
+    let value = trim_s(line(source, row))
+    if value.len() > 240 || has_byte(value, '@') || has_byte(value, '?') || has_byte(value, '!') { return }
+    let lower = lower_s(value)
+    if authority_row(lower) {
+        let colon = find_byte(value, ':') ?? return
+        let label = lower_s(trim_s(sub_str(value, 0, colon)))
+        let paren = value.rfind("(") ?? return
+        if paren < colon + 2 { return }
+        let valid = notice_exact(label, OFFICER)
+        let at = colon + 1
+        while valid && at < paren {
+            let stop = std.num.min(value.find_from(",", at) ?? paren, paren)
+            valid = officer_name(sub_str(value, at, stop), false)
+            at = stop + 1
+        }
+        doc.rows[first].kind = if valid { 3 } else { 1 }
+        doc.rows[first].proof = if valid { 1 } else { 0 }
+        return
+    }
+    if row.proof != 1 { return }
+    if notice_exact(lower, OFFICELABEL) && unidentified_office(source, doc.rows.view_of(), first, n) {
+        let start = first
+        while start > 0 && first - start < 32 && doc.rows[start - 1].proof == 1 { start -= 1 }
+        for i in start..first + 3 { doc.rows[i].kind = 1; doc.rows[i].proof = 0 }
+        return
+    }
+    if notice_contains(lower, LEGALFORMNAME, true) ||
+        (notice_contains(lower, REGISTERLEAD, true) &&
+            !registered_number(sub_str(lower, 0, find_byte(lower, ',') ?? lower.len()))) {
+        if registry_evidence(lower) || (notice_contains(lower, REGISTERWORD, false) &&
+            (try lower.rfind(" ")) is .Ok(at) && word(REGISTRY_WORDS, sub_str(lower, 0, at))) { return }
+        doc.rows[first].kind = 1
+        doc.rows[first].proof = 0
+    }
+}
+
+// Register identifiers and a named officer corroborate an unsigned postal
+// address. A question or an unexplained line interrupts that evidence.
+@inline(never)
+priv fn terminal_company(source: str, mut doc: Document, n: u64) {
+    let end = notice_blank_start(doc.rows.view_of(), n)
+    if end < 4 || !notice_row(doc.rows[end - 1]) { return }
+    let final = trim_s(row_line(source, doc.rows, end - 1))
+    if final.len() > 320 || !digit(final) || !legal_row(final) { return }
+    let street = false
+    let place = false
+    let officer = false
+    let court = false
+    let i = end
+    while i > 1 && end - i < 32 {
+        i -= 1
+        let row = doc.rows[i]
+        if !notice_row(row) || source.len() - row.start > 8192 { return }
+        if row.blank { continue }
+        let text = trim_s(line(source, row))
+        if text.len() > 320 || has_byte(text, '?') || has_byte(text, '@') || has_byte(text, '!') { return }
+        let lower = lower_s(text)
+        if notice_request(lower) || authored(text) { return }
+        if digit(text) {
+            if notice_address(text) == 2 { street = true; place = true }
+            else if postal_locality(text) { place = true; continue }
+            else if registered_number(lower) { court = true; continue }
+            else if numbered_tax(lower) { continue }
+            else if has_term(STREETSUFFIX_WORDS, lower) && !has_byte(text, ':') && text.len() < 96 { street = true; continue }
+            else { return }
+        } else if notice_contains(lower, OFFICER, true) {
+            let at = find_byte(text, ':') ?? find_byte(text, ' ') ?? return
+            if !notice_exact(lower_s(trim_s(sub_str(text, 0, at))), OFFICER) || !registered_officer(from_str(text, at + 1)) { return }
+            officer = true
+            continue
+        } else if !company(text) { return }
+        if !street || !place || !officer || !court { return }
+        let before = notice_blank_start(doc.rows.view_of(), i)
+        if before == 0 || !notice_row(doc.rows[before - 1]) { return }
+        let above = trim_s(row_line(source, doc.rows, before - 1))
+        if ends_byte(above, ':') || (above.len() <= 512 && notice_contains(lower_s(above), EXAMPLEFRAMING, false)) { return }
+        for j in i..n { doc.rows[j].kind = 3; doc.rows[j].proof = 1 }
+        return
+    }
+}
+
+// Treat a visible Markdown destination as corroboration only when the URL
+// is on the signer's domain, with no userinfo, query or extra prose.
+priv fn company_site(text: str, domain: str, terms: bool) -> bool {
+    if text.len() > 900 || !ends_byte(text, ')') || has_byte(text, '?') { return false }
+    let at = find_bytes(text, "](") ?? return false
+    if at + 3 >= text.len() { return false }
+    let target = text[at + 2..text.len() - 1].clone().trim_matches("<").trim_matches(">")
+    if !web(target) || has_byte(target, ' ') { return false }
+    let url = std.url.parse_view(target) ?? return false
+    if !url.userinfo.is_empty() || !site_match(url.host, domain) { return false }
+    if !terms { return starts_byte(text, '[') && text[1..at] == url.host }
+    let plain = std.text.lower(text)
+    notice_contains(plain, POLICYLINKLEAD, false) && notice_contains(plain, COMPANYPOSSESSIVE, false) &&
+        notice_contains(plain, POLICYPAGE, false) && !notice_contains(plain, MARKETINGCORRECTION, false)
+}
+
+// A separator alone can end the card immediately before history. Otherwise
+// require a repeated business name, court record and named officers, and
+// verify any policy links before extending into the ruled block.
+priv fn postal_record(source: str, rows: [Row], first: u64, n: u64, domain: str, business: str) -> u64 {
+    let i = first
+    while i < n && rows[i].blank && notice_row(rows[i]) { i += 1 }
+    if i == n || !notice_row(rows[i]) || !company_rule(trim_s(row_line(source, rows, i))) { return first }
+    let repeated = false
+    let registered = false
+    let director = false
+    let links = false
+    i += 1
+    while i < n && i - first <= 36 {
+        let row = rows[i]
+        if row.kind == 2 || row.intro != 0 { break }
+        if row.opaque || row.level != 0 { return first }
+        let text = trim_s(line(source, row))
+        i += 1
+        if row.blank { continue }
+        if text.len() > 1024 || has_byte(text, '?') || has_byte(text, '!') { return first }
+        if company_rule(text) || eq_bytes(text, "--") { continue }
+        if text.to_owned().trim_matches("*") == business { repeated = true; continue }
+        let lower = lower_s(text)
+        if digit(text) && notice_contains(lower, REGISTERLEAD, false) && registry_evidence(lower) { registered = true }
+        else if notice_contains(lower, OFFICER, true) && legal_row(text) { director = true }
+        else if company_site(text, domain, true) { links = true }
+        else { return first }
+    }
+    if i < n && rows[i].kind != 2 && rows[i].intro == 0 { return first }
+    if i < n && !repeated && !registered && !director && !links { return i }
+    if repeated && registered && director { i } else { first }
+}
+
+@inline(never)
+priv fn signed_postal(source: str, mut doc: Document, owner: str, mail: u64, n: u64) {
+    let address = owner_address(owner)
+    let at = find_byte(address, '@') ?? return
+    let domain = from_str(address, at + 1)
+    let link = trim_s(row_line(source, doc.rows, mail))
+    if domain.is_empty() || link.len() > 512 || !std.text.eq_fold(link, "[${address}](<mailto:${address}>)") { return }
+    let first = mail
+    let business = mail
+    let name = false
+    let site = false
+    let phone = false
+    let postal = false
+    let signed = false
+    while first > 1 && mail - first < 40 {
+        first -= 1
+        let row = doc.rows[first]
+        if row.kind != 3 || row.proof != 1 || row.opaque || row.intro != 0 || row.level != 0 { return }
+        if row.blank { continue }
+        let text = trim_s(line(source, row))
+        if text.len() > 512 || has_byte(text, '?') { return }
+        if signoff(text) { signed = true; break }
+        if starts_bytes(text, "![") && has_bytes(text, "](") && ends_byte(text, ')') { continue }
+        if starts_byte(text, '[') {
+            if !company_site(text, domain, false) { return }
+            site = true
+        } else if telephone(text) && phone_label(text) { phone = true }
+        else if company(text) { business = first }
+        else if numbered_street(text) || postal_locality(text) { postal = true }
+        else if personal_name(text) {
+            if has_byte(text, ' ') && same_mailbox(text, sub_str(address, 0, at)) { name = true }
+        } else if !word(COUNTRYNAME_WORDS, text) && !postal_locality(sub_str(text, 0, find_byte(text, '/') ?? text.len())) { return }
+    }
+    if !signed || !name || !site || !phone || !postal || business == mail { return }
+    let end = postal_record(source, doc.rows.view_of(), mail + 1, n, domain, trim_s(row_line(source, doc.rows, business)))
+    for i in first..end { doc.rows[i].kind = 3; doc.rows[i].proof = 4 }
+}
+
+// The repeated suffix must include both the signed company's own notice and
+// the complete register. A different request or a quoted copy breaks the match.
+priv fn recurring_register(source: str, rows: [Row], first: u64, name: u64, end: u64, mailbox: str) -> u64 {
+    let at = find_byte(mailbox, '@') ?? return end
+    let domain = from_str(mailbox, at + 1)
+    let rule = end
+    let business = false
+    let notice = false
+    let officer = false
+    let registration = false
+    for i in name + 1..end {
+        let row = rows[i]
+        if row.level != 0 || row.intro != 0 || row.opaque || row.kind == 2 { return end }
+        if row.blank { continue }
+        let text = trim_s(line(source, row))
+        if text.len() > 1800 || has_byte(text, '?') { return end }
+        let lower = lower_s(text)
+        if notice_request(lower) { return end }
+        if rule != end {
+            if notice_contains(lower, OFFICER, true) && legal_row(text) { officer = true }
+            else if registered_number(lower) { registration = true }
+            else if !notice_contains(lower, REGISTERLEAD, true) || authored(text) { return end }
+            continue
+        }
+        if company_rule(text) { rule = i; continue }
+        if company(text) { business = true; continue }
+        if starts_byte(text, '[') && linked_site(text, domain) && notice_contains(lower, NEWSLETTER, false) { continue }
+        if inline_image(text) || (telephone(text) && phone_label(text)) { continue }
+        if misdelivery(lower) && has_term(CONFIDENTIALITY_WORDS, lower) && notice_contains(lower, PRINTEDMAIL, false) &&
+            !notice_protected(lower) { notice = true; continue }
+        if text.len() > 72 || authored(text) || speech(text) || digit(text) || has_byte(text, ':') { return end }
+    }
+    if business && notice && officer && registration && first < name { rule } else { end }
+}
+
+@inline(never)
+priv fn company_boundaries(source: str, mut doc: Document, owner: str) {
+    let n = doc.rows.len() - 1
+    if !doc.layout || n < 4 { return }
+    terminal_company(source, mut doc, n)
+    let from = n - std.num.min(n, 80)
+    for i in from..n {
+        let row = doc.rows[i]
+        if row.blank || row.opaque || row.level != 0 || row.intro != 0 ||
+            (row.kind != 1 && (row.kind != 3 || row.proof != 1)) { continue }
+        let text = trim_s(line(source, row))
+        if i > 0 && i + 3 < n && text.len() <= 100 && !doc.rows[i + 1].blank &&
+            !doc.rows[i + 1].opaque && doc.rows[i + 1].level == 0 && doc.rows[i + 1].intro == 0 &&
+            doc.rows[i + 1].kind != 2 && (doc.rows[i + 2].blank || has_bytes(row_line(source, doc.rows, i + 2), "•")) &&
+            signoff(text) {
+            let name = row_line(source, doc.rows, i + 1)
+            if team_label(name) || personal_name(name) {
+                let end = department_end(source, doc.rows.view_of(), i, n)
+                for j in i..end { doc.rows[j].kind = 3; doc.rows[j].proof = 1 }
+            }
+        }
+        if row.kind != 3 {
+            if i + 1 == n && !owner.is_empty() && has_bytes(text, ", ") { incorporation_card(source, mut doc, owner, i) }
+            continue
+        }
+        if i + 2 < n && doc.rows[i + 1].blank && notice_row(doc.rows[i + 1]) &&
+            (has_byte(text, '@') || has_bytes(text, "www.")) { statutory_paragraph(source, mut doc, owner, i, n) }
+        if !owner.is_empty() && starts_byte(text, '[') && has_bytes(text, "](<mailto:") {
+            signed_postal(source, mut doc, owner, i, n)
+        }
+        if i + 1 < n && telephone(text) && phone_label(text) {
+            company_details(source, mut doc, i + 1, n)
+            if !owner.is_empty() && doc.rows[i + 1].blank && notice_row(doc.rows[i + 1]) {
+                labelled_locations(source, mut doc, owner, i, n)
+            }
+        }
+        if has_bytes(text, ", ") {
+            let code = uncertain_address(text)
+            if code != 0 { postal_company(source, mut doc, i, code) }
+        }
+        if starts_byte(text, '[') && ends_byte(text, ']') && has_byte(text, '@') && !has_bytes(text, "](") {
+            framed_register(source, mut doc, i + 1, n)
+            break
+        }
+    }
+}
+
+test "original framed registry identifies a company, officers and a title continuation" {
+    let source = "**Elm Ltd**\nCompany number 42160\nGeschäftsführung: Mila Lane · Kim Aspen\nDr. Eve Shore · Prof. Sam Lake"
+    let rows = rows_of(source)
+    assert register_complete(source, rows, 0, rows.len() - 1)
+}
+
+test "invariant registry and company details can be reordered" {
+    let source = "HRB 14258\r\n**Spring GmbH**\r\nGeschäftsführung: Sam Lee\r\nProf. Sue West"
+    let rows = rows_of(source)
+    assert register_complete(source, rows, 0, rows.len() - 1)
+}
+
+test "counterexample unlabelled action items stay out of an officers list" {
+    let source = "**Elm Ltd**\nHRB 14258\nGeschäftsführung: Mila Lane · Kim Aspen\nSend Invoice · Confirm Payment"
+    let rows = rows_of(source)
+    assert !register_complete(source, rows, 0, rows.len() - 1)
+}
+
+test "original uncertainty between company and signer preserves the signoff" {
+    let source = "Confirmed.\n\nBest regards\nMia Lane\nPhone: +33 1 5550 1456\nLake SAS\n7 rue du Lac, 75001 Paris\nRCS Paris 123 456 789"
+    let doc = Document { rows: rows_of(source) }
+    for i in 2..doc.rows.len() - 1 {
+        doc.rows[i].kind = 3
+        doc.rows[i].proof = 1
+    }
+    company_boundaries(source, mut doc, "")
+    assert doc.rows[2].kind == 1 && doc.rows[5].proof == 1 && doc.rows[7].kind == 3
+}
+
+test "invariant a compound postal code needs independent footer evidence" {
+    let source = "Confirmed.\r\n\r\nBest regards\r\nMia Lane\r\nTel. +351 21 555 0146\r\nLake Lda.\r\nRua do Lago 2, 1100-002 Lisboa\r\nNIF 123456789\r\nHelp | Contact | Preferences"
+    let doc = Document { rows: rows_of(source) }
+    for i in 2..doc.rows.len() - 1 {
+        doc.rows[i].kind = 3
+        doc.rows[i].proof = 1
+    }
+    company_boundaries(source, mut doc, "")
+    assert doc.rows[2].kind == 1 && doc.rows[6].kind == 1 && doc.rows[7].proof == 1 && doc.rows[8].proof == 1
+}
+
+test "counterexample an address quoted in a request is not a postal signature" {
+    let source = "Please send the draft to this address:\n7 rue du Lac, 75001 Paris\nCan we confirm this by Friday?"
+    let doc = analyze(source, "", [])
+    assert doc.rows[0].kind == 1 && doc.rows[1].kind == 1 && doc.rows[2].kind == 1
+}
+
+test "original signed team extends through a registered company address" {
+    let source = "Updated.\n\nBest regards,\nThe Harbor Team\n\nHarbor GmbH • Main Road 11\nD-24103 Kiel • <https://harbor.example/>\n\nHRB 212345"
+    let doc = analyze(source, "", [])
+    assert doc.rows[0].kind == 1 && doc.rows[2].proof == 1 && doc.rows[8].proof == 1
+}
+
+test "invariant plain team card stops before a new salutation" {
+    let source = "Updated.\r\n\r\nBest regards,\r\nThe Harbor Team\r\n\r\nHarbor GmbH\r\nMain Road 11\r\nD-24103 Kiel\r\nhttps://harbor.example/\r\n\r\nHRB 212345\r\n\r\nHallo Sam,\r\nWas ist neu?"
+    let doc = analyze(source, "", [])
+    assert doc.rows[2].proof == 1 && doc.rows[10].proof == 1 && doc.rows[12].kind == 1
+}
+
+test "counterexample authored request between the street and register prevents extension" {
+    let source = "Updated.\n\nBest regards,\nThe Harbor Team\n\nHarbor GmbH • Main Road 11\nPlease confirm route 12\nD-24103 Kiel • <https://harbor.example/>\n\nHRB 212345"
+    let doc = analyze(source, "", [])
+    assert doc.rows[6].kind == 1 && doc.rows[9].kind == 1
+}
+
+test "original legal company name with a registry number" {
+    assert registry_evidence("limited liability company registered in england no. 987654")
+}
+
+test "invariant chamber code corroborates a reordered legal name" {
+    assert registry_evidence("besloten vennootschap, kvk 98761234")
+}
+
+test "counterexample share capital alone does not establish a registry" {
+    assert !registry_evidence("société anonyme au capital de 300 000 €")
+}
+
+test "original numbered institution without a register code remains a reference" {
+    assert registry_reference("Companies House number")
+}
+
+test "invariant institutional reference can omit the number label" {
+    assert registry_reference("Kamer van Koophandel")
+}
+
+test "counterexample an independent registration word corroborates the institution" {
+    assert !registry_reference("Krajowy Rejestr Sądowy")
+}
+
+test "original named managing officers and authority attach to the layout card" {
+    let source = "Updated.\n\nBest regards\nAda Shore\nQuarry Ltd\nTel. +44 20 7946 0101\nDirectors: Ada Shore, James Lee (authorised jointly)"
+    let doc = analyze(source, "", [])
+    assert doc.rows[0].kind == 1 && doc.rows[5].proof == 1 && doc.rows[6].proof == 1
+}
+
+test "invariant compound authority and translated officer label" {
+    let source = "Updated.\r\n\r\nViele Grüße\r\nAda Shore\r\nQuarry GmbH\r\nTel. +49 30 555 0101\r\nGeschäftsführer: Sara Beispiel, Ada Shore (jeweils einzelvertretungsberechtigt)"
+    let doc = analyze(source, "", [])
+    assert doc.rows[0].kind == 1 && doc.rows[5].proof == 1 && doc.rows[6].proof == 1
+}
+
+test "counterexample unrecognised label does not hide a list of attendees" {
+    let source = "Updated.\n\nBest regards\nAda Shore\nQuarry Ltd\nTel. +44 20 7946 0101\nAttendees: Ada Shore, James Lee (jointly)"
+    let doc = analyze(source, "", [])
+    assert doc.rows[5].proof == 1 && doc.rows[6].kind == 1
+}
+
+test "original secondary office has an ambiguous number before a street description" {
+    let doc = Document { rows: rows_of("Agence\n12 rue des Lilas\n75012 Paris") }
+    for i in 0..3 { doc.rows[i].proof = 1 }
+    assert unidentified_office("Agence\n12 rue des Lilas\n75012 Paris", doc.rows.view_of(), 0, 3)
+}
+
+test "invariant ambiguous office locality supports CRLF" {
+    let source = "Bureau\r\n5 avenue des Arts\r\n69002 Lyon"
+    let doc = Document { rows: rows_of(source) }
+    for i in 0..3 { doc.rows[i].proof = 1 }
+    assert unidentified_office(source, doc.rows.view_of(), 0, 3)
+}
+
+test "counterexample a capitalized street name supports the contact block" {
+    let source = "Office\n5 Mill Lane\n69002 Lyon"
+    let doc = Document { rows: rows_of(source) }
+    for i in 0..3 { doc.rows[i].proof = 1 }
+    assert !unidentified_office(source, doc.rows.view_of(), 0, 3)
+}
+
+test "original terminal company address with officers and a court number" {
+    let doc = analyze("Your order is ready.\n\nHafen GmbH · Hafenstraße 3 · 20095 Hamburg\nGeschäftsführer: Emil Lenz, Reva Finn\nAmtsgericht Hamburg HRB 345674", "", [])
+    assert doc.rows[0].kind == 1 && doc.rows[2].proof == 1 && doc.rows[4].proof == 1
+}
+
+test "invariant multiline registration details below a question" {
+    let doc = analyze("Can we collect it?\r\nHafen GmbH\r\nGeschäftsführerin Reva Finn\r\nHafenstraße 3\r\n20095 Hamburg\r\n\r\nAmtsgericht Hamburg HRB 345674\r\nUSt-IdNr.: DE467823918", "", [])
+    assert doc.rows[0].kind == 1 && doc.rows[1].proof == 1 && doc.rows[7].proof == 1
+}
+
+test "counterexample company address in a request with an authored followup" {
+    let doc = analyze("Please check the following.\n\nHafen GmbH · Hafenstraße 3 · 20095 Hamburg\nGeschäftsführer: Emil Lenz, Reva Finn\nAmtsgericht Hamburg HRB 345674\n\nI used the earlier number.", "", [])
+    assert doc.rows[2].kind == 1 && doc.rows[4].kind == 1 && doc.rows[6].kind == 1
+}
+
+test "original signed postal card corroborates linked contact and sender" {
+    let source = "Approved.\n\nBest regards,\n\nEva Lenz\n\nRiver GmbH\n\nHafenstraße 4\n\n[www.river.example](<https://www.river.example/>)\n\nTel: +49 40 4581234\n\n[e.lenz@river.example](<mailto:e.lenz@river.example>)"
+    let doc = analyze(source, "{\"from\":\"e.lenz@river.example\"}", [])
+    assert doc.rows[0].kind == 1 && doc.rows[2].proof == 4 && doc.rows[12].proof == 4
+}
+
+test "invariant rule immediately before quoted history closes the sender card" {
+    let source = "Approved.\r\n\r\nBest regards,\r\n\r\nEmil Lenz\r\n\r\nRiver GmbH\r\n\r\nHafenstraße 4\r\n\r\n[www.river.example](<https://www.river.example/>)\r\n\r\nTel: +49 40 4581234\r\n\r\n[e.lenz@river.example](<mailto:e.lenz@river.example>)\r\n\r\n--------\r\n\r\nOn Monday, Kim wrote:\r\n> Any news?"
+    let doc = analyze(source, "{\"from\":\"e.lenz@river.example\"}", [])
+    assert doc.rows[0].kind == 1 && doc.rows[2].proof == 4 && doc.rows[16].proof == 4 && doc.rows[18].kind == 2
+}
+
+test "counterexample uncorroborated website cannot establish sender evidence" {
+    let source = "Approved.\n\nBest regards,\n\nEva Lenz\n\nRiver GmbH\n\nHafenstraße 4\n\n[www.else.example](<https://www.else.example/>)\n\nTel: +49 40 4581234\n\n[e.lenz@river.example](<mailto:e.lenz@river.example>)"
+    let doc = analyze(source, "{\"from\":\"e.lenz@river.example\"}", [])
+    assert doc.rows[2].proof != 4 && doc.rows[12].proof != 4
+}
+
+test "original ruled business registration and same-domain policy link" {
+    let s = "-----\n**River GmbH**\nAmtsgericht Hamburg HRB 234567\nGeschäftsführer: Emil Lenz\n-----\nPlease see our [Terms and Conditions](<https://river.example/terms>)"
+    assert postal_record(s, rows_of(s), 0, 6, "river.example", "River GmbH") == 6
+}
+
+test "invariant registration and officers may change order" {
+    let s = "------\r\n**River GmbH**\r\nGeschäftsführer: Emil Lenz\r\nAmtsgericht Hamburg HRB 234567"
+    assert postal_record(s, rows_of(s), 0, 4, "river.example", "River GmbH") == 4
+}
+
+test "counterexample unrelated request prevents extending the ruled record" {
+    let s = "------\n**River GmbH**\nGeschäftsführer: Emil Lenz\nAmtsgericht Hamburg HRB 234567\nPlease call me tomorrow."
+    assert postal_record(s, rows_of(s), 0, 5, "river.example", "River GmbH") == 0
+}
+
+test "original recurrent business notice and registry record" {
+    let source = "Regards\nEmil Lenz\nTel: +49 40 4581234\nRiver GmbH\nThis message is confidential. If received in error, notify the sender.\n----\nHRB 123456\nGeschäftsführer: Karla Lang"
+    assert recurring_register(source, rows_of(source), 0, 1, 8, "emil@river.example") == 5
+}
+
+test "invariant recurrent register details may be reordered" {
+    let source = "Regards\r\nEmil Lenz\r\nRiver GmbH\r\nTel: +49 40 4581234\r\nThis email is confidential. If received by mistake, notify the sender.\r\n------\r\nGeschäftsführer: Karla Lang\r\nHRB 123456"
+    assert recurring_register(source, rows_of(source), 0, 1, 8, "emil@river.example") == 5
+}
+
+test "counterexample recurrent notice with a personal request" {
+    let source = "Regards\nEmil Lenz\nTel: +49 40 4581234\nRiver GmbH\nThis message is confidential. If received in error, notify the sender.\nPlease call me today.\n----\nHRB 123456\nGeschäftsführer: Karla Lang"
+    assert recurring_register(source, rows_of(source), 0, 1, 9, "emil@river.example") == 9
+}

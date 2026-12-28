@@ -1,0 +1,258 @@
+namespace mail
+
+priv const RANGE_MODE: bool = true
+
+priv fn start_walk(src: str) -> htmlwalk.Walker {
+    // The host lends the message. Keep the original for evidence and retries.
+    if RANGE_MODE { return htmlwalk.ranges(src.clone()) }
+    let walker = htmlwalk.Walker {}
+    walker.push(src,true)
+    walker
+}
+
+// A chunk boundary must not split an editable text node or interrupt
+// whitespace normalization. Preserve the first non-text event for the caller.
+priv fn mail_event(mut walker: htmlwalk.Walker, mut pending: Option<htmlwalk.Event>) -> Option<htmlwalk.Event> {
+    if RANGE_MODE { return walker.next() }
+    let event = std.mem.replace(mut pending,.None)
+    if event.is_none() { event = walker.next() }
+    let .Some(e) = event else { return .None }
+    if eq_bytes(e.kind, "text") {
+        while walker.next() is .Some(next) {
+            if !eq_bytes(next.kind, "text") { pending = .Some(next); break }
+            e.value.push(next.value)
+            e.end_byte = next.end_byte
+        }
+    }
+    .Some(e)
+}
+
+// All walker offsets index the original UTF-8 input.
+// Only the mail projection converts its resulting text to UTF-16 offsets.
+priv fn walk_text(event: htmlwalk.Event, newline_at: u64) -> view str from { event } {
+    let v = event.value
+    if event.start_byte == newline_at {
+        if starts_bytes(v, "\r\n") { return from_str(v, 2) }
+        if starts_byte(v, '\n') || starts_byte(v, '\r') { return from_str(v, 1) }
+    }
+    from_str(v, 0)
+}
+
+priv fn project_mode(src: str, options: [u8], read_links: bool, bare: bool, ignored: Vec<u64>) -> Projection {
+    let walker = start_walk(src)
+    let stack: Vec<Frame> = []
+    let style = Style {}
+    let p = Projection { text: std.text.with_capacity(std.num.min(src.len(),65536)), read_links, bare, ignored: ignored.clone() }
+    if !options.is_empty() { p.subject = subject_kind(std.json.Cursor.new(options).str_or("subject","") ?? "") }
+    let newline_at = src.len()
+    let pending: Option<htmlwalk.Event> = .None
+    while mail_event(mut walker,mut pending) is .Some(e) {
+        if eq_bytes(e.kind, "text") {
+            append(mut p,style,walk_text(e,newline_at),false)
+        } else if eq_bytes(e.kind, "close") && !e.unmatched {
+            project_close(src,stack,e.depth,mut p,mut style)
+            stack.truncate(e.depth)
+        } else if eq_bytes(e.kind, "open") {
+            let end = if e.implicit { e.name_end } else { e.end_byte-1 }
+            if eq_bytes(e.tag, "br") && !style.hidden {
+                if !p.pre_break { p.pending += 1 }
+                p.pre_break = false
+            }
+            if eq_bytes(e.tag, "pre") || eq_bytes(e.tag, "textarea") { newline_at = e.end_byte }
+            let prior = style
+            style = style_of(e.tag,sub_str(src, e.name_end, end),prior,src,e.end_byte,stack,p)
+            stack.push(Frame {first:e.name_start,prior,start:p.text.len(),attrs:e.name_end,end})
+        }
+    }
+    if walker.failed { return token_project(src,options,read_links,bare,ignored) }
+    if p.separator.segment != 0 {
+        let marker = p.separator
+        emit_text(mut p,marker,"--")
+    }
+    p
+}
+
+priv fn import_html(src: str) -> Vec<Imported> {
+    let walker = start_walk(src)
+    let frames: Vec<HtmlFrame> = [HtmlFrame {}]
+    let nodes: Vec<Imported> = [Imported { tag: "document" }]
+    // Implied closes arrive innermost first at the next tag's byte offset.
+    // Carry the innermost mark only when that tag also ends a paragraph.
+    let dropped: u32 = 0
+    let resume: u32 = 0
+    let boundary = src.len()
+    let newline_at = src.len()
+    let pending: Option<htmlwalk.Event> = .None
+    while mail_event(mut walker,mut pending) is .Some(e) {
+        if eq_bytes(e.kind, "text") {
+            let value = if e.start_byte == newline_at { walk_text(e,newline_at).to_owned() } else { std.mem.replace(mut e.value,"") }
+            html_append(mut nodes,move value,frames[frames.len()-1],false)
+        } else if eq_bytes(e.kind, "close") {
+            if e.implicit {
+                if e.start_byte != boundary {
+                    boundary = e.start_byte
+                    dropped = 0
+                    resume = 0
+                }
+                if eq_bytes(e.tag, "p") { resume = dropped }
+                else if dropped == 0 { dropped = active_mark(nodes[frames[frames.len()-1].node].tag) }
+            }
+            if !e.unmatched { html_pop(mut nodes,mut frames,e.depth+1) }
+            else if eq_bytes(e.tag, "p") && !frames[frames.len()-1].hidden {
+                nodes.push(Imported { tag:"p",parent:frames[frames.len()-1].node,after:nodes.len()+1 })
+            }
+        } else if eq_bytes(e.kind, "open") {
+            if eq_bytes(e.tag, "pre") { newline_at = e.end_byte }
+            let end = if e.implicit { e.name_end } else { e.end_byte-1 }
+            let parent = import_parent(mut frames,e.tag,sub_str(src, e.name_end, end))
+            if resume != 0 && e.start_byte == boundary { parent.marks = resume }
+            frames.push(import_open(src,e.tag,e.name_start,e.name_end,end,parent,mut nodes))
+        }
+    }
+    if walker.failed { return token_import(src) }
+    nodes[0].after = nodes.len()
+    nodes
+}
+
+test "original implicit row group keeps a quoted table separate from the reply" {
+    let src = "<blockquote type=cite><table><tr><td>A &amp;amp; B</td></tr></table></blockquote><p>Ready?</p>"
+    let nodes = import_html(src)
+    assert nodes[3].tag == "tbody" && nodes[4].parent == 3 && nodes[6].value == "A &amp; B"
+    let p = project(src)
+    assert p.text == "> A &amp; B\n\nReady?" && p.ranges.len() == 1
+}
+
+test "invariant explicit uppercase row group and multibyte names preserve the reply" {
+    let src = "<BLOCKQUOTE TYPE='cite'><TABLE><TBODY><TR><TD>Öl 🌿</TD></TR></TBODY></TABLE></BLOCKQUOTE><div>Wann?</div>"
+    let nodes = import_html(src)
+    assert nodes[3].tag == "tbody" && nodes[4].tag == "tr" && nodes[6].value == "Öl 🌿"
+    let p = project(src)
+    assert p.text == "> Öl 🌿\n\nWann?" && p.ranges.len() == 1
+}
+
+test "counterexample authored table with escaped tags creates no history" {
+    let src = "<table><thead><tr><th>Example</th></tr></thead><tr><td>&lt;blockquote&gt;Ready?</td></tr></table>"
+    let nodes = import_html(src)
+    assert nodes[2].tag == "thead" && nodes[6].tag == "tbody" && nodes[6].parent == 1
+    let p = project(src)
+    assert p.text.contains("<blockquote>Ready?") && p.ranges.is_empty()
+}
+
+test "exhausting the walker depth discards partial results before retry" {
+    let source = "<blockquote>"
+    for _ in 0..1030 { source.push("<span>") }
+    source.push("Old</blockquote><p>Keep this reply.</p>")
+    assert project(source).text == "> Old\n\nKeep this reply."
+    assert import_html(source)[4].value == "Keep this reply."
+}
+
+test "original a struck correction survives an implied paragraph end" {
+    let nodes = import_html("<p><s><div>Correction</div></s>")
+    assert nodes[3].tag == "div" && nodes[4].value == "Correction" && nodes[4].marks == 3
+}
+
+test "invariant retain the innermost active mark across a block boundary" {
+    let nodes = import_html("<P><em><DEL>Old<DIV>Revised</DIV></DEL></em>")
+    assert nodes[5].tag == "div" && nodes[6].value == "Revised" && nodes[6].marks == 3
+}
+
+test "counterexample explicit end of the strike leaves the next block unmarked" {
+    let nodes = import_html("<p><s>Old</s><div>Keep this reply</div>")
+    assert nodes[4].tag == "div" && nodes[5].value == "Keep this reply" && nodes[5].marks == 0
+}
+
+test "original a CRLF spanning the event boundary stays one preformatted newline" {
+    let line = std.text.repeat("a",65533)
+    let src = "<pre>\r\n".concat(line).concat("\r\n  b</pre>")
+    let nodes = import_html(src)
+    assert nodes.len() == 3 && nodes[2].value == line.concat("\n  b")
+    assert project(src).text == line.concat("\n  b")
+}
+
+test "invariant a long run keeps one editable text node across entities and spaces" {
+    let line = std.text.repeat("a",65535)
+    let src = "<div>".concat(line).concat("   &amp; 🌿</div>")
+    let nodes = import_html(src)
+    assert nodes.len() == 3 && nodes[2].value == line.concat(" & 🌿")
+    assert project(src).text == line.concat("   & 🌿")
+}
+
+test "counterexample real markup still separates long text from a correction" {
+    let line = std.text.repeat("a",65536)
+    let src = "<div>".concat(line).concat("<s>Correction</s></div>")
+    let nodes = import_html(src)
+    assert nodes.len() == 5 && nodes[2].value == line
+    assert nodes[3].tag == "s" && nodes[4].parent == 3 && nodes[4].value == "Correction"
+}
+
+test "original foreign CDATA is literal in sections and omitted from editable HTML" {
+    let source = "<svg><![CDATA[1 < 2 &amp;]]></svg><p>Keep.</p>"
+    assert project(source).text == "1 < 2 &amp;Keep."
+    assert token_project(source,"",true,false,[]).text == "1 < 2 &amp;Keep."
+    assert import_html(source)[2].value == "Keep." && token_import(source)[2].value == "Keep."
+}
+
+test "invariant MathML CDATA in a client container preserves the authored reply" {
+    let source = "<div class='gmail_quote'><math><![CDATA[A &amp; B]]></math></div><div>Now</div>"
+    let p = project(source)
+    assert p.text == "> A &amp; B\n\nNow"
+    assert token_project(source,"",true,false,[]).text == p.text
+    assert import_html(source)[3].value == "Now" && token_import(source)[3].value == "Now"
+}
+
+test "counterexample authored escaped CDATA syntax remains visible" {
+    let source = "<p>&lt;![CDATA[x]]&gt; &amp; y</p>"
+    assert project(source).text == "<![CDATA[x]]> & y"
+    assert import_html(source)[2].value == "<![CDATA[x]]> & y"
+}
+
+test "original two content cells protect a table in an ordinary quotation" {
+    let p = project("<blockquote><table><tr><td>Topic</td><td>Reply?</td></tr></table></blockquote>")
+    assert p.protected.len() == 1 && p.text == "> TopicReply?"
+}
+
+test "invariant implicit cell ends and caption retain table evidence" {
+    let p = project("<TABLE><caption>Draft</caption><TR><TD>When?<TD>Monday</TABLE>")
+    assert p.protected.len() == 1 && p.text.contains("When?Monday")
+}
+
+test "counterexample nested table cells do not protect the surrounding layout" {
+    let p = project("<table><tr><td><table role=presentation><tr><td>A</td><td>B</td></tr></table></td><td><img></td></tr></table>")
+    assert p.protected.is_empty() && p.text == "AB"
+}
+
+test "original two sibling images make the second cell more than a single logo" {
+    let p = project("<table><tr><td>Keep?</td><td><img><img></td></tr></table>")
+    assert p.protected.len() == 1 && p.text == "Keep?"
+}
+
+test "invariant separate linked logos still protect a row with authored text" {
+    let p = project("<TABLE><TR><TD><a><img></a> <a><img></a><TD>When?</TABLE>")
+    assert p.protected.len() == 1 && p.text == "When?"
+}
+
+test "counterexample a single linked logo and whitespace are layout" {
+    let p = project("<table><tr><td>Reply</td><td> <a><span><img></span></a> </td></tr></table>")
+    assert p.protected.is_empty() && p.text == "Reply"
+}
+
+test "original foreign breakout keeps a reply after an unclosed SVG" {
+    let source = "<svg><path/><p>Keep.</p><p>Correct?</p>"
+    let n = import_html(source)
+    assert n.len() == 5 && n[2].value == "Keep." && n[4].value == "Correct?"
+    assert project(source).text == "Keep.\nCorrect?"
+}
+
+test "invariant foreign breakout returns from MathML to the authored paragraph" {
+    let source = "<math><mi>A</mi><div>Now</div>Next"
+    let n = import_html(source)
+    assert n.len() == 4 && n[2].value == "Now" && n[3].value == "Next"
+    assert token_import(source)[2].value == "Now"
+}
+
+test "counterexample foreign integration points and hidden parents stay omitted" {
+    let source = "<svg><foreignObject><p>Drawing</p></foreignObject></svg><div hidden><svg><p>Hidden</p></div><p>Reply</p>"
+    let n = import_html(source)
+    assert n.len() == 3 && n[2].value == "Reply"
+    assert token_import(source)[2].value == "Reply"
+}

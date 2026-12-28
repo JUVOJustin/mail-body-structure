@@ -1,0 +1,271 @@
+namespace mail
+
+priv fn html_blank(node: Imported) -> bool { node.tag.is_empty() && trim_s(node.value).is_empty() }
+
+priv fn html_classes(src: str, node: Imported) -> view str from { src } {
+    attr(sub_str(src, node.attrs, node.end),"class")
+}
+
+priv fn html_attribution(src: str, nodes: [Imported], i: u64) -> bool {
+    if i == 0 || (!eq_bytes(nodes[i].tag, "div") && !eq_bytes(nodes[i].tag, "p")) { return false }
+    let classes = html_classes(src,nodes[i])
+    if eq_bytes(nodes[i].tag, "div") && (classed(classes,"gmail_attr") || classed(classes,"moz-cite-prefix")) { return true }
+    let text = ""
+    for j in i+1..nodes[i].after {
+        let n = nodes[j]
+        if n.tag.is_empty() { text.push(n.value) }
+        else if eq_bytes(n.tag, "br") { text.push("\n") }
+        else if !eq_bytes(n.tag, "a") && !eq_bytes(n.tag, "em") && !eq_bytes(n.tag, "strong") { return false }
+        if text.len() > 2048 { return false }
+    }
+    attribution(trim_s(text),0) is .Some(_)
+}
+
+priv fn html_following(src: str, nodes: [Imported], i: u64) -> bool {
+    let end = std.num.min(nodes.len(), nodes[i].after+512)
+    for j in nodes[i].after..end {
+        let node = nodes[j]
+        if eq_bytes(node.tag, "blockquote") || node.divider { return true }
+        if html_attribution(src,nodes,j) { return true }
+        if !trim_s(node.value).is_empty() { return starts_byte(trim_s(node.value), '>') }
+    }
+    true
+}
+
+// Keep only the line under construction. Stop at the first decisive
+// boundary rather than concatenating an entire chain of nested replies.
+@derive(Copy)
+priv struct ForwardScan {
+    count: u64 = 0
+    fields: u64 = 0
+    address: bool = false
+}
+
+priv fn forward_line(mut scan: ForwardScan, line: str, outlook: bool) -> Option<bool> {
+    if line.is_empty() { return .None }
+    scan.count += 1
+    if !outlook && scan.count == 1 {
+        if starts_bytes(line, "--") && ends_bytes(line, "--") {
+            return .Some(word(FORWARDED_WORDS,trim_s(line.trim_matches("-"))))
+        }
+        if !ends_byte(line, ':') { return .Some(false) }
+        if word(FORWARDED_WORDS,trim_s(sub_str(line, 0, line.len()-1))) { return .Some(true) }
+        return .None
+    }
+    if scan.count > 12 || (!outlook && scan.count > 7) { return .Some(false) }
+    let sep = find_byte(line, ':') ?? return .None
+    if sep == 0 || sep > 80 { return .None }
+    let value = trim_s(from_str(line, sep+1))
+    if value.is_empty() { return .None }
+    if outlook {
+        if word(SUBJECT_WORDS,trim_s(sub_str(line, 0, sep))) && subject_kind(value) == 1 { return .Some(true) }
+    } else {
+        scan.fields += 1
+        if has_byte(value, '@') { scan.address = true }
+        if scan.fields >= 3 && scan.address { return .Some(true) }
+    }
+    .None
+}
+
+priv fn html_forward(nodes: [Imported], i: u64, outlook: bool) -> bool {
+    let end = std.num.min(nodes[i].after,i+513)
+    let scan = ForwardScan {}
+    let line = ""
+    let bytes: u64 = 0
+    for j in i+1..end {
+        let n = nodes[j]
+        if n.tag.is_empty() {
+            if n.value.len()+bytes > 8192 { break }
+            bytes += n.value.len()
+            let pos: u64 = 0
+            while (try n.value.find_from("\n",pos)) is .Ok(stop) {
+                line.push(sub_str(n.value, pos, stop))
+                if forward_line(mut scan,trim_s(line),outlook) is .Some(yes) { return yes }
+                line.clear()
+                pos = stop+1
+            }
+            line.push(from_str(n.value, pos))
+        } else if html_block(n.tag) {
+            bytes += 1
+            if forward_line(mut scan,trim_s(line),outlook) is .Some(yes) { return yes }
+            line.clear()
+        }
+    }
+    if forward_line(mut scan,trim_s(line),outlook) is .Some(yes) { return yes }
+    false
+}
+
+priv fn html_quote(src: str, mut nodes: Vec<Imported>, i: u64, previous: u64) {
+    let node = nodes[i]
+    let attrs = sub_str(src, node.attrs, node.end)
+    let classes = attr(attrs,"class")
+    if eq_bytes(node.tag, "div") {
+        let desktop = desktop_header(attr(attrs,"style")) && preview(src,node.end+1).fields >= 2
+        if web_header(attr(attrs,"id")) || desktop {
+            if !html_forward(nodes,i,true) {
+                let p = node.parent
+                if desktop && eq_bytes(nodes[p].tag, "div") && p+1 == i && node.after == nodes[p].after {
+                    nodes[p].divider = true
+                } else { nodes[i].divider = true }
+            }
+            return
+        }
+        let gmail = classed(classes,"gmail_quote") && !classed(classes,"gmail_quote_container")
+        if !gmail && !classed(classes,"yahoo_quoted") { return }
+        if html_forward(nodes,i,false) { nodes[i].opaque = true; return }
+        if gmail {
+            let quote: u64 = 0
+            let marked = false
+            let other = false
+            let j = i+1
+            while j < node.after {
+                if eq_bytes(nodes[j].tag, "blockquote") {
+                    if quote != 0 { other = true }
+                    quote = j
+                } else if !html_blank(nodes[j]) {
+                    if quote != 0 { return }
+                    if classed(html_classes(src,nodes[j]),"gmail_attr") { marked = true }
+                    else { other = true }
+                }
+                j = nodes[j].after
+            }
+            if marked && quote == 0 { return }
+            if !other && quote != 0 { nodes[quote].tag = "div"; nodes[quote].opaque = true }
+        }
+        nodes[i].history = true
+        nodes[i].tag = "blockquote"
+        return
+    }
+    if !eq_bytes(node.tag, "blockquote") { return }
+    let gmail = classed(classes, "gmail_quote") && !nodes[node.parent].opaque &&
+        (classed(html_classes(src,nodes[node.parent]),"gmail_quote") || classed(html_classes(src,nodes[previous]),"gmail_attr"))
+    let citation = std.text.eq_ignore_ascii_case(attr(attrs,"type"),"cite") && !classed(classes,"Apple-paste-as-quotation")
+    let cite = safe_quote_source(attr(attrs,"cite").to_owned())
+    if !gmail && !citation && !starts_bytes(std.text.ascii_lower_str(cite), "mid:") { return }
+    if !gmail && html_forward(nodes,i,false) { return }
+    nodes[i].history = true
+    if (citation || gmail) && html_attribution(src,nodes,previous) {
+        nodes[previous].before = i
+        nodes[i].before = i
+    }
+}
+
+priv fn html_delimiter(nodes: [Imported], i: u64) -> bool {
+    let start = i
+    if eq_bytes(nodes[i].tag, "p") || eq_bytes(nodes[i].tag, "div") {
+        if i+1 >= nodes[i].after { return false }
+        start += 1
+    }
+    let first = nodes[start]
+    if first.literal || first.marks != 0 || (!eq_bytes(first.value, "-- ") && !eq_bytes(first.value, "-- ")) { return false }
+    start+1 == nodes[first.parent].after || eq_bytes(nodes[start+1].tag, "br")
+}
+
+priv fn html_sections(src: str, mut nodes: Vec<Imported>) {
+    for parent in 0..nodes.len() {
+        let tag = nodes[parent].tag
+        if tag.is_empty() || nodes[parent].literal || nodes[parent].wrap != 0 { continue }
+        let grouped = eq_bytes(tag, "document") || eq_bytes(tag, "div") || eq_bytes(tag, "li") || eq_bytes(tag, "td") || eq_bytes(tag, "th") || eq_bytes(tag, "blockquote")
+        let start = true
+        let sign: u64 = 0
+        let previous: u64 = 0
+        let i = parent+1
+        while i < nodes[parent].after {
+            if !nodes[i].opaque && nodes[i].attrs != nodes[i].end && (eq_bytes(nodes[i].tag, "div") || eq_bytes(nodes[i].tag, "blockquote")) {
+                html_quote(src,mut nodes,i,previous)
+            }
+            if grouped {
+                if nodes[i].divider || eq_bytes(nodes[i].tag, "blockquote") {
+                    if sign != 0 { nodes[sign].wrap = i; sign = 0 }
+                } else if sign == 0 && (start || !nodes[i].tag.is_empty()) && html_delimiter(nodes,i) {
+                    sign = i
+                    nodes[i].wrap = nodes[parent].after
+                }
+            }
+            if !html_blank(nodes[i]) {
+                previous = i
+                start = html_block(nodes[i].tag)
+            }
+            i = nodes[i].after
+        }
+    }
+    for i in 1..nodes.len() {
+        if eq_bytes(nodes[i].tag, "signature") && !html_following(src,nodes,i) { nodes[i].tag = "div" }
+    }
+}
+
+priv fn html_emit(src: str, nodes: [Imported], mut r: Rich, mut out: std.bytes.Bytes) {
+    let stack: Vec<u64> = []
+    begin_body(mut r, mut out)
+    for i in 1..nodes.len() {
+        let n = nodes[i]
+        if n.divider {
+            rich_open_attrs(mut r,mut out,"blockquote","\"replyHistory\":true")
+            stack.push(nodes[n.parent].after)
+        }
+        if n.wrap != 0 {
+            if n.split { rich_close(mut r,mut out,""); stack.truncate(stack.len()-1) }
+            rich_open_attrs(mut r,mut out,"signature",rich_proof(n.proof))
+            stack.push(n.wrap)
+            if n.split {
+                let p = html_attributes(src,nodes,n.parent,r)
+                rich_open_attrs(mut r,mut out,"p",p)
+                stack.push(n.wrap)
+            }
+        }
+        if n.before > i {
+            let b = html_attributes(src,nodes,n.before,r)
+            rich_open_attrs(mut r,mut out,"blockquote",b)
+            stack.push(nodes[n.before].after)
+        }
+        if n.tag.is_empty() {
+            let marks = n.marks
+            while marks != 0 {
+                rich_open(mut r,mut out,html_mark(marks & 15))
+                stack.push(i+1)
+                marks = marks >> 4
+            }
+            rich_text(mut r,mut out,n.value)
+            if n.value.len() >= 8 { r.tail = n.value[n.value.floor_char_boundary(n.value.len()-8)..n.value.len()].clone() }
+            else { r.tail.push(n.value) }
+        } else if n.before != i {
+            let a = html_attributes(src,nodes,i,r)
+            rich_open_attrs(mut r,mut out,n.tag,a)
+            stack.push(n.after)
+            if html_block(n.tag) || eq_bytes(n.tag, "img") || eq_bytes(n.tag, "code") { r.tail = "" }
+        }
+        while !stack.is_empty() && stack[stack.len()-1] == i+1 {
+            rich_close(mut r,mut out,"")
+            stack.truncate(stack.len()-1)
+        }
+    }
+    finish_body(mut r, mut out)
+}
+
+priv fn rich_html(source: str, options: [u8], mut out: std.bytes.Bytes) {
+    let r = Rich {}
+    import_mail_html(source, options, mut r, mut out)
+}
+
+priv fn import_mail_html(source: str, options: [u8], mut r: Rich, mut out: std.bytes.Bytes) {
+    r.remove = eq_bytes((std.json.Cursor.new(options).str_or("suspiciousLinks","") ?? ""), "remove")
+    let nodes = import_html(source)
+    html_sections(source,mut nodes)
+    html_footer(source,mut nodes,options)
+    html_emit(source,nodes,mut r,mut out)
+}
+
+test "original an inline subject split across emphasis still identifies a forward" {
+    let n = import_html("<div><p>From: Ada</p><p>Sub<em>ject:</em> Fwd: Schedule</p></div>")
+    assert html_forward(n,1,true)
+}
+
+test "invariant an Apple introduction ends before deeply nested history" {
+    let n = import_html("<blockquote><div>Begin forwarded message:</div><blockquote>Past</blockquote></blockquote>")
+    assert html_forward(n,1,false)
+}
+
+test "counterexample a leading question keeps a later address block from deciding the boundary" {
+    let n = import_html("<blockquote><p>Any corrections?</p><p>From: ada@dock.example<br>To: Leo<br>Subject: Fwd: Schedule</p></blockquote>")
+    assert !html_forward(n,1,false)
+}

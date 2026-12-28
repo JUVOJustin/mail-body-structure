@@ -1,0 +1,61 @@
+namespace mail
+
+// Match the public lexer's per-line nesting limit. Stop the 33rd marker
+// from opening a container without altering indented or fenced code.
+priv fn md_excess(text: str) -> u64 {
+    let at: u64 = 0
+    for level in 0..33 {
+        while at < text.len() && whitespace(text.byte(at)) { at += 1 }
+        if at == text.len() { return text.len() }
+        let start = at
+        let mark = text.byte(at)
+        if std.text.is_ascii_digit(mark) {
+            while at < text.len() && std.text.is_ascii_digit(text.byte(at)) && at-start < 9 { at += 1 }
+            if at == text.len() || (text.byte(at) != '.' && text.byte(at) != ')') { return text.len() }
+        } else if mark != '>' && mark != '-' && mark != '+' && mark != '*' { return text.len() }
+        if mark != '>' && at+1 < text.len() && !whitespace(text.byte(at+1)) { return text.len() }
+        if level == 32 {
+            if mark == '-' || mark == '*' {
+                let rule = true
+                for j in start..text.len() {
+                    if !whitespace(text.byte(j)) && text.byte(j) != mark { rule = false; break }
+                }
+                if rule { return text.len() }
+            }
+            return at
+        }
+        at += 1
+    }
+    text.len()
+}
+
+priv fn md_bounded(source: str) -> str {
+    if source.len() <= 32 { return "" }
+    let count: u64 = 0
+    for i in 0..source.len() {
+        let c = source.byte(i)
+        if c == 10 || c == 13 { count = 0 }
+        if c == '>' || c == '-' || c == '+' || c == '*' || c == '.' || c == ')' { count += 1 }
+        if count > 32 { break }
+    }
+    if count <= 32 { return "" }
+    let result = ""
+    let from: u64 = 0
+    let quoted = false
+    for row in rows_of(source) {
+        if row.opaque { continue }
+        if row.level == 0 { quoted = false }
+        let content = line(source, row)
+        if row.level != 0 && (starts_bytes(content, "```") || starts_bytes(content, "~~~")) { quoted = !quoted; continue }
+        if quoted || row.stop-row.start <= 32 { continue }
+        let text = sub_str(source, row.start, row.stop)
+        if starts_bytes(text, "    ") || starts_byte(text, '\t') { continue }
+        let cut = md_excess(text)
+        if cut == text.len() { continue }
+        result.push(sub_str(source, from, row.start+cut))
+        result.push("\\")
+        from = row.start+cut
+    }
+    if from != 0 { result.push(from_str(source, from)) }
+    result
+}
