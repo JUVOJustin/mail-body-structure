@@ -35,5 +35,5 @@ jobs:
       - run: pnpm test
       - name: Pack and test the distributable
         run: |
-          pnpm pack
+          pnpm pack --ignore-scripts
           sh scripts/check-package.sh "$PWD"/mail-body-structure-*.tgz

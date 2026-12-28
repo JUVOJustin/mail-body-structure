@@ -8,6 +8,8 @@ cd "$consumer"
 npm install --no-audit --no-fund --no-package-lock "$archive"
 node --input-type=module <<'JS'
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import { annotateMailBody, compactMailText, parseEmailBody, readMailDirectives, stripMailAnnotations, writeMailDirectives } from 'mail-body-structure';
 import { parseHtmlEmailBody } from 'mail-body-structure/html';
 import { parseMailBody, quoteMailBody, renderMailBody } from 'mail-body-structure/body';
@@ -66,4 +68,7 @@ assert.equal(renderMailBody(parseHtmlMailBody('<a href="javascript:alert(1)">Ope
 assert.equal(renderMailBody(parseHtmlMailBody('<img src="javascript:alert(1)" alt="Pic">'), { format: 'markdown' }), 'Pic');
 assert.equal(renderMailBody(parseHtmlMailBody('<a href="https://other.example/">https://portal.example/</a>', { suspiciousLinks: 'remove' }), { format: 'markdown' }), 'https\\://portal.example/');
 assert.equal(renderMailBody(parseTextMailBody('Ready.\n> *quoted*'), { format: 'markdown' }), 'Ready.\n\n> \\*quoted\\*');
+const require = createRequire(import.meta.url);
+const wasmModule = new WebAssembly.Module(readFileSync(require.resolve('mail-body-structure/mail.wasm')));
+assert.deepEqual(WebAssembly.Module.imports(wasmModule), [{ kind: 'function', module: 'env', name: 'mail_result' }]);
 JS

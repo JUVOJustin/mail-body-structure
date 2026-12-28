@@ -1,6 +1,6 @@
 {
   "name": "mail-body-structure",
-  "version": "0.15.0",
+  "version": "0.16.0",
   "description": "Parse, quote and render email bodies as HTML, plain text and extensible Markdown, with source-addressable mail sections.",
   "license": "MIT",
   "repository": {
@@ -63,7 +63,7 @@
   },
   "scripts": {
     "build": "node scripts/build.mjs",
-    "prepare": "lefthook install && pnpm run build",
+    "prepare": "lefthook install",
     "prepack": "pnpm run build",
     "check": "node scripts/catalog.mjs --check && blood check --frozen && blood lint --frozen && ultracite check && tsc --noEmit && tsc -p tsconfig.test.json",
     "fix": "ultracite fix",

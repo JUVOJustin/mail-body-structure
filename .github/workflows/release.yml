@@ -43,7 +43,7 @@ jobs:
       - run: pnpm test
       - name: Pack and test the distributable
         run: |
-          pnpm pack
+          pnpm pack --ignore-scripts
           sh scripts/check-package.sh "$PWD"/mail-body-structure-*.tgz
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
