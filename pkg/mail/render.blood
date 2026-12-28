@@ -151,36 +151,22 @@ priv fn process_tree(source: str, options: [u8], op: u32, mut out: std.bytes.Byt
     if !eq_bytes(tree.format, "html") && !eq_bytes(tree.format, "text") && !eq_bytes(tree.format, "markdown") {
         fail Problem { reason: "Unsupported mail body output format" }
     }
+    if opts.bool_or("check", false) ?? false { out.push_bytes("true"); return }
     let root = opts.u64_or("root", 0) ?? 0
     if root >= tree.nodes.len() { fail Problem { reason: "Invalid render root" } }
     let end = tree.nodes[root].end
-    // A caller-supplied callback is optional. Only suspend for a host call
-    // when an element has no response. A replacement bypasses its subtree.
-    if (try opts.field("responses")) is .Ok(items) {
-        let responses = items
-        while responses.next_elem()? is .Some(item) {
-            let at = item.u64_or("request", 0) ?? 0
+    // The host asks its callback about every element in document order. It
+    // lists the elements that got their own text, which replaces the subtree.
+    if (try opts.field("replacements")) is .Ok(items) {
+        let list = items
+        while list.next_elem()? is .Some(item) {
+            let pair = item
+            let position = pair.next_elem()? ?? continue
+            let at = position.as_u64() ?? 0
             if at <= root || at >= end { continue }
-            tree.nodes[at].selected = true
-            if (try item.field("replacement")) is .Ok(value) {
-                tree.nodes[at].replaced = true
-                tree.nodes[at].rendered = value.as_str() ?? ""
-            }
-        }
-        let j = root + 1
-        while j < end {
-            let n = tree.nodes[j]
-            if n.replaced { j = n.end; continue }
-            if !n.text && !n.selected {
-                out.push_bytes("{\"request\":")
-                out.push_u64(j)
-                prop(mut out, "format", tree.format)
-                out.push_bytes(",\"node\":")
-                out.push_str(sub_str(source, n.start, n.stop))
-                out.push_byte('}')
-                return
-            }
-            j += 1
+            let value = pair.next_elem()? ?? continue
+            tree.nodes[at].replaced = true
+            tree.nodes[at].rendered = value.as_str() ?? ""
         }
     }
     render_nodes(mut tree, root, opts.bool_or("children", false) ?? false, mut out)

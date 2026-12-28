@@ -6,8 +6,9 @@ namespace mail
 //
 // One analysis answers as much as possible. A request can carry the rows for
 // the image question, whose answers never change a kind, and the document that
-// results when the caller agrees. Most mails then need a single call.
-priv fn adapter_rows(source: str, doc: Document, request: str, at: u64, images: bool, mut out: std.bytes.Bytes) {
+// results when the caller agrees. Most mails then need a single call. Any other
+// answer continues from the state of the first analysis.
+priv fn adapter_rows(source: str, doc: Document, request: str, at: u64, images: bool, state: [u8], mut out: std.bytes.Bytes) {
     out.push_bytes("{\"request\":")
     std.json.push_str(mut out, request)
     if eq_bytes(request, "canSplit") { prop(mut out, "slot", if at == 1 { "decision" } else { "finalDecision" }) }
@@ -25,21 +26,46 @@ priv fn adapter_rows(source: str, doc: Document, request: str, at: u64, images: 
     }
     out.push_byte(93)
     if images { image_rows(source,doc,mut out) }
-    if eq_bytes(request, "canSplit") { proposed(source,doc,mut out) }
+    if eq_bytes(request, "canSplit") && !(images && likely_confirmed(source,doc)) { proposed(source,doc,mut out) }
+    put_state(state,mut out)
     out.push_byte(125)
 }
 
 priv fn image_rows(source: str, doc: Document, mut out: std.bytes.Bytes) {
     out.push_bytes(",\"images\":[")
-    let first = true
+    let count: u64 = 0
+    // Only an image in a signature can change the result when it is confirmed.
+    let decisive = std.bytes.Bytes.new()
     for i in 0..doc.rows.len()-1 {
         let r = doc.rows[i]
         if r.kind == 2 || r.opaque || r.level != 0 || r.intro != 0 { continue }
-        if !first { out.push_byte(44) }
-        first = false
+        if count > 0 { out.push_byte(44) }
         std.json.push_str(mut out, trim_s(line(source, r)))
+        if r.kind == 3 && !r.blank {
+            if decisive.len() > 0 { decisive.push_byte(44) }
+            decisive.push_u64(count)
+        }
+        count += 1
     }
+    out.push_bytes("],\"decisive\":[")
+    out.push_bytes(decisive.view_of())
     out.push_byte(93)
+}
+
+// An image in an uncertain signature is usually the logo that the caller
+// confirms, so the document would be thrown away. This only saves work: the
+// caller's answers decide the result either way.
+priv fn likely_confirmed(source: str, doc: Document) -> bool {
+    for row in doc.rows {
+        if row.kind == 3 && !row.blank && row.proof != 4 && has_bytes(line(source,row), "![") { return true }
+    }
+    false
+}
+
+priv fn put_state(state: [u8], mut out: std.bytes.Bytes) {
+    if state.is_empty() { return }
+    out.push_bytes(",\"analysis\":")
+    out.push_bytes(state)
 }
 
 priv fn proposed(source: str, doc: Document, mut out: std.bytes.Bytes) {
@@ -47,10 +73,16 @@ priv fn proposed(source: str, doc: Document, mut out: std.bytes.Bytes) {
     document(source, doc, plain_links(source, doc), mut out)
 }
 
-priv fn adapt_text(source: str, options: [u8], mut out: std.bytes.Bytes) {
-    let opts = std.json.Cursor.new(options)
+priv fn adapt_text(source: str, options: Options, mut out: std.bytes.Bytes) {
+    let opts = std.json.Cursor.new(options.json)
     let retry = !(opts.bool_or("decision", true) ?? true)
-    let doc = analyze_options(source, options, [], true, !retry)
+    let resumed: Option<Document> = .None
+    if (try opts.field("analysis")) is .Ok(value) { resumed = read_state(source,value) ?? .None }
+    let fresh = resumed is .None
+    let doc = move resumed ?? analyze_options(source, options, [], true, !retry)
+    // Answers change the rows below, and the next call applies them again.
+    let state = std.bytes.Bytes.new()
+    if fresh { write_state(doc,mut state) }
     let n = doc.rows.len() - 1
     // An image can only confirm a signature that its layout suggests.
     let images = false
@@ -89,16 +121,17 @@ priv fn adapt_text(source: str, options: [u8], mut out: std.bytes.Bytes) {
             doc.rows[i].intro = 0
             doc.rows[i].boundary = false
         }
-        if (try opts.field("thread")) is .Ok(thread) { identify_partial(source,mut doc,thread) }
+        let data = std.bytes.Bytes.new()
+        if call_thread(options,mut data) is .Some(thread) { identify_partial(source,mut doc,thread) }
     } else if (opts.bool_or("refine",false) ?? false) && doc.unmatched+doc.review > 0 {
-        adapter_rows(source,doc,"refineQuotedFooter",std.num.max(doc.unmatched,doc.review),images,mut out)
+        adapter_rows(source,doc,"refineQuotedFooter",std.num.max(doc.unmatched,doc.review),images,state.view_of(),mut out)
         return
     }
     if opts.bool_or("extend", false) ?? false {
         let from = opts.u64_or("after", 1) ?? 1
         for i in from..n {
             if doc.rows[i-1].kind == 3 && doc.rows[i].kind == 1 && !doc.rows[i].opaque {
-                adapter_rows(source, doc, "contactExtensionEnd", i, images, mut out)
+                adapter_rows(source, doc, "contactExtensionEnd", i, images, state.view_of(), mut out)
                 return
             }
         }
@@ -129,16 +162,33 @@ priv fn adapt_text(source: str, options: [u8], mut out: std.bytes.Bytes) {
                 for i in 0..n { doc.rows[i].kind = 1; doc.rows[i].proof = 0; doc.rows[i].boundary = false; doc.rows[i].intro = 0 }
             }
         } else {
-            adapter_rows(source, doc, "canSplit", if eq_bytes(slot, "decision") { 1 } else { 0 }, images, mut out)
+            adapter_rows(source, doc, "canSplit", if eq_bytes(slot, "decision") { 1 } else { 0 }, images, state.view_of(), mut out)
             return
         }
     }
     if images {
         out.push_bytes("{\"request\":\"isFooterImage\"")
         image_rows(source,doc,mut out)
-        proposed(source,doc,mut out)
+        if !likely_confirmed(source,doc) { proposed(source,doc,mut out) }
+        put_state(state.view_of(),mut out)
         out.push_byte(125)
         return
     }
     document(source, doc, plain_links(source, doc), mut out)
+}
+
+test "original an image above the signature cannot change its proposal" {
+    let source = "See this:\n![plan](/files/1)\n\nKind regards\nAda Lind\nQuarry Tools GmbH\n+49 211 555 0147"
+    let out = std.bytes.Bytes.new()
+    adapt_text(source, own_options("{\"split\":true,\"images\":true}"), mut out)
+    let prompt = out.to_str() ?? ""
+    assert prompt.contains("\"decisive\":[3,4,5,6]") && prompt.contains("\"document\"")
+}
+
+test "counterexample a logo within the signature stays decisive" {
+    let source = "Fine.\n\nKind regards\nAda Lind\nQuarry Tools GmbH\nMill Lane 12\n+49 211 555 0147\nada@quarry.example\n\n![logo](/files/1)"
+    let out = std.bytes.Bytes.new()
+    adapt_text(source, own_options("{\"split\":true,\"images\":true}"), mut out)
+    let prompt = out.to_str() ?? ""
+    assert prompt.contains("\"decisive\":[2,3,4,5,6,7,9]") && !prompt.contains("\"document\"")
 }

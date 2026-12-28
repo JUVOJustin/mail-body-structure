@@ -141,7 +141,7 @@ priv fn md_plain(mut r: Rich, mut out: std.bytes.Bytes, text: str) {
 
 priv fn test_markdown_text(source: str) -> str {
     let out = std.bytes.Bytes.with_capacity(512)
-    markdown_body(source, "", mut out)
+    markdown_body(source, own_options(""), mut out)
     std.text.from_utf8_slice(out.view_of()) ?? ""
 }
 

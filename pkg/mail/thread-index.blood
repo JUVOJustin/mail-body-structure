@@ -1,0 +1,502 @@
+namespace mail
+
+// Every mail of a conversation is compared with the same correspondence. The
+// index decodes that correspondence once into flat bytes: a header, all texts,
+// one record per message and per list of rows, and the distinct rows in byte
+// order. Offsets are relative to the index, so the host can keep the bytes and
+// lend them to any number of calls. Only Blood reads or writes the layout.
+priv const INDEX_MAGIC: u32 = 0x3158444d
+priv const HEADER_BYTES: u64 = 40
+priv const MAIL_BYTES: u64 = 80
+priv const LIST_BYTES: u64 = 12
+priv const ROW_BYTES: u64 = 16
+
+// The JSON options of one call, with the index that other calls share. An
+// empty index means that the JSON itself carries the correspondence.
+@derive(Copy)
+priv struct Options {
+    json: [u8]
+    index: [u8]
+}
+
+priv fn own_options(json: [u8]) -> Options from {json} {
+    Options { json, index: json[0..0] }
+}
+
+@derive(Copy)
+priv struct Thread {
+    // Fields that belong to the parsed mail: from, at, normalized and
+    // whether its sender has confirmed footers.
+    own: std.json.Cursor
+    data: [u8]
+    at: u64
+    mails: u64
+    lists: u64
+    has_mails: bool
+    has_lines: bool
+}
+
+@derive(Copy)
+priv struct EarlierMail {
+    data: [u8]
+    record: u64
+}
+
+priv fn index_word(data: [u8], at: u64) -> u64 {
+    std.bytes.load_u32_le(data,at).to_u64()
+}
+
+priv fn open_thread(options: [u8], data: [u8]) -> Option<Thread> from {options, data} {
+    let own = std.json.Cursor.new(options).field("thread") ?? return .None
+    if data.len() < HEADER_BYTES || std.bytes.load_u32_le(data,0) != INDEX_MAGIC { return .None }
+    let flags = index_word(data,4)
+    .Some(Thread { own, data, at: own.u64_or("at",0) ?? 0, mails: index_word(data,8), lists: index_word(data,16),
+        has_mails: flags & 1 != 0, has_lines: flags & 2 != 0 })
+}
+
+// The conversation of one call. Without a shared index, its own is packed
+// into data, which the caller keeps for as long as it reads the thread.
+priv fn call_thread(options: Options, mut data: std.bytes.Bytes) -> Option<Thread> from {options, data} {
+    let own = std.json.Cursor.new(options.json).field("thread") ?? return .None
+    if !options.index.is_empty() { return open_thread(options.json,options.index) }
+    data.clear()
+    pack_thread(own,mut data)
+    open_thread(options.json,data.view_of())
+}
+
+@inline(never)
+priv fn index_text(data: [u8], record: u64) -> str {
+    let start = index_word(data,record)
+    std.text.from_utf8_slice(data[start..start+index_word(data,record+4)]) ?? ""
+}
+
+priv fn thread_mail(thread: Thread, position: u64) -> Option<EarlierMail> from {thread} {
+    if position >= thread.mails { return .None }
+    .Some(EarlierMail { data: thread.data, record: index_word(thread.data,12)+position*MAIL_BYTES })
+}
+
+priv fn mail_author(mail: EarlierMail) -> str { index_text(mail.data,mail.record) }
+priv fn mail_from(mail: EarlierMail) -> str { index_text(mail.data,mail.record+8) }
+priv fn mail_id(mail: EarlierMail) -> str { index_text(mail.data,mail.record+16) }
+priv fn mail_body(mail: EarlierMail) -> str { index_text(mail.data,mail.record+24) }
+// The body with the caller's names for rows that normalizeLine changed.
+priv fn mail_named(mail: EarlierMail) -> str { index_text(mail.data,mail.record+32) }
+priv fn mail_address(mail: EarlierMail) -> str { index_text(mail.data,mail.record+48) }
+
+// A missing or oversized body takes no part in a comparison of copies.
+priv fn skips_body(mail: EarlierMail) -> bool {
+    let size = index_word(mail.data,mail.record+28)
+    size == 0 || size > 262144
+}
+
+// Stored client markup is kept as JSON. An absent field has no bytes.
+priv fn mail_structure(mail: EarlierMail) -> Option<std.json.Cursor> from {mail} {
+    let start = index_word(mail.data,mail.record+40)
+    let size = index_word(mail.data,mail.record+44)
+    if size == 0 { return .None }
+    .Some(std.json.Cursor.new(mail.data[start..start+size]))
+}
+
+// The first image row of a message, as the caller names it.
+priv fn thread_image(thread: Thread, position: u64) -> str {
+    if position >= thread.lists { return "" }
+    index_text(thread.data,index_word(thread.data,20)+position*LIST_BYTES+4)
+}
+
+// Bytes of all rows before a message, with one separator for each row.
+priv fn rows_before(thread: Thread, position: u64) -> u64 {
+    let n = std.num.min(position,thread.lists)
+    if n == 0 { 0 } else { index_word(thread.data,index_word(thread.data,20)+(n-1)*LIST_BYTES) }
+}
+
+@derive(Copy)
+priv struct Showing {
+    first: u64
+    last: u64
+}
+
+// The first and last message with exactly this row.
+@inline(never)
+priv fn row_showing(thread: Thread, key: [u8]) -> Option<Showing> {
+    let table = index_word(thread.data,28)
+    let low: u64 = 0
+    let high = index_word(thread.data,24)
+    while low < high {
+        let middle = low+(high-low)/2
+        let at = table+middle*ROW_BYTES
+        let start = index_word(thread.data,at)
+        match std.bytes.cmp(key,thread.data[start..start+index_word(thread.data,at+4)]) {
+            .Less => { high = middle }
+            .Greater => { low = middle+1 }
+            _ => return .Some(Showing { first: index_word(thread.data,at+8), last: index_word(thread.data,at+12) })
+        }
+    }
+    .None
+}
+
+priv fn row_before(thread: Thread, key: [u8], position: u64) -> bool {
+    if row_showing(thread,key) is .Some(seen) { return seen.first < position }
+    false
+}
+
+priv fn row_elsewhere(thread: Thread, key: [u8], position: u64) -> bool {
+    if row_showing(thread,key) is .Some(seen) { return seen.first != position || seen.last != position }
+    false
+}
+
+// The author label of the parsed mail, or nothing if none is listed.
+priv fn listed_author(thread: Thread, position: u64) -> str {
+    if position >= index_word(thread.data,32) { return "" }
+    index_text(thread.data,index_word(thread.data,36)+position*8)
+}
+
+// Two hashes of a row, one for each way in which same_copy_line accepts it.
+// They only reject: rows with different hashes are never copies of another.
+@derive(Copy)
+priv struct RowProbe {
+    fold: u32 = 0
+    label: u32 = 0
+}
+
+priv fn mix(h: u32, value: u32) -> u32 {
+    (h ^ value).wrapping_mul(0x01000193)
+}
+
+@inline(never)
+priv fn row_probe(value: str) -> RowProbe {
+    let fold: u32 = 0x811c9dc5
+    for c in value.chars() { fold = mix(fold,std.text.fold_char(c)) }
+    let label: u32 = 0
+    if value.len() <= 4096 {
+        let key = line_key(value)
+        if !key.is_empty() {
+            label = 0x811c9dc5
+            for i in 0..key.len() { label = mix(label,key.byte(i).to_u32()) }
+        }
+    }
+    RowProbe { fold, label }
+}
+
+priv fn probes_meet(a: RowProbe, b: RowProbe) -> bool {
+    a.fold == b.fold || (a.label != 0 && a.label == b.label)
+}
+
+// The first two nonblank rows of an earlier mail. A copy starts with one of
+// them, and an alignment needs the first unless it is an image.
+@derive(Copy)
+priv struct Opening {
+    first: RowProbe = RowProbe {}
+    second: RowProbe = RowProbe {}
+    // Rows that copy_score reads until it gives up on both.
+    tries: u64 = 0
+    aligned: bool = false
+}
+
+priv fn opening(body: str) -> Opening {
+    let result = Opening {}
+    let count: u64 = 0
+    for row in rows_of(body) {
+        result.tries += 1
+        if row.blank { continue }
+        let value = trim_s(line(body,row))
+        let probe = row_probe(value)
+        result.second = probe
+        count += 1
+        if count == 2 { break }
+        result.first = probe
+        result.aligned = !image_row(value)
+    }
+    result
+}
+
+priv fn image_row(value: str) -> bool {
+    starts_bytes(value, "![") && has_bytes(value, "](")
+}
+
+priv fn put_text(mut out: std.bytes.Bytes, mut table: std.bytes.Bytes, text: [u8]) {
+    table.push_u32_le(out.len().to_u32())
+    table.push_u32_le(text.len().to_u32())
+    out.push_bytes(text)
+}
+
+priv fn put_field(mut out: std.bytes.Bytes, mut table: std.bytes.Bytes, item: std.json.Cursor, key: str) {
+    let text = item.str_or(key,"") ?? ""
+    put_text(mut out,mut table,text)
+}
+
+priv fn put_table(mut out: std.bytes.Bytes, slot: u64, count: u64, table: [u8]) {
+    out.put_u32_le(slot,count.to_u32())
+    out.put_u32_le(slot+4,out.len().to_u32())
+    out.push_bytes(table)
+}
+
+@inline(never)
+priv fn pack_mails(thread: std.json.Cursor, messages: std.json.Cursor, mut out: std.bytes.Bytes) {
+    let table = std.bytes.Bytes.new()
+    let empty = std.json.Cursor.new("[]")
+    let lists = thread.field("normalized") ?? empty
+    let renamed = (try thread.field("normalized")) is .Ok(_)
+    // The renamed rows list their messages in ascending order.
+    let owner: u64 = 0
+    let names = ""
+    let known = false
+    let count: u64 = 0
+    let stream = messages
+    while (stream.next_elem() ?? .None) is .Some(item) {
+        let from = item.str_or("from","") ?? ""
+        let body = item.str_or("body","") ?? ""
+        put_field(mut out,mut table,item,"author")
+        put_text(mut out,mut table,from)
+        put_field(mut out,mut table,item,"id")
+        let start = out.len()
+        put_text(mut out,mut table,body)
+        while renamed && (!known || owner < count) {
+            let list = (lists.next_elem() ?? .None) ?? break
+            let id = (list.next_elem() ?? .None) ?? continue
+            owner = id.as_u64() ?? continue
+            let items = (list.next_elem() ?? .None) ?? continue
+            names = std.text.from_utf8_slice(items.raw() ?? []) ?? ""
+            known = true
+        }
+        let named = if !renamed { "" } else if known && owner == count { renamed_text(body,std.json.Cursor.new(names)) } else { body.clone() }
+        if !renamed || named == body {
+            table.push_u32_le(start.to_u32())
+            table.push_u32_le(body.len().to_u32())
+        } else { put_text(mut out,mut table,named) }
+        if (try item.field("structure")) is .Ok(value) { put_text(mut out,mut table,value.raw() ?? []) }
+        else { put_text(mut out,mut table,"") }
+        put_text(mut out,mut table,thread_address(from))
+        let compared = if renamed { named.clone() } else { body.clone() }
+        let keys = opening(compared)
+        for probe in [keys.first,keys.second] {
+            table.push_u32_le(probe.fold)
+            table.push_u32_le(probe.label)
+        }
+        table.push_u32_le(keys.tries.to_u32())
+        table.push_u32_le(if keys.aligned { 1 } else { 0 })
+        count += 1
+    }
+    put_table(mut out,8,count,table.view_of())
+}
+
+@inline(never)
+priv fn pack_lines(lines: std.json.Cursor, mut out: std.bytes.Bytes) {
+    let table = std.bytes.Bytes.new()
+    let seen = Map.new<str,u64>()
+    let showings: Vec<Showing> = []
+    let count: u64 = 0
+    let size: u64 = 0
+    let stream = lines
+    while (stream.next_elem() ?? .None) is .Some(entry) {
+        let rows = entry
+        let image = ""
+        let position: u64 = 0
+        while (rows.next_elem() ?? .None) is .Some(item) {
+            position += 1
+            let key = item.as_str() ?? continue
+            size += key.len()+1
+            if position <= 512 && image.is_empty() && (starts_bytes(key, "image:") || starts_bytes(key, "\u{0}image:")) { image = key.clone() }
+            if key.is_empty() { continue }
+            if seen.lookup(key) is .Some(slot) { showings[slot].last = count; continue }
+            seen.insert(key.clone(),showings.len())
+            showings.push(Showing { first: count, last: count })
+        }
+        table.push_u32_le(size.to_u32())
+        put_text(mut out,mut table,image)
+        count += 1
+    }
+    put_table(mut out,16,count,table.view_of())
+    let keys: Vec<str> = []
+    for key in seen.keys_view() { keys.push(key.clone()) }
+    keys.sort()
+    let rows = std.bytes.Bytes.with_capacity(keys.len()*ROW_BYTES)
+    for key in keys {
+        put_text(mut out,mut rows,key)
+        let showing = showings[seen.lookup(key) ?? 0]
+        rows.push_u32_le(showing.first.to_u32())
+        rows.push_u32_le(showing.last.to_u32())
+    }
+    put_table(mut out,24,keys.len(),rows.view_of())
+}
+
+// Decode the correspondence of one serialized thread. Missing messages or
+// rows stay distinguishable from empty ones, because some rules need them.
+@inline(never)
+priv fn pack_thread(thread: std.json.Cursor, mut out: std.bytes.Bytes) {
+    out.push_u32_le(INDEX_MAGIC)
+    for _ in 4..HEADER_BYTES { out.push_byte(0) }
+    let index = thread.field("index") ?? return
+    let flags: u32 = 0
+    if (try index.field("messages")) is .Ok(messages) {
+        flags += 1
+        pack_mails(thread,messages,mut out)
+    }
+    if (try index.field("lines")) is .Ok(lines) {
+        flags += 2
+        pack_lines(lines,mut out)
+    }
+    if (try index.field("authors")) is .Ok(authors) {
+        let table = std.bytes.Bytes.new()
+        let count: u64 = 0
+        let stream = authors
+        while (stream.next_elem() ?? .None) is .Some(item) {
+            let name = item.as_str() ?? ""
+            put_text(mut out,mut table,name)
+            count += 1
+        }
+        put_table(mut out,32,count,table.view_of())
+    }
+    out.put_u32_le(4,flags)
+}
+
+// Where a quoted passage starts and how far it reaches. Most earlier mails
+// share no row with it and are rejected here, before their body is decoded.
+// A rejected mail still counts the rows that the comparison would have read,
+// so the work limit ends a long conversation at the same message.
+@derive(Copy)
+priv struct Passage {
+    first: Option<RowProbe>
+    walked: u64
+    span: u64
+}
+
+priv const COPY_WORK: u64 = 262144
+
+@inline(never)
+priv fn passage_of(source: str, rows: [Row], h: Heading) -> Passage {
+    let n = rows.len()-1
+    let result = Passage { first: .None, walked: 0, span: 0 }
+    while h.body+result.span < n && rows[h.body+result.span].intro == 0 && rows[h.body+result.span].kind == 2 { result.span += 1 }
+    let owner = reply_owner(header_text(h.sender))
+    for i in h.body..n {
+        result.walked += 1
+        let row = rows[i]
+        if row.kind != 2 || (row.intro != 0 && (h.format != 0 || i != h.body)) { break }
+        let value = trim_s(line(source,row))
+        if value.is_empty() || identification(value,owner) { continue }
+        if row.level == 0 || h.format == 1 || h.format == 0 { result.first = .Some(row_probe(value)) }
+        break
+    }
+    result
+}
+
+priv fn mail_probe(mail: EarlierMail, at: u64) -> RowProbe {
+    RowProbe { fold: std.bytes.load_u32_le(mail.data,mail.record+at), label: std.bytes.load_u32_le(mail.data,mail.record+at+4) }
+}
+
+// Whether copy_score could find the start of the passage in this mail.
+priv fn may_score(passage: Passage, mail: EarlierMail, mut work: u64) -> bool {
+    let cost = passage.walked
+    if passage.first is .Some(probe) {
+        if probes_meet(probe,mail_probe(mail,56)) || probes_meet(probe,mail_probe(mail,64)) { return true }
+        cost += index_word(mail.data,mail.record+72)
+    }
+    if work < COPY_WORK { work = std.num.min(work+cost,COPY_WORK) }
+    false
+}
+
+// The quoted rows of the parsed mail. A blank row can match an empty quoted
+// one, so it takes part too.
+priv struct RowProbes {
+    folds: Set<u32> = Set.new<u32>()
+    labels: Set<u32> = Set.new<u32>()
+}
+
+@inline(never)
+priv fn probes_of(source: str, rows: [Row]) -> RowProbes {
+    let result = RowProbes {}
+    for row in rows {
+        if row.kind != 2 { continue }
+        let probe = row_probe(trim_s(line(source,row)))
+        let _ = result.folds.insert(probe.fold)
+        if probe.label != 0 { let _ = result.labels.insert(probe.label) }
+    }
+    result
+}
+
+// Whether all rows of the mail could occur in the passage, in order.
+priv fn may_align(probes: RowProbes, passage: Passage, mail: EarlierMail, mut work: u64) -> bool {
+    if index_word(mail.data,mail.record+76) == 0 { return true }
+    let first = mail_probe(mail,56)
+    if probes.folds.contains(first.fold) || (first.label != 0 && probes.labels.contains(first.label)) { return true }
+    work += std.num.min(passage.span,if work > COPY_WORK { 1 } else { COPY_WORK+1-work })
+    false
+}
+
+test "original first line of the quoted message can be omitted for identity" {
+    let source = "Now.\nFrom: Kim <k@lab.example>\nSent: Friday\nPlease confirm the scheduled delivery.\nCan we collect on Monday?"
+    let options = "{\"thread\":{\"at\":2,\"index\":{\"messages\":[{\"id\":\"other\",\"body\":\"An unrelated request.\"},{\"id\":\"earlier\",\"from\":\"k@lab.example\",\"body\":\"Good morning.\\nPlease confirm the scheduled delivery.\\nCan we collect on Monday?\"}]}}}"
+    let doc = test_context(source,options)
+    assert doc.headers[0].message_id == "earlier" && doc.rows[0].kind == 1
+}
+
+test "invariant normalized links and CRLF preserve an inline answer" {
+    let source = "Now.\r\nFrom: Sam <s@bay.example>\r\nSent: Monday\r\n**Please review the order.**\r\nI will call.\r\n[Confirm the date.](https://bay.example)\r\nShould we ask for a van?"
+    let options = "{\"history\":{\"maxDepth\":4},\"thread\":{\"at\":1,\"index\":{\"messages\":[{\"id\":\"original\",\"from\":\"s@bay.example\",\"body\":\"Please review the order.\\nConfirm the date.\\nShould we ask for a van?\"}]}}}"
+    let doc = test_context(source,options)
+    assert doc.limit == 4 && doc.headers[0].message_id == "original" && doc.rows[4].kind == 1 && doc.rows[5].kind == 2
+}
+
+test "counterexample a changed request cannot identify the original message" {
+    let source = "Now.\nFrom: Kim <k@lab.example>\nSent: Friday\nPlease cancel the scheduled delivery.\nCan you stop the driver?"
+    let options = "{\"thread\":{\"at\":1,\"index\":{\"messages\":[{\"id\":\"earlier\",\"from\":\"k@lab.example\",\"body\":\"Please confirm the scheduled delivery.\\nCan we collect on Monday?\"}]}}}"
+    let doc = test_context(source,options)
+    assert doc.headers[0].message_id.is_empty() && doc.rows[0].kind == 1
+}
+
+priv fn test_context(source: str, options: str) -> Document {
+    let data = std.bytes.Bytes.new()
+    pack_thread(std.json.Cursor.new(options).field("thread") ?? std.json.Cursor.new("{}"),mut data)
+    analyze_shared(source,Options { json: options, index: data.view_of() },[])
+}
+
+test "original openings skip blank rows and keep both candidates" {
+    let v = opening("\nOne sentence.\n\nSecond thought.\nLast.")
+    assert v.first.fold == row_probe("One sentence.").fold && v.second.label == row_probe("Second thought.").label
+    assert v.aligned && v.tries == 4
+}
+
+test "invariant case, markup and line endings keep a row's probe" {
+    let v = opening("  \r\n ONE **sentence**.  \r   \n SECOND Grüße. \r")
+    assert probes_meet(v.first,row_probe("One sentence.")) && probes_meet(v.second,row_probe("second GRÜßE."))
+    assert probes_meet(row_probe("[Plan](https://bay.example)"),row_probe("plan"))
+}
+
+test "counterexample a changed row never meets the probe" {
+    assert !probes_meet(row_probe("Please confirm the delivery."),row_probe("Please cancel the delivery."))
+    assert !probes_meet(row_probe("**"),row_probe("__"))
+    assert !opening("![map](cid:map)\nSecond line.").aligned && !opening(" \n").aligned
+}
+
+// The reply repeats the first of `count` long mails with one row answered.
+priv fn long_correspondence(count: u64) -> Document {
+    let options = "{\"thread\":{\"at\":${count},\"index\":{\"messages\":["
+    let lines = ""
+    let reply = "Fine.\n\nFrom: Ada <ada@quarry.example>\nSent: Friday"
+    for m in 0..count {
+        if m > 0 { options.push(","); lines.push(",") }
+        lines.push("[")
+        options.push("{\"id\":\"${m}\",\"from\":\"ada@quarry.example\",\"body\":\"")
+        for i in 0..120 {
+            let row = "Row ${i} of note ${m} mentions crane ${(i*7+m)%97} and pier ${(i*3+m)%13}"
+            if i > 0 { options.push("\\n"); lines.push(",") }
+            lines.push("\"${lower_s(row.clone())}\"")
+            options.push(row)
+            if m == 0 { reply.push("\n"); reply.push(row); if i == 3 { reply.push(" indeed") } }
+        }
+        options.push("\"}")
+        lines.push("]")
+    }
+    options.push("],\"lines\":[${lines}]}}}")
+    test_context(reply,options)
+}
+
+test "original an answer within a copied mail is found across sixty long mails" {
+    let doc = long_correspondence(60)
+    assert doc.rows[7].kind == 1 && doc.rows[8].kind == 2
+}
+
+test "counterexample rejected mails still count towards the work limit" {
+    let doc = long_correspondence(120)
+    assert doc.rows[7].kind == 2 && doc.rows[8].kind == 2
+}

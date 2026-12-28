@@ -11,7 +11,7 @@ priv struct HtmlContact {
 // evidence, but they are absent from the returned text. Retain the row map
 // and transfer only the signature decision, never offsets or link targets.
 @inline(never)
-priv fn projected_card(p: Projection, mut doc: Document, options: [u8]) {
+priv fn projected_card(p: Projection, mut doc: Document, options: Options) {
     let n = doc.rows.len()-1
     if n < 4 || n > 128 || p.text.len() > 65536 || p.anchors.len() >= 32 { return }
     if p.anchors.is_empty() && !has_byte(p.text, '@') && !has_bytes(p.text, "www.") && !has_bytes(p.text, "://") { return }
@@ -48,7 +48,7 @@ priv fn projected_card(p: Projection, mut doc: Document, options: [u8]) {
         for row in p.paragraphs { if row == first { own_block = true; break } }
         if !own_block { return }
     }
-    let opts = std.json.Cursor.new(options)
+    let opts = std.json.Cursor.new(options.json)
     let owner = lower_s(owner_address(opts.str_or("from","") ?? "").to_owned())
     if (try opts.field("thread")) is .Ok(thread) {
         if owner.is_empty() { owner = lower_s(owner_address(thread.str_or("from","") ?? "").to_owned()) }
@@ -99,13 +99,14 @@ priv fn projected_card(p: Projection, mut doc: Document, options: [u8]) {
         let rows = rows_of(normalized)
         let proof = html_card(normalized,rows,first,end,owner,doc.layout,local_site)
         if proof == 0 { return }
-        if (try opts.field("thread")) is .Ok(thread) {
+        let data = std.bytes.Bytes.new()
+        if call_thread(options, mut data) is .Some(thread) {
             if confirmed_html_text(from_str(alternate, cut),thread,owner) { proof = 0 }
         }
         for i in first..end { doc.rows[i].kind = 3; doc.rows[i].proof = proof }
         return
     }
-    let candidate = analyze(alternate,options,[])
+    let candidate = analyze_shared(alternate,options,[])
     if candidate.rows[mapping[first]].kind != 3 { return }
     let strong = false
     for i in first..end {
@@ -135,38 +136,38 @@ priv fn projected_card(p: Projection, mut doc: Document, options: [u8]) {
 
 test "original linked phone and mailbox confirm a ruled identity" {
     let p = project("<p>Fine.</p><p>────<br>Tori Lane<br><a href='mailto:tori@dock.test'>Email</a><br><a href='tel:+12025550129'>Call</a></p>")
-    let d = analyze_html(mut p,"{\"from\":\"tori@dock.test\"}")
+    let d = analyze_html(mut p,own_options("{\"from\":\"tori@dock.test\"}"))
     assert d.rows[0].kind == 1 && d.rows[1].kind == 3 && d.rows[4].proof == 4
     assert p.text == "Fine.\n────\nTori Lane\nEmail\nCall"
 }
 
 test "invariant contact order and spelling do not change sender evidence" {
     let p = project("<p>All set.</p><p>━━━━<br>Tori Lane<br><a href='tel:+12025550129'>Phone</a><br><a href='mailto:tori@dock.test'>Mail</a></p>")
-    let d = analyze_html(mut p,"{\"from\":\"tori@dock.test\"}")
+    let d = analyze_html(mut p,own_options("{\"from\":\"tori@dock.test\"}"))
     assert d.rows[0].kind == 1 && d.rows[1].kind == 3 && d.rows[4].proof == 4
     assert p.text == "All set.\n━━━━\nTori Lane\nPhone\nMail"
 }
 
 test "counterexample a ruled referral is visible even with contact links" {
     let p = project("<p>Ask this person:</p><p>────<br>Tori Lane<br><a href='mailto:tori@dock.test'>Email</a><br><a href='tel:+12025550129'>Call</a></p>")
-    let d = analyze_html(mut p,"{\"from\":\"tori@dock.test\"}")
+    let d = analyze_html(mut p,own_options("{\"from\":\"tori@dock.test\"}"))
     for j in 0..5 { assert d.rows[j].kind == 1 }
 }
 
 test "original separate closing paragraph and linked profile keep layout evidence" {
     let p = project("<p>New paint.</p><p>Best regards</p><p>Tori Lane<br>Anchor Paint<br>Canal 20<br>20149 Dockside<br>+49 30 555 0142<br>www.dock.test<br><a href='https://linkedin.example/in/tori'>LinkedIn</a></p>")
-    let d = analyze_html(mut p,"{\"from\":\"tori@dock.test\"}")
+    let d = analyze_html(mut p,own_options("{\"from\":\"tori@dock.test\"}"))
     assert d.rows[0].kind == 1 && d.rows[1].kind == 3 && d.rows[8].proof == 1
 }
 
 test "invariant separate closing without the optional profile keeps the card visible" {
     let p = project("<p>All set.</p><p>Kind regards</p><p>Tori Lane<br>Anchor Paint<br>Canal 20<br>20149 Dockside<br>+49 30 555 0142<br>www.dock.test</p>")
-    let d = analyze_html(mut p,"{\"from\":\"tori@dock.test\"}")
+    let d = analyze_html(mut p,own_options("{\"from\":\"tori@dock.test\"}"))
     assert d.rows[0].kind == 1 && d.rows[1].kind == 3 && d.rows[7].proof == 1
 }
 
 test "counterexample a standalone action link after a card remains authored" {
     let p = project("<p>All set.</p><p>Kind regards</p><p>Tori Lane<br>Anchor Paint<br>Canal 20<br>20149 Dockside<br>+49 30 555 0142<br>www.dock.test<br><a href='https://dock.test/design'>Open plans</a></p>")
-    let d = analyze_html(mut p,"{\"from\":\"tori@dock.test\"}")
+    let d = analyze_html(mut p,own_options("{\"from\":\"tori@dock.test\"}"))
     assert d.rows[0].kind == 1 && d.rows[7].proof == 1 && d.rows[8].kind == 1
 }

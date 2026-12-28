@@ -1,6 +1,6 @@
 import { mailModule } from "#mail-module";
 
-import type { MailThread, PreparedMailContext } from "./types.ts";
+import type { MailThread } from "./types.ts";
 
 interface WasmExports {
   memory: WebAssembly.Memory;
@@ -12,113 +12,42 @@ interface WasmExports {
     srcLen: number,
     optPtr: number,
     optLen: number,
-    dstPtr: number,
-    dstLen: number
+    indexPtr: number,
+    indexLen: number
   ) => number;
   __wasm_call_ctors?: () => void;
 }
 
-interface AllocatedBlock {
-  size: number;
-  free: () => void;
-  parse: (source: string) => string;
+/**
+ * The decoded correspondence of one thread. Wasm holds copies of the last few, oldest first; the
+ * host keeps the bytes, so eviction or a reset only costs another copy.
+ */
+interface PackedIndex {
+  readonly id: symbol;
+  readonly bytes: Uint8Array;
+}
+
+interface LentIndex {
+  readonly pointer: number;
+  readonly size: number;
 }
 
 export interface MailWasmTransport {
-  (kind: number, source: string, options: string): string;
-  prepare: <T>(options: T) => PreparedMailContext;
+  (kind: number, source: string, options: string, index?: PackedIndex): string;
+  /** Decode a serialized thread once, for any number of later calls. */
+  pack: (thread: string) => PackedIndex;
 }
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
-const maxContextBytes = 8 * 1024 * 1024;
-const OP_PREPARE = 65_537;
-const OP_PREPARED = 65_538;
+const maxLentBytes = 8 * 1024 * 1024;
+const maxLentIndexes = 4;
+const OP_THREAD_INDEX = 65_537;
 const OP_OBJECT_DOCUMENT = 65_539;
 
 const extractExports = (exports: WebAssembly.Exports) =>
   // SAFETY: Blood's Wasm cdylib always exports memory, blood_alloc, blood_free, and mail_parse.
   exports as WasmExports & WebAssembly.Exports;
-
-const withContexts = (
-  invoke: (kind: number, source: string, options: string) => string,
-  allocate: (input: Uint8Array, allocated: number) => AllocatedBlock
-) => {
-  let live = 0;
-  let bytes = 0;
-
-  const keep = (snapshot: AllocatedBlock, capacity: number) => {
-    let block: AllocatedBlock | undefined = snapshot;
-    bytes += capacity;
-    live += 1;
-
-    const dispose = () => {
-      if (block) {
-        const current = block;
-        block = undefined;
-        bytes -= capacity;
-        live -= 1;
-        current.free();
-      }
-    };
-
-    const handle: PreparedMailContext = Object.freeze({
-      byteLength: capacity,
-      parse(source: string) {
-        if (!block) {
-          throw new Error("Thread context already disposed");
-        }
-
-        return block.parse(source);
-      },
-      dispose,
-      [Symbol.dispose]: dispose,
-    });
-
-    return handle;
-  };
-
-  // SAFETY: attaching `.prepare` directly on the invoke function preserves the transport interface.
-  const callable = invoke as MailWasmTransport;
-
-  callable.prepare = <T>(options: T) => {
-    const json = JSON.stringify(options);
-
-    if (!json || json.length > maxContextBytes || live >= 32) {
-      throw new RangeError("Invalid or oversized thread context");
-    }
-
-    const input = encoder.encode(json);
-    let extra = Math.max(256, Math.ceil(input.length / 64));
-
-    for (let pass = 0; pass < 2; pass += 1) {
-      const capacity = input.length + extra;
-
-      if (capacity + bytes > maxContextBytes) {
-        throw new RangeError("Thread context storage exhausted");
-      }
-
-      const block = allocate(input, capacity);
-
-      if (!block.size || block.size > extra) {
-        block.free();
-
-        if (!block.size) {
-          throw new TypeError("Blood rejected the thread context");
-        }
-
-        extra = block.size;
-        continue;
-      }
-
-      return keep(block, capacity);
-    }
-
-    throw new Error("Invalid Blood context length");
-  };
-
-  return callable;
-};
 
 export const createWasmTransport = (
   module: WebAssembly.Module,
@@ -134,11 +63,15 @@ export const createWasmTransport = (
     throw new Error("Unexpected Blood module imports");
   }
 
+  let packing = false;
+  let packed: Uint8Array | undefined;
   let response: string | undefined;
   let pointer = 0;
   let capacity = 0;
   let bytes: Uint8Array | undefined;
-  let generation = 0;
+
+  const lent = new Map<symbol, LentIndex>();
+  let lentBytes = 0;
 
   const instantiate = () => {
     const instance = new WebAssembly.Instance(module, {
@@ -146,9 +79,13 @@ export const createWasmTransport = (
         mail_result(offset: number, size: number) {
           const exports = extractExports(instance.exports);
 
-          response = decoder.decode(
-            new Uint8Array(exports.memory.buffer, offset, size)
-          );
+          const view = new Uint8Array(exports.memory.buffer, offset, size);
+
+          if (packing) {
+            packed = Uint8Array.from(view);
+          } else {
+            response = decoder.decode(view);
+          }
         },
       },
     });
@@ -165,10 +102,12 @@ export const createWasmTransport = (
   const markDead = () => {
     api = undefined;
     response = undefined;
+    packed = undefined;
     pointer = 0;
     capacity = 0;
     bytes = undefined;
-    generation += 1;
+    lent.clear();
+    lentBytes = 0;
   };
 
   const liveApi = () => {
@@ -212,19 +151,74 @@ export const createWasmTransport = (
     }
   };
 
-  const call = (
+  const takeBack = (current: WasmExports, id: symbol) => {
+    const block = lent.get(id);
+
+    if (!block) {
+      return;
+    }
+
+    lent.delete(id);
+    lentBytes -= block.size;
+
+    try {
+      current.blood_free(block.pointer, block.size);
+    } catch (error) {
+      markDead();
+      throw error;
+    }
+  };
+
+  const lend = (current: WasmExports, { bytes: source, id }: PackedIndex) => {
+    const known = lent.get(id);
+
+    if (known) {
+      lent.delete(id);
+      lent.set(id, known);
+
+      return known;
+    }
+
+    for (const oldest of lent.keys()) {
+      if (
+        lent.size < maxLentIndexes &&
+        lentBytes + source.length <= maxLentBytes
+      ) {
+        break;
+      }
+
+      takeBack(current, oldest);
+    }
+
+    let address: number;
+
+    try {
+      address = current.blood_alloc(source.length, 16);
+    } catch (error) {
+      markDead();
+      throw error;
+    }
+
+    if (!address) {
+      throw new Error("Blood thread allocation failed");
+    }
+
+    new Uint8Array(current.memory.buffer, address, source.length).set(source);
+    const block = { pointer: address, size: source.length };
+    lent.set(id, block);
+    lentBytes += block.size;
+
+    return block;
+  };
+
+  const run = (
     kind: number,
     source: string,
     options: string,
-    snapshot = 0,
-    countBytes = 0,
-    expectedGen: number | null = null
+    index?: PackedIndex
   ) => {
-    if (expectedGen !== null && expectedGen !== generation) {
-      throw new Error("Blood thread context invalidated by Wasm reset");
-    }
-
     const current = liveApi();
+    const block = index && lend(current, index);
     const length = source.length + options.length;
     const required = Math.max(256, Math.floor(length * 1.25));
 
@@ -257,86 +251,70 @@ export const createWasmTransport = (
           kind,
           pointer,
           a,
-          snapshot || pointer + a,
-          countBytes || b,
-          0,
-          0
+          pointer + a,
+          b,
+          block?.pointer ?? 0,
+          block?.size ?? 0
         );
       } catch (error) {
         markDead();
         throw error;
       }
 
-      if (!count || response === undefined) {
+      if (index && index.bytes.length > maxLentBytes) {
+        takeBack(current, index.id);
+      }
+
+      if (!count) {
         throw new Error("Blood rejected the call");
       }
 
-      const result = response;
-      response = undefined;
-
-      return result;
+      return;
     }
 
     throw new Error("Blood input does not fit");
   };
 
-  return withContexts(
-    (kind, source, options) => call(kind, source, options),
-    (input, allocated) => {
-      const current = liveApi();
-      const handleGen = generation;
-      let ptr = 0;
+  const invoke = (
+    kind: number,
+    source: string,
+    options: string,
+    index?: PackedIndex
+  ) => {
+    run(kind, source, options, index);
+    const result = response;
+    response = undefined;
 
-      try {
-        ptr = current.blood_alloc(allocated, 16);
-      } catch (error) {
-        markDead();
-        throw error;
-      }
-
-      if (!ptr) {
-        throw new Error("Blood thread allocation failed");
-      }
-
-      const free = () => {
-        if (handleGen !== generation || !api) {
-          return;
-        }
-
-        try {
-          api.blood_free(ptr, allocated);
-        } catch (error) {
-          markDead();
-          throw error;
-        }
-      };
-
-      try {
-        new Uint8Array(current.memory.buffer, ptr, allocated).set(input);
-        const { length } = input;
-
-        const size = current.mail_parse(
-          OP_PREPARE,
-          0,
-          0,
-          ptr,
-          length,
-          ptr + length,
-          allocated - length
-        );
-
-        return {
-          size,
-          free,
-          parse: (source: string) =>
-            call(OP_PREPARED, source, "", ptr, length + size, handleGen),
-        };
-      } catch (error) {
-        markDead();
-        throw error;
-      }
+    if (result === undefined) {
+      throw new Error("Blood rejected the call");
     }
-  );
+
+    return result;
+  };
+
+  const pack = (thread: string) => {
+    packing = true;
+
+    try {
+      run(OP_THREAD_INDEX, "", thread);
+    } finally {
+      packing = false;
+    }
+
+    const result = packed;
+    packed = undefined;
+
+    if (!result) {
+      throw new Error("Blood rejected the thread");
+    }
+
+    return {
+      bytes: result,
+      id: Symbol("thread index"),
+    } satisfies PackedIndex;
+  };
+
+  return Object.assign(invoke, { pack }) satisfies MailWasmTransport;
 };
 
 let shared: MailWasmTransport | undefined;
@@ -353,123 +331,143 @@ interface SerializedThread {
   from?: string;
   normalized?: [at: number, rows: RenamedRows][];
   at: number;
-  confirmedFooters?: [string, number][];
+  confirmedFooters?: true;
 }
 
 type Messages = NonNullable<MailThread["index"]["messages"]>;
 
 type Normalize = (line: string) => string;
 
-const renamedRows = new WeakMap<Messages, Map<number, RenamedRows>>();
+interface KnownRows {
+  normalize: Normalize;
+  rows: RenamedRows;
+}
+
+const renamedRows = new WeakMap<Messages, Map<number, KnownRows>>();
 
 export const rememberNormalizedRows = (
   messages: Messages,
   at: number,
   lines: readonly string[],
-  normalized: readonly string[]
+  normalize: Normalize
 ) => {
-  const changed: RenamedRows = lines.flatMap((line, i) =>
+  const normalized = lines.map((line) => normalize(line));
+
+  const rows: RenamedRows = lines.flatMap((line, i) =>
     line === normalized[i]
       ? []
       : [[line, normalized[i]] satisfies RenamedRows[number]]
   );
 
-  const known = renamedRows.get(messages) ?? new Map<number, RenamedRows>();
-  known.set(at, changed);
+  const known = renamedRows.get(messages) ?? new Map<number, KnownRows>();
+  known.set(at, { normalize, rows });
   renamedRows.set(messages, known);
+
+  return { normalized, rows };
 };
 
 const rowsRenamedBy = (
   messages: Messages,
   at: number,
-  normalize: Normalize
+  normalize: Normalize | undefined
 ) => {
+  if (!normalize || !messages[at]) {
+    return [];
+  }
+
   const known = renamedRows.get(messages)?.get(at);
 
-  if (known) {
-    return known;
+  const { rows } =
+    known?.normalize === normalize
+      ? known
+      : rememberNormalizedRows(
+          messages,
+          at,
+          callHelper<string[]>("callbackLines", messages[at].body),
+          normalize
+        );
+
+  return rows.length ? [[at, rows] satisfies [number, RenamedRows]] : [];
+};
+
+type Index = MailThread["index"];
+
+interface KnownIndex {
+  packed: PackedIndex;
+  state: unknown[];
+}
+
+const packedIndexes = new WeakMap<Index, KnownIndex>();
+
+const indexState = ({ authors = [], lines = [], messages = [] }: Index) => {
+  const state: unknown[] = [authors.length, lines.length, messages.length];
+
+  state.push(...authors);
+
+  for (const rows of lines) {
+    state.push(rows, rows.length);
   }
 
-  const lines = callHelper<string[]>("callbackLines", messages[at].body);
-  rememberNormalizedRows(
-    messages,
-    at,
-    lines,
-    lines.map((line) => normalize(line))
+  for (const message of messages) {
+    const { author, body, from, id, normalizeLine, structure } = message;
+    state.push(author, body, from, id, normalizeLine, structure);
+  }
+
+  return state;
+};
+
+const packIndex = (index: Index) => {
+  const { authors, lines, messages } = index;
+  const state = indexState(index);
+  const known = packedIndexes.get(index);
+
+  if (
+    known?.state.length === state.length &&
+    known.state.every((value, i) => value === state[i])
+  ) {
+    return known.packed;
+  }
+
+  const normalized = (messages ?? []).flatMap(({ normalizeLine }, i) =>
+    rowsRenamedBy(messages ?? [], i, normalizeLine)
   );
 
-  return renamedRows.get(messages)?.get(at) ?? [];
+  const packed = sharedTransport().pack(
+    JSON.stringify({
+      index: { authors, lines, messages },
+      normalized: normalized.length ? normalized : undefined,
+    })
+  );
+
+  packedIndexes.set(index, { packed, state });
+
+  return packed;
 };
 
-const normalizedRows = ({ at, index, normalizeLine }: MailThread) => {
-  const { messages = [] } = index;
+const serializeThread = ({
+  at,
+  confirmedFooters,
+  from,
+  index,
+  normalizeLine,
+}: MailThread) => {
+  const own: SerializedThread = { at };
 
-  return messages.slice(0, at + 1).flatMap((message, i) => {
-    const normalize = i === at ? normalizeLine : message.normalizeLine;
-    const rows = normalize ? rowsRenamedBy(messages, i, normalize) : [];
-
-    return rows.length ? [[i, rows] satisfies [number, RenamedRows]] : [];
-  });
-};
-
-const serializedIndexes = new WeakMap<MailThread["index"], string>();
-
-const serializeIndex = (index: MailThread["index"]) => {
-  const known = serializedIndexes.get(index);
-
-  if (known) {
-    return known;
+  if (from !== undefined) {
+    own.from = from;
   }
 
-  const { authors, lines, mailboxes, messages, unquotedTailStarts } = index;
-
-  const text = JSON.stringify({
-    lines,
-    authors,
-    mailboxes,
-    unquotedTailStarts,
-    messages,
-  });
-
-  serializedIndexes.set(index, text);
-
-  return text;
-};
-
-const serializeThread = (entry: MailThread) => {
-  const serialized: SerializedThread = { at: entry.at };
-
-  if (entry.from !== undefined) {
-    serialized.from = entry.from;
-  }
-
-  const normalized = normalizedRows(entry);
+  const normalized = rowsRenamedBy(index.messages ?? [], at, normalizeLine);
 
   if (normalized.length) {
-    serialized.normalized = normalized;
+    own.normalized = normalized;
   }
 
-  if (entry.confirmedFooters) {
-    serialized.confirmedFooters = [...entry.confirmedFooters.entries()];
+  if (confirmedFooters) {
+    own.confirmedFooters = true;
   }
 
-  return `${JSON.stringify(serialized).slice(0, -1)},"index":${serializeIndex(entry.index)}}`;
-};
-
-const serializeOptions = <T>(options?: T) => {
-  if (!options) {
-    return "{}";
-  }
-
-  if (options instanceof Object && "thread" in options && options.thread) {
-    const rest = JSON.stringify({ ...options, thread: undefined });
-    // SAFETY: options.thread conforms to MailThread at public entry points.
-    const thread = serializeThread(options.thread as MailThread);
-
-    return `${rest.slice(0, -1)}${rest.length > 2 ? "," : ""}"thread":${thread}}`;
-  }
-
-  return JSON.stringify(options);
+  return own;
 };
 
 export const callRaw = (kind: number, source: string, rawOptions: string) =>
@@ -480,7 +478,19 @@ export const callJson = <T, O = object>(
   source: string,
   options?: O
 ) => {
-  const raw = sharedTransport()(kind, source, serializeOptions(options));
+  let json = "{}";
+  let index: PackedIndex | undefined;
+
+  if (options instanceof Object && "thread" in options && options.thread) {
+    // SAFETY: options.thread conforms to MailThread at public entry points.
+    const thread = options.thread as MailThread;
+    index = packIndex(thread.index);
+    json = JSON.stringify({ ...options, thread: serializeThread(thread) });
+  } else if (options) {
+    json = JSON.stringify(options);
+  }
+
+  const raw = sharedTransport()(kind, source, json, index);
 
   // SAFETY: Blood's Wasm dispatcher returns JSON matching the operation's schema.
   return JSON.parse(raw) as T;

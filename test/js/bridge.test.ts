@@ -78,11 +78,8 @@ const makeFaultyInstance = (mode: FaultMode, onCreate: () => void) =>
     }
   };
 
-const makeThreadContext = (from: string, priorBody: string) => ({
-  from,
-  thread: {
-    at: 1,
-    from,
+const thread = (from: string, priorBody: string) =>
+  JSON.stringify({
     index: {
       authors: ["Sender", "Sender"],
       lines: [[priorBody.toLowerCase()], ["hello."]],
@@ -91,11 +88,12 @@ const makeThreadContext = (from: string, priorBody: string) => ({
         { author: "Sender", body: "Hello.", from, id: "2" },
       ],
     },
-  },
-});
+  });
 
-describe("Wasm bridge trap recovery and prepared context safety", () => {
-  test("recovers across traps, stack overflows, stale handles, alloc/free faults, and dispose budget", () => {
+const own = (from: string) => JSON.stringify({ from, thread: { at: 1, from } });
+
+describe("Wasm bridge trap recovery and lent thread indexes", () => {
+  test("recovers across traps, stack overflows and alloc/free faults without losing an index", () => {
     const mode: FaultMode = { alloc: null, free: null, parse: null };
     let instances = 0;
 
@@ -107,70 +105,80 @@ describe("Wasm bridge trap recovery and prepared context safety", () => {
       const api = createWasmTransport(module);
       assert.equal(instances, 1);
 
-      const ctxA = api.prepare(
-        makeThreadContext("alpha@example.test", "Earlier alpha message.")
-      );
+      const alpha = api.pack(thread("alpha@example.test", "Earlier alpha."));
+
+      const parseAlpha = () =>
+        parseDoc(api(1, "Hello.", own("alpha@example.test"), alpha)).children[0]
+          ?.value;
+
+      assert.equal(parseAlpha(), "Hello.");
 
       mode.parse = "runtime";
-      assert.throws(() => api(1, "Hello.", "{}"), WebAssembly.RuntimeError);
+      assert.throws(parseAlpha, WebAssembly.RuntimeError);
       assert.equal(instances, 1);
-
-      const ctxB = api.prepare(
-        makeThreadContext("beta@example.test", "Earlier beta message.")
-      );
-
+      assert.equal(parseAlpha(), "Hello.");
       assert.equal(instances, 2);
-
-      assert.throws(() => ctxA.parse("Hello."), /invalidated by Wasm reset/u);
-      ctxA.dispose();
-
-      const resB = parseDoc(ctxB.parse("Hello."));
-      assert.equal(resB.children[0]?.value, "Hello.");
-      ctxB.dispose();
 
       mode.parse = "range";
-      assert.throws(() => api(1, "Overflow.", "{}"), RangeError);
-      assert.equal(instances, 2);
-
-      const afterOverflow = parseDoc(api(1, "Recovered.", "{}"));
+      assert.throws(parseAlpha, RangeError);
+      assert.equal(parseAlpha(), "Hello.");
       assert.equal(instances, 3);
-      assert.equal(afterOverflow.children[0]?.value, "Recovered.");
 
       mode.parse = "runtime";
       assert.throws(
-        () =>
-          api.prepare(
-            makeThreadContext("gamma@example.test", "Earlier gamma message.")
-          ),
+        () => api.pack(thread("beta@example.test", "Earlier beta.")),
         WebAssembly.RuntimeError
       );
-      assert.equal(instances, 3);
 
-      const ctxC = api.prepare(
-        makeThreadContext("gamma@example.test", "Earlier gamma message.")
-      );
-
-      assert.equal(instances, 4);
-
-      mode.free = "trap";
-      assert.throws(() => ctxC.dispose(), WebAssembly.RuntimeError);
+      const plain = parseDoc(api(1, "Recovered.", "{}"));
+      assert.equal(plain.children[0]?.value, "Recovered.");
       assert.equal(instances, 4);
 
       mode.alloc = "trap";
-      assert.throws(
-        () =>
-          api.prepare(
-            makeThreadContext("delta@example.test", "Earlier delta message.")
-          ),
-        WebAssembly.RuntimeError
-      );
+      assert.throws(parseAlpha, WebAssembly.RuntimeError);
+      assert.equal(parseAlpha(), "Hello.");
       assert.equal(instances, 5);
 
-      const afterAll = parseDoc(api(1, "Healthy again.", "{}"));
+      const others = ["b", "c", "d", "e"].map((name) =>
+        api.pack(thread(`${name}@example.test`, `Earlier ${name}.`))
+      );
+
+      for (const index of others.slice(0, 3)) {
+        api(1, "Hello.", own("x@example.test"), index);
+      }
+
+      mode.free = "trap";
+      assert.throws(
+        () => api(1, "Hello.", own("x@example.test"), others[3]),
+        WebAssembly.RuntimeError
+      );
+      assert.equal(parseAlpha(), "Hello.");
       assert.equal(instances, 6);
-      assert.equal(afterAll.children[0]?.value, "Healthy again.");
     } finally {
       WebAssembly.Instance = OriginalInstance;
     }
+  });
+
+  test("many threads reuse the same Wasm memory", () => {
+    let memory: WebAssembly.Memory | undefined;
+
+    const api = createWasmTransport(module, (value) => {
+      memory = value;
+    });
+
+    const body = "An earlier line of this conversation.\n".repeat(2000);
+    let settled = 0;
+
+    for (let i = 0; i < 120; i += 1) {
+      const index = api.pack(thread(`t${i}@example.test`, `${i} ${body}`));
+      api(1, "Hello.", own(`t${i}@example.test`), index);
+
+      if (i === 40) {
+        settled = memory?.buffer.byteLength ?? 0;
+      }
+    }
+
+    assert.ok(settled > 0);
+    assert.equal(memory?.buffer.byteLength, settled);
   });
 });

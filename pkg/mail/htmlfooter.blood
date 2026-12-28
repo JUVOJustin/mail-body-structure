@@ -109,8 +109,8 @@ priv fn footer_chunk(src: str, nodes: [Imported], i: u64, mut f: HtmlFooter, exa
     true
 }
 
-priv fn html_confirmed(src: str, nodes: [Imported], first: u64, end: u64, thread: std.json.Cursor, owner: str) -> bool {
-    if owner.is_empty() || (try thread.field("confirmedFooters")).is_err() { return false }
+priv fn html_confirmed(src: str, nodes: [Imported], first: u64, end: u64, thread: Thread, owner: str) -> bool {
+    if owner.is_empty() || (try thread.own.field("confirmedFooters")).is_err() { return false }
     let f = HtmlFooter {}
     let i = first
     while i < end {
@@ -120,18 +120,15 @@ priv fn html_confirmed(src: str, nodes: [Imported], first: u64, end: u64, thread
     confirmed_html_text(f.text.trim(),thread,owner)
 }
 
-priv fn confirmed_html_text(reference: str, thread: std.json.Cursor, owner: str) -> bool {
-    if owner.is_empty() || (try thread.field("confirmedFooters")).is_err() { return false }
-    let at = thread.u64_or("at",0) ?? return false
-    let index = thread.field("index") ?? return false
-    let messages = index.field("messages") ?? return false
+priv fn confirmed_html_text(reference: str, thread: Thread, owner: str) -> bool {
+    if owner.is_empty() || (try thread.own.field("confirmedFooters")).is_err() { return false }
     let count: u64 = 0
     for s in reference.split("\n") { if !trim_s(s).is_empty() { count += 1 } }
     if count < 3 || count > 24 { return false }
-    for _ in 0..std.num.min(at,128) {
-        let prior = (messages.next_elem() ?? .None) ?? break
-        if !std.text.eq_fold(owner_address(prior.str_or("from","") ?? ""),owner) { continue }
-        let body = prior.str_or("body","") ?? continue
+    for k in 0..std.num.min(thread.at,128) {
+        let prior = thread_mail(thread,k) ?? break
+        if !std.text.eq_fold(owner_address(mail_from(prior)),owner) { continue }
+        let body = mail_body(prior)
         let marker = body.rfind("\n-- \n") ?? continue
         if marker == 0 || ends_byte(trim_s(sub_str(body, 0, marker)), ':') { continue }
         if trim_s(from_str(body, marker+5)) == reference { return true }
@@ -168,7 +165,7 @@ priv fn html_card(text: str, rows: [Row], first: u64, end: u64, owner: str, layo
     if layout { 1 } else { 0 }
 }
 
-priv fn html_footer(src: str, mut nodes: Vec<Imported>, options: [u8]) {
+priv fn html_footer(src: str, mut nodes: Vec<Imported>, options: Options) {
     if !has_byte(src, '@') && !has_bytes(src, "://") && !src.contains("www.") && !src.contains("＠") && !src.contains("&") { return }
     let parent: u64 = 0
     let split = false
@@ -215,12 +212,12 @@ priv fn html_footer(src: str, mut nodes: Vec<Imported>, options: [u8]) {
     }
     let text = f.text.trim_end_view()
     if text.is_empty() || f.floor >= text.len() { return }
-    let opts = std.json.Cursor.new(options)
+    let opts = std.json.Cursor.new(options.json)
     let owner = lower_s(owner_address(opts.str_or("from","") ?? "").to_owned())
     if (try opts.field("thread")) is .Ok(thread) {
         if owner.is_empty() { owner = lower_s(owner_address(thread.str_or("from","") ?? "").to_owned()) }
     }
-    let doc = analyze(text, options, [])
+    let doc = analyze_shared(text, options, [])
     let n = doc.rows.len()-1
     let first = n
     let proof: u32 = 0
@@ -251,7 +248,10 @@ priv fn html_footer(src: str, mut nodes: Vec<Imported>, options: [u8]) {
     if (try opts.field("thread")) is .Ok(thread) {
         // Matching text alone cannot confirm a newly inserted image.
         if f.image > offset && proof == 0 { proof = 1 }
-        if html_confirmed(src,nodes,index,end,thread,owner) { proof = 0 }
+        let data = std.bytes.Bytes.new()
+        if (try thread.field("confirmedFooters")) is .Ok(_) && call_thread(options, mut data) is .Some(shared) {
+            if html_confirmed(src,nodes,index,end,shared,owner) { proof = 0 }
+        }
     }
     nodes[index].wrap = end
     nodes[index].proof = proof
@@ -261,7 +261,7 @@ priv fn html_footer(src: str, mut nodes: Vec<Imported>, options: [u8]) {
 test "rich html contact links corroborate a ruled sender card" {
     let source = "<p>The sample is ready.</p><hr><p>Tori Lane | Designer</p><p><a href='mailto:tori@dock.test'>Mail</a><br><a href='tel:+12025550129'>Call</a></p>"
     let out = std.bytes.Bytes.new()
-    rich_html(source,"{\"from\":\"tori@dock.test\"}",mut out)
+    rich_html(source,own_options("{\"from\":\"tori@dock.test\"}"),mut out)
     let json = out.to_str() ?? ""
     assert json.contains("\"signatureEvidence\":\"sender\"") && json.contains("The sample is ready.")
 }
@@ -269,7 +269,7 @@ test "rich html contact links corroborate a ruled sender card" {
 test "rich html a table can keep the card structure and sender evidence" {
     let source = "<p>All set.</p><hr><div>Tori Lane | Designer</div><table><tr><td>☎<td><a href='tel:+12025550129'>Call</a><tr><td>✉<td><a href='mailto:tori@dock.test'>Mail</a></table>"
     let out = std.bytes.Bytes.new()
-    rich_html(source,"{\"from\":\"tori@dock.test\"}",mut out)
+    rich_html(source,own_options("{\"from\":\"tori@dock.test\"}"),mut out)
     let json = out.to_str() ?? ""
     assert json.contains("\"signatureEvidence\":\"sender\"") && json.contains("\"tag\":\"tbody\"")
 }
@@ -277,7 +277,7 @@ test "rich html a table can keep the card structure and sender evidence" {
 test "rich html introduced contact details remain authored" {
     let source = "<p>Contact this person:</p><hr><p>Tori Lane | Designer</p><p><a href='mailto:tori@dock.test'>Mail</a><br><a href='tel:+12025550129'>Call</a></p>"
     let out = std.bytes.Bytes.new()
-    rich_html(source,"{\"from\":\"tori@dock.test\"}",mut out)
+    rich_html(source,own_options("{\"from\":\"tori@dock.test\"}"),mut out)
     let json = out.to_str() ?? ""
     assert !json.contains("\"tag\":\"signature\"") && json.contains("Contact this person:")
 }

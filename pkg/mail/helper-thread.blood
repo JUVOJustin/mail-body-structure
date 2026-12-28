@@ -256,25 +256,26 @@ priv fn make_threads(args: std.json.Cursor, mut out: std.bytes.Bytes) fails { st
     out.push_bytes("]}")
 }
 
-priv fn extends_prior(source: str, args: std.json.Cursor) -> bool {
-    if source.len() <= 12 { return false }
-    let messages = args.field("lines") ?? return false
-    let at = args.u64_or("at",0) ?? return false
-    for _ in 0..at {
-        if (messages.next_elem() ?? break) is .Some(msg) {
-            let lines = msg
-            while (lines.next_elem() ?? break) is .Some(row) {
-                let key = row.as_str() ?? continue
-                if key.is_empty() || key.len() >= source.len() || !source.starts_with(key) { continue }
-                let i = key.len()
-                while i < source.len() {
-                    let c = source.byte(i)
-                    if c == 32 && units(sub_str(source, 0, i)) >= 12 { return true }
-                    if c != 32 && c != ',' && c != ';' && c != ':' && c != 9 { break }
-                    i += 1
-                }
-            }
-        } else { break }
+// An earlier row, then only separators, then a space after at least twelve
+// units. Each separator can end the earlier row.
+priv fn extends_prior(source: str, thread: Thread) -> bool {
+    let end = source.len()
+    let least = end
+    let count: u64 = 0
+    for i in 0..end {
+        let b = source.byte(i)
+        if count >= 12 && source.is_char_boundary(i) { least = i; break }
+        if b < 128 || b >= 192 { count += 1 }
+        if b >= 240 { count += 1 }
+    }
+    let reaches = false
+    let at = end
+    while at > 1 {
+        at -= 1
+        let c = source.byte(at)
+        if c == 32 && at >= least { reaches = true }
+        else if c != 32 && c != ',' && c != ';' && c != ':' && c != 9 { reaches = false }
+        if reaches && row_before(thread,sub_str(source,0,at),thread.at) { return true }
     }
     false
 }

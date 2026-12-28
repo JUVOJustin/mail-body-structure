@@ -69,19 +69,19 @@ priv fn client_gaps(source: str, mut doc: Document) {
 
 test "original typed question inside a client container precedes the closing" {
     let p = project("<p>Hello.</p><div id='Signature'><div>Is Thursday okay?</div><div>Best regards</div><div>Tori Lane</div><div>Anchor Paint</div><div>+1 202 555 0129</div><div>tori@dock.test</div></div>")
-    let d = analyze_html(mut p,"{\"from\":\"tori@dock.test\"}")
+    let d = analyze_html(mut p,own_options("{\"from\":\"tori@dock.test\"}"))
     assert d.rows[3].kind == 1 && d.rows[4].kind == 3 && d.rows[8].proof == 0
 }
 
 test "invariant another client and reversed contacts preserve the question" {
     let p = project("<p>Hello.</p><div class='gmail_signature'><div>Is Friday okay?</div><div>Kind regards</div><div>Tori Lane</div><div>Anchor Paint</div><div>tori@dock.test</div><div>+1 202 555 0129</div></div>")
-    let d = analyze_html(mut p,"{\"from\":\"tori@dock.test\"}")
+    let d = analyze_html(mut p,own_options("{\"from\":\"tori@dock.test\"}"))
     assert d.rows[3].kind == 1 && d.rows[4].kind == 3 && d.rows[8].proof == 0
 }
 
 test "counterexample a second typed question is not contact evidence" {
     let p = project("<p>Hello.</p><div class='gmail_signature'><div>Is Thursday okay?</div><div>Can we call Tori?</div></div>")
-    let d = analyze_html(mut p,"{\"from\":\"tori@dock.test\"}")
+    let d = analyze_html(mut p,own_options("{\"from\":\"tori@dock.test\"}"))
     assert d.rows[3].kind == 1 && d.rows[4].kind == 1
 }
 

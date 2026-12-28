@@ -134,9 +134,9 @@ priv fn md_blocks(batch: md.Batch, source: str, mut parser: md.Inlines, mut r: R
     }
 }
 
-priv fn markdown_events(source: str, limited: bool, options: [u8], mut out: std.bytes.Bytes) {
+priv fn markdown_events(source: str, limited: bool, options: Options, mut out: std.bytes.Bytes) {
     let r = Rich { foot: source.len()+1, limited }
-    let config = std.json.Cursor.new(options)
+    let config = std.json.Cursor.new(options.json)
     r.remove = eq_bytes((config.str_or("suspiciousLinks", "") ?? ""), "remove")
     md_footer(source, options, mut r)
     out.push_bytes("{\"type\":\"document\",\"children\":[")
@@ -158,7 +158,7 @@ priv fn markdown_events(source: str, limited: bool, options: [u8], mut out: std.
     out.push_bytes("]}")
 }
 
-priv fn markdown_body(source: str, options: [u8], mut out: std.bytes.Bytes) {
+priv fn markdown_body(source: str, options: Options, mut out: std.bytes.Bytes) {
     let bounded = md_bounded(source)
     if bounded.is_empty() { markdown_events(source, false, options, mut out) }
     else { markdown_events(bounded, true, options, mut out) }

@@ -128,7 +128,7 @@ priv fn senderless_links(source: str, mut doc: Document) {
                 let split = find_byte(address, '@') ?? return
                 let domain = from_str(address, split+1)
                 if has_bytes(source, "](tel:") && has_bytes(source, "[![") && !has_bytes(line(source,doc.rows[last]), "](") {
-                    linked_company(source,mut doc,address,"")
+                    linked_company(source,mut doc,address,.None)
                 }
                 if image > email_link && image < end && linked_registry_panel(source,doc.rows,image,end,domain) {
                     let home = email_link+1

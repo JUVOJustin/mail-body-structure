@@ -10,19 +10,15 @@ priv fn tagline_notice(text: str) -> bool {
     has_term(ADDRESSEE_WORDS, text) && (notice_contains(text, UNAUTHORISEDTHIRDPARTY, false) || misdelivery(text))
 }
 
-priv fn tagline_history(source: str, rows: [Row], first: u64, image: u64, notice: u64, end: u64, thread: std.json.Cursor, owner: str) -> u32 {
-    let at = thread.u64_or("at", 0) ?? return 0
-    if at == 0 { return 0 }
-    let index = thread.field("index") ?? return 0
+priv fn tagline_history(source: str, rows: [Row], first: u64, image: u64, notice: u64, end: u64, thread: Thread, owner: str) -> u32 {
+    if thread.at == 0 { return 0 }
     let before = sub_str(source, rows[first].start, rows[image].start)
     let after = sub_str(source, rows[notice].start, rows[end - 1].stop)
     let logo = trim_s(row_line(source, rows, image))
     let earlier = ""
     let level: u32 = 0
-    for candidate in sender_peers(index,at,owner,true) {
-        let records = candidate.records
-        let peer = (records.next_elem() ?? .None) ?? continue
-        let body = peer.str_or("body", "") ?? continue
+    for candidate in sender_peers(thread,owner,true) {
+        let body = mail_body(candidate.mail)
         if body.len() > 262144 || body.is_empty() || source.contains(trim_s(body)) { continue }
         let start = body.find(before) ?? continue
         if start == 0 || body.byte(start - 1) != 10 { continue }
@@ -38,7 +34,7 @@ priv fn tagline_history(source: str, rows: [Row], first: u64, image: u64, notice
 }
 
 @inline(never)
-priv fn tagline_card(source: str, mut doc: Document, owner: str, options: [u8]) {
+priv fn tagline_card(source: str, mut doc: Document, owner: str, conversation: Option<Thread>) {
     if !has_bytes(source, "<http") || !has_bytes(source, "**") || (!has_bytes(source, " I ") && !has_bytes(source, " | ")) { return }
     let at = owner.rfind("@") ?? return
     let host = from_str(owner, at + 1).trim().trim_matches(">")
@@ -104,7 +100,7 @@ priv fn tagline_card(source: str, mut doc: Document, owner: str, options: [u8]) 
     while after < end && doc.rows[after].blank { after += 1 }
     let evidence: u32 = 0
     if limit > notice && after == end {
-        if (try std.json.Cursor.new(options).field("thread")) is .Ok(thread) {
+        if conversation is .Some(thread) {
             evidence = tagline_history(source, doc.rows, name, image, notice, limit, thread, owner)
         }
     }

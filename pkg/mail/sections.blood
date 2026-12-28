@@ -722,22 +722,20 @@ test "counterexample non-finite and non-numeric JSON values use fallback" {
 }
 
 priv fn analyze_with_history(source: str, options: [u8], ranges: [Range], allow_nested: bool) -> Document {
-    analyze_options(source, options, ranges, allow_nested, true)
+    analyze_options(source, own_options(options), ranges, allow_nested, true)
 }
 
-priv fn analyze_options(source: str, options: [u8], ranges: [Range], allow_nested: bool, allow_layout: bool) -> Document {
-    analyze_context(source,options,ranges,allow_nested,allow_layout,[],[])
+priv fn analyze_shared(source: str, options: Options, ranges: [Range]) -> Document {
+    analyze_options(source, options, ranges, true, true)
 }
 
-priv fn analyze_context(source: str, options: [u8], ranges: [Range], allow_nested: bool, allow_layout: bool,
-    metadata: [u8], table: [u8]) -> Document {
+priv fn analyze_options(source: str, input: Options, ranges: [Range], allow_nested: bool, allow_layout: bool) -> Document {
+    let options = input.json
     let doc = Document { rows: rows_of(source) }
-    let stream = if metadata.is_empty() { std.json.Cursor.new(options) } else { std.json.Cursor.new(metadata) }
-    let fields = parse_fields(stream)
-    let conversation: Option<std.json.Cursor> = .None
-    if fields.has_thread {
-        if (try stream.field("thread")) is .Ok(input) { conversation = .Some(input) }
-    }
+    let fields = parse_fields(std.json.Cursor.new(options))
+    let packed = std.bytes.Bytes.new()
+    let conversation: Option<Thread> = .None
+    if fields.has_thread { conversation = call_thread(input, mut packed) }
     let owner = fields.sender.clone()
     let direct = !owner.is_empty()
     let earlier = false
@@ -746,8 +744,8 @@ priv fn analyze_context(source: str, options: [u8], ranges: [Range], allow_neste
     let protected = false
     if !options.is_empty() {
         if conversation is .Some(thread) {
-            earlier = (thread.u64_or("at", 0) ?? 0) != 0
-            if owner.is_empty() { owner = lower_s(thread.str_or("from", "") ?? "") }
+            earlier = thread.at != 0
+            if owner.is_empty() { owner = lower_s(thread.own.str_or("from", "") ?? "") }
         }
         let protected_field = fields.protected ?? std.json.Cursor.new("{}")
         if saved_option(mut protected_field) is .Some(lines_in) {
@@ -797,9 +795,6 @@ priv fn analyze_context(source: str, options: [u8], ranges: [Range], allow_neste
             doc.limit = if nested { cap } else { 0 }
         }
     }
-    if !metadata.is_empty() {
-        if (try std.json.Cursor.new(options).field("thread")) is .Ok(original) { conversation = .Some(original) }
-    }
     if !allow_nested { doc.limit = 0 }
     doc.layout = layout
     introductions(source, mut doc)
@@ -807,13 +802,13 @@ priv fn analyze_context(source: str, options: [u8], ranges: [Range], allow_neste
     for r in ranges { supplied.push(r) }
     for r in supplied { apply_range(source, mut doc, r) }
     if !options.is_empty() && (!doc.headers.is_empty() || has_byte(source, '>')) {
-        if conversation is .Some(thread) { refine_thread(source, mut doc, thread,options,table) }
+        if conversation is .Some(thread) { refine_thread(source, mut doc, thread) }
     }
     signatures(source, mut doc, owner, layout)
     if layout || !owner.is_empty() { bare_card(source, mut doc, owner) }
     fold_notices(source, mut doc, owner)
     fold_marketing(source, mut doc, owner)
-    fold_logo(source, mut doc, owner, options)
+    fold_logo(source, mut doc, owner, conversation)
     contact_fields(source, mut doc, owner)
     company_boundaries(source, mut doc, owner)
     register_tail(source, mut doc)
@@ -825,7 +820,7 @@ priv fn analyze_context(source: str, options: [u8], ranges: [Range], allow_neste
     if layout { service_tail(source, mut doc, owner) }
     if layout { notification_footer(source, mut doc, owner, direct) }
     if layout { local_card(source, mut doc, owner) }
-    if layout && !owner.is_empty() { tagline_card(source, mut doc, owner, options) }
+    if layout && !owner.is_empty() { tagline_card(source, mut doc, owner, conversation) }
     if layout && !owner.is_empty() { business_card(source, mut doc, owner) }
     if layout && !options.is_empty() {
         if conversation is .Some(thread) {
