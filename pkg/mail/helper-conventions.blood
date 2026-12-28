@@ -60,13 +60,21 @@ priv fn header_forward(source: str, mail: std.json.Cursor) -> bool {
     public_header(plain_line(sub_str(s, 0, (find_byte(s, '\n') ?? s.len()))), true)
 }
 
-priv fn is_attribution(s: str, rows: [Row], at: u64) -> bool {
-    if at+1 >= rows.len() || rows[at].blank { return false }
+// The first row below an attribution, or zero without one. A client can
+// wrap the verb onto the next row, which belongs to the same introduction.
+priv fn attribution_end(s: str, rows: [Row], at: u64) -> u64 {
+    if at+1 >= rows.len() || rows[at].blank { return 0 }
     let row = rows[at]
-    if row.stop - row.start > 1200 { return false }
+    if row.stop - row.start > 1200 { return 0 }
     let label = plain_line(sub_str(s, row.start, row.stop))
-    if attribution(label, at+1) is .Some(_) { return true }
-    row.level == 0 && reply_header(s, rows, at, rows.len()-1, false) is .Some(_)
+    if attribution(label, at+1) is .Some(_) { return at+1 }
+    if row.level != 0 { return 0 }
+    if reply_header(s, rows, at, rows.len()-1, false) is .Some(h) { return h.body }
+    0
+}
+
+priv fn is_attribution(s: str, rows: [Row], at: u64) -> bool {
+    attribution_end(s,rows,at) != 0
 }
 
 priv fn starts_history(s: str) -> bool {
@@ -85,11 +93,12 @@ priv fn quote_content(s: str, mut out: std.bytes.Bytes) {
     let rows = rows_of(s)
     out.push_byte(91)
     let first = true
-    let current = is_attribution(s, rows, 0)
+    let next = attribution_end(s, rows, 0)
+    let until = next
     for i in 0..rows.len()-1 {
-        let skip = current
-        current = is_attribution(s, rows, i+1)
-        if skip || current { continue }
+        next = attribution_end(s, rows, i+1)
+        until = std.num.max(until, next)
+        if i < until { continue }
         let row = rows[i]
         let value = plain_line(sub_str(s, row.start, row.stop))
         if value.is_empty() || public_header(value, false) || quote_rule(value) { continue }
@@ -98,6 +107,24 @@ priv fn quote_content(s: str, mut out: std.bytes.Bytes) {
         std.json.push_str(mut out, value)
     }
     out.push_byte(93)
+}
+
+test "original a wrapped attribution with an escaped mailbox is not quoted content" {
+    let out = std.bytes.Bytes.new()
+    quote_content("On Tuesday, Kim &lt;kim@dock.example>  \nwrote:\n\n> Is the release approved?",mut out)
+    assert (out.to_str() ?? "") == "[\"Is the release approved?\"]"
+}
+
+test "invariant CRLF and a plain mailbox in a wrapped attribution" {
+    let out = std.bytes.Bytes.new()
+    quote_content("On Tuesday, Kim <kim@dock.example>\r\nwrote:\r\n> Is the release approved?",mut out)
+    assert (out.to_str() ?? "") == "[\"Is the release approved?\"]"
+}
+
+test "counterexample quoted text that ends with a verb keeps both rows" {
+    let out = std.bytes.Bytes.new()
+    quote_content("> The report that Kim\n> wrote:\n> Is it approved?",mut out)
+    assert (out.to_str() ?? "") == "[\"The report that Kim\",\"wrote:\",\"Is it approved?\"]"
 }
 
 priv fn mark_text(source: str, signature: str) -> str {

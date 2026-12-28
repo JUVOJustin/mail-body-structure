@@ -16,7 +16,7 @@ priv fn recurring(source: str, mut doc: Document, thread: std.json.Cursor, owner
     let current = index.field("messages") ?? return
     for _ in 0..at { let _skip = (current.next_elem() ?? .None) ?? return }
     let message = (current.next_elem() ?? .None) ?? return
-    let author = message.str_or("author", "") ?? return
+    let author = author_name(message.str_or("author", "") ?? return)
     if author.is_empty() || author.len() > 160 { return }
     let mailbox = logo_mailbox(message.str_or("from", "") ?? "")
     if !owner.is_empty() && !mailbox.is_empty() && owner_address(owner) != lower_s(mailbox) { return }

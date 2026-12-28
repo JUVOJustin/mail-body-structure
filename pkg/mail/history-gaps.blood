@@ -21,6 +21,25 @@ test "counterexample a ruled boundary closes the deeper quoted mail" {
     assert text.contains("\"value\":\"___\\nAnswer.\"")
 }
 
+test "original an empty parent marker opens the parent's signature" {
+    let text = test_nested("Fine.\n\nOn Monday, Kim wrote:\n> Is Friday fine?\n>\n> On Sunday, Lee wrote:\n>> Which day?\n>\n> -- \n> Kim")
+    assert text.contains("\"value\":\">> Which day?\\n\"")
+    assert text.contains("\"value\":\">\\n> -- \\n> Kim\"")
+}
+
+test "invariant an empty parent marker with CRLF opens a resumed message" {
+    let text = test_nested("Fine.\r\n\r\nOn Monday, Kim wrote:\r\n> Is Friday fine?\r\n>\r\n> On Sunday, Lee wrote:\r\n>> Which day?\r\n>\r\n> I will call tomorrow.")
+    assert text.contains("\"value\":\">> Which day?\\r\\n\"")
+    assert text.contains("\"value\":\">\\r\\n> I will call tomorrow.\"")
+}
+
+test "counterexample an empty deeper or final marker stays in the deeper mail" {
+    let text = test_nested("Fine.\n\nOn Monday, Kim wrote:\n> Is Friday fine?\n>\n> On Sunday, Lee wrote:\n>> Which day?\n>>\n> I will call tomorrow.")
+    assert text.contains("\"value\":\">> Which day?\\n>>\\n\"")
+    let tail = test_nested("Fine.\n\nOn Monday, Kim wrote:\n> Is Friday fine?\n>\n> On Sunday, Lee wrote:\n>> Which day?\n>\n>")
+    assert tail.contains("\"value\":\">> Which day?\\n>\\n>\"")
+}
+
 // Match the normalized text used for quote depth. A presentation-only row
 // has no text to resume the parent, but a formatting rule is significant.
 priv fn history_gap(source: str, row: Row) -> bool {

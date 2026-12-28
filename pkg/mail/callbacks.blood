@@ -3,7 +3,11 @@ namespace mail
 // Callers may supply format-specific callbacks. Blood chooses which
 // rows and boundaries to ask about, including the fallback after a veto.
 // The binding runs only the caller's function and returns its answer.
-priv fn adapter_rows(source: str, doc: Document, request: str, at: u64, mut out: std.bytes.Bytes) {
+//
+// One analysis answers as much as possible. A request can carry the rows for
+// the image question, whose answers never change a kind, and the document that
+// results when the caller agrees. Most mails then need a single call.
+priv fn adapter_rows(source: str, doc: Document, request: str, at: u64, images: bool, mut out: std.bytes.Bytes) {
     out.push_bytes("{\"request\":")
     std.json.push_str(mut out, request)
     if eq_bytes(request, "canSplit") { prop(mut out, "slot", if at == 1 { "decision" } else { "finalDecision" }) }
@@ -19,7 +23,28 @@ priv fn adapter_rows(source: str, doc: Document, request: str, at: u64, mut out:
         let row = doc.rows[std.num.min(i, n - 1)]
         out.push_str(match row.kind { 2 => "\"quote\"", 3 => "\"signature\"", _ => "\"message\"" })
     }
-    out.push_bytes("]}")
+    out.push_byte(93)
+    if images { image_rows(source,doc,mut out) }
+    if eq_bytes(request, "canSplit") { proposed(source,doc,mut out) }
+    out.push_byte(125)
+}
+
+priv fn image_rows(source: str, doc: Document, mut out: std.bytes.Bytes) {
+    out.push_bytes(",\"images\":[")
+    let first = true
+    for i in 0..doc.rows.len()-1 {
+        let r = doc.rows[i]
+        if r.kind == 2 || r.opaque || r.level != 0 || r.intro != 0 { continue }
+        if !first { out.push_byte(44) }
+        first = false
+        std.json.push_str(mut out, trim_s(line(source, r)))
+    }
+    out.push_byte(93)
+}
+
+priv fn proposed(source: str, doc: Document, mut out: std.bytes.Bytes) {
+    out.push_bytes(",\"document\":")
+    document(source, doc, plain_links(source, doc), mut out)
 }
 
 priv fn adapt_text(source: str, options: [u8], mut out: std.bytes.Bytes) {
@@ -27,18 +52,10 @@ priv fn adapt_text(source: str, options: [u8], mut out: std.bytes.Bytes) {
     let retry = !(opts.bool_or("decision", true) ?? true)
     let doc = analyze_options(source, options, [], true, !retry)
     let n = doc.rows.len() - 1
+    // An image can only confirm a signature that its layout suggests.
+    let images = false
     if opts.bool_or("images", false) ?? false {
-        out.push_bytes("{\"request\":\"isFooterImage\",\"lines\":[")
-        let first = true
-        for i in 0..n {
-            let r = doc.rows[i]
-            if r.kind == 2 || r.opaque || r.level != 0 || r.intro != 0 { continue }
-            if !first { out.push_byte(44) }
-            first = false
-            std.json.push_str(mut out, trim_s(line(source, r)))
-        }
-        out.push_bytes("]}")
-        return
+        for i in 0..n { if doc.rows[i].kind == 3 && doc.rows[i].proof != 0 && doc.rows[i].proof != 4 { images = true; break } }
     }
     if (try opts.field("footerImages")) is .Ok(values) {
         let images = values
@@ -52,9 +69,10 @@ priv fn adapt_text(source: str, options: [u8], mut out: std.bytes.Bytes) {
             if start == n { start = i }
             if !image && (answer.as_bool() ?? false) && !r.blank {
                 image = true
-                for j in start..i { doc.rows[j].proof = 0 }
+                for j in start..i { if doc.rows[j].proof != 4 { doc.rows[j].proof = 0 } }
             }
-            if image { doc.rows[i].proof = 0 }
+            // The sender's own card stays readable with or without a logo.
+            if image && doc.rows[i].proof != 4 { doc.rows[i].proof = 0 }
         }
     }
     if (try opts.field("refined")) is .Ok(values) {
@@ -72,15 +90,15 @@ priv fn adapt_text(source: str, options: [u8], mut out: std.bytes.Bytes) {
             doc.rows[i].boundary = false
         }
         if (try opts.field("thread")) is .Ok(thread) { identify_partial(source,mut doc,thread) }
-    } else if (opts.bool_or("refine",false) ?? false) && doc.unmatched > 0 {
-        adapter_rows(source,doc,"refineQuotedFooter",doc.unmatched,mut out)
+    } else if (opts.bool_or("refine",false) ?? false) && doc.unmatched+doc.review > 0 {
+        adapter_rows(source,doc,"refineQuotedFooter",std.num.max(doc.unmatched,doc.review),images,mut out)
         return
     }
     if opts.bool_or("extend", false) ?? false {
         let from = opts.u64_or("after", 1) ?? 1
         for i in from..n {
             if doc.rows[i-1].kind == 3 && doc.rows[i].kind == 1 && !doc.rows[i].opaque {
-                adapter_rows(source, doc, "contactExtensionEnd", i, mut out)
+                adapter_rows(source, doc, "contactExtensionEnd", i, images, mut out)
                 return
             }
         }
@@ -111,9 +129,16 @@ priv fn adapt_text(source: str, options: [u8], mut out: std.bytes.Bytes) {
                 for i in 0..n { doc.rows[i].kind = 1; doc.rows[i].proof = 0; doc.rows[i].boundary = false; doc.rows[i].intro = 0 }
             }
         } else {
-            adapter_rows(source, doc, "canSplit", if eq_bytes(slot, "decision") { 1 } else { 0 }, mut out)
+            adapter_rows(source, doc, "canSplit", if eq_bytes(slot, "decision") { 1 } else { 0 }, images, mut out)
             return
         }
+    }
+    if images {
+        out.push_bytes("{\"request\":\"isFooterImage\"")
+        image_rows(source,doc,mut out)
+        proposed(source,doc,mut out)
+        out.push_byte(125)
+        return
     }
     document(source, doc, plain_links(source, doc), mut out)
 }

@@ -1,0 +1,383 @@
+namespace mail
+
+// A signature that only its layout suggests stays visible the first time.
+// The same row may fold once an earlier mail from this mailbox showed it.
+// A new row in a known card must reach the reader. Recurrence without such
+// a showing only confirms that the block is a signature.
+
+priv fn row_key(raw: str) -> str {
+    let v = raw.trim()
+    if v.is_empty() || v.len() > 600 || has_bytes(v, "cid:") || has_bytes(v, "~~") { return "" }
+    if has_bytes(v, "![") || !has_byte(v, '[') { return v }
+    let split = find_bytes(v, "](") ?? return ""
+    if !starts_byte(v, '[') || !ends_byte(v, ')') { return v }
+    let label = sub_str(v, 1, split)
+    let target = sub_str(v, split+2, v.len()-1).to_owned().trim_matches("<").trim_matches(">")
+    // A link that prints its own target reads like the bare address.
+    if target == label || target == "http://${label}" || target == "http://${label}/" || target == "mailto:${label}" { return label.trim() }
+    v
+}
+
+priv struct EarlierCards {
+    shown: Set<str> = Set.new<str>()
+    labels: Set<str> = Set.new<str>()
+    first: str = ""
+    found: bool = false
+}
+
+// Read the closing rows of earlier mails by the ordinary rules, without a
+// thread. Rows under a delimiter or stored client markup were not shown.
+priv fn earlier_cards(source: str, thread: std.json.Cursor, owner: str, anchor: str) -> EarlierCards {
+    let cards = EarlierCards {}
+    let at = thread.u64_or("at",0) ?? return cards
+    let index = thread.field("index") ?? return cards
+    let read: u64 = 0
+    for peer in sender_peers(index,at,owner,true) {
+        if peer.at >= at || read == 4 { continue }
+        let records = peer.records
+        let item = (records.next_elem() ?? .None) ?? continue
+        if thread_address(item.str_or("from","") ?? "") != thread_address(owner) { continue }
+        let body = item.str_or("body","") ?? continue
+        if body.len() > 65536 || body == source || !body.contains(anchor) { continue }
+        read += 1
+        let marked = false
+        if (try item.field("structure")) is .Ok(value) { marked = !((value.kind() ?? continue) is .Null) }
+        let options = std.bytes.Bytes.new()
+        options.push_byte(123)
+        options.push_bytes("\"from\":")
+        std.json.push_str(mut options,owner)
+        if marked {
+            options.push_bytes(",\"structure\":")
+            options.push_bytes((item.field("structure") ?? continue).raw() ?? continue)
+        }
+        options.push_byte(125)
+        let doc = analyze(body,options.view_of(),[])
+        let opens = true
+        for i in 0..doc.rows.len()-1 {
+            let row = doc.rows[i]
+            if row.kind == 2 { break }
+            if row.blank || row.kind != 3 { continue }
+            let raw = trim_s(line(body,row))
+            let _ = cards.labels.insert(link_labels(raw))
+            if row.proof == 1 || row.proof == 4 {
+                let key = row_key(raw)
+                if !key.is_empty() { let _ = cards.shown.insert(key.clone()) }
+                if opens && !signoff(raw) {
+                    if cards.first.is_empty() { cards.first = key }
+                    opens = false
+                }
+            }
+            cards.found = true
+        }
+    }
+    cards
+}
+
+// The author can type the own card as an answer, below a heading or a
+// request for it. Such a repeated card is known but must stay readable.
+priv fn asked_card(source: str, rows: [Row], first: u64) -> bool {
+    if closing_kind(plain_line(line(source,rows[first]))) != 0 { return false }
+    let above = layout_trim(rows,0,first)
+    if above == 0 || rows[above-1].kind != 1 { return false }
+    let lead = trim_s(line(source,rows[above-1]))
+    if lead.len() > 80 { return false }
+    if ends_byte(lead, ':') || ends_bytes(lead, "：") { return true }
+    // Up to three words without a sentence can be a heading for the card.
+    let lower = lead.byte(0) >= 'a' && lead.byte(0) <= 'z'
+    if !lower && short_field(lead,3) && !authored(lead) && !ends_byte(lead, ',') && !inline_image(lead) { return true }
+    card_question(lead) || (has_term(LEADIN_WORDS, lower_s(lead)) && !speech(lead))
+}
+
+priv fn separator_row(v: str) -> bool {
+    for i in 0..v.len() {
+        let c = v.byte(i)
+        if c != '-' && c != '_' && c != '=' && c != '*' && c != 92 && c != 32 { return false }
+    }
+    v.len() >= 3
+}
+
+priv fn new_row(raw: str, cards: EarlierCards) -> bool {
+    !raw.is_empty() && !has_bytes(raw, "![") && !legal_row(raw) && !notice(raw) && !cards.labels.contains(link_labels(raw))
+}
+
+@inline(never)
+priv fn shown_rows(source: str, mut doc: Document, thread: std.json.Cursor, owner: str) {
+    let end: u64 = 0
+    let n = doc.rows.len()-1
+    while end < n && doc.rows[end].kind != 2 && doc.rows[end].intro == 0 && doc.rows[end].level == 0 && !doc.rows[end].opaque { end += 1 }
+    let limit = layout_trim(doc.rows,0,end)
+    if limit < 3 || doc.rows[limit-1].kind != 3 { return }
+    let first = limit
+    let inferred = false
+    while first > 0 && (doc.rows[first-1].kind == 3) {
+        first -= 1
+        if doc.rows[first].proof == 1 || doc.rows[first].proof == 4 { inferred = true }
+        if signature_delimiter(sub_str(source, doc.rows[first].start, doc.rows[first].stop)) { return }
+    }
+    while first < limit && doc.rows[first].blank { first += 1 }
+    if first < 2 || limit-first > 40 || limit-first < 3 { return }
+    let anchor = ""
+    // A short row below the last contact field can be typed, even when the
+    // sender has typed the same words before.
+    let fields = first
+    let reached = false
+    let ended = false
+    let host = from_str(owner, find_byte(owner, '@') ?? 0)
+    for i in first..limit {
+        let v = trim_s(line(source,doc.rows[i]))
+        let address = mail_row(plain_line(v))
+        // A card with another organization's mailbox is not the sender's.
+        if !address.is_empty() && !address.ends_with(host) { return }
+        if anchor.is_empty() && telephone(v) { anchor = v.to_owned() }
+        if v.is_empty() || ended { continue }
+        let channel = telephone(v) || site_row(v) || !address.is_empty()
+        if channel { reached = true }
+        if channel || (postal_locality(v) && !reached) || legal_row(v) || notice(v) || inline_image(v) || company_rule(v) ||
+            (starts_byte(v, '[') && ends_byte(v, ')')) || separator_row(v) { fields = i+1 }
+        else if reached && !company(v) && !lf_street(v) { ended = true }
+    }
+    if anchor.is_empty() { return }
+    if asked_card(source,doc.rows,first) {
+        for i in first..limit { if doc.rows[i].proof == 0 { doc.rows[i].proof = 3 } }
+        return
+    }
+    if !inferred { return }
+    let cards = earlier_cards(source,thread,owner,anchor)
+    if !cards.found { return }
+    let opening = trim_s(line(source,doc.rows[first]))
+    let signed = closing_kind(opening) == 1 || closing_kind(opening) == 2
+    let total: u64 = 0
+    let shown: u64 = 0
+    let labels: u64 = 0
+    // Rows that other evidence already told apart keep their own reading.
+    let uniform = true
+    for i in first..limit {
+        if doc.rows[i].blank { continue }
+        if doc.rows[i].proof != 1 { uniform = false }
+        let raw = trim_s(line(source,doc.rows[i]))
+        total += 1
+        let key = row_key(raw)
+        if !key.is_empty() && cards.shown.contains(key) { shown += 1 }
+        if cards.labels.contains(link_labels(raw)) { labels += 1 }
+    }
+    let above = layout_trim(doc.rows,0,first)
+    let lead = if above > 0 { trim_s(line(source,doc.rows[above-1])) } else { trim_s("") }
+    // A label, a request or a short answer above an unsigned card can ask
+    // for exactly these rows. Only the closing separates them from a reply.
+    let framed = signed || (row_key(opening) == cards.first && authored(lead) && !objection_reason(lead).contains("introduced") &&
+        !notice_request(lower_s(lead)) && !card_question(lead) &&
+        !has_term(LEADIN_WORDS, lower_s(lead)) && !has_term(REFERRAL_WORDS, lower_s(lead)))
+    if !framed || ends_byte(lead, ':') || ends_bytes(lead, "：") { return }
+    if shown*4 >= total*3 {
+        for i in first..limit {
+            if doc.rows[i].blank { continue }
+            let key = row_key(trim_s(line(source,doc.rows[i])))
+            let known = !key.is_empty() && cards.shown.contains(key)
+            if known { if uniform && i < fields && doc.rows[i].proof == 1 { doc.rows[i].proof = 0 } }
+            else if doc.rows[i].proof == 0 && new_row(trim_s(line(source,doc.rows[i])),cards) { doc.rows[i].proof = 1 }
+        }
+    } else if uniform && labels == total {
+        for i in first..limit { if doc.rows[i].proof == 1 { doc.rows[i].proof = 3 } }
+    }
+}
+
+// A closing, the author's name and up to two identity rows can end several
+// mails without any contact. The author label and an identical ending in
+// another mail confirm the first two rows. Later rows remain visible.
+@inline(never)
+priv fn repeated_name(source: str, mut doc: Document, thread: std.json.Cursor) {
+    let end: u64 = 0
+    let n = doc.rows.len()-1
+    while end < n && doc.rows[end].kind != 2 && doc.rows[end].intro == 0 && doc.rows[end].level == 0 && !doc.rows[end].opaque { end += 1 }
+    if end < n && doc.rows[end].kind != 2 { return }
+    end = layout_trim(doc.rows,0,end)
+    if end < 4 { return }
+    let at = thread.u64_or("at",0) ?? return
+    let index = thread.field("index") ?? return
+    let messages = index.field("messages") ?? return
+    let current = messages.index(at) ?? return
+    let author = lower_s(author_name(current.str_or("author","") ?? ""))
+    if author.is_empty() { return }
+    for start in end-std.num.min(end,4)..end-2 {
+        if start == 0 || doc.rows[start].blank || closing_kind(plain_line(line(source,doc.rows[start]))) != 1 { continue }
+        let above = layout_trim(doc.rows,0,start)
+        if above == 0 { return }
+        let lead = trim_s(line(source,doc.rows[above-1]))
+        if ends_byte(lead, ':') || ends_bytes(lead, "：") { return }
+        let name = lower_s(plain_line(line(source,doc.rows[start+1])))
+        if name != author && (has_byte(author, ' ') || !name.starts_with("${author} ")) { return }
+        for i in start+1..end {
+            let v = plain_line(line(source,doc.rows[i]))
+            if !personal_name(v) && !company(v) && !team_label(v) { return }
+        }
+        let suffix = sub_str(source, doc.rows[start].start, doc.rows[end-1].stop).to_owned().replace("\r","")
+        for peer in sender_peers(index,at,"",false) {
+            let records = peer.records
+            let item = (records.next_elem() ?? .None) ?? continue
+            let body = item.str_or("body","") ?? continue
+            if body.len() > 262144 || body == source { continue }
+            let text = body.replace("\r","").trim()
+            if !text.ends_with(suffix) || text.len() == suffix.len() || text.byte(text.len()-suffix.len()-1) != 10 { continue }
+            for i in start..end {
+                doc.rows[i].kind = 3
+                doc.rows[i].proof = if i < start+2 { 0 } else { 1 }
+            }
+            return
+        }
+        return
+    }
+}
+
+// With a known sender, a card without any mailbox but with a postal address
+// identifies nobody for certain. The first showing must stay visible.
+@inline(never)
+priv fn unproven_card(source: str, mut doc: Document) {
+    let n = doc.rows.len()-1
+    let end: u64 = 0
+    while end < n && doc.rows[end].kind != 2 && doc.rows[end].intro == 0 { end += 1 }
+    let limit = layout_trim(doc.rows,0,end)
+    let first = limit
+    let locality = false
+    let phone = false
+    let site = false
+    while first > 0 && doc.rows[first-1].kind == 3 && doc.rows[first-1].proof == 0 && !doc.rows[first-1].opaque {
+        first -= 1
+        let v = trim_s(line(source,doc.rows[first]))
+        if has_byte(v, '@') || signature_delimiter(v) || legal_row(v) || notice(v) { return }
+        if postal_locality(v) { locality = true }
+        if site_row(v) { site = true }
+        if telephone(v) { phone = true }
+    }
+    if limit < first+5 || !locality || !phone || !site || closing_kind(line(source,doc.rows[first]).trim()) == 0 { return }
+    for i in first..limit { doc.rows[i].proof = 1 }
+}
+
+// A closing and a name directly above a delimiter are a second, weaker
+// part. Only the delimiter confirms the rows below it.
+@inline(never)
+priv fn closing_above_delimiter(source: str, mut doc: Document) {
+    let n = doc.rows.len()-1
+    for i in 3..n+1 {
+        let last = i == n || doc.rows[i].kind == 2 || doc.rows[i].intro != 0
+        if !last {
+            let row = doc.rows[i]
+            if row.kind != 3 || row.blank || !signature_delimiter(sub_str(source, row.start, row.stop)) { continue }
+        }
+        let first = i
+        let count: u64 = 0
+        while first > 0 && !doc.rows[first-1].opaque && (doc.rows[first-1].blank || (doc.rows[first-1].kind == 3 && doc.rows[first-1].proof == 0)) {
+            first -= 1
+            if !doc.rows[first].blank { count += 1 }
+        }
+        while first < i && doc.rows[first].blank { first += 1 }
+        if first == 0 || count != 2 || closing_kind(plain_line(line(source,doc.rows[first]))) == 0 { return }
+        // At the end of the mail, only a gap below the closing leaves the
+        // name open. A tight closing with the sender's name is confirmed.
+        if last && !doc.rows[first+1].blank { return }
+        for j in first..i { doc.rows[j].proof = 1 }
+        return
+    }
+}
+
+test "original a closing above a delimited card stays visible the first time" {
+    assert card_kinds("The crates arrived.\n\nKind regards\n\nMira Linden\n\n--\nLinden Works\nMill Lane 3","{\"from\":\"mira@linden.example\"}") == "MLLSSS"
+}
+
+test "invariant a tight closing above the delimiter with CRLF" {
+    assert card_kinds("The crates arrived.\r\n\r\nKind regards\r\nMira Linden\r\n-- \r\nLinden Works\r\nMill Lane 3","{\"from\":\"mira@linden.example\"}") == "MLLSSS"
+}
+
+test "counterexample a closing below the delimiter belongs to its card" {
+    assert card_kinds("The crates arrived.\n\n--\nKind regards\nMira Linden\nLinden Works","{\"from\":\"mira@linden.example\"}") == "MSSSS"
+}
+
+priv fn push_message(mut out: std.bytes.Bytes, body: str, from: str, author: str) {
+    out.push_bytes("{\"author\":")
+    std.json.push_str(mut out,author)
+    out.push_bytes(",\"from\":")
+    std.json.push_str(mut out,from)
+    out.push_bytes(",\"body\":")
+    std.json.push_str(mut out,body)
+    out.push_byte(125)
+}
+
+priv fn thread_kinds(current: str, earlier: str, from: str, author: str) -> str {
+    let options = std.bytes.Bytes.new()
+    options.push_bytes("{\"thread\":{\"at\":1,\"from\":")
+    std.json.push_str(mut options,from)
+    options.push_bytes(",\"index\":{\"lines\":[],\"messages\":[")
+    push_message(mut options,earlier,from,author)
+    options.push_byte(44)
+    push_message(mut options,current,from,author)
+    options.push_bytes("]}}}")
+    let doc = analyze(current,options.view_of(),[])
+    let out = ""
+    for i in 0..doc.rows.len()-1 {
+        let row = doc.rows[i]
+        if !row.blank { out.push(if row.kind == 1 { "M" } else if row.kind == 2 { "Q" } else if row.proof == 0 { "S" } else if row.proof == 3 { "R" } else { "L" }) }
+    }
+    out
+}
+
+test "original a new row in a card that was shown before stays visible" {
+    let old = "Please check the invoice.\n\nKind regards\nMira Linden\nLinden Works\nMill Lane 3\n12345 Newtown\nTel. +49 30 0000 0002\nwww.linden.example"
+    let now = "The crates arrived.\n\nKind regards\nMira Linden\nLinden Works\nEntrance by the yard\nMill Lane 3\n12345 Newtown\nTel. +49 30 0000 0002\nwww.linden.example"
+    assert card_kinds(old,"{\"from\":\"mira@linden.example\"}") == "MLLLLLLL"
+    assert thread_kinds(now,old,"mira@linden.example","Mira Linden") == "MSSSLSSSS"
+}
+
+test "invariant blank rows, CRLF and a linked site repeat the shown card" {
+    let old = "Please check the invoice.\r\n\r\nKind regards\r\n\r\nMira Linden\r\n\r\nLinden Works\r\n\r\nTel. +49 30 0000 0002\r\n\r\n[www.linden.example](http://www.linden.example)"
+    let now = old.replace("Please check the invoice.","The crates arrived.")
+    assert thread_kinds(now,old,"mira@linden.example","incoming\x00Mira Linden") == "MSSSSS"
+}
+
+test "counterexample a request for the address keeps the known rows visible" {
+    let old = "Please check the invoice.\n\nMira Linden\nLinden Works\n12345 Newtown\nTel. +49 30 0000 0002\nwww.linden.example"
+    let now = old.replace("Please check the invoice.","Please ship it to our office:")
+    assert !thread_kinds(now,old,"mira@linden.example","Mira Linden").contains("S")
+}
+
+test "counterexample a repeated short answer below the card stays visible" {
+    let old = "Page one is fine.\n\nAda Lind\n\nQuarry Tools\n\nTel. +49 30 5550100\n\nwww.quarry.example\n\nWill do"
+    let now = old.replace("Page one is fine.","Page two has a typo.")
+    let seen = thread_kinds(now,old,"ada.lind@quarry.example","Ada Lind")
+    assert !seen.ends_with("S") && !seen.ends_with("R")
+}
+
+test "counterexample another person's card repeats without folding" {
+    let old = "Page one is fine.\n\nKind regards\n\nSam Low\n\nLow Chairs Ltd\n\nsam@low-chairs.example\n\n+44 20 5550100"
+    let now = old.replace("Page one is fine.","Page two has a typo.")
+    assert !thread_kinds(now,old,"ada.lind@quarry.example","Ada Lind").contains("S")
+}
+
+test "original a known card typed below its request stays readable" {
+    let old = "Page one is fine.\n\nAda Lind\n\nQuarry Tools\n\n40210 Northport\n\nTel. +49 30 5550100\n\nwww.quarry.example"
+    let now = old.replace("Page one is fine.","Send it here.")
+    assert !thread_kinds(now,old,"ada.lind@quarry.example","Ada Lind").contains("S")
+}
+
+test "original a card with another link target recurs without folding" {
+    let old = "The crates arrive on Monday.\n\nAda Lind\nTel. +49 30 5550100\n[quarry.example](https://quarry.example/?ref=mail)"
+    let now = "The invoice follows.\n\nAda Lind\nTel. +49 30 5550100\n[quarry.example](https://quarry.example)"
+    assert thread_kinds(now,old,"ada.lind@quarry.example","Ada Lind") == "MRRR"
+}
+
+test "original an author repeats a closing, a name and a team" {
+    let old = "Another question.\nKind regards\nKim Example\nExample Team"
+    let now = "My answers are below.\nKind regards\nKim Example\nExample Team\n\nOn Monday, Lee wrote:\n> Which form?"
+    assert thread_kinds(now,old,"","incoming\x00Kim") == "MSSLQQ"
+}
+
+test "invariant the repeated closing with CRLF at the end of the mail" {
+    let old = "Another question.\r\nKind regards\r\nKim Example\r\nExample Team"
+    let now = "My answers are below.\r\nKind regards\r\nKim Example\r\nExample Team"
+    assert thread_kinds(now,old,"","Kim") == "MSSL"
+}
+
+test "counterexample a changed name or another author does not repeat a closing" {
+    let old = "Another question.\nKind regards\nKim Example\nExample Team"
+    let now = "My answers are below.\nKind regards\nKim Sample\nExample Team"
+    assert !thread_kinds(now,old,"","Kim").contains("S")
+    assert !thread_kinds("Mine.\nKind regards\nKim Example\nExample Team",old,"","Lee").contains("S")
+}

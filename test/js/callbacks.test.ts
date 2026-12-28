@@ -9,6 +9,9 @@ import {
   parseEmailBody,
 } from "../../dist/index.js";
 
+const normalizeLine = (line: string) =>
+  line.replaceAll(/!\[[^\]]*\]\([^)]*\)/gu, "#picture");
+
 describe("JS callback boundaries across Wasm", () => {
   test("renderElement supports replacement, renderChildren, and renderDefault fallback", () => {
     const doc = parseHtmlMailBody(
@@ -140,6 +143,71 @@ describe("JS callback boundaries across Wasm", () => {
     });
 
     assert.equal(refined, true);
+  });
+
+  test("a footer image keeps its answer when canSplit is asked in the same call", () => {
+    const source =
+      "Please review.\n\nKind regards\nAda Lind\nQuarry Tools\n![logo](https://files.example/logo.png)";
+
+    const kindsFor = (image: boolean) =>
+      parseEmailBody(source, {
+        canSplit: (lines, kinds) => {
+          assert.equal(lines.length, 6);
+          assert.equal(kinds.length, 6);
+
+          return true;
+        },
+        isFooterImage: (line) => image && line.startsWith("![logo]"),
+      });
+
+    for (const { children } of [kindsFor(true), kindsFor(false)]) {
+      assert.equal(children.map(({ value }) => value).join(""), source);
+    }
+
+    assert.deepEqual(kindsFor(false).children, parseEmailBody(source).children);
+  });
+
+  test("normalizeLine reaches the comparison of a quoted copy and keeps offsets", () => {
+    const reply = [
+      "Fine.",
+      "From: Ada <ada@quarry.example>",
+      "Sent: Friday",
+      "The first draft: ![image001.png](/files/2)",
+      "Labels follow.",
+      "Approval is open.",
+    ].join("\r\n");
+
+    const messages = [
+      {
+        author: "Ada",
+        body: "The first draft: ![image1.png](/files/1)\nLabels follow.\nApproval is open.",
+        from: "ada@quarry.example",
+        id: "sent",
+      },
+      { author: "Pip", body: reply, from: "pip@harbor.example", id: "reply" },
+    ];
+
+    const parsed = parseEmailBody(reply, {
+      thread: createMailThreads(
+        messages.map((message) => ({ ...message, normalizeLine }))
+      ).get("reply"),
+    });
+
+    assert.deepEqual(
+      parsed.children.map(({ type }) => type),
+      ["message", "quote"]
+    );
+    assert.equal(parsed.children[1].value, reply.slice(7));
+
+    const distinct = parseEmailBody(reply, {
+      thread: createMailThreads(messages).get("reply"),
+    });
+
+    assert.ok(
+      distinct.children.some(
+        ({ type, value }) => type === "message" && value.includes("image001")
+      )
+    );
   });
 
   test("normalizeLine and isSignatureElement invoke caller callbacks", () => {

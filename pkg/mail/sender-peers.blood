@@ -1,5 +1,13 @@
 namespace mail
 
+// An author label can carry a direction before its name, separated by a
+// control character. Only the name can appear in the mail itself.
+priv fn author_name(raw: str) -> str {
+    let start = raw.len()
+    while start > 0 && raw.byte(start-1) >= 32 { start -= 1 }
+    trim_s(from_str(raw, start)).to_owned()
+}
+
 // Retain the eight nearest matching records without copying their bodies.
 // At equal distance the earlier message comes first. A mailbox disagreement
 // is decisive even if both headers use the same display name.

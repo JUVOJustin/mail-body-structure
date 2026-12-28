@@ -347,51 +347,113 @@ export const sharedTransport = () => {
   return shared;
 };
 
+type RenamedRows = [raw: string, normalized: string][];
+
 interface SerializedThread {
   from?: string;
+  normalized?: [at: number, rows: RenamedRows][];
   at: number;
   confirmedFooters?: [string, number][];
-  index: {
-    lines: readonly (readonly string[])[];
-    authors: readonly (string | undefined)[];
-    mailboxes?: readonly (string | undefined)[];
-    unquotedTailStarts?: readonly number[];
-    messages?: MailThread["index"]["messages"];
-  };
 }
 
+type Messages = NonNullable<MailThread["index"]["messages"]>;
+
+type Normalize = (line: string) => string;
+
+const renamedRows = new WeakMap<Messages, Map<number, RenamedRows>>();
+
+export const rememberNormalizedRows = (
+  messages: Messages,
+  at: number,
+  lines: readonly string[],
+  normalized: readonly string[]
+) => {
+  const changed: RenamedRows = lines.flatMap((line, i) =>
+    line === normalized[i]
+      ? []
+      : [[line, normalized[i]] satisfies RenamedRows[number]]
+  );
+
+  const known = renamedRows.get(messages) ?? new Map<number, RenamedRows>();
+  known.set(at, changed);
+  renamedRows.set(messages, known);
+};
+
+const rowsRenamedBy = (
+  messages: Messages,
+  at: number,
+  normalize: Normalize
+) => {
+  const known = renamedRows.get(messages)?.get(at);
+
+  if (known) {
+    return known;
+  }
+
+  const lines = callHelper<string[]>("callbackLines", messages[at].body);
+  rememberNormalizedRows(
+    messages,
+    at,
+    lines,
+    lines.map((line) => normalize(line))
+  );
+
+  return renamedRows.get(messages)?.get(at) ?? [];
+};
+
+const normalizedRows = ({ at, index, normalizeLine }: MailThread) => {
+  const { messages = [] } = index;
+
+  return messages.slice(0, at + 1).flatMap((message, i) => {
+    const normalize = i === at ? normalizeLine : message.normalizeLine;
+    const rows = normalize ? rowsRenamedBy(messages, i, normalize) : [];
+
+    return rows.length ? [[i, rows] satisfies [number, RenamedRows]] : [];
+  });
+};
+
+const serializedIndexes = new WeakMap<MailThread["index"], string>();
+
+const serializeIndex = (index: MailThread["index"]) => {
+  const known = serializedIndexes.get(index);
+
+  if (known) {
+    return known;
+  }
+
+  const { authors, lines, mailboxes, messages, unquotedTailStarts } = index;
+
+  const text = JSON.stringify({
+    lines,
+    authors,
+    mailboxes,
+    unquotedTailStarts,
+    messages,
+  });
+
+  serializedIndexes.set(index, text);
+
+  return text;
+};
+
 const serializeThread = (entry: MailThread) => {
-  const index: SerializedThread["index"] = {
-    lines: entry.index.lines,
-    authors: entry.index.authors,
-  };
-
-  if (entry.index.mailboxes) {
-    index.mailboxes = entry.index.mailboxes;
-  }
-
-  if (entry.index.unquotedTailStarts) {
-    index.unquotedTailStarts = entry.index.unquotedTailStarts;
-  }
-
-  if (entry.index.messages) {
-    index.messages = entry.index.messages;
-  }
-
-  const serialized: SerializedThread = {
-    at: entry.at,
-    index,
-  };
+  const serialized: SerializedThread = { at: entry.at };
 
   if (entry.from !== undefined) {
     serialized.from = entry.from;
+  }
+
+  const normalized = normalizedRows(entry);
+
+  if (normalized.length) {
+    serialized.normalized = normalized;
   }
 
   if (entry.confirmedFooters) {
     serialized.confirmedFooters = [...entry.confirmedFooters.entries()];
   }
 
-  return serialized;
+  return `${JSON.stringify(serialized).slice(0, -1)},"index":${serializeIndex(entry.index)}}`;
 };
 
 const serializeOptions = <T>(options?: T) => {
@@ -400,11 +462,11 @@ const serializeOptions = <T>(options?: T) => {
   }
 
   if (options instanceof Object && "thread" in options && options.thread) {
-    return JSON.stringify({
-      ...options,
-      // SAFETY: options.thread conforms to MailThread at public entry points.
-      thread: serializeThread(options.thread as MailThread),
-    });
+    const rest = JSON.stringify({ ...options, thread: undefined });
+    // SAFETY: options.thread conforms to MailThread at public entry points.
+    const thread = serializeThread(options.thread as MailThread);
+
+    return `${rest.slice(0, -1)}${rest.length > 2 ? "," : ""}"thread":${thread}}`;
   }
 
   return JSON.stringify(options);

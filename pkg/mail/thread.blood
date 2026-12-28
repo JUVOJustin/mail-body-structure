@@ -133,6 +133,68 @@ priv fn old_anchors(source: str, rows: [Row], first: u64, matches: [u64]) -> boo
     confirmed > 0 && confirmed * 2 >= candidate
 }
 
+// A caller can name equal content that is written differently, such as one
+// image stored under two addresses. The transport lists only the rows that
+// change, by message. A row that is only an image keeps its own rules.
+priv fn normalized_text(text: str, thread: std.json.Cursor, position: u64) -> str {
+    let lists = thread.field("normalized") ?? return text.clone()
+    let pairs = Map.new<str,str>()
+    while (lists.next_elem() ?? .None) is .Some(list_in) {
+        let list = list_in
+        let id = (list.next_elem() ?? .None) ?? continue
+        if (id.as_u64() ?? continue) != position { continue }
+        let items = (list.next_elem() ?? .None) ?? break
+        while (items.next_elem() ?? .None) is .Some(item_in) {
+            let item = item_in
+            let from = (item.next_elem() ?? .None) ?? continue
+            let to = (item.next_elem() ?? .None) ?? continue
+            let raw = from.as_str() ?? continue
+            let key = to.as_str() ?? continue
+            if has_byte(key, '\n') || has_byte(key, '\r') || inline_image(trim_s(raw)) { continue }
+            pairs.insert(raw,key)
+        }
+        break
+    }
+    if pairs.len() == 0 { return text.clone() }
+    let rows = rows_of(text)
+    let out = std.bytes.Bytes.with_capacity(text.len())
+    let at: u64 = 0
+    for i in 0..rows.len()-1 {
+        let raw = sub_str(text, rows[i].start, rows[i].stop)
+        if pairs.lookup(raw) is .Some(key) {
+            out.push_str(sub_str(text, at, rows[i].start))
+            out.push_str(key)
+            at = rows[i].stop
+        }
+    }
+    out.push_str(from_str(text, at))
+    out.to_str() ?? text.clone()
+}
+
+// Compare the caller's names for rows, then return every decision to the
+// original rows. Offsets always come from the untouched source.
+@inline(never)
+priv fn refine_thread(source: str, mut doc: Document, thread: std.json.Cursor, raw: [u8], table: [u8]) {
+    if (try thread.field("normalized")).is_err() { refine(source,mut doc,thread,raw,table); return }
+    let text = normalized_text(source,thread,thread.u64_or("at",0) ?? 0)
+    let named = rows_of(text)
+    if text == source || named.len() != doc.rows.len() { refine(source,mut doc,thread,raw,table); return }
+    let own = Vec.with_capacity<Row>(doc.rows.len())
+    for i in 0..doc.rows.len() {
+        let row = doc.rows[i]
+        own.push(row)
+        doc.rows[i].start = named[i].start
+        doc.rows[i].stop = named[i].stop
+        doc.rows[i].content = if row.opaque { named[i].start } else { named[i].content }
+    }
+    refine(text,mut doc,thread,raw,table)
+    for i in 0..own.len() {
+        doc.rows[i].start = own[i].start
+        doc.rows[i].stop = own[i].stop
+        doc.rows[i].content = own[i].content
+    }
+}
+
 // Match full earlier messages as ordered subsequences. Keep unmatched lines
 // visible. A sender, several matching rows and a complete copy must agree.
 @inline(never)
@@ -140,7 +202,8 @@ priv fn refine(source: str, mut doc: Document, thread: std.json.Cursor, raw: [u8
     let at = thread.u64_or("at", 0) ?? return
     let index = thread.field("index") ?? return
     let keys = Set.new<u32>()
-    let filtered = opening_filter(source, doc, raw, table, at, mut keys)
+    let renamed = (try thread.field("normalized")) is .Ok(_)
+    let filtered = !renamed && opening_filter(source, doc, raw, table, at, mut keys)
     let indexed = filtered && !table.is_empty()
     let messages = if indexed { std.json.Cursor.new("[]") } else { index.field("messages") ?? return }
     let n = doc.rows.len() - 1
@@ -171,6 +234,7 @@ priv fn refine(source: str, mut doc: Document, thread: std.json.Cursor, raw: [u8
 
         let body = prior.str_or("body", "") ?? continue
         if body.is_empty() || body.len() > 262144 { continue }
+        if renamed { body = normalized_text(body,thread,position) }
         let before = rows_of(body)
         if doc.headers.is_empty() || doc.headers[0].format == 0 {
             marked_copy(source, mut doc, body, before, prior.str_or("id", "") ?? "", mut work)
@@ -188,12 +252,12 @@ priv fn refine(source: str, mut doc: Document, thread: std.json.Cursor, raw: [u8
                 if copy_score(source, doc.rows, h, owner, body, before, mut work) >= 4 { doc.conflict = true }
                 continue
             }
-            if owner.is_empty() && !sender.is_empty() && participant_key(h.sender) == participant_key(prior.str_or("author", "") ?? "") {
+            if owner.is_empty() && !sender.is_empty() && participant_key(h.sender) == participant_key(author_name(prior.str_or("author", "") ?? "")) {
                 if !h.peer.is_empty() && h.peer != sender { doc.headers[id].ambiguous = true }
                 else { doc.headers[id].peer = sender.clone() }
             }
             let h = doc.headers[id]
-            let named = !h.sender.is_empty() && std.text.eq_fold(prior.str_or("author", "") ?? "", h.sender)
+            let named = !h.sender.is_empty() && std.text.eq_fold(author_name(prior.str_or("author", "") ?? ""), h.sender)
             if id < choices.len() && h.format == 3 && ((!owner.is_empty() && (owner == sender || sender.is_empty())) || named) {
                 let matched: Vec<u64> = []
                 let k = h.body
@@ -261,6 +325,13 @@ priv fn refine(source: str, mut doc: Document, thread: std.json.Cursor, raw: [u8
         }
         let owner = reply_owner(header_text(h.sender))
         release_edits(source, mut doc, h.body, choice.end, owner, choice.matched, choice.trusted, h.outlook_end)
+        // Text below the complete copy can be a reply or a delivered footer.
+        // Only a caller's own evidence can tell the two apart.
+        if id == 0 {
+            for j in choice.end..n {
+                if doc.rows[j].kind == 1 && !doc.rows[j].blank && units(line_key(line(source,doc.rows[j]))) >= 12 { doc.review = h.body; break }
+            }
+        }
         if doc.limit != 0 && doc.headers[id].copy_size < 4 { replay = std.num.min(replay, choice.position) }
     }
     // A released answer ends the first quoted passage. Test identity on
@@ -275,6 +346,7 @@ priv fn refine(source: str, mut doc: Document, thread: std.json.Cursor, raw: [u8
             let h = doc.headers[id]
             let owner = reply_owner(header_text(h.sender))
             let body = prior.str_or("body", "") ?? continue
+            if renamed { body = normalized_text(body,thread,position) }
             let before = rows_of(body)
             let score = copy_score(source, doc.rows, h, owner, body, before, mut work)
             if score > h.copy_size {
@@ -283,6 +355,29 @@ priv fn refine(source: str, mut doc: Document, thread: std.json.Cursor, raw: [u8
             }
         }
     }
+}
+
+test "original one image under two addresses matches in a complete copy" {
+    let source = "Fine.\nFrom: a@dock.example\nSent: Friday\nSee the draft: ![image001.png](/files/2)\nLabels follow.\nApproval is open."
+    let opts = "{\"thread\":{\"at\":1,\"normalized\":[[0,[[\"See the draft: ![image1.png](/files/1)\",\"See the draft: #one\"]]],[1,[[\"See the draft: ![image001.png](/files/2)\",\"See the draft: #one\"]]]],\"index\":{\"lines\":[],\"messages\":[{\"from\":\"a@dock.example\",\"body\":\"See the draft: ![image1.png](/files/1)\\nLabels follow.\\nApproval is open.\"}]}}}"
+    let doc = analyze(source, opts, [])
+    assert doc.rows[0].kind == 1 && doc.rows[3].kind == 2 && doc.rows[5].kind == 2
+    assert doc.rows[4].start == rows_of(source)[4].start
+}
+
+test "invariant a renamed row with CRLF keeps offsets and an inline answer" {
+    let source = "Fine.\r\nFrom: a@dock.example\r\nSent: Friday\r\nSee the draft: ![b](/files/2)\r\nMine is ready.\r\nLabels follow.\r\nApproval is open."
+    let opts = "{\"thread\":{\"at\":1,\"normalized\":[[0,[[\"See the draft: ![a](/files/1)\",\"#one\"]]],[1,[[\"See the draft: ![b](/files/2)\",\"#one\"]]]],\"index\":{\"lines\":[],\"messages\":[{\"from\":\"a@dock.example\",\"body\":\"See the draft: ![a](/files/1)\\nLabels follow.\\nApproval is open.\"}]}}}"
+    let doc = analyze(source, opts, [])
+    assert doc.rows[3].kind == 2 && doc.rows[4].kind == 1 && doc.rows[5].kind == 2 && doc.rows[6].kind == 2
+    assert doc.rows[6].stop == source.len()
+}
+
+test "counterexample a different image in the copied row stays visible" {
+    let source = "Fine.\nFrom: a@dock.example\nSent: Friday\nMy new draft is here: ![b](/files/2)\nLabels follow.\nApproval is open.\nThanks to all."
+    let opts = "{\"thread\":{\"at\":1,\"normalized\":[[0,[[\"My new draft is here: ![a](/files/1)\",\"My new draft is here: #one\"]]],[1,[[\"My new draft is here: ![b](/files/2)\",\"My new draft is here: #two\"]]]],\"index\":{\"lines\":[[\"my new draft is here: #one\",\"labels follow.\",\"approval is open.\",\"thanks to all.\"]],\"messages\":[{\"from\":\"a@dock.example\",\"body\":\"My new draft is here: ![a](/files/1)\\nLabels follow.\\nApproval is open.\\nThanks to all.\"}]}}}"
+    let doc = analyze(source, opts, [])
+    assert doc.rows[3].kind == 1 && doc.rows[4].kind == 2 && doc.rows[6].kind == 2
 }
 
 test "original inline answer between matching lines is visible" {

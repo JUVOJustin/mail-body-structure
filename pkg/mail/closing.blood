@@ -200,7 +200,7 @@ priv fn repeated_closing(source: str, mut doc: Document, index: std.json.Cursor,
         if suffix.len() > 320 { return }
         for k in 0..at + 16 {
             let peer = (peers.next_elem() ?? .None) ?? break
-            if k == at || (peer.str_or("author", "") ?? "") != author { continue }
+            if k == at || author_name(peer.str_or("author", "") ?? "") != author { continue }
             if !mailbox.is_empty() && logo_mailbox(peer.str_or("from", "") ?? "") != mailbox { continue }
             let body = peer.str_or("body", "") ?? continue
             if body.len() > 262144 || body == source { continue }

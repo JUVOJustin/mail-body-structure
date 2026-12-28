@@ -1,0 +1,518 @@
+namespace mail
+
+// Contact cards that a client separates with blank rows, or that end in a
+// framed register, still form one signature. These checks run after the
+// narrower rules and only complete a card that those rules left open.
+
+@derive(Copy)
+priv struct CardScan {
+    first: u64 = 0
+    end: u64 = 0
+    phone: bool = false
+    site: bool = false
+    mail: bool = false
+    own: bool = false
+    foreign: bool = false
+    elsewhere: bool = false
+    images: u64 = 0
+}
+
+// A short number needs both a phone label and a country prefix. Without
+// them, the general length limit for telephone numbers applies.
+priv fn labelled_phone(v: str) -> bool {
+    if telephone(v) { return phone_label(v) }
+    if v.len() > 60 || has_byte(v, '@') || !has_byte(v, '+') || starts_byte(v, '+') || !phone_label(v) { return false }
+    let digits: u64 = 0
+    for i in 0..v.len() {
+        let c = v.byte(i)
+        if std.text.is_ascii_digit(c) { digits += 1 }
+        else if digits > 0 && c != 32 && c != '(' && c != ')' && c != '/' && c != '-' && c != '.' { return false }
+    }
+    digits >= 5
+}
+
+// A row that only links to the root of a site. A path or a query usually
+// belongs to a document or a task instead of a contact card.
+priv fn site_row(raw: str) -> bool {
+    let v = raw.trim()
+    if v.len() > 200 || has_bytes(v, "![") || has_byte(v, '?') { return false }
+    let target = ""
+    if starts_byte(v, '[') {
+        let split = find_bytes(v, "](") ?? return false
+        if !ends_byte(v, ')') || split > 60 { return false }
+        target = sub_str(v, split+2, v.len()-1).trim()
+    } else { target = v.clone() }
+    if starts_byte(target, '<') && ends_byte(target, '>') { target = sub_str(target, 1, target.len()-1).trim() }
+    if has_byte(target, ' ') || has_byte(target, ')') || has_byte(target, '@') { return false }
+    let host = 0u64
+    if web(target) { host = (find_bytes(target, "://") ?? 0) + 3 }
+    else if !starts_bytes(target, "www.") { return false }
+    let rest = from_str(target, host)
+    if !has_byte(rest, '.') { return false }
+    let slash = find_byte(rest, '/') ?? rest.len()
+    slash+1 >= rest.len()
+}
+
+priv fn mail_row(plain: str) -> str {
+    let v = plain.trim()
+    let at = find_byte(v, '@') ?? return ""
+    if at == 0 || has_byte(v, ' ') || v.len() > 160 || !has_byte(from_str(v, at), '.') { return "" }
+    lower_s(v)
+}
+
+// A mailbox or a number whose link leads to another one, or to a web page.
+priv fn misleading_channel(raw: str) -> bool {
+    if !has_bytes(raw, "](") || has_bytes(raw, "![") { return false }
+    let link = lower_s(raw).replace("](<","](").replace(">)",")")
+    if has_bytes(link, "](mailto:") || has_bytes(link, "](tel:") { return channel_mismatch(link) }
+    has_byte(sub_str(link, 0, find_bytes(link, "](") ?? 0), '@')
+}
+
+// A standing legal row can precede a typed correction in the same line.
+priv fn standing_row(v: str) -> bool {
+    if policy_line(v) { return true }
+    if !layout_footer(v) { return false }
+    if has_bytes(v, "](") { return !has_bytes(v, ". ") }
+    !typed_clause(v) || (misdelivery(lower_s(v)) && !digit(v) && !has_bytes(v, "; "))
+}
+
+priv fn typed_clause(v: str) -> bool {
+    for clause in lower_s(v).replace("; ",". ").split(". ") {
+        if notice_request(clause.trim()) { return true }
+    }
+    false
+}
+
+// Names, roles, companies and addresses can belong to a card. They cannot
+// prove it and never include a sentence, a request or a labelled value.
+priv fn card_identity(raw: str, plain: str) -> bool {
+    if plain.is_empty() || plain.len() > 80 || has_byte(plain, '?') || has_byte(plain, '!') || has_byte(plain, ':') { return false }
+    if postal_locality(plain) || lf_street(plain) { return true }
+    if digit(plain) || !short_field(plain,6) || (authored(plain) && !company(plain)) { return false }
+    if hint_note(plain) || signoff(plain) || speech(plain) || campaign_row(raw) != 0 { return false }
+    objection_reason(raw).is_empty()
+}
+
+// Read one row into the scan. Return false where the card ends.
+priv fn scan_row(raw: str, owner: str, mut scan: CardScan) -> bool {
+    if raw.len() > 400 || has_byte(raw, '|') || misleading_channel(raw) { return false }
+    if inline_image(raw) { scan.images += 1; return scan.images <= 4 }
+    if site_row(raw) {
+        scan.site = true
+        if !owner.is_empty() && !has_bytes(lower_s(raw), from_str(owner, (find_byte(owner, '@') ?? 0)+1)) { scan.elsewhere = true }
+        return true
+    }
+    let plain = plain_line(raw)
+    let address = mail_row(plain)
+    if !address.is_empty() {
+        scan.mail = true
+        if !owner.is_empty() {
+            let host = from_str(owner, find_byte(owner, '@') ?? 0)
+            if address == owner { scan.own = true } else if !address.ends_with(host) { scan.foreign = true }
+        }
+        return true
+    }
+    if labelled_phone(plain) { scan.phone = true; return true }
+    card_identity(raw,plain)
+}
+
+priv fn register_row(raw: str) -> bool {
+    if raw.len() > 400 || has_byte(raw, '?') || !objection_reason(raw).is_empty() || typed_clause(raw) { return false }
+    let plain = plain_line(raw)
+    layout_register(plain,lower_s(plain)) || layout_footer(raw) || legal_row(plain)
+}
+
+// A pair of rules around register fields. One authored row inside keeps
+// the whole frame in the message.
+priv fn register_frame(source: str, rows: [Row], first: u64, limit: u64) -> u64 {
+    if !company_rule(trim_s(line(source,rows[first]))) { return first }
+    let fields: u64 = 0
+    // An officer alone can be a name in a list. A register entry also has a number.
+    let numbered = false
+    let listed = false
+    for i in first+1..std.num.min(limit,first+40) {
+        if rows[i].blank { continue }
+        let v = trim_s(line(source,rows[i]))
+        if company_rule(v) { return if numbered { i+1 } else { first } }
+        if digit(v) { numbered = true }
+        if register_row(v) {
+            fields += 1
+            // A trailing separator continues a list of officers below.
+            listed = ends_byte(v, ',') || ends_bytes(v, "·")
+            continue
+        }
+        let plain = plain_line(v)
+        if listed && short_field(plain,5) && !digit(plain) && !has_byte(plain, ':') && !hint_note(plain) && objection_reason(v).is_empty() {
+            listed = ends_byte(v, ',') || ends_bytes(v, "·")
+            continue
+        }
+        listed = false
+        if company(plain) || officer_name(plain,true) || (fields > 0 && personal_name(plain)) { continue }
+        return first
+    }
+    first
+}
+
+// A paragraph set entirely in bold that states a postal address.
+priv fn moved_notice(source: str, rows: [Row], first: u64, end: u64) -> bool {
+    let address = false
+    for i in first..end {
+        let v = trim_s(line(source,rows[i]))
+        if v.len() > 300 || v.len() < 5 || !starts_bytes(v, "**") || !ends_bytes(v, "**") || has_byte(v, '?') { return false }
+        let plain = plain_line(v)
+        if notice_request(lower_s(plain)) { return false }
+        for part in plain.split("|") { if postal_locality(part.trim()) { address = true } }
+    }
+    address
+}
+
+@derive(Copy)
+priv struct CardTail {
+    end: u64
+    campaign: u64
+}
+
+// Standing blocks below a card. Promotion alone stays with the message. It
+// joins the footer only when a linked image, a policy or a register closes it
+// and nothing else follows. One typed row below keeps every such block visible.
+priv fn card_tail(source: str, rows: [Row], from: u64, limit: u64, promotions: bool) -> CardTail {
+    let tail = CardTail { end: from, campaign: limit }
+    let plain = tail
+    let campaign = limit
+    let loose = false
+    let at = from
+    while at < limit {
+        while at < limit && rows[at].blank { at += 1 }
+        if at == limit { break }
+        let end = at+1
+        while end < limit && !rows[end].blank { end += 1 }
+        let frame = register_frame(source,rows,at,limit)
+        let standing = true
+        if frame > at { end = frame }
+        else if !moved_notice(source,rows,at,end) {
+            for i in at..end {
+                let v = trim_s(line(source,rows[i]))
+                let kind = campaign_row(v)
+                if kind == 1 || kind == 2 {
+                    if !promotions { return plain }
+                    loose = true
+                    if campaign == limit { campaign = at }
+                    standing = false
+                } else if kind == 3 { standing = false; loose = true }
+                else if kind != 4 && !standing_row(v) { return plain }
+            }
+        } else { loose = true }
+        if standing { tail = CardTail { end, campaign } }
+        if !loose { plain = tail }
+        at = end
+    }
+    if tail.end < limit {
+        for i in tail.end..limit { if !rows[i].blank { return plain } }
+    }
+    tail
+}
+
+priv fn mark_card(mut doc: Document, first: u64, end: u64, tail: CardTail, proof: u32) {
+    for i in first..tail.end {
+        let promoted = i >= tail.campaign || (doc.rows[i].kind == 3 && doc.rows[i].proof == 1 && !doc.rows[i].blank && proof != 4)
+        doc.rows[i].kind = 3
+        doc.rows[i].proof = if promoted { 1 } else { proof }
+        doc.rows[i].boundary = false
+    }
+    let below = tail.end
+    let n = doc.rows.len()-1
+    while below < n && doc.rows[below].blank { below += 1 }
+    if below < n && doc.rows[below].kind == 2 {
+        let own = doc.rows[tail.end-1].proof
+        for i in tail.end..below { doc.rows[i].kind = 3; doc.rows[i].proof = own }
+    }
+}
+
+// The rows are complete when every one already belongs to a signature
+// that has at least the strength of this evidence.
+priv fn settled(doc: Document, first: u64, tail: CardTail, proof: u32) -> bool {
+    for i in first..tail.end {
+        let row = doc.rows[i]
+        if row.blank { continue }
+        if row.kind != 3 { return false }
+        if i < tail.campaign && row.proof == 1 && proof != 1 { return false }
+    }
+    true
+}
+
+@inline(never)
+priv fn signed_card(source: str, mut doc: Document, owner_raw: str) {
+    let n = doc.rows.len()-1
+    let limit: u64 = 0
+    while limit < n && doc.rows[limit].kind != 2 && doc.rows[limit].level == 0 && !doc.rows[limit].opaque && doc.rows[limit].intro == 0 { limit += 1 }
+    if limit < 4 || (limit < n && doc.rows[limit].opaque) { return }
+    // A pasted or forwarded mail below may explain whose card this is.
+    if limit < n && doc.rows[limit].intro != 0 && doc.headers[doc.rows[limit].intro-1].forward { return }
+    let owner = lower_s(owner_address(owner_raw))
+    let floor = limit-std.num.min(limit,96)
+    let i = limit
+    while i > floor+1 {
+        i -= 1
+        let row = doc.rows[i]
+        if row.blank || row.stop-row.start > 400 { continue }
+        if signature_delimiter(sub_str(source,row.start,row.stop)) { return }
+        let raw = trim_s(line(source,row))
+        if closing_kind(plain_line(raw)) != 0 { closing_card(source,mut doc,i,limit,owner); return }
+        if !owner.is_empty() && mail_row(plain_line(raw)) == owner && owned_card(source,mut doc,i,limit,owner) { return }
+    }
+}
+
+priv fn lead_name(source: str, row: Row) -> str {
+    let v = plain_line(trim_s(line(source,row)))
+    let at = v.rfind(", ") ?? return ""
+    from_str(v, at+2).to_owned()
+}
+
+priv fn closing_card(source: str, mut doc: Document, first: u64, limit: u64, owner: str) {
+    let tier = closing_kind(plain_line(trim_s(line(source,doc.rows[first]))))
+    if tier == 3 || tier == 4 { return }
+    let above = first
+    while above > 0 && doc.rows[above-1].blank { above -= 1 }
+    if above == 0 { return }
+    let lead = trim_s(line(source,doc.rows[above-1]))
+    if ends_byte(lead, ':') || ends_bytes(lead, "：") || card_question(lead) { return }
+    // An open request introduces the contact that somebody asked for.
+    if !ends_byte(plain_line(lead), '.') && !ends_byte(lead, '!') &&
+        (notice_request(lower_s(lead)) || eq_bytes(objection_reason(lead), "request")) { return }
+    let at = first+1
+    while at < limit && at < first+3 && doc.rows[at].blank { at += 1 }
+    if at >= limit { return }
+    let signer = ""
+    if tier != 5 {
+        let who = plain_line(trim_s(line(source,doc.rows[at])))
+        if !(personal_name(who) || team_label(who)) || hint_note(who) { return }
+        signer = who
+    } else { signer = lead_name(source,doc.rows[first]) }
+    // A narrower rule can fold the card and leave its lead-in visible.
+    if doc.rows[at].kind == 3 && doc.rows[first].kind != 3 { return }
+    for j in 0..first { if doc.rows[j].kind == 3 { return } }
+    let scan = CardScan { first, end: first+1 }
+    let gap: u64 = 0
+    while at < limit && at-first < 40 {
+        let row = doc.rows[at]
+        if row.blank { gap += 1; at += 1; if gap > 2 { break }; continue }
+        let raw = trim_s(line(source,row))
+        let seen = scan
+        if post_script(lower_s(raw)) || !scan_row(raw,owner,mut scan) { break }
+        // A second number below a gap needs its own reading. It can be a
+        // reference that somebody typed under the finished card.
+        if gap > 0 && seen.phone && labelled_phone(plain_line(raw)) { break }
+        gap = 0
+        at += 1
+        if (scan.phone && !seen.phone) || (scan.site && !seen.site) || (scan.mail && !seen.mail) || labelled_phone(plain_line(raw)) { scan.end = at }
+    }
+    if scan.foreign || !scan.phone || !(scan.site || scan.mail) { return }
+    if !owner.is_empty() && !scan.own {
+        let split = find_byte(owner, '@') ?? owner.len()
+        if scan.mail || !same_mailbox(signer,sub_str(owner, 0, split)) { return }
+    }
+    if scan.end < limit && !doc.rows[scan.end].blank && !post_script(lower_s(trim_s(line(source,doc.rows[scan.end])))) { return }
+    let tail = card_tail(source,doc.rows,scan.end,limit,scan.own)
+    let below = tail.end
+    while below < limit && doc.rows[below].blank { below += 1 }
+    let bounded = below == limit || post_script(lower_s(trim_s(line(source,doc.rows[below]))))
+    // A loose or abbreviated closing, an ambiguous company suffix and an
+    // earlier uncertain reading keep the card visible in compact output.
+    let exact = (tier == 1 || tier == 5) && !dotted_company(source,doc.rows,first,scan.end)
+    for j in first..scan.end { if doc.rows[j].kind == 3 && doc.rows[j].proof == 1 { exact = false; break } }
+    let proof: u32 = if scan.own && doc.rows[first+1].blank && !scan.elsewhere { 4 } else if bounded && exact { 0 } else { 1 }
+    if settled(doc,first,tail,proof) { return }
+    mark_card(mut doc,first,scan.end,tail,proof)
+}
+
+// The sender's exact mailbox and a phone number in one paragraph identify a
+// card without a closing. The paragraph must open with a logo, since a typed
+// contact can name the sender's own address.
+priv fn owned_card(source: str, mut doc: Document, mail: u64, limit: u64, owner: str) -> bool {
+    let first = mail
+    while first > 0 && !doc.rows[first-1].blank && mail-first < 12 { first -= 1 }
+    let end = mail+1
+    while end < limit && !doc.rows[end].blank && end-mail < 12 { end += 1 }
+    if first < 2 || !doc.rows[first-1].blank || !inline_image(trim_s(line(source,doc.rows[first]))) { return false }
+    let above = first
+    while above > 0 && doc.rows[above-1].blank { above -= 1 }
+    if above == 0 { return false }
+    let lead = trim_s(line(source,doc.rows[above-1]))
+    if ends_byte(lead, ':') || ends_bytes(lead, "：") || card_question(lead) || signoff(lead) || doc.rows[above-1].kind == 3 { return false }
+    let scan = CardScan { first, end }
+    let named = false
+    for i in first..end {
+        let raw = trim_s(line(source,doc.rows[i]))
+        let plain = plain_line(raw)
+        let words = lower_s(plain)
+        if i > mail && scan.phone && (layout_footer(raw) || (ends_byte(plain, '.') && short_field(plain,4) &&
+            has_term(CONFIDENTIALITY_WORDS,words) && !notice_request(words) && !notice_contains(words,FIRSTPERSON,false))) { continue }
+        if !scan_row(raw,owner,mut scan) { return false }
+        if i < mail && (personal_name(plain) || team_label(plain) || company(plain)) { named = true }
+    }
+    if !named || !scan.phone || scan.foreign { return false }
+    let tail = card_tail(source,doc.rows,end,limit,true)
+    if !settled(doc,first,tail,4) { mark_card(mut doc,first,end,tail,4) }
+    true
+}
+
+// A typed answer can follow a notice in the same row. Every sentence must
+// speak about the message, its recipient or a delivery error.
+priv fn standing_clauses(v: str) -> bool {
+    for part in lower_s(v).replace("! ",". ").split(". ") {
+        let clause = part.trim()
+        if clause.len() < 4 { continue }
+        if !has_term(CONFIDENTIALITY_WORDS,clause) && !has_term(ADDRESSEE_WORDS,clause) && !misdelivery(clause) &&
+            !notice_contains(clause,MISDELIVERYACTION,false) && !notice_contains(clause,MISDELIVERYREMEDY,false) &&
+            !notice_contains(clause,PROHIBITED,false) && !notice_contains(clause,RISKNOUNS,false) &&
+            !notice_contains(clause,DELIVERYERROR,false) && !notice_contains(clause,THISMESSAGE,false) &&
+            !notice_contains(clause,PRINTEDMAIL,false) { return false }
+    }
+    true
+}
+
+// A rule and nothing but confidentiality notices below quoted history. The
+// client adds both to the reply, so they cannot be an inline answer.
+@inline(never)
+priv fn notice_below_history(source: str, mut doc: Document) {
+    let n = doc.rows.len()-1
+    let first = n
+    let i = n
+    let notices: u64 = 0
+    while i > 0 && n-i < 40 {
+        i -= 1
+        let row = doc.rows[i]
+        if row.kind != 1 || row.opaque || row.level != 0 || row.intro != 0 { return }
+        if row.blank { continue }
+        let v = trim_s(line(source,row))
+        if company_rule(v) { first = i; break }
+        if !notice(v) || !standing_clauses(v) { return }
+        notices += 1
+    }
+    if first == n || notices == 0 { return }
+    let history = false
+    for j in 0..first { if doc.rows[j].kind == 2 { history = true; break } }
+    if !history { return }
+    // A typed row can present the notice as an example or a template.
+    let above = first
+    while above > 0 && doc.rows[above-1].blank { above -= 1 }
+    if above > 0 && doc.rows[above-1].kind == 1 {
+        let lead = trim_s(line(source,doc.rows[above-1]))
+        if ends_byte(lead, ':') || ends_bytes(lead, "：") || notice_contains(lower_s(lead),EXAMPLEFRAMING,false) { return }
+    }
+    for j in first..n { doc.rows[j].kind = 3; doc.rows[j].proof = 0 }
+    doc.rows[first].boundary = true
+}
+
+priv fn card_kinds(source: str, options: str) -> str {
+    let doc = analyze(source,options,[])
+    let out = ""
+    for i in 0..doc.rows.len()-1 {
+        let row = doc.rows[i]
+        if row.blank { continue }
+        out.push(if row.kind == 1 { "M" } else if row.kind == 2 { "Q" } else if row.proof == 0 { "S" } else if row.proof == 4 { "O" } else { "L" })
+    }
+    out
+}
+
+test "original a labelled short phone and a website confirm a signed card" {
+    assert card_kinds("Approved.\n\nKind regards\nAlex\nTel: +49 1234\n<https://dock.example>\n\nP.S. Please confirm.","") == "MSSSSM"
+}
+
+test "invariant a card with blank rows and CRLF keeps every contact" {
+    assert card_kinds("Approved.\r\n\r\nKind regards\r\n\r\nAlex Lake\r\n\r\nDock Ltd\r\n\r\nTel: +49 1234\r\n\r\n[Website](<https://dock.example>)","") == "MSSSSS"
+}
+
+test "counterexample a request below the card limits it to visible evidence" {
+    assert card_kinds("Approved.\n\nKind regards\nAlex\nTel: +49 1234\n<https://dock.example>\n\nPlease start the test today.","") == "MLLLLM"
+    assert card_kinds("Approved.\n\nKind regards\nAlex\nTicket: +49 1234\n<https://dock.example/tasks/7>","") == "MMMMM"
+}
+
+test "original a framed register and a policy link end the card" {
+    let s = "Approved.\n\nKind regards\n\nAlex Lake\n\n[Website](<https://dock.example>)\n\nFon: +49 1234\n\n------------\n\n**Dock GmbH**\n\nAmtsgericht Musterstadt, HRB 5678\n\n------------\n\n*Please refer to our* [*Privacy Policy*](<https://dock.example/privacy>)*.*"
+    assert card_kinds(s,"") == "MSSSSSSSSS"
+}
+
+test "invariant the register frame without gaps and with CRLF" {
+    let s = "Approved.\r\n\r\nKind regards\r\nAlex Lake\r\nFon: +49 1234\r\nalex@dock.example\r\n\r\n------------\r\nDock GmbH\r\nAmtsgericht Musterstadt, HRB 5678\r\n------------"
+    assert card_kinds(s,"") == "MSSSSSSSS"
+}
+
+test "original an officer list continues on the next register row" {
+    let s = "Approved.\n\nKind regards\n\nAlex Lake\n\nFon: +49 1234\n\nalex@dock.example\n\n------------\nDock GmbH\nSitz Teststadt, Amtsgericht Teststadt, HRB 456\nGeschäftsführer: Dipl.-Ing. Erin Lake,\nDipl.-Ing. Alex Reed\n------------"
+    assert card_kinds(s,"") == "MSSSSSSSSSS"
+}
+
+test "counterexample an officer list does not continue with a request" {
+    let s = "Approved.\n\nKind regards\n\nAlex Lake\n\nFon: +49 1234\n\nalex@dock.example\n\n------------\nDock GmbH\nSitz Teststadt, Amtsgericht Teststadt, HRB 456\nGeschäftsführer: Dipl.-Ing. Erin Lake,\nBitte prüfen Sie das heute.\n------------"
+    assert card_kinds(s,"").ends_with("MMMMMM")
+}
+
+test "counterexample a request inside the register frame keeps the frame visible" {
+    let s = "Approved.\n\nKind regards\n\nAlex Lake\n\n[Website](<https://dock.example>)\n\nFon: +49 1234\n\n------------\n\nDock GmbH\n\nAmtsgericht Musterstadt, HRB 5678\n\nPlease start the test today.\n\n------------"
+    assert card_kinds(s,"") == "MLLLLMMMMM"
+}
+
+test "original a logo opens the sender's own card" {
+    assert card_kinds("Approval is open.\n\n![Logo](/files/1)\nHarbor Team\nteam@dock.example\nPhone: +49 30 5555 1234\nConfidential correspondence.","{\"from\":\"team@dock.example\"}") == "MOOOOO"
+}
+
+test "invariant the sender's logo card with other contact order and CRLF" {
+    assert card_kinds("Approval is open.\r\n\r\n![Logo](/files/1)\r\nHarbor Team\r\nPhone: +49 30 5555 1234\r\nteam@dock.example\r\n\r\nDoes that work?","{\"from\":\"team@dock.example\"}") == "MOOOOM"
+}
+
+test "counterexample another person's contact below a logo stays in the message" {
+    assert card_kinds("Approval is open.\n\n![Logo](/files/1)\nHarbor Team\nana@bay.example\nPhone: +49 30 5555 1234","{\"from\":\"team@dock.example\"}") == "MMMMM"
+    assert card_kinds("Please call:\n\nHarbor Team\nteam@dock.example\nPhone: +49 30 5555 1234","{\"from\":\"team@dock.example\"}") == "MMMM"
+}
+
+test "original a newsletter closed by linked icons joins the sender's footer" {
+    let s = "Approved.\n\nKind regards\n\nErin Lake\n\nDock GmbH\n12345 Teststadt\n\nTel. +49 123 456789\n\nerin@dock.example\n\nwww.dock.example\n\nMelden Sie sich für unseren [Newsletter](https://dock.example/news) an.\n\n[![Photo](https://dock.example/a.png)](https://dock.example/social)"
+    assert card_kinds(s,"{\"from\":\"erin@dock.example\"}") == "MOOOOOOOLL"
+}
+
+test "invariant a bold address change belongs to the sender's card" {
+    let s = "Approved.\r\n\r\nKind regards\r\n\r\nErin Lake\r\n\r\nTel. +49 123 456789\r\n\r\nerin@dock.example\r\n\r\n**Unser Standort ist umgezogen.**\r\n**Musterstraße 2 | 12345 Teststadt**"
+    assert card_kinds(s,"{\"from\":\"erin@dock.example\"}") == "MOOOOOO"
+}
+
+test "counterexample promotion without a closing footer stays in the message" {
+    let s = "Approved.\n\nKind regards\n\nErin Lake\n\nTel. +49 123 456789\n\nerin@dock.example\n\nMelden Sie sich für unseren [Newsletter](https://dock.example/news) an.\n\nPlease call me tomorrow."
+    assert card_kinds(s,"{\"from\":\"erin@dock.example\"}") == "MSSSSMM"
+}
+
+test "original bilingual confidentiality notices below a rule and history" {
+    let s = "Approved.\n\nOn Monday, Lee wrote:\n> Earlier\n\n---\n\nDiese E-Mail ist vertraulich und nur für den bezeichneten Empfänger bestimmt. Falls Sie diese Nachricht irrtümlich erhalten haben, löschen Sie sie.\n\nThis email is confidential and intended only for the recipient. If you received this email in error, please delete it."
+    assert card_kinds(s,"") == "MQQSSS"
+}
+
+test "invariant the ruled notice follows an answer with CRLF" {
+    let s = "Approved.\r\n\r\nOn Monday, Lee wrote:\r\n> Earlier\r\n\r\nYes, gladly.\r\n\r\n---\r\n\r\nThis email is confidential and intended only for the recipient. If you received this email in error, please delete it."
+    assert card_kinds(s,"") == "MQQMSS"
+}
+
+test "counterexample an answer or a missing rule keeps the notice visible" {
+    let note = "This email is confidential and intended only for the recipient. If you received this email in error, please delete it."
+    assert card_kinds("Approved.\n\nOn Monday, Lee wrote:\n> Earlier\n\n---\n\n${note}\n\nPlease call me.","") == "MQQMMM"
+    assert card_kinds("Approved.\n\nOn Monday, Lee wrote:\n> Earlier\n\n${note}","") == "MQQM"
+}
+
+test "counterexample an answer on the row of the notice stays visible" {
+    let s = "Approved.\n\nOn Monday, Lee wrote:\n> Earlier\n\n---\n\nThis email is confidential and intended only for the recipient. If you received this email in error, please delete it. The blue draft is fine."
+    assert card_kinds(s,"") == "MQQMM"
+}
+
+test "original a delimiter ends a pasted forward" {
+    let s = "My note.\n\n---------- Forwarded message ---------\nFrom: Max <max@bay.example>\nDate: Wed, 9 Apr 2025\nSubject: Invoice\nTo: Lisa <lisa@dock.example>\n\nPage 3 is wrong.\n\n-- \nMax\n\nOn Sunday, Tim wrote:\n> Earlier"
+    assert card_kinds(s,"") == "MMMMMMMSSQQ"
+}
+
+test "invariant the delimiter of a pasted forward with CRLF at the end" {
+    let s = "My note.\r\n\r\n---------- Forwarded message ---------\r\nFrom: Max <max@bay.example>\r\nDate: Wed, 9 Apr 2025\r\nSubject: Invoice\r\nTo: Lisa <lisa@dock.example>\r\n\r\nPage 3 is wrong.\r\n\r\n-- \r\nMax"
+    assert card_kinds(s,"") == "MMMMMMMSS"
+}
+
+test "counterexample a forward without a delimiter keeps its closing" {
+    let s = "My note.\n\n---------- Forwarded message ---------\nFrom: Max <max@bay.example>\nDate: Wed, 9 Apr 2025\nSubject: Invoice\nTo: Lisa <lisa@dock.example>\n\nPage 3 is wrong.\n\nKind regards\nMax"
+    assert card_kinds(s,"") == "MMMMMMMMM"
+}

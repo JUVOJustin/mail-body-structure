@@ -403,7 +403,7 @@ priv fn quoted_legal(args: std.json.Cursor, mut out: std.bytes.Bytes) fails { st
         for j in std.num.max(footer,i-std.num.min(i,60))..i {
             let field = if j < normalized.len() { line_key(normalized[j]) } else { line_key(lines[j]) }
             if !eq_bytes(kinds[j], "message") || field.is_empty() ||
-                ((telephone(field) || web(field) || has_byte(field, '@') || starts_bytes(field, "www.")) && elsewhere.contains(field)) {
+                ((telephone(field) || labelled_phone(field) || web(field) || has_byte(field, '@') || starts_bytes(field, "www.")) && elsewhere.contains(field)) {
                 kinds[j] = "signature"
             }
         }

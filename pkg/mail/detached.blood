@@ -155,7 +155,7 @@ priv fn peer_contact(source: str, mut doc: Document, index: std.json.Cursor,
         let peers = index.field("messages") ?? return false
         for k in 0..at {
             let peer = (peers.next_elem() ?? .None) ?? break
-            if (peer.str_or("author", "") ?? "") != author || logo_mailbox(peer.str_or("from", "") ?? "") != mailbox { continue }
+            if author_name(peer.str_or("author", "") ?? "") != author || logo_mailbox(peer.str_or("from", "") ?? "") != mailbox { continue }
             let before = peer.str_or("body", "") ?? continue
             if before.len() <= 32768 && before.contains("-- \n${brand}\n") && trim_s(before).ends_with(end) {
                 for j in n - 3..n { doc.rows[j].kind = 3; doc.rows[j].proof = 1 }
@@ -173,7 +173,7 @@ priv fn peer_suffix(source: str, rows: [Row], at_row: u64, index: std.json.Curso
     if tail.len() > 4096 { return false }
     for k in 0..at + 16 {
         let peer = (peers.next_elem() ?? .None) ?? break
-        if k == at || (peer.str_or("author", "") ?? "") != author || logo_mailbox(peer.str_or("from", "") ?? "") != mailbox { continue }
+        if k == at || author_name(peer.str_or("author", "") ?? "") != author || logo_mailbox(peer.str_or("from", "") ?? "") != mailbox { continue }
         let before = peer.str_or("body", "") ?? continue
         if source != before && before.len() <= 32768 && trim_s(before).ends_with(tail) { return true }
     }
@@ -207,7 +207,7 @@ priv fn joined_footer(source: str, mut doc: Document, index: std.json.Cursor,
         let peers = index.field("messages") ?? return false
         for k in 0..at {
             let peer = (peers.next_elem() ?? .None) ?? return false
-            if (peer.str_or("author", "") ?? "") != author || logo_mailbox(peer.str_or("from", "") ?? "") != mailbox { continue }
+            if author_name(peer.str_or("author", "") ?? "") != author || logo_mailbox(peer.str_or("from", "") ?? "") != mailbox { continue }
             let old = peer.str_or("body", "") ?? continue
             if old.len() > 32768 || !old.contains(prefix) { continue }
             for j in begin..stop {

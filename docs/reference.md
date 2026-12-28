@@ -154,6 +154,8 @@ What the pass finds carries `signatureEvidence: "recurring"`. Like `layout`, it 
 
 Recurrence alone never hides a row. For ordinary recurring blocks, a row is hidden only when an earlier message of the same mailbox showed that row in a signature that the other rules found there and left visible (`layout` or `sender`). A row that only this pass calls a signature is `recurring` in every mail of the conversation, however often it repeats. A closing that repeats on its own stays with the changed sender name below it.
 
+A known card can also be the answer itself. Without a closing, below a heading, a colon or a request such as `Send it here.`, the repeated card stays readable and carries `recurring`. A short row below the last contact field, such as `Will do` or `1000 EUR`, stays `layout` even when the sender wrote the same words before.
+
 **Illustrated company templates** have a separate confirmation rule. A linked heading and small icons precede a ruled register with a bold company name, at least two register entries and multiple linked notices. A list of names can continue after a register entry. A question, request or ordinary sentence in that list vetoes confirmation. Two distinct words from the sender’s organization domain must match the company name, and the parser must recognize the legal notices. Another original from the same mailbox must end its authored part with the exact same template, including link targets and image identities after `normalizeLine`. This can confirm the first copy when the full thread is available. A match based only on the linked site stays `recurring` and remains in authored text.
 
 ## Nested history
