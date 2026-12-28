@@ -4,15 +4,15 @@ namespace mail
 // the same text below that card in earlier mail from this sender. Authored
 // questions and instructions end the template even when also sent before.
 priv fn campaign_paragraph(value: str) -> bool {
-    if value.len() > 1600 || value.starts_with("[") || signoff(value) { return false }
-    let lower = std.text.lower(value)
+    if value.len() > 1600 || starts_byte(value, '[') || signoff(value) { return false }
+    let lower = lower_s(value)
     let text = client_label(lower)
-    if text.is_empty() || text.contains("?") || text.contains("？") || text.contains("@") || text.contains("：") ||
-        (text.contains(":") && !value.contains("](")) || text.starts_with("ps ") ||
-        text.starts_with("p.s.") || notice_contains(text, FIRSTPERSON, false) ||
+    if text.is_empty() || has_byte(text, '?') || has_bytes(text, "？") || has_byte(text, '@') || has_bytes(text, "：") ||
+        (has_byte(text, ':') && !has_bytes(value, "](")) || starts_bytes(text, "ps ") ||
+        starts_bytes(text, "p.s.") || notice_contains(text, FIRSTPERSON, false) ||
         notice_contains(text, EXAMPLEFRAMING, false) || notice_contains(text, MARKETINGCORRECTION, false) ||
         notice_contains(text, NOTICEREQUESTS, false) || notice_contains(text, OBLIGATIONWORD, false) { return false }
-    if text.contains("#") && !value.contains("](") { return false }
+    if has_byte(text, '#') && !has_bytes(value, "](") { return false }
     true
 }
 
@@ -30,7 +30,7 @@ priv fn repeated_campaign(source: str, mut doc: Document, thread: std.json.Curso
     let card = start
     while card > 0 && doc.rows[card - 1].kind == 3 && doc.rows[card - 1].proof == 0 { card -= 1 }
     if card == 0 || doc.rows[start].start - doc.rows[card].start > 4096 ||
-        !source[doc.rows[card].start..doc.rows[start].start].contains(owner_address(owner)) { return }
+        !sub_str(source, doc.rows[card].start, doc.rows[start].start).contains(owner_address(owner)) { return }
     let cursor = start
     let finish = start
     let count: u64 = 0
@@ -41,12 +41,12 @@ priv fn repeated_campaign(source: str, mut doc: Document, thread: std.json.Curso
         if count > 3 { return }
         let first = cursor
         while cursor < end && !doc.rows[cursor].blank { cursor += 1 }
-        let paragraph = source[doc.rows[first].start..doc.rows[cursor - 1].stop]
+        let paragraph = sub_str(source, doc.rows[first].start, doc.rows[cursor - 1].stop)
         if !campaign_paragraph(paragraph) { authored = true; break }
         finish = cursor
     }
     if finish == start { return }
-    let sample = source[doc.rows[card].start..doc.rows[finish - 1].stop]
+    let sample = sub_str(source, doc.rows[card].start, doc.rows[finish - 1].stop)
     if !earlier_campaign(source, sample, thread, owner) { return }
     let first = start
     while first < finish && doc.rows[first].blank { doc.rows[first].kind = 3; first += 1 }
@@ -64,7 +64,7 @@ priv fn earlier_campaign(source: str, sample: str, thread: std.json.Cursor, owne
         let records = candidate.records
         let earlier = (records.next_elem() ?? .None) ?? continue
         let body = earlier.str_or("body", "") ?? continue
-        if body.len() > 262144 || body.is_empty() || source.contains(body.trim_view()) { continue }
+        if body.len() > 262144 || body.is_empty() || source.contains(trim_s(body)) { continue }
         let found = body.find(sample) ?? continue
         if found == 0 || body.byte(found - 1) != 10 { continue }
         let after = found + sample.len()

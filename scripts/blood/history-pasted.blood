@@ -84,7 +84,7 @@ priv fn prior_sender_start(source: str, rows: [Row], first: u64, body: u64) -> u
         let row = rows[at]
         if row.opaque || row.level != 0 || row.intro != 0 || row.stop-row.start > 1600 { break }
         if row.blank { continue }
-        let v = line(source,row).trim_view()
+        let v = trim_s(line(source,row))
         if public_header(v,true) { start = at; continue }
         if public_header(v,false) { continue }
         if start < first && (signature_delimiter(v) || quote_rule(v)) { start = at }

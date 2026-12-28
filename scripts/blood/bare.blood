@@ -1,9 +1,9 @@
 namespace mail
 
 priv fn owner_address(owner: str) -> view str {
-    if owner.ends_with(">") {
+    if ends_byte(owner, '>') {
         let start = owner.rfind("<") ?? return owner
-        return owner[start + 1..owner.len() - 1]
+        return sub_str(owner, start + 1, owner.len() - 1)
     }
     owner
 }
@@ -25,11 +25,11 @@ priv fn bare_card(source: str, mut doc: Document, owner: str) {
     let phone = end
     let web = end
     for j in limit + 1..end {
-        let v = line(source, doc.rows[j]).trim_view()
+        let v = trim_s(row_line(source, doc.rows, j))
         if v.len() > 320 || v.is_empty() { continue }
-        if v.contains("@") && !v.contains(" ") && !v.contains("](") && !v.starts_with(">") { email = j }
+        if has_byte(v, '@') && !has_byte(v, ' ') && !has_bytes(v, "](") && !starts_byte(v, '>') { email = j }
         else if telephone(v) && phone_label(v) { phone = j }
-        else if v.starts_with("www.") && !v.contains(" ") && !v.contains("/") { web = j }
+        else if starts_bytes(v, "www.") && !has_byte(v, ' ') && !has_byte(v, '/') { web = j }
     }
     if phone == end || (email == end && web == end) { return }
     let earliest = std.num.min(phone, std.num.min(email, web))
@@ -37,12 +37,12 @@ priv fn bare_card(source: str, mut doc: Document, owner: str) {
     if email < end { last = std.num.max(last, email) }
     if web < end { last = std.num.max(last, web) }
     if last + 1 < end && !doc.rows[last + 1].blank { return }
-    let mailbox = if email == end { "" } else { std.text.lower(line(source, doc.rows[email])) }
+    let mailbox = if email == end { "" } else { lower_s(row_line(source, doc.rows, email)) }
     let matched = !address.is_empty() && mailbox == address
     if !doc.layout && !matched { return }
-    let mail_at = mailbox.find("@") ?? mailbox.len()
-    let owner_at = address.find("@") ?? address.len()
-    let related = matched || (mail_at < mailbox.len() && owner_at < address.len() && address[owner_at..address.len()] == mailbox[mail_at..mailbox.len()])
+    let mail_at = find_byte(mailbox, '@') ?? mailbox.len()
+    let owner_at = find_byte(address, '@') ?? address.len()
+    let related = matched || (mail_at < mailbox.len() && owner_at < address.len() && from_str(address, owner_at) == from_str(mailbox, mail_at))
     let company_at = end
     let identity = end
     let dotted = false
@@ -51,39 +51,39 @@ priv fn bare_card(source: str, mut doc: Document, owner: str) {
     let i = earliest
     while i > limit + 1 && last - i < 16 {
         i -= 1
-        let v = line(source, doc.rows[i]).trim_view()
+        let v = trim_s(row_line(source, doc.rows, i))
         if doc.rows[i].blank { break }
-        if v.len() > 150 || signoff(v) || v == "--" || v.contains("](") || speech(v) || card_objection(v) { return }
+        if v.len() > 150 || signoff(v) || eq_bytes(v, "--") || has_bytes(v, "](") || speech(v) || card_objection(v) { return }
         if company(v) {
             company_at = i
-            if v.contains(".") && v.ends_with(".") { dotted = true }
+            if has_byte(v, '.') && ends_byte(v, '.') { dotted = true }
             continue
         }
         if authored(v) { break }
         if digit(v) {
-            if v.contains(", ") { joined = true; if std.text.is_ascii_digit(v.byte(0)) && v.len() >= 12 { postal = true } }
+            if has_bytes(v, ", ") { joined = true; if std.text.is_ascii_digit(v.byte(0)) && v.len() >= 12 { postal = true } }
             if postal_locality(v) { postal = true }
             continue
         }
-        if !v.contains(" ") || !personal_name(v) { continue }
-        let by_name = (mail_at < mailbox.len() && same_mailbox(v, mailbox[0..mail_at])) ||
-            (owner_at < address.len() && same_mailbox(v, address[0..owner_at]))
+        if !has_byte(v, ' ') || !personal_name(v) { continue }
+        let by_name = (mail_at < mailbox.len() && same_mailbox(v, sub_str(mailbox, 0, mail_at))) ||
+            (owner_at < address.len() && same_mailbox(v, sub_str(address, 0, owner_at)))
         if by_name || doc.rows[i - 1].blank { identity = i; break }
     }
     if identity == end { return }
     let above = identity
     while above > limit && doc.rows[above - 1].blank { above -= 1 }
     if above == limit { return }
-    let heading = line(source, doc.rows[above - 1]).trim_view()
-    if heading.starts_with("- ") || heading.starts_with("* ") || (heading.ends_with("?") && notice_contains(std.text.lower(heading), BELOW, false)) { return }
-    if heading.ends_with(":") || signoff(heading) || word(CONTENTHEADING_WORDS, heading) ||
-        heading.len() > 500 || has_term(REFERRAL_WORDS, std.text.lower(heading)) { return }
-    if closing_kind(heading) != 0 || heading == "--" { return }
+    let heading = trim_s(row_line(source, doc.rows, above - 1))
+    if starts_bytes(heading, "- ") || starts_bytes(heading, "* ") || (ends_byte(heading, '?') && notice_contains(lower_s(heading), BELOW, false)) { return }
+    if ends_byte(heading, ':') || signoff(heading) || word(CONTENTHEADING_WORDS, heading) ||
+        heading.len() > 500 || has_term(REFERRAL_WORDS, lower_s(heading)) { return }
+    if closing_kind(heading) != 0 || eq_bytes(heading, "--") { return }
     let first = identity
     if !related && !address.is_empty() && email < end { return }
     if email == end && !address.is_empty() {
-        let domain = address[std.num.min(address.len(), owner_at + 1)..address.len()]
-        if domain.is_empty() || !line(source, doc.rows[web]).ends_with(domain) { return }
+        let domain = from_str(address, std.num.min(address.len(), owner_at + 1))
+        if domain.is_empty() || !row_line(source, doc.rows, web).ends_with(domain) { return }
     }
     if address.is_empty() && above == identity {
         if company_at == end { return }
@@ -91,19 +91,19 @@ priv fn bare_card(source: str, mut doc: Document, owner: str) {
     }
     if first + 2 >= last || (!matched && company_at == end && !related && !postal) { return }
     if !doc.layout && (!(postal || web < end) || !matched || joined) { return }
-    if above < identity && line(source, doc.rows[identity]).starts_with("${heading} ") && above > limit + 1 &&
+    if above < identity && row_line(source, doc.rows, identity).starts_with("${heading} ") && above > limit + 1 &&
         doc.rows[above - 2].blank { first = above - 1 }
     let finish = last + 1
     if finish < end && !matched { return }
     if end < n && doc.rows[end].kind == 2 { finish = end }
     if matched && postal && finish + 2 < end && doc.rows[finish].blank && doc.rows[finish + 2].blank {
-        let v = line(source, doc.rows[finish + 1])
-        if v.ends_with(",") && personal_name(v[0..v.len() - 1]) { finish += 2 }
+        let v = row_line(source, doc.rows, finish + 1)
+        if ends_byte(v, ',') && personal_name(sub_str(v, 0, v.len() - 1)) { finish += 2 }
     }
-    let name = line(source, doc.rows[identity]).trim_view()
+    let name = trim_s(row_line(source, doc.rows, identity))
     if heading == name && above > limit + 1 && doc.rows[above - 2].blank { first = above - 1 }
     let cited = above == identity && heading.starts_with("${name} ") && authored(heading)
-    let spelled = !dotted || std.text.eq_fold(name[0..name.find(" ") ?? name.len()], mailbox[0..mail_at])
+    let spelled = !dotted || std.text.eq_fold(sub_str(name, 0, find_byte(name, ' ') ?? name.len()), sub_str(mailbox, 0, mail_at))
     for j in first..finish {
         doc.rows[j].kind = 3
         doc.rows[j].proof = if matched && !cited && !joined && spelled { 4 } else { 1 }

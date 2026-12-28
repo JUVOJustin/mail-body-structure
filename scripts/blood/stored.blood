@@ -69,7 +69,7 @@ priv fn indexed(source: str) -> Body from { source } {
             i += width
         }
     }
-    Body { value: source[0..source.len()], offsets: move offsets, size }
+    Body { value: from_str(source, 0), offsets: move offsets, size }
 }
 
 @inline
@@ -133,14 +133,14 @@ priv fn header(data: [u8], mut c: Cursor) -> u32 fails { Invalid } {
 priv fn read(text: Body, data: [u8], mut c: Cursor, mut out: std.bytes.Bytes,
              from: u64, limit: u64, depth: u64) fails { Invalid } {
     if depth > 32 { fail Invalid {} }
-    out.push_str("[")
+    out.push_byte('[')
     let first = true
     let at = from
     while c.at < data.len() {
         if !take(data, mut c, "\n:::") { fail Invalid {} }
         if depth > 0 && (c.at == data.len() || data[c.at] == 10) {
             if at != limit { fail Invalid {} }
-            out.push_str("]")
+            out.push_byte(']')
             return
         }
         let kind: u32 = if take(data, mut c, "message{end=") { 1 }
@@ -156,7 +156,7 @@ priv fn read(text: Body, data: [u8], mut c: Cursor, mut out: std.bytes.Bytes,
             evidence(data, mut c)?
         } else { 0 }
         if !take(data, mut c, "}") { fail Invalid {} }
-        if !first { out.push_str(",") }
+        if !first { out.push_byte(',') }
         first = false
         stored_part(mut out, text, kind, at, end, proof)
         let previous = at
@@ -185,21 +185,21 @@ priv fn read(text: Body, data: [u8], mut c: Cursor, mut out: std.bytes.Bytes,
             mail_fields(mut out, kind == 1, depth + 1, level, more)
             if format != 0 {
                 open_header(mut out, format, head, body)
-                out.push_str("}")
+                out.push_byte('}')
             }
-            out.push_str(",\"children\":")
+            out.push_bytes(",\"children\":")
             read(text, data, mut c, mut out, body, stop, depth + 1)?
-            out.push_str("}")
+            out.push_byte('}')
             nested = true
             previous = stop
         }
         if nested && previous != end { fail Invalid {} }
-        if nested { out.push_str("]") }
-        out.push_str("}")
+        if nested { out.push_byte(']') }
+        out.push_byte('}')
         at = end
     }
     if depth != 0 || at != limit { fail Invalid {} }
-    out.push_str("]")
+    out.push_byte(']')
 }
 
 test "reject a signature boundary inside CRLF" {
@@ -212,7 +212,7 @@ test "reject a signature boundary inside CRLF" {
 // JSON escapes can represent either half without producing invalid UTF-8.
 priv fn escape_half(mut out: std.bytes.Bytes, scalar: u32, low: bool) {
     let code = if low { 0xdc00 + (scalar & 1023) } else { 0xd800 + ((scalar - 65536) >> 10) }
-    out.push_str("\\ud")
+    out.push_bytes("\\ud")
     out.push_byte(std.enc.hex_digit_lower(((code >> 8) & 15).to_u64()))
     out.push_byte(std.enc.hex_digit_lower(((code >> 4) & 15).to_u64()))
     out.push_byte(std.enc.hex_digit_lower((code & 15).to_u64()))
@@ -220,7 +220,7 @@ priv fn escape_half(mut out: std.bytes.Bytes, scalar: u32, low: bool) {
 
 priv fn stored_part(mut out: std.bytes.Bytes, text: Body, kind: u32, at: u64, end: u64, proof: u32) {
     if text.offsets.is_empty() {
-        part(mut out, kind, at, end, text.value[at..end], proof)
+        part(mut out, kind, at, end, sub_str(text.value, at, end), proof)
         return
     }
     let a = pos(text, at)
@@ -228,7 +228,7 @@ priv fn stored_part(mut out: std.bytes.Bytes, text: Body, kind: u32, at: u64, en
     let low = at != 0 && a < text.value.len() && text.value.byte(a) >= 240 && pos(text, at - 1) == a
     let high = end != 0 && b < text.value.len() && text.value.byte(b) >= 240 && pos(text, end - 1) == b
     if (!low && !high) || at == end {
-        part(mut out, kind, at, end, text.value[a..b], proof)
+        part(mut out, kind, at, end, sub_str(text.value, a, b), proof)
         return
     }
     part(mut out, kind, at, end, "", 0)
@@ -241,18 +241,18 @@ priv fn stored_part(mut out: std.bytes.Bytes, text: Body, kind: u32, at: u64, en
     if high {
         escape_half(mut out, std.text.decode_char(text.value, b).c, false)
     }
-    out.push_str("\"")
+    out.push_byte('"')
 }
 
 priv fn snapshot(source: str, data: [u8], mut out: std.bytes.Bytes) {
     let c = Cursor {}
-    if !take(data, mut c, ":::mail-body{version=1}") { out.push_str("null"); return }
+    if !take(data, mut c, ":::mail-body{version=1}") { out.push_bytes("null"); return }
     let text = indexed(source)
     let checkpoint = out.len()
     read(text, data, mut c, mut out, 0, text.size, 0) catch {
         Invalid {} => {
             out.truncate(checkpoint)
-            out.push_str("null")
+            out.push_bytes("null")
         }
     }
 }

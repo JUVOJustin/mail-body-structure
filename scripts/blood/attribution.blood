@@ -18,7 +18,7 @@ priv fn stamped_time(value: str) -> u64 {
 }
 
 priv fn attribution(row: str, body: u64) -> Option<Heading> {
-    if !row.ends_with(":") || row.len() > 800 { return .None }
+    if !ends_byte(row, ':') || row.len() > 800 { return .None }
     let raw = row[0..row.len() - 1].trim_end_view()
     let lower = std.text.lower(raw)
     if lower.len() != raw.len() { return .None }
@@ -81,12 +81,12 @@ priv fn attribution(row: str, body: u64) -> Option<Heading> {
         if time > 0 && time < middle.len() && middle.byte(time) == 32 && (comma == middle.len() || comma < time) {
             if time + 4 < middle.len() && middle.byte(time + 3) == 32 {
                 let marker = middle[time + 1..time + 3]
-                if marker == "AM" || marker == "PM" || marker == "am" || marker == "pm" { time += 3 }
+                if eq_bytes(marker, "AM") || eq_bytes(marker, "PM") || eq_bytes(marker, "am") || eq_bytes(marker, "pm") { time += 3 }
             }
             date = middle[0..time].trim()
             who = middle[time..middle.len()].trim()
         }
-        if who.ends_with(">)") && who.contains(" (<") {
+        if ends_bytes(who, ">)") && has_bytes(who, " (<") {
             who = who[0..who.len() - 1].clone().replace(" (<", " <")
         }
         if !who.is_empty() { return .Some(Heading { body, format: 1, sender: move who, date: move date }) }

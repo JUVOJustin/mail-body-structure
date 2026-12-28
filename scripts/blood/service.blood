@@ -3,33 +3,33 @@ namespace mail
 // Help leads contain a question mark by design. Only the combination of
 // an exact lead, a support link and a signed team permits joining the row.
 priv fn team_help(source: str, mut doc: Document, last: u64) {
-    let v = line(source, doc.rows[last]).trim_view()
+    let v = trim_s(row_line(source, doc.rows, last))
     if v.len() > 800 { return }
-    let text = std.text.lower(v)
-    let mark = text.find("?") ?? return
-    if !notice_exact(text[0..mark].trim_view(), HELPLEAD) { return }
+    let text = lower_s(v)
+    let mark = find_byte(text, '?') ?? return
+    if !notice_exact(trim_s(sub_str(text, 0, mark)), HELPLEAD) { return }
     let team = social_previous(doc.rows, last)
     let sign = social_previous(doc.rows, team)
     if team == last || sign == team || sign == 0 { return }
     for i in sign..last {
         if doc.rows[i].opaque || doc.rows[i].intro != 0 || doc.rows[i].level > 0 || doc.rows[i].kind == 2 { return }
     }
-    let name = line(source, doc.rows[team]).trim()
-    if !signoff(line(source, doc.rows[sign]).trim_view()) || name.contains("?") ||
+    let name = row_line(source, doc.rows, team).trim()
+    if !signoff(trim_s(row_line(source, doc.rows, sign))) || has_byte(name, '?') ||
         !team_label(name.replace("'", " ").replace("’", " ")) { return }
     for i in sign..team + 1 {
         doc.rows[i].kind = 3
         doc.rows[i].proof = 1
     }
-    let rest = text[mark + 1..text.len()]
-    let open = rest.find("[") ?? return
+    let rest = from_str(text, mark + 1)
+    let open = find_byte(rest, '[') ?? return
     let close = rest.find_from("](", open + 1) ?? return
     let end = rest.find_from(")", close + 2) ?? return
-    let label = rest[open + 1..close].trim_view()
-    let target = rest[close + 2..end]
-    if !web(target) || target.contains(" ") || rest.contains("?") || !notice_contains(label, HELPPAGE, false) { return }
+    let label = trim_s(sub_str(rest, open + 1, close))
+    let target = sub_str(rest, close + 2, end)
+    if !web(target) || has_byte(target, ' ') || has_byte(rest, '?') || !notice_contains(label, HELPPAGE, false) { return }
     let plain = client_label(rest)
-    if plain.len() > 200 || plain.contains(". ") || notice_request(plain) { return }
+    if plain.len() > 200 || has_bytes(plain, ". ") || notice_request(plain) { return }
     for token in plain.split(" ") { if word(FIRSTPERSON_WORDS, token) { return } }
     for i in team + 1..last + 1 {
         doc.rows[i].kind = 3
@@ -38,12 +38,12 @@ priv fn team_help(source: str, mut doc: Document, last: u64) {
 }
 
 priv fn emphasized_notice(text: str) -> bool {
-    if text.len() < 5 || text.len() > 320 || text.contains("?") { return false }
-    if !(text.starts_with("**") && text.ends_with("**")) && !(text.starts_with("__") && text.ends_with("__")) { return false }
-    let value = std.text.lower(text[2..text.len() - 2].trim())
+    if text.len() < 5 || text.len() > 320 || has_byte(text, '?') { return false }
+    if !(starts_bytes(text, "**") && ends_bytes(text, "**")) && !(starts_bytes(text, "__") && ends_bytes(text, "__")) { return false }
+    let value = lower_s(sub_str(text, 2, text.len() - 2).trim())
     if notice_contains(value, MARKETINGCHANGE, false) || notice_contains(value, MARKETINGCORRECTION, false) ||
         notice_request(value) { return false }
-    if value.ends_with(":") && notice_exact(value[0..value.len() - 1], ATTENTIONHEADING) { return true }
+    if ends_byte(value, ':') && notice_exact(sub_str(value, 0, value.len() - 1), ATTENTIONHEADING) { return true }
     if !digit(value) { return false }
     if notice_contains(value, RELOCATIONWORD, false) { return true }
     if !notice_contains(value, ADDRESSWORD, false) { return false }
@@ -59,32 +59,32 @@ priv fn service_tail(source: str, mut doc: Document, owner: str) {
     let n = doc.rows.len() - 1
     if n < 4 || doc.rows[n - 1].kind != 1 || doc.rows[n - 1].opaque || doc.rows[n - 1].level > 0 { return }
     let last = n - 1
-    let tail = line(source, doc.rows[last]).trim_view()
+    let tail = trim_s(row_line(source, doc.rows, last))
     if !owner.is_empty() {
         if company_rule(tail) { register_prefix(source, mut doc, n); return }
-        if tail.starts_with("www.") || postal_locality(tail) || std.text.eq_fold(tail,owner_address(owner)) ||
+        if starts_bytes(tail, "www.") || postal_locality(tail) || std.text.eq_fold(tail,owner_address(owner)) ||
             (telephone(tail) && phone_label(tail)) || numbered_street(tail) || company(tail) {
             spaced_address(source, mut doc, owner, n)
             if doc.rows[last].kind == 3 { return }
         }
     }
-    if tail.contains("?") { team_help(source, mut doc, last); return }
-    let promotion = tail.contains(" www.") && !tail.ends_with(".") && tail.len() < 240
+    if has_byte(tail, '?') { team_help(source, mut doc, last); return }
+    let promotion = has_bytes(tail, " www.") && !ends_byte(tail, '.') && tail.len() < 240
     let heading = last
     if !promotion {
-        if last >= 2 && digit(tail) && legal_row(tail) && company(line(source, doc.rows[last - 1])) { heading = last - 2 }
-        if owner.is_empty() || !emphasized_notice(line(source, doc.rows[heading]).trim_view()) { return }
+        if last >= 2 && digit(tail) && legal_row(tail) && company(row_line(source, doc.rows, last - 1)) { heading = last - 2 }
+        if owner.is_empty() || !emphasized_notice(trim_s(row_line(source, doc.rows, heading))) { return }
     }
     let site = social_previous(doc.rows, heading)
     if site == heading || site < 4 { return }
-    let homepage = line(source, doc.rows[site]).trim_view()
-    if !homepage.starts_with("www.") || homepage.contains(" ") || homepage.contains("/") { return }
+    let homepage = trim_s(row_line(source, doc.rows, site))
+    if !starts_bytes(homepage, "www.") || has_byte(homepage, ' ') || has_byte(homepage, '/') { return }
     let domain = comparable(homepage)
     let mailbox = social_previous(doc.rows, site)
-    let address = line(source, doc.rows[mailbox]).trim_view()
+    let address = trim_s(row_line(source, doc.rows, mailbox))
     if !address.ends_with("@${domain}") || (!owner.is_empty() && owner_address(owner) != address) { return }
     let phone = social_previous(doc.rows, mailbox)
-    let number = line(source, doc.rows[phone]).trim_view()
+    let number = trim_s(row_line(source, doc.rows, phone))
     if !telephone(number) || !phone_label(number) { return }
     let signed = n
     let identity = false
@@ -96,30 +96,30 @@ priv fn service_tail(source: str, mut doc: Document, owner: str) {
         j -= 1
         let row = doc.rows[j]
         if row.blank { continue }
-        let value = line(source, row).trim_view()
-        if value.len() > 120 || value.contains("?") { return }
+        let value = trim_s(line(source, row))
+        if value.len() > 120 || has_byte(value, '?') { return }
         if signoff(value) { signed = j; break }
-        if company(value) || (value.ends_with(".") && value.contains(". ")) {
+        if company(value) || (ends_byte(value, '.') && has_bytes(value, ". ")) {
             organization = true
-            uncertain = value.ends_with(".") && value.contains(". ")
+            uncertain = ends_byte(value, '.') && has_bytes(value, ". ")
         } else if personal_name(value) && !speech(value) { identity = true }
-        else if !digit(value) || authored(value) || value.ends_with(":") || notice_request(std.text.lower(value)) { return }
+        else if !digit(value) || authored(value) || ends_byte(value, ':') || notice_request(lower_s(value)) { return }
     }
     if signed == n || signed == 0 || !identity || !organization { return }
     for i in signed..n {
         let row = doc.rows[i]
         if row.opaque || row.intro != 0 || row.level != 0 || row.kind == 2 { return }
     }
-    let proof: u32 = if uncertain { 1 } else if !promotion && !number.contains(":") { 4 } else { 0 }
+    let proof: u32 = if uncertain { 1 } else if !promotion && !has_byte(number, ':') { 4 } else { 0 }
     let stop = n
     if promotion {
         let space = tail.rfind(" ") ?? return
-        let target = tail[space + 1..tail.len()]
+        let target = from_str(tail, space + 1)
         if !target.starts_with("${homepage}/") { return }
-        let lead = std.text.lower(tail[0..space].trim())
-        if lead.is_empty() || lead.contains(". ") || notice_request(lead) || notice_contains(lead, MARKETINGCORRECTION, false) { return }
+        let lead = lower_s(sub_str(tail, 0, space).trim())
+        if lead.is_empty() || has_bytes(lead, ". ") || notice_request(lead) || notice_contains(lead, MARKETINGCORRECTION, false) { return }
         for item in lead.split(" ") {
-            if word(FIRSTPERSON_WORDS, item) || (item.len() > 2 && item.byte(1) == 39 && word(FIRSTPERSON_WORDS, item[0..2])) {
+            if word(FIRSTPERSON_WORDS, item) || (item.len() > 2 && item.byte(1) == 39 && word(FIRSTPERSON_WORDS, sub_str(item, 0, 2))) {
                 stop = site + 1
                 proof = 1
                 break

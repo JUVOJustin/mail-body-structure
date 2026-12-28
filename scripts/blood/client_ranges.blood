@@ -16,7 +16,7 @@ priv fn pasted_above_history(mut doc: Document, first: u64) {
 priv fn stored_client_ranges(source: str, mut doc: Document, ranges: [Range]) {
     let history = doc.rows.len()-1
     for r in ranges {
-        if r.kind == 3 && r.first < r.end && line(source,doc.rows[r.first]).trim_view() == "--" {
+        if r.kind == 3 && r.first < r.end && eq_bytes(trim_s(line(source,doc.rows[r.first])), "--") {
             card_text(source,mut doc,r)
             stored_signature_edge(source,mut doc,r)
         } else if r.kind == 2 {
@@ -36,7 +36,7 @@ priv fn stored_client_ranges(source: str, mut doc: Document, ranges: [Range]) {
 priv fn client_gaps(source: str, mut doc: Document) {
     let n = doc.rows.len()-1
     for i in 0..n {
-        if doc.rows[i].kind != 3 || doc.rows[i].level != 0 || line(source,doc.rows[i]) != "-- " { continue }
+        if doc.rows[i].kind != 3 || doc.rows[i].level != 0 || !eq_bytes(line(source,doc.rows[i]), "-- ") { continue }
         let first = i
         while first > 0 && doc.rows[first-1].blank { first -= 1 }
         if first > 0 && doc.rows[first-1].kind != 1 {
@@ -116,7 +116,7 @@ priv fn stored_signature_edge(source: str, mut doc: Document, r: Range) {
     while first > 0 && r.first-first < 64 {
         let row = doc.rows[first-1]
         if row.kind != 3 || row.proof != 1 || row.opaque || row.level != 0 { break }
-        let text = line(source,row).trim_view()
+        let text = trim_s(line(source,row))
         if telephone(text) { phone = true }
         if graphic_contact(contact_normalize(text),"") == 1 { mail = true }
         first -= 1

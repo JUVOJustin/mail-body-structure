@@ -4,22 +4,22 @@ namespace mail
 // rows and boundaries to ask about, including the fallback after a veto.
 // The binding runs only the caller's function and returns its answer.
 priv fn adapter_rows(source: str, doc: Document, request: str, at: u64, mut out: std.bytes.Bytes) {
-    out.push_str("{\"request\":")
+    out.push_bytes("{\"request\":")
     std.json.push_str(mut out, request)
-    if request == "canSplit" { prop(mut out, "slot", if at == 1 { "decision" } else { "finalDecision" }) }
-    out.push_str(",\"start\":")
+    if eq_bytes(request, "canSplit") { prop(mut out, "slot", if at == 1 { "decision" } else { "finalDecision" }) }
+    out.push_bytes(",\"start\":")
     out.push_u64(at)
-    out.push_str(",\"lines\":")
+    out.push_bytes(",\"lines\":")
     callback_lines(source, mut out)
-    out.push_str(",\"kinds\":[")
+    out.push_bytes(",\"kinds\":[")
     let n = doc.rows.len() - 1
-    let count = if source.ends_with("\n") || source.ends_with("\r") { n + 1 } else { n }
+    let count = if ends_byte(source, '\n') || ends_byte(source, '\r') { n + 1 } else { n }
     for i in 0..count {
         if i > 0 { out.push_byte(44) }
         let row = doc.rows[std.num.min(i, n - 1)]
         out.push_str(match row.kind { 2 => "\"quote\"", 3 => "\"signature\"", _ => "\"message\"" })
     }
-    out.push_str("]}")
+    out.push_bytes("]}")
 }
 
 priv fn adapt_text(source: str, options: [u8], mut out: std.bytes.Bytes) {
@@ -28,16 +28,16 @@ priv fn adapt_text(source: str, options: [u8], mut out: std.bytes.Bytes) {
     let doc = analyze_options(source, options, [], true, !retry)
     let n = doc.rows.len() - 1
     if opts.bool_or("images", false) ?? false {
-        out.push_str("{\"request\":\"isFooterImage\",\"lines\":[")
+        out.push_bytes("{\"request\":\"isFooterImage\",\"lines\":[")
         let first = true
         for i in 0..n {
             let r = doc.rows[i]
             if r.kind == 2 || r.opaque || r.level != 0 || r.intro != 0 { continue }
             if !first { out.push_byte(44) }
             first = false
-            std.json.push_str(mut out, line(source, r).trim_view())
+            std.json.push_str(mut out, trim_s(line(source, r)))
         }
-        out.push_str("]}")
+        out.push_bytes("]}")
         return
     }
     if (try opts.field("footerImages")) is .Ok(values) {
@@ -111,7 +111,7 @@ priv fn adapt_text(source: str, options: [u8], mut out: std.bytes.Bytes) {
                 for i in 0..n { doc.rows[i].kind = 1; doc.rows[i].proof = 0; doc.rows[i].boundary = false; doc.rows[i].intro = 0 }
             }
         } else {
-            adapter_rows(source, doc, "canSplit", if slot == "decision" { 1 } else { 0 }, mut out)
+            adapter_rows(source, doc, "canSplit", if eq_bytes(slot, "decision") { 1 } else { 0 }, mut out)
             return
         }
     }

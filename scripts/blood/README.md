@@ -4,42 +4,48 @@ This is an experimental implementation of the 0.15.0 public APIs. The npm entry 
 
 ## Blood 0.0.25 with html-parser v0.10.0
 
-**Use balanced for the next Worker trial.** On the mixed workload its median warm latency fell by 58.8% versus JS and by 6.3% versus the prior Blood ranges build. It beat JS in all eight warm rounds and the previous build in six. Active startup fell by 68.4% versus JS. Mixed process RSS was 31.56 MiB below the previous build and 4.29 MiB above JS. Compact had the lowest mixed active startup and smallest Wasm upload but used 29.87 MiB more process RSS than balanced.
+**Use balanced for the next Worker trial.** After the deployment-size pass, the balanced gzip upload fell from 759.26 to **610.64 KiB** (−148.62 KiB / −19.6%), bringing its ratio against JS from 3.93× down to **3.16×** (1,512.70 KiB uncompressed). On the mixed workload its median warm latency fell by 54.9% versus JS and by 4.7% versus the prior Blood ranges build. It beat JS in all eight warm, active startup and first-POST rounds, and beat the previous build in four of eight warm rounds and all eight RSS rounds. Mixed process RSS was 183.66 MiB—34.17 MiB below the previous build, 34.85 MiB below compact ranges and 1.36 MiB above JS.
 
-For HTML, balanced cut median warm latency by 49.0% against JS and by 17.2% against the previous Blood build. It beat both in all eight warm rounds. On 120 nested quotes the median for sections plus Markdown fell from 4.03 to 3.03 ms versus the previous build. Balanced saved 33.64 MiB of process RSS in this workload but added 1.05 ms of active startup. The warm comparison between the two new profiles split four rounds each. A small difference in medians is inconclusive.
+For HTML, balanced cut median warm latency by 49.1% against JS and by 17.1% against the previous Blood build, beating both in all eight warm rounds and compact ranges in five. Active startup fell by 74.2% versus JS and first-POST latency fell by 52.9%. Balanced also used 6.66 MiB less process RSS than JS in this workload (beating JS in all eight rounds) and 35.92 MiB less than the previous build. On 120 nested quotes the median for sections plus Markdown fell from 4.87 ms (JS) and 3.73 ms (previous) to 2.88 ms, and on 120 styled spans from 1.90 ms (JS) to 1.13 ms. On the two 120-table stress tests balanced was slightly slower than the previous Blood build (2.14 vs 2.09 ms quoted; 2.25 vs 2.15 ms authored, with JS at 2.37 and 2.23 ms).
 
-The compact upload saved 11.91 KiB compared with the previous ranges build. Balanced saved only 0.50 KiB. Its gzip upload was 3.93× the size of JS.
+Compact ranges saved another 1.05 KiB gzip (609.59 KiB mixed, 609.58 KiB HTML) at the cost of 34.85 MiB more mixed RSS and 36.95 MiB more HTML RSS than balanced.
 
 | Mixed · full Worker | Active ms | Ready ms | First ms | Warm µs/call | RSS MiB | gzip KiB |
 | --- | --: | --: | --: | --: | --: | --: |
-| JS 0.15.0 · parse5 | 89.60 | 1391.46 | 112.22 | 297.01 | 182.77 | 193.28 |
-| Blood 0.0.23 · previous ranges | 31.00 | 1242.94 | 58.48 | 130.65 | 218.62 | 759.76 |
-| Blood 0.0.25 · balanced | 28.30 | 1236.74 | 51.25 | 122.47 | 187.06 | 759.26 |
-| Blood 0.0.25 · compact ranges | 21.40 | 1253.54 | 63.55 | 125.53 | 216.93 | 747.85 |
+| JS 0.15.0 · parse5 | 51.65 | 989.15 | 78.85 | 225.03 | 182.30 | 193.28 |
+| Blood 0.0.23 · previous ranges | 13.35 | 901.89 | 36.88 | 106.36 | 217.83 | 760.01 |
+| Blood 0.0.25 · balanced | 13.85 | 939.63 | 35.46 | 101.38 | 183.66 | 610.64 |
+| Blood 0.0.25 · compact ranges | 13.40 | 924.50 | 45.59 | 95.64 | 218.51 | 609.59 |
 
 | HTML · full Worker | Active ms | Ready ms | First ms | Warm µs/call | RSS MiB | gzip KiB |
 | --- | --: | --: | --: | --: | --: | --: |
-| JS 0.15.0 · parse5 | 47.45 | 934.26 | 66.59 | 592.78 | 187.96 | 193.28 |
-| Blood 0.0.23 · previous ranges | 12.85 | 791.75 | 34.91 | 365.31 | 216.81 | 759.76 |
-| Blood 0.0.25 · balanced | 13.90 | 785.92 | 31.98 | 302.54 | 183.17 | 759.26 |
-| Blood 0.0.25 · compact ranges | 13.20 | 793.33 | 36.24 | 310.66 | 214.96 | 747.85 |
+| JS 0.15.0 · parse5 | 42.40 | 890.26 | 66.54 | 563.09 | 187.75 | 193.28 |
+| Blood 0.0.23 · previous ranges | 11.40 | 758.94 | 34.47 | 345.82 | 217.01 | 760.01 |
+| Blood 0.0.25 · balanced | 10.95 | 755.87 | 31.37 | 286.85 | 181.09 | 610.64 |
+| Blood 0.0.25 · compact ranges | 12.75 | 743.59 | 36.40 | 290.60 | 218.04 | 609.58 |
 
 | 120 items · ms per section and Markdown pair | Nested quotes | Styled spans | Tables in history | Authored tables |
 | --- | --: | --: | --: | --: |
-| JS 0.15.0 · parse5 | 4.17 | 1.91 | 2.47 | 2.02 |
-| Blood 0.0.23 · previous ranges | 4.03 | 1.76 | 2.29 | 2.27 |
-| Blood 0.0.25 · balanced | 3.03 | 1.39 | 2.04 | 2.02 |
-| Blood 0.0.25 · compact ranges | 2.96 | 1.47 | 2.16 | 2.21 |
+| JS 0.15.0 · parse5 | 4.87 | 1.90 | 2.37 | 2.23 |
+| Blood 0.0.23 · previous ranges | 3.73 | 1.46 | 2.09 | 2.15 |
+| Blood 0.0.25 · balanced | 2.88 | 1.13 | 2.14 | 2.25 |
+| Blood 0.0.25 · compact ranges | 2.76 | 1.29 | 2.09 | 2.03 |
 
 [Individual samples](release-samples.csv) come from two [isolated Boat runs](boat.sh), each on four AMD EPYC vCPUs with Node 24.21.0 and Wrangler 4.177.0. The [runner](run.mjs) rotated four full builds over eight rounds with fresh local processes. Mixed covers 12 text parses, 6 HTML parses, 12 stored reads and 18 Markdown conversions. The HTML workload covers sections and Markdown for seven messages including a 120-level conversation. Each round verified every output against the JS release, then used one warmup and the median of five POSTs, each repeating all 48 or 14 calls ten times. The stress tests ran separately after the HTML memory reading with ten pairs per POST and the same five-sample median. Each row reports medians across rounds. RSS includes workerd. Active startup uses `wrangler check startup`, ready includes local launch and bundling, first measures a single POST and size comes from a dry run. These figures do not predict edge RAM or cold starts. Compare builds within each workload. The comparison combines compiler, parser, source and build changes.
 
-[Wasm linear memory](release-memory.csv) in a separate [Node probe](memory.mjs) started at 1.3125 MiB and held at 1.4375 MiB through 100 mixed batches in all three modules. After a single large line and another 100 batches, the new builds retained 2.6875 MiB versus 2.625 MiB previously. Lower process RSS does not imply a smaller Wasm heap.
+[Wasm linear memory](release-memory.csv) in a separate [Node probe](memory.mjs) started at **1.2500 MiB** (64 KiB below the previous 1.3125 MiB) and held at 1.4375 MiB through 100 mixed batches in all three modules. After a single large line and another 100 batches, both new builds retained **2.6250 MiB**, matching the previous 0.0.23 build and 64 KiB below the earlier 0.0.25 build. Lower process RSS does not imply a smaller Wasm heap.
 
-Both new profiles matched 544/544 [local Worker outputs](walker-worker.mjs) and 136/136 editable documents per build. Each passed the HTML (341), public (8,357), rich (7,416) and parity (325) suites. The Blood workspace passed 1,013 tests. The three 6,000-message fragment sets matched for objects, JSON and compact text in both profiles. These are case-by-case regression checks. They do not establish accuracy on unseen email.
+Both new profiles matched 544/544 [local Worker outputs](walker-worker.mjs) and 136/136 editable documents per build. Each passed the HTML (341), public (8,357), rich (7,416) and parity (325) suites. The Blood workspace passed 1,019 tests. The three 6,000-message fragment sets matched for objects, JSON and compact text in both profiles (36,000 comparisons, 0 differences). These are case-by-case regression checks. They do not establish accuracy on unseen email.
 
 The published walker now handles complete messages. We removed duplicate cursor repairs, handled CDATA as literal text, avoided repeated style scans and skipped copying unchanged text where possible. Table evidence stops at the current table. Only cells with a possible graphic need a tree. A lone wrapped logo can be decorative, while additional visible siblings count as content. The separate authored-table probe guards against rebuilding a tree across subsequent tables. See [the hooks](#how-mail-detection-hooks-into-the-parser) and [reproduction steps](#reproduce).
 
-The [release pass](release/wasm.mjs) adapts the [upstream Wasm optimizer](https://github.com/Citation-Media/html-parser/blob/v0.10.0/scripts/wasm-release.mjs) under its [MIT license](release/LICENSE). It omits compiler source coordinates from traps and keeps checks and trap kinds. Retain the intermediate `-z.wasm` with symbols for debugging. Compressible static tables are delta encoded and restored at startup. The build checks the trap signature and compares all initialized memory byte for byte with the original after optimization.
+To cut the Wasm deployment size by 149 KiB gzip while keeping full parity and lowering the largest balanced function body from 43,041 to 35,987 bytes:
+
+- [Shared byte/string helpers](ops.blood) (`@inline(never)` wrappers over `std.bytes.find`, `std.bytes.find_byte`, slices, trims and comparisons) eliminate inline 24-byte `str` headers and repeated bounds/UTF-8 check sequences across ~4,750 call sites, and `catalog_has`, `word` and `has_term` accept `[u8]` directly.
+- [sections.blood](sections.blood) parses JSON bounds and `maxDepth` directly from `std.json.Cursor.raw()` using integer arithmetic, dropping `std.f64`/Eisel-Lemire float tables (~16 KiB gzip) while preserving clamping, truncation and IEEE-754 non-finite overflow fallback (`> 1.7976931348623158e308`). Raw JSON numbers that only cross an integer or overflow boundary through binary64 rounding (such as `4.9999999999999996` or `1.79769313486231580001e308`, which `JSON.stringify` cannot emit) are truncated directly from their decimal digits.
+- [notices.mjs](notices.mjs) and [notices.blood](notices.blood) pack all 88 `[str; N]` catalog arrays into a single flat `NOTICE_DATA` string and 2-byte base-128 offset index, removing ~44 KiB of 24-byte static `str` headers.
+- [writer.blood](writer.blood) splits `write_tree` into per-section and per-mail helpers and avoids intermediate string interpolations to cut quadratic drop glue.
+- The [release pass](release/wasm.mjs) adapts the [upstream Wasm optimizer](https://github.com/Citation-Media/html-parser/blob/v0.10.0/scripts/wasm-release.mjs) under its [MIT license](release/LICENSE) using the Binaryen 134 JS API with `lowMemoryUnused`, `setOneCallerInlineMaxSize(128)` and `addPassToSkip("memory-packing")`. It compacts trap wrappers to `unreachable` (with lazy Wasm instance reset and generation-checked prepared handle invalidation on any escaping Wasm error in [bridge.mjs](bridge.mjs)), checks at staging and link time that no `md` HTML/ANSI renderer constructor is used before pruning those unreachable branches, delta-encodes compressible `u16` tables into a single contiguous data segment restored at startup, and reorders the remaining functions after the 64 most frequently called by 6-byte body similarity for gzip's 32 KiB sliding window. Retain the intermediate `-z.wasm` with symbols for debugging. The build checks the trap ABI and compares all initialized memory byte for byte with the original after optimization.
 
 ## Historical mixed benchmark at 02a00f4
 
@@ -323,6 +329,7 @@ for mode in ranges balanced; do
   node build.mjs "$mode"
   node walker-worker.mjs "$mode"
 done
+node bridge-recovery.mjs
 node html-ast-comparison.mjs "$tools/node_modules/@citation-media/html-parser/dist/index.js" --implicit-tbody
 node memory.mjs --release
 bash boat.sh --release

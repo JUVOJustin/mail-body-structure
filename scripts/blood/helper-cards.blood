@@ -1,37 +1,37 @@
 namespace mail
 
 priv fn post_script(s: str) -> bool {
-    if !s.starts_with("p") { return false }
+    if !starts_byte(s, 'p') { return false }
     let i: u64 = 1
     if i < s.len() && s.byte(i) == '.' { i += 1 }
     if i < s.len() && s.byte(i) == ' ' { i += 1 }
     if i >= s.len() || s.byte(i) != 's' { return false }
     i += 1
     if i < s.len() && s.byte(i) == '.' { i += 1 }
-    i == s.len() || s.byte(i) == ':' || s.byte(i) == ' ' || s.byte(i) == 9 || s[i..s.len()].starts_with("：")
+    i == s.len() || s.byte(i) == ':' || s.byte(i) == ' ' || s.byte(i) == 9 || starts_bytes(from_str(s, i), "：")
 }
 
 priv fn service_link(s: str) -> bool {
-    if !s.contains("/") || units(s) > 4096 { return false }
-    let v = std.text.lower(s)
-    if v.contains("teams.microsoft.com/l/meetup-join") || v.contains("teams.microsoft.com/meet/") ||
-       v.contains("teams.live.com/meet/") || v.contains("aka.ms/jointeamsmeeting") || v.contains("meet.google.com/") { return true }
+    if !has_byte(s, '/') || units(s) > 4096 { return false }
+    let v = lower_s(s)
+    if has_bytes(v, "teams.microsoft.com/l/meetup-join") || has_bytes(v, "teams.microsoft.com/meet/") ||
+       has_bytes(v, "teams.live.com/meet/") || has_bytes(v, "aka.ms/jointeamsmeeting") || has_bytes(v, "meet.google.com/") { return true }
     let i: u64 = 0
     while i < v.len() {
         let c = v.byte(i)
-        if c == '.' && v[i..v.len()].starts_with(".webex.com/") {
+        if c == '.' && starts_bytes(from_str(v, i), ".webex.com/") {
             let at = i+11
             for _ in 0..5 {
-                if v[at..v.len()].starts_with("j.php") || v[at..v.len()].starts_with("meet/") { return true }
+                if starts_bytes(from_str(v, at), "j.php") || starts_bytes(from_str(v, at), "meet/") { return true }
                 let next = v.find_from("/",at) ?? break
-                if next == at || v[at..next].contains(" ") || v[at..next].contains("\n") { break }
+                if next == at || has_byte(sub_str(v, at, next), ' ') || has_byte(sub_str(v, at, next), '\n') { break }
                 at = next+1
             }
         }
         if (c == 'z' || c == 'm') && (i == 0 || v.byte(i-1) == '.' || v.byte(i-1) == '/' || v.byte(i-1) == '@') {
-            let rest = v[i..v.len()]
-            if rest.starts_with("zoom.us/j/") || rest.starts_with("zoom.us/my/") ||
-                rest.starts_with("zoom.us/w/") || rest.starts_with("meet.jit.si/") { return true }
+            let rest = from_str(v, i)
+            if starts_bytes(rest, "zoom.us/j/") || starts_bytes(rest, "zoom.us/my/") ||
+                starts_bytes(rest, "zoom.us/w/") || starts_bytes(rest, "meet.jit.si/") { return true }
         }
         i += 1
     }
@@ -40,8 +40,8 @@ priv fn service_link(s: str) -> bool {
 
 priv fn dial_name(label: str) -> bool {
     let v = label.replace("/"," ").replace("|"," ").replace(":"," ").replace("."," ").trim()
-    let first = v.find(" ") ?? v.len()
-    word(PHONELABEL_WORDS,v[0..first]) || word(ADDRESSLABEL_WORDS,v[0..first])
+    let first = find_byte(v, ' ') ?? v.len()
+    word(PHONELABEL_WORDS,sub_str(v, 0, first)) || word(ADDRESSLABEL_WORDS,sub_str(v, 0, first))
 }
 
 priv fn script_request(text: str, terms: str, exclusions: str) -> bool {
@@ -51,7 +51,7 @@ priv fn script_request(text: str, terms: str, exclusions: str) -> bool {
         while at < text.len() {
             let start = text.find_from(term,at) ?? break
             let blocked = for excluded in exclusions.split("|") {
-                if !excluded.is_empty() && text[0..start].ends_with(excluded) { break true }
+                if !excluded.is_empty() && sub_str(text, 0, start).ends_with(excluded) { break true }
             } else { false }
             if !blocked { return true }
             at = start+term.len()
@@ -69,8 +69,8 @@ priv fn row_request(v: str) -> bool {
 
 priv fn row_registry(s: str) -> bool {
     if !digit(s) { return false }
-    let split = s.find(":") ?? s.len()
-    let label = s[0..split].trim()
+    let split = find_byte(s, ':') ?? s.len()
+    let label = sub_str(s, 0, split).trim()
     if split < s.len() {
         let compact = label.replace(".","").replace("-","")
         if word(TAXNUMBERLABEL_WORDS,label) || word(TAX_WORDS,label) || word(TAX_WORDS,compact) ||
@@ -117,7 +117,7 @@ priv fn row_disclaimer(text: str) -> bool {
             if (c == '.' || c == '!' || c == ';') && (stop+1 == text.len() || text.byte(stop+1) == 32) { break }
             stop += 1
         }
-        let part = text[at..stop].trim_view()
+        let part = trim_s(sub_str(text, at, stop))
         at = stop+1
         if notice_contains(part,FIRSTPERSON,true) { return false }
         if !notice_contains(part,NOTICEREQUESTS,false) || notice_contains(part,NOTICEFRAMING,false) ||
@@ -131,11 +131,11 @@ priv fn row_disclaimer(text: str) -> bool {
 
 priv fn editorial_footer(row: str, text: str) -> bool {
     if template_notice(row) || row_registry(text) { return true }
-    if row.contains("](") && notice_contains(text,POLICYLINKLEAD,false) && notice_contains(text,POLICYPAGE,false) &&
+    if has_bytes(row, "](") && notice_contains(text,POLICYLINKLEAD,false) && notice_contains(text,POLICYPAGE,false) &&
         !notice_contains(text,CHANGEREQUEST,false) && !notice_contains(text,MARKETINGCORRECTION,false) {
         let start = row.rfind(")") ?? return false
-        let tail = row[start+1..row.len()].trim_view()
-        if tail.is_empty() || tail.starts_with(".") || !notice_contains(text,CONFIDENTIALTOPIC,false) { return true }
+        let tail = trim_s(from_str(row, start+1))
+        if tail.is_empty() || starts_byte(tail, '.') || !notice_contains(text,CONFIDENTIALTOPIC,false) { return true }
     }
     row_disclaimer(text)
 }
@@ -143,7 +143,7 @@ priv fn editorial_footer(row: str, text: str) -> bool {
 priv fn unknown_field(input: str, original: str) -> bool {
     if web(input) { return false }
     let v = input.replace("*","").replace("_","").replace("：",":").trim()
-    let colon = v.find(":") ?? return false
+    let colon = find_byte(v, ':') ?? return false
     if colon == 0 || colon > 100 || !std.text.is_alphabetic(std.text.decode_char(v,0).c) { return false }
     let label = v[0..colon].trim_view()
     let value = v[colon+1..v.len()].trim_view()
@@ -154,16 +154,16 @@ priv fn unknown_field(input: str, original: str) -> bool {
         else if ch != 46 && ch != 45 && ch != 47 && !std.text.is_alphabetic(ch) && !(ch >= 768 && ch <= 879) { return false }
     }
     if words > 3 { return false }
-    let first = label[0..(label.find(" ") ?? label.len())]
+    let first = label[0..(find_byte(label, ' ') ?? label.len())]
     let stop = first.len()
     while stop > 0 && first.byte(stop-1) == '.' { stop -= 1 }
-    if word(PHONELABEL_WORDS,first[0..stop]) && !value.contains("#") &&
-        (telephone(value) || value.contains("](tel:")) { return false }
+    if word(PHONELABEL_WORDS,first[0..stop]) && !has_byte(value, '#') &&
+        (telephone(value) || has_bytes(value, "](tel:")) { return false }
     if (notice_exact(label,PAGELINKLABEL) || notice_exact(label,LEGALNOTICEHEADING) || notice_exact(label,POLICYPAGE)) &&
-        (value.contains("http") || value.contains("www.")) { return false }
+        (has_bytes(value, "http") || has_bytes(value, "www.")) { return false }
     if notice_exact(label,CORPORATESEAT) || notice_exact(label,OFFICER) {
         if (notice_exact(label,CORPORATESEAT) && digit(value)) || legal_row(original) { return false }
-        let start = original.find(":") ?? return false
+        let start = find_byte(original, ':') ?? return false
         for part in original[start+1..original.len()].clone().split(" ") {
             if part.len() >= 3 && std.text.is_ascii_lower(part.byte(0)) &&
                 std.text.is_ascii_lower(part.byte(1)) && std.text.is_ascii_lower(part.byte(2)) && !word(CONJUNCTION_WORDS,part) &&
@@ -171,9 +171,9 @@ priv fn unknown_field(input: str, original: str) -> bool {
         }
         return false
     }
-    if word(CONTACTMAILLABEL_WORDS,first) && value.contains("@") { return false }
+    if word(CONTACTMAILLABEL_WORDS,first) && has_byte(value, '@') { return false }
     if (notice_exact(first,CONTACTWEBLABEL) || notice_exact(first,SOCIALNETWORK)) &&
-        (value.contains("](") || value.contains("http") || value.contains("www.")) { return false }
+        (has_bytes(value, "](") || has_bytes(value, "http") || has_bytes(value, "www.")) { return false }
     if notice_exact(label,CORPORATESEAT) || notice_exact(label,OFFICER) || word(REGISTRY_WORDS,label) ||
         word(REGISTERCODE_WORDS,label) || word(REGISTERCOURT_WORDS,label) || word(TAX_WORDS,label) ||
         word(REGISTERNUMBERLABEL_WORDS,label) || notice_exact(label,REGISTERWORD) || legal_row(input) { return false }
@@ -185,7 +185,7 @@ priv fn unknown_field(input: str, original: str) -> bool {
             if dial_name(value[at..last]) && telephone(value[last+1..value.len()]) { return false }
         }
         if notice_contains(label,OFFICELABEL,true) && decimal_key(value).len() >= 11 &&
-            (value.contains("+") || value.contains(" 0")) { return false }
+            (has_byte(value, '+') || has_bytes(value, " 0")) { return false }
     }
     true
 }
@@ -196,7 +196,7 @@ priv fn reference_field(s: str) -> bool {
     let at: u64 = 0
     while at < s.len() && !std.text.is_ascii_digit(s.byte(at)) { at += 1 }
     if at == 0 || at >= s.len() || dial_name(s[0..at]) || decimal_key(s[at..s.len()]).len() < 5 { return false }
-    if s.byte(at-1) == '-' || s[0..at].trim_end_view().contains(": ") { return false }
+    if s.byte(at-1) == '-' || has_bytes(s[0..at].trim_end_view(), ": ") { return false }
     let words: u64 = 0
     for part in s[0..at].clone().split(" ") {
         if part.is_empty() { continue }
@@ -252,17 +252,17 @@ priv fn conflicting_links(row: str) -> bool {
             i = part.stop+1
             let label = row[part.label..part.end]
             let target = row[part.end+2..part.stop].clone().trim_matches("<").trim_matches(">")
-            if target.starts_with("tel:") {
+            if starts_bytes(target, "tel:") {
                 let digits = decimal_key(label)
                 let uri = ""
                 std.url.decode_segment(target,mut uri) ?? continue
                 if digits.len() >= 7 && !decimal_key(uri).ends_with(digits) { return true }
-            } else if label.contains("@") {
+            } else if has_byte(label, '@') {
                 let mail = thread_address(label)
                 if mail.is_empty() { continue }
-                if !target.starts_with("mailto:") { return true }
-                let stop = std.num.min(target.find("?") ?? target.len(),target.find("#") ?? target.len())
-                if (target.contains("@") || target.contains("%40")) && thread_address(target[7..stop]) != mail { return true }
+                if !starts_bytes(target, "mailto:") { return true }
+                let stop = std.num.min(find_byte(target, '?') ?? target.len(),find_byte(target, '#') ?? target.len())
+                if (has_byte(target, '@') || has_bytes(target, "%40")) && thread_address(target[7..stop]) != mail { return true }
             }
         }
     }
@@ -270,57 +270,57 @@ priv fn conflicting_links(row: str) -> bool {
 }
 
 priv fn objection_reason(raw: str) -> str {
-    let input = raw.trim_view()
+    let input = trim_s(raw)
     if input.is_empty() || units(input) > 2048 || inline_image(input) { return "" }
     let text = visible_row(input)
-    if text.contains("?") || text.contains("？") { return "question" }
+    if has_byte(text, '?') || has_bytes(text, "？") { return "question" }
     if text.is_empty() { return "" }
     let tier = closing_kind(text)
-    if tier != 0 && (tier != 2 || !text.ends_with(".") || text.len() < 32) { return "" }
-    let lower = std.text.lower(text)
-    let original = std.text.lower(input)
+    if tier != 0 && (tier != 2 || !ends_byte(text, '.') || text.len() < 32) { return "" }
+    let lower = lower_s(text)
+    let original = lower_s(input)
     if post_script(lower) { return "postscript" }
-    if original.contains("](") && conflicting_links(original) { return "link" }
+    if has_bytes(original, "](") && conflicting_links(original) { return "link" }
     if has_term(CONFIDENTIALITY_WORDS,lower) && has_term(ADDRESSEE_WORDS,lower) &&
         notice_contains(lower,POLICYPAGE,false) && !notice_contains(lower,CHANGEREQUEST,false) &&
-        (original.ends_with(")") || original.ends_with(").")) { return "" }
+        (ends_byte(original, ')') || ends_bytes(original, ").")) { return "" }
     if editorial_footer(original,lower) { return "" }
     if row_request(lower) { return "request" }
-    let first = lower.find(" ") ?? lower.len()
+    let first = find_byte(lower, ' ') ?? lower.len()
     let last = lower.rfind(" ") ?? lower.len()
-    if first < last && word(YOURDETERMINER_WORDS,lower[0..first]) && word(TEAMNOUN_WORDS,lower[last+1..lower.len()]) { return "" }
+    if first < last && word(YOURDETERMINER_WORDS,sub_str(lower, 0, first)) && word(TEAMNOUN_WORDS,from_str(lower, last+1)) { return "" }
     let count: u64 = 0
     let words: u64 = 0
     let small: u64 = 0
     for part in text.split(" ") {
         if part.is_empty() { continue }
         count += 1
-        if part.contains("@") || part.starts_with("www.") { continue }
+        if has_byte(part, '@') || starts_bytes(part, "www.") { continue }
         words += 1
         let first = std.text.decode_char(part,0).c
-        if std.text.is_ascii_lower(part.byte(0)) || (first >= 128 && std.text.is_alphabetic(first) && std.text.upper(part) != part && std.text.lower(part) == part) { small += 1 }
+        if std.text.is_ascii_lower(part.byte(0)) || (first >= 128 && std.text.is_alphabetic(first) && std.text.upper(part) != part && lower_s(part) == part) { small += 1 }
     }
-    if words >= 5 && notice_contains(lower,FIRSTPERSON,false) && !(text.contains(" I ") && small == 0) { return "first-person" }
-    if script_referral(lower) || has_term(REFERRALPHRASE_WORDS,lower) || (has_term(REFERRAL_WORDS,lower) && !lower.contains(", ")) { return "introduced" }
-    let terminal = text.ends_with(".") || text.ends_with("!") || text.ends_with("…") || text.ends_with(".)") || text.ends_with(".”")
-    if !(company(text) && text.ends_with(".") && (small < 2 || text.contains("..") || text.contains(". "))) && ((count >= 5 && terminal) || (words >= 5 && small*2 > words)) { return "sentence" }
+    if words >= 5 && notice_contains(lower,FIRSTPERSON,false) && !(has_bytes(text, " I ") && small == 0) { return "first-person" }
+    if script_referral(lower) || has_term(REFERRALPHRASE_WORDS,lower) || (has_term(REFERRAL_WORDS,lower) && !has_bytes(lower, ", ")) { return "introduced" }
+    let terminal = ends_byte(text, '.') || ends_byte(text, '!') || ends_bytes(text, "…") || ends_bytes(text, ".)") || ends_bytes(text, ".”")
+    if !(company(text) && ends_byte(text, '.') && (small < 2 || has_bytes(text, "..") || has_bytes(text, ". "))) && ((count >= 5 && terminal) || (words >= 5 && small*2 > words)) { return "sentence" }
     if unknown_field(original,input) || reference_field(lower) { return "label" }
     ""
 }
 
 priv fn card_reason(rows: [str], above: [str], owned: bool) -> str {
     let first: u64 = 0
-    while first < rows.len() && rows[first].trim_view().is_empty() { first += 1 }
+    while first < rows.len() && trim_s(rows[first]).is_empty() { first += 1 }
     let signed = first < rows.len() && closing_kind(plain_line(rows[first])) != 0
     let at = above.len()
-    while at > 0 && above[at - 1].trim_view().is_empty() { at -= 1 }
+    while at > 0 && trim_s(above[at - 1]).is_empty() { at -= 1 }
     if at > 0 {
-        let raw = above[at-1].trim_view()
+        let raw = trim_s(above[at-1])
         let previous = line_key(raw)
-        if previous.ends_with(":") || previous.ends_with("：") || card_question(previous) ||
-            has_term(REFERRAL_WORDS,previous) || (notice_contains(previous,BELOW,false) && previous.contains(" ")) ||
-            (notice_request(previous) && !previous.ends_with(".") && !previous.ends_with("?") && !previous.ends_with("!")) ||
-            (!signed && at == above.len() && (previous.ends_with("?") || previous.ends_with("？") || raw.starts_with(">"))) { return "introduced" }
+        if ends_byte(previous, ':') || ends_bytes(previous, "：") || card_question(previous) ||
+            has_term(REFERRAL_WORDS,previous) || (notice_contains(previous,BELOW,false) && has_byte(previous, ' ')) ||
+            (notice_request(previous) && !ends_byte(previous, '.') && !ends_byte(previous, '?') && !ends_byte(previous, '!')) ||
+            (!signed && at == above.len() && (ends_byte(previous, '?') || ends_bytes(previous, "？") || starts_byte(raw, '>'))) { return "introduced" }
     }
     for row in rows {
         let reason = objection_reason(row)
@@ -333,7 +333,7 @@ priv fn card_reason(rows: [str], above: [str], owned: bool) -> str {
             let row = if i < above.len() { above[i].trim() } else { rows[i-above.len()].trim() }
             if count == 0 && row.is_empty() { continue }
             if count == 0 && closing_kind(plain_line(row)) == 0 { break }
-            if count == 1 && (row.starts_with(">") || !personal_name(plain_line(row))) { break }
+            if count == 1 && (starts_byte(row, '>') || !personal_name(plain_line(row))) { break }
             if count == 2 && !row.is_empty() { break }
             if count > 2 && !row.is_empty() && !notice(row) { closing = true; break }
             count += 1
@@ -351,7 +351,7 @@ priv fn without_closing(source: str) -> str {
         let tier = closing_kind(source[rows[i].start..rows[i].stop].trim_view())
         if tier != 0 && tier != 3 { at = i }
     }
-    if at == n || (n-at == 10 && source.ends_with("\n")) { return source.clone() }
+    if at == n || (n-at == 10 && ends_byte(source, '\n')) { return source.clone() }
     let ps = n
     let card: Vec<str> = []
     for i in at+1..n {
@@ -388,22 +388,22 @@ priv fn quoted_legal(args: std.json.Cursor, mut out: std.bytes.Bytes) fails { st
     let i = args.u64_or("start",0)?
     while i+1 < n {
         let lower = line_key(lines[i])
-        if signature_delimiter(lines[i].trim_view()) { footer = i }
+        if signature_delimiter(trim_s(lines[i])) { footer = i }
         else if public_header(lower,true) || post_script(lower) { footer = n }
         if footer == n || !notice_exact(lower,PRIVACYHEADING) { i += 1; continue }
         let end = i+1
-        while end < n && lines[end].trim_view().is_empty() { end += 1 }
+        while end < n && trim_s(lines[end]).is_empty() { end += 1 }
         if end == n { break }
         let next = line_key(lines[end])
         if !has_term(PROCESSING_WORDS,next) || !has_term(PERSONALDATA_WORDS,next) ||
-            (kinds[end] == "message" && extends_prior(if end < normalized.len() { line_key(normalized[end]) } else { next.clone() },args)) {
+            (eq_bytes(kinds[end], "message") && extends_prior(if end < normalized.len() { line_key(normalized[end]) } else { next.clone() },args)) {
             i += 1
             continue
         }
         for j in std.num.max(footer,i-std.num.min(i,60))..i {
             let field = if j < normalized.len() { line_key(normalized[j]) } else { line_key(lines[j]) }
-            if kinds[j] != "message" || field.is_empty() ||
-                ((telephone(field) || web(field) || field.contains("@") || field.starts_with("www.")) && elsewhere.contains(field)) {
+            if !eq_bytes(kinds[j], "message") || field.is_empty() ||
+                ((telephone(field) || web(field) || has_byte(field, '@') || starts_bytes(field, "www.")) && elsewhere.contains(field)) {
                 kinds[j] = "signature"
             }
         }

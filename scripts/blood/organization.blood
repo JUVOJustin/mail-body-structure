@@ -6,9 +6,9 @@ priv fn statutory_paragraph(source: str, mut doc: Document, owner: str, i: u64, 
     let start = i + 1
     while start < n && doc.rows[start].blank && notice_row(doc.rows[start]) { start += 1 }
     if start == n || !notice_row(doc.rows[start]) { return }
-    let heading = line(source, doc.rows[start]).trim_view()
-    if heading.len() > 320 || !heading.contains(":") { return }
-    let label = std.text.lower(heading[0..heading.find(":") ?? heading.len()].trim_view())
+    let heading = trim_s(row_line(source, doc.rows, start))
+    if heading.len() > 320 || !has_byte(heading, ':') { return }
+    let label = lower_s(trim_s(sub_str(heading, 0, find_byte(heading, ':') ?? heading.len())))
     let seat = notice_exact(label, CORPORATESEAT)
     if !seat && !notice_exact(label, OFFICER) { return }
     let office = false
@@ -20,16 +20,16 @@ priv fn statutory_paragraph(source: str, mut doc: Document, owner: str, i: u64, 
     while end < n && !doc.rows[end].blank && end - start < 16 {
         let row = doc.rows[end]
         if !notice_row(row) { break }
-        let text = line(source, row).trim_view()
-        if text.len() > 320 || authored(text) || text.contains("@") { return }
-        let lower = std.text.lower(text)
+        let text = trim_s(line(source, row))
+        if text.len() > 320 || authored(text) || has_byte(text, '@') { return }
+        let lower = lower_s(text)
         if notice_request(lower) { return }
-        let colon = lower.find(":") ?? lower.len()
-        let key = lower[0..colon].trim_view()
+        let colon = find_byte(lower, ':') ?? lower.len()
+        let key = trim_s(sub_str(lower, 0, colon))
         if notice_exact(key, OFFICER) && legal_row(text) { officer = true }
-        else if notice_exact(key, CORPORATESEAT) && text.contains(", ") && decimal_key(text).len() >= 3 { office = true }
+        else if notice_exact(key, CORPORATESEAT) && has_bytes(text, ", ") && decimal_key(text).len() >= 3 { office = true }
         else if colon < lower.len() && registered_location(key) &&
-            registered_number(lower[colon + 1..lower.len()].trim_view()) { number = true }
+            registered_number(trim_s(from_str(lower, colon + 1))) { number = true }
         else if notice_contains(lower, REGISTERLEAD, true) && registered_number(lower) { court = true }
         else if numbered_tax(lower) || (word(TAX_WORDS, key) && decimal_key(text).len() >= 6) { tax = true }
         else { return }
@@ -39,7 +39,7 @@ priv fn statutory_paragraph(source: str, mut doc: Document, owner: str, i: u64, 
     if !incorporated && !(court && officer) { return }
     let first = i
     while first > 0 && i - first < 40 && doc.rows[first - 1].proof == 1 { first -= 1 }
-    if first == 0 || !signoff(line(source, doc.rows[first]).trim_view()) { return }
+    if first == 0 || !signoff(trim_s(row_line(source, doc.rows, first))) { return }
     let phone = false
     let address = false
     let matched = false
@@ -47,15 +47,15 @@ priv fn statutory_paragraph(source: str, mut doc: Document, owner: str, i: u64, 
     let postal = false
     let sender = owner_address(owner)
     for j in first + 1..i + 1 {
-        let text = line(source, doc.rows[j]).trim_view()
+        let text = trim_s(row_line(source, doc.rows, j))
         if text.len() > 512 || doc.rows[j].opaque { return }
         if company(text) { business = true }
         if postal_locality(text) { postal = true }
         if telephone(text) && phone_label(text) { phone = true }
-        if text.contains("@") {
-            let at = text.find(":") ?? text.len()
-            let value = if at < text.len() { text[at + 1..text.len()].trim_view() } else { text }
-            if value.contains(" ") || value.contains("[") { return }
+        if has_byte(text, '@') {
+            let at = find_byte(text, ':') ?? text.len()
+            let value = if at < text.len() { trim_s(from_str(text, at + 1)) } else { text }
+            if has_byte(value, ' ') || has_byte(value, '[') { return }
             address = true
             matched = !sender.is_empty() && std.text.eq_fold(value, sender)
         }
@@ -69,14 +69,14 @@ priv fn statutory_paragraph(source: str, mut doc: Document, owner: str, i: u64, 
 // several labelled telephone numbers and a website on the sender's domain.
 priv fn incorporation_card(source: str, mut doc: Document, owner: str, i: u64) {
     let sender = owner_address(owner)
-    let at = sender.find("@") ?? return
-    let text = line(source, doc.rows[i]).trim_view()
-    if text.len() > 320 || !text.ends_with(".") || !digit(text) { return }
-    let lower = std.text.lower(text)
-    let comma = lower.find(", ") ?? return
-    if !notice_contains(lower[0..comma], REGISTRATIONSENTENCE, false) ||
-        !registered_number(lower[comma + 2..lower.len() - 1]) || notice_request(lower) { return }
-    let domain = sender[at + 1..sender.len()]
+    let at = find_byte(sender, '@') ?? return
+    let text = trim_s(row_line(source, doc.rows, i))
+    if text.len() > 320 || !ends_byte(text, '.') || !digit(text) { return }
+    let lower = lower_s(text)
+    let comma = find_bytes(lower, ", ") ?? return
+    if !notice_contains(sub_str(lower, 0, comma), REGISTRATIONSENTENCE, false) ||
+        !registered_number(sub_str(lower, comma + 2, lower.len() - 1)) || notice_request(lower) { return }
+    let domain = from_str(sender, at + 1)
     let j = i
     let site = false
     let phone = false
@@ -87,19 +87,19 @@ priv fn incorporation_card(source: str, mut doc: Document, owner: str, i: u64) {
         let row = doc.rows[j]
         if !notice_row(row) { return }
         if row.blank { continue }
-        let value = line(source, row).trim_view()
-        if value.len() > 240 || value.contains("?") || authored(value) { return }
+        let value = trim_s(line(source, row))
+        if value.len() > 240 || has_byte(value, '?') || authored(value) { return }
         if signoff(value) {
             if !site || !phone || !title || !name { return }
             for k in j..i + 1 { doc.rows[k].kind = 3 }
             return
         }
-        if value.starts_with("www.") && site_match(value, domain) { site = true; continue }
-        if personal_name(value) && same_mailbox(value, sender[0..at]) { name = true; continue }
-        let part = value.find(" | ") ?? return
-        if telephone(value[0..part]) && phone_label(value[0..part]) &&
-            telephone(value[part + 3..value.len()]) && phone_label(value[part + 3..value.len()]) { phone = true }
-        else if text.starts_with(value[part + 3..value.len()]) && !notice_request(std.text.lower(value)) { title = true }
+        if starts_bytes(value, "www.") && site_match(value, domain) { site = true; continue }
+        if personal_name(value) && same_mailbox(value, sub_str(sender, 0, at)) { name = true; continue }
+        let part = find_bytes(value, " | ") ?? return
+        if telephone(sub_str(value, 0, part)) && phone_label(sub_str(value, 0, part)) &&
+            telephone(from_str(value, part + 3)) && phone_label(from_str(value, part + 3)) { phone = true }
+        else if text.starts_with(from_str(value, part + 3)) && !notice_request(lower_s(value)) { title = true }
         else { return }
     }
 }
@@ -114,14 +114,14 @@ priv fn group_brand(source: str, rows: [Row], at: u64, n: u64, domain: str) -> b
         let row = rows[i]
         if !notice_row(row) { return false }
         if row.blank { continue }
-        let text = line(source, row).trim_view()
-        if text.len() > 1600 || text.contains("?") { return false }
+        let text = trim_s(line(source, row))
+        if text.len() > 1600 || has_byte(text, '?') { return false }
         if i == at && inline_image(text) && linked_site(text, domain) { continue }
         if illustrated_links(text) { accounts = true; continue }
-        let lower = std.text.lower(text)
+        let lower = lower_s(text)
         if notice_request(lower) || notice_contains(lower, MARKETINGCORRECTION, false) { return false }
-        if text.ends_with(":") && notice_contains(lower, SOCIALHEADING, false) { continue }
-        if text.contains(" | ") && notice_contains(lower, OFFICER, false) && notice_contains(lower, REGISTERLEAD, false) &&
+        if ends_byte(text, ':') && notice_contains(lower, SOCIALHEADING, false) { continue }
+        if has_bytes(text, " | ") && notice_contains(lower, OFFICER, false) && notice_contains(lower, REGISTERLEAD, false) &&
             has_term(REGISTERCODE_WORDS, lower) && decimal_key(text).len() >= 4 { court = true; continue }
         if has_term(CONFIDENTIALITY_WORDS, lower) && misdelivery(lower) &&
             notice_contains(lower, PRINTEDMAIL, false) { legal = true; continue }
@@ -136,7 +136,7 @@ priv fn group_brand(source: str, rows: [Row], at: u64, n: u64, domain: str) -> b
 // Punctuation-separated abbreviations alone do not establish that the
 // preceding personal closing is part of the sender's business address.
 priv fn separate_degrees(text: str) -> bool {
-    if text.len() > 80 || !text.ends_with(".") || !text.contains("., ") { return false }
+    if text.len() > 80 || !ends_byte(text, '.') || !has_bytes(text, "., ") { return false }
     let run: u64 = 0
     for i in 0..text.len() {
         let c = text.byte(i)
@@ -149,8 +149,8 @@ priv fn separate_degrees(text: str) -> bool {
 
 priv fn labelled_locations(source: str, mut doc: Document, owner: str, i: u64, n: u64) {
     let sender = owner_address(owner)
-    let at = sender.find("@") ?? return
-    let domain = sender[at + 1..sender.len()]
+    let at = find_byte(sender, '@') ?? return
+    let domain = from_str(sender, at + 1)
     let j = i + 1
     let mail = false
     let site = false
@@ -162,16 +162,16 @@ priv fn labelled_locations(source: str, mut doc: Document, owner: str, i: u64, n
         let row = doc.rows[j]
         if !notice_row(row) { return }
         if row.blank { j += 1; continue }
-        let text = line(source, row).trim_view()
-        if text.len() > 512 || text.contains("?") { return }
-        if address == n && text.contains("](mailto:") && linked_channel(text, true) == sender { mail = true }
+        let text = trim_s(line(source, row))
+        if text.len() > 512 || has_byte(text, '?') { return }
+        if address == n && has_bytes(text, "](mailto:") && linked_channel(text, true) == sender { mail = true }
         else if address == n && company_site(text, domain, false) { site = true }
-        else if !labelled && text.ends_with(":") && has_address(std.text.lower(text)) {
+        else if !labelled && ends_byte(text, ':') && has_address(lower_s(text)) {
             if address == n { address = j }
             labelled = true
-        } else if labelled && text.contains(" | ") && !authored(text) && !notice_request(std.text.lower(text)) {
-            let split = text.find(" | ") ?? return
-            if !digit(text[0..split]) || !postal_locality(text[split + 3..text.len()]) { return }
+        } else if labelled && has_bytes(text, " | ") && !authored(text) && !notice_request(lower_s(text)) {
+            let split = find_bytes(text, " | ") ?? return
+            if !digit(sub_str(text, 0, split)) || !postal_locality(from_str(text, split + 3)) { return }
             locations += 1
             last = j + 1
             labelled = false
@@ -181,10 +181,10 @@ priv fn labelled_locations(source: str, mut doc: Document, owner: str, i: u64, n
     if !mail || !site || labelled || locations < 2 { return }
     let first = i
     while first > 0 && i - first < 40 && doc.rows[first - 1].proof == 1 { first -= 1 }
-    if first == 0 || !signoff(line(source, doc.rows[first]).trim_view()) { return }
+    if first == 0 || !signoff(trim_s(row_line(source, doc.rows, first))) { return }
     let separate = first
     for k in first + 1..i {
-        if doc.rows[k - 1].blank && doc.rows[k + 1].blank && separate_degrees(line(source, doc.rows[k]).trim_view()) {
+        if doc.rows[k - 1].blank && doc.rows[k + 1].blank && separate_degrees(trim_s(row_line(source, doc.rows, k))) {
             separate = k + 1
             while separate < i && doc.rows[separate].blank { separate += 1 }
             break
@@ -196,7 +196,7 @@ priv fn labelled_locations(source: str, mut doc: Document, owner: str, i: u64, n
             else if k < address { 0 } else { 1 }
     }
     while j < n && j - i <= 48 {
-        if inline_image(line(source, doc.rows[j]).trim_view()) {
+        if inline_image(trim_s(row_line(source, doc.rows, j))) {
             if group_brand(source, doc.rows.view_of(), j, n, domain) {
                 for k in j..n { doc.rows[k].kind = 3; doc.rows[k].proof = 1 }
             }

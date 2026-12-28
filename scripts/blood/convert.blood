@@ -5,7 +5,7 @@ namespace mail
 // the pre-order nodes the renderer needs, with no intermediate JSON tree.
 priv fn begin_body(mut r: Rich, mut out: std.bytes.Bytes) {
     if r.tree.format.is_empty() {
-        out.push_str("{\"type\":\"document\",\"children\":[")
+        out.push_bytes("{\"type\":\"document\",\"children\":[")
     } else {
         r.tree.nodes.push(RenderNode {})
     }
@@ -13,7 +13,7 @@ priv fn begin_body(mut r: Rich, mut out: std.bytes.Bytes) {
 
 priv fn finish_body(mut r: Rich, mut out: std.bytes.Bytes) {
     if r.tree.format.is_empty() {
-        out.push_str("]}")
+        out.push_bytes("]}")
     } else {
         r.tree.nodes[0].end = r.tree.nodes.len()
         render_nodes(mut r.tree, 0, false, mut out)
@@ -23,15 +23,15 @@ priv fn finish_body(mut r: Rich, mut out: std.bytes.Bytes) {
 priv fn convert_mail(source: str, options: [u8], mut out: std.bytes.Bytes) {
     let opts = std.json.Cursor.new(options)
     let target = opts.str_or("output", "markdown") ?? "markdown"
-    if target != "markdown" && target != "html" && target != "text" {
-        out.push_str("{\"error\":\"Unsupported mail body output format\"}")
+    if !eq_bytes(target, "markdown") && !eq_bytes(target, "html") && !eq_bytes(target, "text") {
+        out.push_bytes("{\"error\":\"Unsupported mail body output format\"}")
         return
     }
     let r = Rich { tree: RenderTree { format: target } }
     match opts.str_or("input", "html") ?? "html" {
         "html" => import_mail_html(source, options, mut r, mut out)
         "text" => import_mail_text(source, options, mut r, mut out)
-        _ => out.push_str("{\"error\":\"Unsupported mail body input format\"}")
+        _ => out.push_bytes("{\"error\":\"Unsupported mail body input format\"}")
     }
 }
 

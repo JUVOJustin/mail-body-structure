@@ -1,33 +1,33 @@
 namespace mail
 
-priv fn html_blank(node: Imported) -> bool { node.tag.is_empty() && node.value.trim_view().is_empty() }
+priv fn html_blank(node: Imported) -> bool { node.tag.is_empty() && trim_s(node.value).is_empty() }
 
 priv fn html_classes(src: str, node: Imported) -> view str from { src } {
-    attr(src[node.attrs..node.end],"class")
+    attr(sub_str(src, node.attrs, node.end),"class")
 }
 
 priv fn html_attribution(src: str, nodes: [Imported], i: u64) -> bool {
-    if i == 0 || (nodes[i].tag != "div" && nodes[i].tag != "p") { return false }
+    if i == 0 || (!eq_bytes(nodes[i].tag, "div") && !eq_bytes(nodes[i].tag, "p")) { return false }
     let classes = html_classes(src,nodes[i])
-    if nodes[i].tag == "div" && (classed(classes,"gmail_attr") || classed(classes,"moz-cite-prefix")) { return true }
+    if eq_bytes(nodes[i].tag, "div") && (classed(classes,"gmail_attr") || classed(classes,"moz-cite-prefix")) { return true }
     let text = ""
     for j in i+1..nodes[i].after {
         let n = nodes[j]
         if n.tag.is_empty() { text.push(n.value) }
-        else if n.tag == "br" { text.push("\n") }
-        else if n.tag != "a" && n.tag != "em" && n.tag != "strong" { return false }
+        else if eq_bytes(n.tag, "br") { text.push("\n") }
+        else if !eq_bytes(n.tag, "a") && !eq_bytes(n.tag, "em") && !eq_bytes(n.tag, "strong") { return false }
         if text.len() > 2048 { return false }
     }
-    attribution(text.trim_view(),0) is .Some(_)
+    attribution(trim_s(text),0) is .Some(_)
 }
 
 priv fn html_following(src: str, nodes: [Imported], i: u64) -> bool {
     let end = std.num.min(nodes.len(), nodes[i].after+512)
     for j in nodes[i].after..end {
         let node = nodes[j]
-        if node.tag == "blockquote" || node.divider { return true }
+        if eq_bytes(node.tag, "blockquote") || node.divider { return true }
         if html_attribution(src,nodes,j) { return true }
-        if !node.value.trim_view().is_empty() { return node.value.trim_view().starts_with(">") }
+        if !trim_s(node.value).is_empty() { return starts_byte(trim_s(node.value), '>') }
     }
     true
 }
@@ -45,23 +45,23 @@ priv fn forward_line(mut scan: ForwardScan, line: str, outlook: bool) -> Option<
     if line.is_empty() { return .None }
     scan.count += 1
     if !outlook && scan.count == 1 {
-        if line.starts_with("--") && line.ends_with("--") {
-            return .Some(word(FORWARDED_WORDS,line.trim_matches("-").trim_view()))
+        if starts_bytes(line, "--") && ends_bytes(line, "--") {
+            return .Some(word(FORWARDED_WORDS,trim_s(line.trim_matches("-"))))
         }
-        if !line.ends_with(":") { return .Some(false) }
-        if word(FORWARDED_WORDS,line[0..line.len()-1].trim_view()) { return .Some(true) }
+        if !ends_byte(line, ':') { return .Some(false) }
+        if word(FORWARDED_WORDS,trim_s(sub_str(line, 0, line.len()-1))) { return .Some(true) }
         return .None
     }
     if scan.count > 12 || (!outlook && scan.count > 7) { return .Some(false) }
-    let sep = line.find(":") ?? return .None
+    let sep = find_byte(line, ':') ?? return .None
     if sep == 0 || sep > 80 { return .None }
-    let value = line[sep+1..line.len()].trim_view()
+    let value = trim_s(from_str(line, sep+1))
     if value.is_empty() { return .None }
     if outlook {
-        if word(SUBJECT_WORDS,line[0..sep].trim_view()) && subject_kind(value) == 1 { return .Some(true) }
+        if word(SUBJECT_WORDS,trim_s(sub_str(line, 0, sep))) && subject_kind(value) == 1 { return .Some(true) }
     } else {
         scan.fields += 1
-        if value.contains("@") { scan.address = true }
+        if has_byte(value, '@') { scan.address = true }
         if scan.fields >= 3 && scan.address { return .Some(true) }
     }
     .None
@@ -79,32 +79,32 @@ priv fn html_forward(nodes: [Imported], i: u64, outlook: bool) -> bool {
             bytes += n.value.len()
             let pos: u64 = 0
             while (try n.value.find_from("\n",pos)) is .Ok(stop) {
-                line.push(n.value[pos..stop])
-                if forward_line(mut scan,line.trim_view(),outlook) is .Some(yes) { return yes }
+                line.push(sub_str(n.value, pos, stop))
+                if forward_line(mut scan,trim_s(line),outlook) is .Some(yes) { return yes }
                 line.clear()
                 pos = stop+1
             }
-            line.push(n.value[pos..n.value.len()])
+            line.push(from_str(n.value, pos))
         } else if html_block(n.tag) {
             bytes += 1
-            if forward_line(mut scan,line.trim_view(),outlook) is .Some(yes) { return yes }
+            if forward_line(mut scan,trim_s(line),outlook) is .Some(yes) { return yes }
             line.clear()
         }
     }
-    if forward_line(mut scan,line.trim_view(),outlook) is .Some(yes) { return yes }
+    if forward_line(mut scan,trim_s(line),outlook) is .Some(yes) { return yes }
     false
 }
 
 priv fn html_quote(src: str, mut nodes: Vec<Imported>, i: u64, previous: u64) {
     let node = nodes[i]
-    let attrs = src[node.attrs..node.end]
+    let attrs = sub_str(src, node.attrs, node.end)
     let classes = attr(attrs,"class")
-    if node.tag == "div" {
+    if eq_bytes(node.tag, "div") {
         let desktop = desktop_header(attr(attrs,"style")) && preview(src,node.end+1).fields >= 2
         if web_header(attr(attrs,"id")) || desktop {
             if !html_forward(nodes,i,true) {
                 let p = node.parent
-                if desktop && nodes[p].tag == "div" && p+1 == i && node.after == nodes[p].after {
+                if desktop && eq_bytes(nodes[p].tag, "div") && p+1 == i && node.after == nodes[p].after {
                     nodes[p].divider = true
                 } else { nodes[i].divider = true }
             }
@@ -119,7 +119,7 @@ priv fn html_quote(src: str, mut nodes: Vec<Imported>, i: u64, previous: u64) {
             let other = false
             let j = i+1
             while j < node.after {
-                if nodes[j].tag == "blockquote" {
+                if eq_bytes(nodes[j].tag, "blockquote") {
                     if quote != 0 { other = true }
                     quote = j
                 } else if !html_blank(nodes[j]) {
@@ -136,12 +136,12 @@ priv fn html_quote(src: str, mut nodes: Vec<Imported>, i: u64, previous: u64) {
         nodes[i].tag = "blockquote"
         return
     }
-    if node.tag != "blockquote" { return }
+    if !eq_bytes(node.tag, "blockquote") { return }
     let gmail = classed(classes, "gmail_quote") && !nodes[node.parent].opaque &&
         (classed(html_classes(src,nodes[node.parent]),"gmail_quote") || classed(html_classes(src,nodes[previous]),"gmail_attr"))
     let citation = std.text.eq_ignore_ascii_case(attr(attrs,"type"),"cite") && !classed(classes,"Apple-paste-as-quotation")
     let cite = safe_quote_source(attr(attrs,"cite").to_owned())
-    if !gmail && !citation && !std.text.ascii_lower_str(cite).starts_with("mid:") { return }
+    if !gmail && !citation && !starts_bytes(std.text.ascii_lower_str(cite), "mid:") { return }
     if !gmail && html_forward(nodes,i,false) { return }
     nodes[i].history = true
     if (citation || gmail) && html_attribution(src,nodes,previous) {
@@ -152,30 +152,30 @@ priv fn html_quote(src: str, mut nodes: Vec<Imported>, i: u64, previous: u64) {
 
 priv fn html_delimiter(nodes: [Imported], i: u64) -> bool {
     let start = i
-    if nodes[i].tag == "p" || nodes[i].tag == "div" {
+    if eq_bytes(nodes[i].tag, "p") || eq_bytes(nodes[i].tag, "div") {
         if i+1 >= nodes[i].after { return false }
         start += 1
     }
     let first = nodes[start]
-    if first.literal || first.marks != 0 || (first.value != "-- " && first.value != "-- ") { return false }
-    start+1 == nodes[first.parent].after || nodes[start+1].tag == "br"
+    if first.literal || first.marks != 0 || (!eq_bytes(first.value, "-- ") && !eq_bytes(first.value, "-- ")) { return false }
+    start+1 == nodes[first.parent].after || eq_bytes(nodes[start+1].tag, "br")
 }
 
 priv fn html_sections(src: str, mut nodes: Vec<Imported>) {
     for parent in 0..nodes.len() {
         let tag = nodes[parent].tag
         if tag.is_empty() || nodes[parent].literal || nodes[parent].wrap != 0 { continue }
-        let grouped = tag == "document" || tag == "div" || tag == "li" || tag == "td" || tag == "th" || tag == "blockquote"
+        let grouped = eq_bytes(tag, "document") || eq_bytes(tag, "div") || eq_bytes(tag, "li") || eq_bytes(tag, "td") || eq_bytes(tag, "th") || eq_bytes(tag, "blockquote")
         let start = true
         let sign: u64 = 0
         let previous: u64 = 0
         let i = parent+1
         while i < nodes[parent].after {
-            if !nodes[i].opaque && nodes[i].attrs != nodes[i].end && (nodes[i].tag == "div" || nodes[i].tag == "blockquote") {
+            if !nodes[i].opaque && nodes[i].attrs != nodes[i].end && (eq_bytes(nodes[i].tag, "div") || eq_bytes(nodes[i].tag, "blockquote")) {
                 html_quote(src,mut nodes,i,previous)
             }
             if grouped {
-                if nodes[i].divider || nodes[i].tag == "blockquote" {
+                if nodes[i].divider || eq_bytes(nodes[i].tag, "blockquote") {
                     if sign != 0 { nodes[sign].wrap = i; sign = 0 }
                 } else if sign == 0 && (start || !nodes[i].tag.is_empty()) && html_delimiter(nodes,i) {
                     sign = i
@@ -190,7 +190,7 @@ priv fn html_sections(src: str, mut nodes: Vec<Imported>) {
         }
     }
     for i in 1..nodes.len() {
-        if nodes[i].tag == "signature" && !html_following(src,nodes,i) { nodes[i].tag = "div" }
+        if eq_bytes(nodes[i].tag, "signature") && !html_following(src,nodes,i) { nodes[i].tag = "div" }
     }
 }
 
@@ -232,7 +232,7 @@ priv fn html_emit(src: str, nodes: [Imported], mut r: Rich, mut out: std.bytes.B
             let a = html_attributes(src,nodes,i,r)
             rich_open_attrs(mut r,mut out,n.tag,a)
             stack.push(n.after)
-            if html_block(n.tag) || n.tag == "img" || n.tag == "code" { r.tail = "" }
+            if html_block(n.tag) || eq_bytes(n.tag, "img") || eq_bytes(n.tag, "code") { r.tail = "" }
         }
         while !stack.is_empty() && stack[stack.len()-1] == i+1 {
             rich_close(mut r,mut out,"")
@@ -248,7 +248,7 @@ priv fn rich_html(source: str, options: [u8], mut out: std.bytes.Bytes) {
 }
 
 priv fn import_mail_html(source: str, options: [u8], mut r: Rich, mut out: std.bytes.Bytes) {
-    r.remove = (std.json.Cursor.new(options).str_or("suspiciousLinks","") ?? "") == "remove"
+    r.remove = eq_bytes((std.json.Cursor.new(options).str_or("suspiciousLinks","") ?? ""), "remove")
     let nodes = import_html(source)
     html_sections(source,mut nodes)
     html_footer(source,mut nodes,options)

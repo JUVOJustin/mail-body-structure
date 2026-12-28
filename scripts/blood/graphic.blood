@@ -14,7 +14,7 @@ priv fn contact_normalize(text: str) -> str {
         else if c == 0x2502 || c == 0xb7 { result.push("|") }
         else { result.push_char(c) }
     }
-    std.text.lower(result)
+    lower_s(result)
 }
 
 priv fn graphic_name(value: str) -> bool {
@@ -42,25 +42,25 @@ priv fn graphic_rule(text: str) -> bool {
 
 priv fn graphic_contact(text: str, owner: str) -> u32 {
     if text.is_empty() || text.len() > 360 { return 0 }
-    let value = text.trim_view()
-    let email = value.starts_with("✉") || value.starts_with("📩") || value.starts_with("📧") || value.starts_with("📨")
-    let call = value.starts_with("☎") || value.starts_with("📞") || value.starts_with("☏") || value.starts_with("📱") || value.starts_with("✆")
-    let globe = value.starts_with("🌐") || value.starts_with("🔗")
+    let value = trim_s(text)
+    let email = starts_bytes(value, "✉") || starts_bytes(value, "📩") || starts_bytes(value, "📧") || starts_bytes(value, "📨")
+    let call = starts_bytes(value, "☎") || starts_bytes(value, "📞") || starts_bytes(value, "☏") || starts_bytes(value, "📱") || starts_bytes(value, "✆")
+    let globe = starts_bytes(value, "🌐") || starts_bytes(value, "🔗")
     let start = if email || call || globe { std.text.scalar_len(value.byte(0)) } else { 0u64 }
-    let raw = value[start..value.len()].trim_view()
+    let raw = trim_s(from_str(value, start))
     if globe || web(raw) {
-        if !web(raw) || raw.contains(" ") || raw.contains("?") { return 0 }
+        if !web(raw) || has_byte(raw, ' ') || has_byte(raw, '?') { return 0 }
         let url = std.url.parse_view(raw) ?? return 0
-        if !url.userinfo.is_empty() || !url.host.contains(".") { return 0 }
+        if !url.userinfo.is_empty() || !has_byte(url.host, '.') { return 0 }
         return 4
     }
-    let prefix = raw.find(":") ?? raw.len()
-    let field = if prefix == raw.len() { raw } else { raw[prefix + 1..raw.len()].trim_view() }
-    if email || field.contains("@") {
-        if prefix != raw.len() && !email && !word(FORMMAILLABEL_WORDS, raw[0..prefix]) { return 0 }
-        let at = field.find("@") ?? return 0
-        if at == 0 || !field[at + 1..field.len()].contains(".") || field.contains(" ") || field.contains("/") ||
-            field.contains("?") || (!owner.is_empty() && field != owner_address(owner)) { return 0 }
+    let prefix = find_byte(raw, ':') ?? raw.len()
+    let field = if prefix == raw.len() { raw } else { trim_s(from_str(raw, prefix + 1)) }
+    if email || has_byte(field, '@') {
+        if prefix != raw.len() && !email && !word(FORMMAILLABEL_WORDS, sub_str(raw, 0, prefix)) { return 0 }
+        let at = find_byte(field, '@') ?? return 0
+        if at == 0 || !has_byte(from_str(field, at + 1), '.') || has_byte(field, ' ') || has_byte(field, '/') ||
+            has_byte(field, '?') || (!owner.is_empty() && field != owner_address(owner)) { return 0 }
         return 1
     }
     if !call && !phone_label(raw) { return 0 }
@@ -84,32 +84,32 @@ priv fn graphic_card(source: str, mut doc: Document, owner: str) {
         if row.opaque || row.intro != 0 || row.level != 0 || end - start > 12 || row.stop - row.start > 512 { return }
     }
     if start == 0 || start + 3 > end { return }
-    let first = line(source, doc.rows[start]).trim_view()
+    let first = trim_s(row_line(source, doc.rows, start))
     let branded = inline_image(first) || graphic_rule(first)
     if !branded {
-        let block = source[doc.rows[start + 1].start..doc.rows[end].start]
-        if !block.contains("🌐") && !block.contains("✉") && !block.contains("![") && !block.contains("📩") && !block.contains("📧") && !block.contains("📨") && !block.contains("🔗") { return }
+        let block = sub_str(source, doc.rows[start + 1].start, doc.rows[end].start)
+        if !has_bytes(block, "🌐") && !has_bytes(block, "✉") && !has_bytes(block, "![") && !has_bytes(block, "📩") && !has_bytes(block, "📧") && !has_bytes(block, "📨") && !has_bytes(block, "🔗") { return }
     }
     let prior = social_previous(doc.rows, start)
     if prior == start { return }
-    let above = line(source, doc.rows[prior]).trim_view()
-    if above.ends_with(":") || above.ends_with("：") || above.len() > 1600 ||
-        has_term(REFERRAL_WORDS, std.text.lower(above)) || card_question(above) { return }
+    let above = trim_s(row_line(source, doc.rows, prior))
+    if ends_byte(above, ':') || ends_bytes(above, "：") || above.len() > 1600 ||
+        has_term(REFERRAL_WORDS, lower_s(above)) || card_question(above) { return }
     let signed = closing_kind(first)
     if !branded && signed == 0 { return }
     let name = start + 1
-    if signed > 0 && small_graphic(line(source, doc.rows[name]).trim_view()) { name += 1; branded = true }
+    if signed > 0 && small_graphic(trim_s(row_line(source, doc.rows, name))) { name += 1; branded = true }
     if branded && owner.is_empty() && (!doc.layout || !graphic_rule(first) || !authored(above)) { return }
-    let value = line(source, doc.rows[name]).trim().replace("**", "").replace("│", "|").replace("｜", "|").replace("·", "|")
-    let bar = value.find("|") ?? value.len()
-    if !graphic_name(value[0..bar].trim_view()) { return }
-    if bar < value.len() && !graphic_name(value[bar + 1..value.len()].trim_view()) { return }
+    let value = row_line(source, doc.rows, name).trim().replace("**", "").replace("│", "|").replace("｜", "|").replace("·", "|")
+    let bar = find_byte(value, '|') ?? value.len()
+    if !graphic_name(trim_s(sub_str(value, 0, bar))) { return }
+    if bar < value.len() && !graphic_name(trim_s(from_str(value, bar + 1))) { return }
     let channels: u32 = 0
     for i in name + 1..end {
-        let v = line(source, doc.rows[i]).trim_view()
-        if channels == 0 && branded && (company(v) || (v.contains(" ") && personal_name(v))) { continue }
+        let v = trim_s(row_line(source, doc.rows, i))
+        if channels == 0 && branded && (company(v) || (has_byte(v, ' ') && personal_name(v))) { continue }
         let raw = contact_normalize(v)
-        if raw.contains("?") || notice_request(raw) || notice_contains(raw, CHANGEREQUEST, false) { return }
+        if has_byte(raw, '?') || notice_request(raw) || notice_contains(raw, CHANGEREQUEST, false) { return }
         for item in raw.split("|") {
             let code = graphic_contact(item, owner)
             if code == 0 { return }

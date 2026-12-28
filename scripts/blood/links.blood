@@ -12,24 +12,24 @@ priv fn units(s: str) -> u64 {
 }
 
 priv fn mention(mut links: Links, label: str, start: u64, href: str, marked: str) {
-    if label.is_empty() || label.contains("\n") || label.contains("\r") || href.contains("\\") { return }
+    if label.is_empty() || has_byte(label, '\n') || has_byte(label, '\r') || has_byte(href, '\\') { return }
     for ch in href.chars() {
         if ch <= 32 || (ch >= 127 && ch <= 159) || std.text.is_whitespace(ch) || ch == 65279 { return }
     }
-    let prefixed = (label.starts_with("@") || label.starts_with("+")) && label.len() > 1 &&
+    let prefixed = (starts_byte(label, '@') || starts_byte(label, '+')) && label.len() > 1 &&
         std.text.is_alphanumeric(std.text.decode_char(label, 1).c)
     if !prefixed && marked.is_empty() { return }
     let out = std.bytes.Bytes.new()
-    out.push_str("{\"label\":")
+    out.push_bytes("{\"label\":")
     std.json.push_str(mut out, label)
     bounds(mut out, start, start + units(label))
-    out.push_str(",\"target\":{")
+    out.push_bytes(",\"target\":{")
     if href.len() >= 7 && std.text.eq_ignore_ascii_case(href[0..href.floor_char_boundary(7)], "mailto:") {
-        if !marked.is_empty() || href.contains("?") || href.contains("#") { return }
+        if !marked.is_empty() || has_byte(href, '?') || has_byte(href, '#') { return }
         let address = ""
         std.url.decode_segment(href[7..href.len()], mut address) ?? return
-        let sep = address.find("@") ?? return
-        if sep == 0 || units(address[0..sep]) > 64 || units(address) > 254 || address.contains("..") || address.starts_with(".") ||
+        let sep = find_byte(address, '@') ?? return
+        if sep == 0 || units(address[0..sep]) > 64 || units(address) > 254 || has_bytes(address, "..") || starts_byte(address, '.') ||
             address.byte(sep - 1) == '.' { return }
         for i in 0..sep {
             let c = address.byte(i)
@@ -45,50 +45,50 @@ priv fn mention(mut links: Links, label: str, start: u64, href: str, marked: str
             if ch >= 128 && !std.text.is_alphabetic(ch) && !combining_point(ch) { return }
         }
         let domain = address[sep + 1..address.len()].clone()
-        if !domain.contains(".") || domain.contains("@") { return }
+        if !has_byte(domain, '.') || has_byte(domain, '@') { return }
         for item in domain.split(".") {
-            if item.is_empty() || units(item) > 63 || item.starts_with("-") || item.ends_with("-") { return }
+            if item.is_empty() || units(item) > 63 || starts_byte(item, '-') || ends_byte(item, '-') { return }
             for c in item.chars() {
                 if c != 45 && !std.text.is_alphabetic(c) && !(c >= 48 && c <= 57) { return }
             }
         }
         let visible = label[1..label.len()]
-        if address.contains(" ") || (visible.contains("@") && std.text.lower(visible) != std.text.lower(address)) { return }
-        out.push_str("\"kind\":\"mailbox\"")
+        if has_byte(address, ' ') || (has_byte(visible, '@') && std.text.lower(visible) != std.text.lower(address)) { return }
+        out.push_bytes("\"kind\":\"mailbox\"")
         prop(mut out, "address", address)
     } else {
         let id = marked.clone()
         let origin = ""
         if !href.is_empty() {
-            let hash = href.find("#user/profile/") ?? return
+            let hash = find_bytes(href, "#user/profile/") ?? return
             id = href[hash + 14..href.len()].clone()
             if !marked.is_empty() && marked != id { return }
             if hash > 1 {
                 let url = std.url.parse_view(href) ?? return
-                if !url.userinfo.is_empty() || url.path != "/" || url.query is .Some(_) ||
-                    (url.scheme != "https" && url.scheme != "http") { return }
+                if !url.userinfo.is_empty() || !eq_bytes(url.path, "/") || url.query is .Some(_) ||
+                    (!eq_bytes(url.scheme, "https") && !eq_bytes(url.scheme, "http")) { return }
                 origin = std.text.ascii_lower_str(href[0..hash].clone().trim_matches("/"))
-            } else if hash == 1 && !href.starts_with("/") { return }
+            } else if hash == 1 && !starts_byte(href, '/') { return }
         }
-        if id.is_empty() || id.starts_with("0") { return }
+        if id.is_empty() || starts_byte(id, '0') { return }
         for i in 0..id.len() { if !std.text.is_ascii_digit(id.byte(i)) { return } }
-        out.push_str("\"kind\":\"zammad-user\"")
+        out.push_bytes("\"kind\":\"zammad-user\"")
         prop(mut out, "userId", id)
-        if origin.is_empty() { out.push_str(",\"origin\":null") } else { prop(mut out, "origin", origin) }
+        if origin.is_empty() { out.push_bytes(",\"origin\":null") } else { prop(mut out, "origin", origin) }
     }
-    out.push_str("}}")
+    out.push_bytes("}}")
     if !links.mentions.is_empty() { links.mentions.push(",") }
     links.mentions.push(out.to_str() ?? return)
 }
 
 priv fn comparable(host: str) -> view str {
-    if host.starts_with("www.") { host[4..host.len()] } else { host[0..host.len()] }
+    if starts_bytes(host, "www.") { from_str(host, 4) } else { from_str(host, 0) }
 }
 
-priv fn web(s: str) -> bool { s.starts_with("https://") || s.starts_with("http://") }
+priv fn web(s: str) -> bool { starts_bytes(s, "https://") || starts_bytes(s, "http://") }
 
 priv fn warning(mut links: Links, label: str, href: str) {
-    if !label.contains(".") || !web(std.text.ascii_lower_str(href)) { return }
+    if !has_byte(label, '.') || !web(std.text.ascii_lower_str(href)) { return }
     let address = std.text.ascii_lower_str(label)
     let absolute = if web(address) { address.clone() } else { "https://${address}" }
     let shown = std.url.parse_view(absolute) ?? return
@@ -107,7 +107,7 @@ priv fn warning(mut links: Links, label: str, href: str) {
                 _ => continue
             }
             let target = std.text.ascii_lower_str(param.value)
-            if !web(target) && !target.starts_with("//") { continue }
+            if !web(target) && !starts_bytes(target, "//") { continue }
             let next = std.url.parse_view(target) ?? continue
             if !next.host.is_empty() && comparable(next.host) != comparable(a) {
                 redirect = next.host.to_owned()
@@ -117,12 +117,12 @@ priv fn warning(mut links: Links, label: str, href: str) {
         if redirect.is_empty() { return }
     }
     let out = std.bytes.Bytes.new()
-    out.push_str("{\"reason\":")
+    out.push_bytes("{\"reason\":")
     std.json.push_str(mut out, if redirect.is_empty() { "host-mismatch" } else { "redirect-target" })
     prop(mut out, "displayedHost", a)
     prop(mut out, "targetHost", b)
     prop(mut out, "redirectHost", redirect)
-    out.push_str("}")
+    out.push_byte('}')
     if !links.warnings.is_empty() { links.warnings.push(",") }
     links.warnings.push(out.to_str() ?? return)
 }
@@ -137,7 +137,7 @@ priv fn preview_links(mut links: Links, text: str, origin: u64) {
     let offset = origin
     while at < text.len() {
         let start = text.find_from("@", at) ?? break
-        offset += units(text[at..start])
+        offset += units(sub_str(text, at, start))
         let first = start + 1
         at = first
         let base = offset
@@ -158,22 +158,22 @@ priv fn preview_links(mut links: Links, text: str, origin: u64) {
             width += 1
         }
         if open + 8 >= text.len() || text.byte(open) != '<' ||
-           !std.text.eq_ignore_ascii_case(text[open+1..text.floor_char_boundary(open+8)], "mailto:") { continue }
+           !std.text.eq_ignore_ascii_case(sub_str(text, open+1, text.floor_char_boundary(open+8)), "mailto:") { continue }
         let end = open + 8
         while end < text.len() && text.byte(end) != '>' && text.byte(end) != '<' && !whitespace(text.byte(end)) { end += 1 }
         if end == text.len() || text.byte(end) != '>' { continue }
-        mention(mut links, std.text.trim_end_view(text[start..open]), base, text[open+1..end], "")
-        offset += units(text[at..end+1])
+        mention(mut links, std.text.trim_end_view(sub_str(text, start, open)), base, sub_str(text, open+1, end), "")
+        offset += units(sub_str(text, at, end+1))
         at = end + 1
     }
 }
 
 priv fn plain_links(source: str, doc: Document) -> Links {
     let links = Links {}
-    if !source.contains("<") || !source.contains("@") { return links }
+    if !has_byte(source, '<') || !has_byte(source, '@') { return links }
     for row in doc.rows {
         if row.opaque { continue }
-        preview_links(mut links, source[row.start..row.stop], row.unit)
+        preview_links(mut links, sub_str(source, row.start, row.stop), row.unit)
     }
     links
 }
@@ -184,17 +184,17 @@ priv fn mention_api(source: str, options: [u8], mut out: std.bytes.Bytes) {
     if (try opts.field("href")) is .Ok(target) {
         let marked = opts.str_or("zammadUserId", "") ?? ""
         if !marked.is_empty() || (try opts.field("zammadUserId")) is .Err(_) {
-            mention(mut links, source.trim_view(), 0, target.as_str() ?? "", marked)
+            mention(mut links, trim_s(source), 0, target.as_str() ?? "", marked)
         }
         let data = std.json.Cursor.new(links.mentions)
         if (try data.field("target")) is .Ok(value) {
             out.push_str(std.text.from_utf8_slice(value.raw() ?? []) ?? "null")
-        } else { out.push_str("null") }
+        } else { out.push_bytes("null") }
     } else {
         preview_links(mut links, source, 0)
-        out.push_str("[")
+        out.push_byte('[')
         out.push_str(links.mentions)
-        out.push_str("]")
+        out.push_byte(']')
     }
 }
 

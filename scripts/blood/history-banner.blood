@@ -28,8 +28,8 @@ test "counterexample quoted wording and an incomplete rule keep the question vis
 // A top-level separator still needs a sender and date before hiding anything.
 priv fn inner_banner(source: str, row: Row) -> bool {
     if row.opaque || row.stop - row.content > 1200 { return false }
-    let label = line(source, row).trim_view()
-    label.starts_with("--") && label.ends_with("--") && word(ORIGINAL_WORDS, label.to_owned().trim_matches("-").trim_view())
+    let label = trim_s(line(source, row))
+    starts_bytes(label, "--") && ends_bytes(label, "--") && word(ORIGINAL_WORDS, trim_s(label.to_owned().trim_matches("-")))
 }
 
 test "original adjacent nested banners and a marked mail share one quote section" {

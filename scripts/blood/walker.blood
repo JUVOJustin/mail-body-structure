@@ -17,9 +17,9 @@ priv fn mail_event(mut walker: htmlwalk.Walker, mut pending: Option<htmlwalk.Eve
     let event = std.mem.replace(mut pending,.None)
     if event.is_none() { event = walker.next() }
     let .Some(e) = event else { return .None }
-    if e.kind == "text" {
+    if eq_bytes(e.kind, "text") {
         while walker.next() is .Some(next) {
-            if next.kind != "text" { pending = .Some(next); break }
+            if !eq_bytes(next.kind, "text") { pending = .Some(next); break }
             e.value.push(next.value)
             e.end_byte = next.end_byte
         }
@@ -32,10 +32,10 @@ priv fn mail_event(mut walker: htmlwalk.Walker, mut pending: Option<htmlwalk.Eve
 priv fn walk_text(event: htmlwalk.Event, newline_at: u64) -> view str from { event } {
     let v = event.value
     if event.start_byte == newline_at {
-        if v.starts_with("\r\n") { return v[2..v.len()] }
-        if v.starts_with("\n") || v.starts_with("\r") { return v[1..v.len()] }
+        if starts_bytes(v, "\r\n") { return from_str(v, 2) }
+        if starts_byte(v, '\n') || starts_byte(v, '\r') { return from_str(v, 1) }
     }
-    v[0..v.len()]
+    from_str(v, 0)
 }
 
 priv fn project_mode(src: str, options: [u8], read_links: bool, bare: bool, ignored: Vec<u64>) -> Projection {
@@ -47,20 +47,20 @@ priv fn project_mode(src: str, options: [u8], read_links: bool, bare: bool, igno
     let newline_at = src.len()
     let pending: Option<htmlwalk.Event> = .None
     while mail_event(mut walker,mut pending) is .Some(e) {
-        if e.kind == "text" {
+        if eq_bytes(e.kind, "text") {
             append(mut p,style,walk_text(e,newline_at),false)
-        } else if e.kind == "close" && !e.unmatched {
+        } else if eq_bytes(e.kind, "close") && !e.unmatched {
             project_close(src,stack,e.depth,mut p,mut style)
             stack.truncate(e.depth)
-        } else if e.kind == "open" {
+        } else if eq_bytes(e.kind, "open") {
             let end = if e.implicit { e.name_end } else { e.end_byte-1 }
-            if e.tag == "br" && !style.hidden {
+            if eq_bytes(e.tag, "br") && !style.hidden {
                 if !p.pre_break { p.pending += 1 }
                 p.pre_break = false
             }
-            if e.tag == "pre" || e.tag == "textarea" { newline_at = e.end_byte }
+            if eq_bytes(e.tag, "pre") || eq_bytes(e.tag, "textarea") { newline_at = e.end_byte }
             let prior = style
-            style = style_of(e.tag,src[e.name_end..end],prior,src,e.end_byte,stack,p)
+            style = style_of(e.tag,sub_str(src, e.name_end, end),prior,src,e.end_byte,stack,p)
             stack.push(Frame {first:e.name_start,prior,start:p.text.len(),attrs:e.name_end,end})
         }
     }
@@ -84,27 +84,27 @@ priv fn import_html(src: str) -> Vec<Imported> {
     let newline_at = src.len()
     let pending: Option<htmlwalk.Event> = .None
     while mail_event(mut walker,mut pending) is .Some(e) {
-        if e.kind == "text" {
+        if eq_bytes(e.kind, "text") {
             let value = if e.start_byte == newline_at { walk_text(e,newline_at).to_owned() } else { std.mem.replace(mut e.value,"") }
             html_append(mut nodes,move value,frames[frames.len()-1],false)
-        } else if e.kind == "close" {
+        } else if eq_bytes(e.kind, "close") {
             if e.implicit {
                 if e.start_byte != boundary {
                     boundary = e.start_byte
                     dropped = 0
                     resume = 0
                 }
-                if e.tag == "p" { resume = dropped }
+                if eq_bytes(e.tag, "p") { resume = dropped }
                 else if dropped == 0 { dropped = active_mark(nodes[frames[frames.len()-1].node].tag) }
             }
             if !e.unmatched { html_pop(mut nodes,mut frames,e.depth+1) }
-            else if e.tag == "p" && !frames[frames.len()-1].hidden {
+            else if eq_bytes(e.tag, "p") && !frames[frames.len()-1].hidden {
                 nodes.push(Imported { tag:"p",parent:frames[frames.len()-1].node,after:nodes.len()+1 })
             }
-        } else if e.kind == "open" {
-            if e.tag == "pre" { newline_at = e.end_byte }
+        } else if eq_bytes(e.kind, "open") {
+            if eq_bytes(e.tag, "pre") { newline_at = e.end_byte }
             let end = if e.implicit { e.name_end } else { e.end_byte-1 }
-            let parent = import_parent(mut frames,e.tag,src[e.name_end..end])
+            let parent = import_parent(mut frames,e.tag,sub_str(src, e.name_end, end))
             if resume != 0 && e.start_byte == boundary { parent.marks = resume }
             frames.push(import_open(src,e.tag,e.name_start,e.name_end,end,parent,mut nodes))
         }

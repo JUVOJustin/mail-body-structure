@@ -111,8 +111,8 @@ priv fn md_blocks(batch: md.Batch, source: str, mut parser: md.Inlines, mut r: R
                 rich_open(mut r, mut out, "pre")
                 rich_open(mut r, mut out, "code")
                 let raw = std.text.from_utf8_lossy(text.slice(batch.text))
-                let indented = origin.start >= 4 && source[0..origin.start].ends_with("    ") || source[origin.start..origin.end].starts_with("    ") || source[origin.start..origin.end].starts_with("\t")
-                if !raw.is_empty() && (!raw.ends_with("\n") || (indented && source.ends_with("\n"))) { raw.push("\n") }
+                let indented = origin.start >= 4 && ends_bytes(sub_str(source, 0, origin.start), "    ") || starts_bytes(sub_str(source, origin.start, origin.end), "    ") || starts_byte(sub_str(source, origin.start, origin.end), '\t')
+                if !raw.is_empty() && (!ends_byte(raw, '\n') || (indented && ends_byte(source, '\n'))) { raw.push("\n") }
                 rich_text(mut r, mut out, raw)
                 rich_close(mut r, mut out, "")
                 rich_close(mut r, mut out, "")
@@ -137,9 +137,9 @@ priv fn md_blocks(batch: md.Batch, source: str, mut parser: md.Inlines, mut r: R
 priv fn markdown_events(source: str, limited: bool, options: [u8], mut out: std.bytes.Bytes) {
     let r = Rich { foot: source.len()+1, limited }
     let config = std.json.Cursor.new(options)
-    r.remove = (config.str_or("suspiciousLinks", "") ?? "") == "remove"
+    r.remove = eq_bytes((config.str_or("suspiciousLinks", "") ?? ""), "remove")
     md_footer(source, options, mut r)
-    out.push_str("{\"type\":\"document\",\"children\":[")
+    out.push_bytes("{\"type\":\"document\",\"children\":[")
     md.parse_events(source, .Gfm) { batch, mut parser =>
         md_blocks(batch, source, mut parser, mut r, mut out)
     }
@@ -155,7 +155,7 @@ priv fn markdown_events(source: str, limited: bool, options: [u8], mut out: std.
             } else { rich_close(mut r, mut out, rich_proof(r.proof)) }
         } else { rich_close(mut r, mut out, rich_proof(r.proof)) }
     }
-    out.push_str("]}")
+    out.push_bytes("]}")
 }
 
 priv fn markdown_body(source: str, options: [u8], mut out: std.bytes.Bytes) {

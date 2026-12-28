@@ -3,15 +3,15 @@ namespace mail
 // Some clients break a visible mailbox across two or more links. Check
 // both the concatenated display text and every target independently.
 priv fn split_mailbox(value: str, owner: str) -> bool {
-    if !value.starts_with("[") || !value.ends_with(")") || value.len() > 900 { return false }
+    if !starts_byte(value, '[') || !ends_byte(value, ')') || value.len() > 900 { return false }
     let shown = ""
     let count: u64 = 0
     for part in value.split(" ") {
         if part.is_empty() { continue }
-        if !part.starts_with("[") || !part.ends_with(")") { return false }
-        let cut = part.find("](mailto:") ?? return false
-        if cut <= 1 || cut + 10 >= part.len() || part[cut+9..part.len()-1] != owner { return false }
-        shown.push(part[1..cut])
+        if !starts_byte(part, '[') || !ends_byte(part, ')') { return false }
+        let cut = find_bytes(part, "](mailto:") ?? return false
+        if cut <= 1 || cut + 10 >= part.len() || sub_str(part, cut+9, part.len()-1) != owner { return false }
+        shown.push(sub_str(part, 1, cut))
         count += 1
     }
     count > 1 && shown == owner
@@ -21,11 +21,11 @@ priv fn commercial_fields(value: str) -> bool {
     let count: u64 = 0
     let row = value.replace(" – ", " | ").replace(" - ", " | ")
     for part in row.split(" | ") {
-        let v = part.trim_view()
-        if !v.starts_with("[") || !v.ends_with(")") { return false }
-        let cut = v.find("](") ?? return false
-        if cut < 3 || cut + 3 >= v.len() || !v[1..cut].contains(".") || v.contains(" ") ||
-            !web(v[cut+2..v.len()-1]) { return false }
+        let v = trim_s(part)
+        if !starts_byte(v, '[') || !ends_byte(v, ')') { return false }
+        let cut = find_bytes(v, "](") ?? return false
+        if cut < 3 || cut + 3 >= v.len() || !has_byte(sub_str(v, 1, cut), '.') || has_byte(v, ' ') ||
+            !web(sub_str(v, cut+2, v.len()-1)) { return false }
         count += 1
     }
     count >= 2
@@ -48,17 +48,17 @@ priv fn business_tail(source: str, rows: [Row], first: u64, n: u64, site: str, s
         if !notice_row(row) || row.stop - row.start > 980 { return false }
         if row.blank { continue }
         let v = line(source, row).trim().trim_matches("|").trim().trim_matches("*")
-        if v.is_empty() || v == "---" { continue }
-        if v.contains("?") || v.contains("？") { return false }
-        let lower = std.text.lower(v)
+        if v.is_empty() || eq_bytes(v, "---") { continue }
+        if has_byte(v, '?') || has_bytes(v, "？") { return false }
+        let lower = lower_s(v)
         if notice(v) || (has_term(CONFIDENTIALITY_WORDS, lower) && misdelivery(lower)) { confidential = true; continue }
         if notice_request(lower) || notice_contains(lower, MARKETINGCORRECTION, false) { return false }
-        if !labelled && digit(v) && !authored(v) && !v.contains("@") {
+        if !labelled && digit(v) && !authored(v) && !has_byte(v, '@') {
             if registered_number(lower) || registered_number(lower.replace("-", "")) { registered = true; continue }
-            if lower.contains("|") && notice_contains(lower, REGISTERWORD, true) {
+            if has_byte(lower, '|') && notice_contains(lower, REGISTERWORD, true) {
                 let found = false
                 for field in lower.split("|") {
-                    let part = field.trim_view()
+                    let part = trim_s(field)
                     if registered_number(part.trim().replace("-", "")) { found = true }
                     else if !notice_contains(part, REGISTERLEAD, false) { return false }
                 }
@@ -70,25 +70,25 @@ priv fn business_tail(source: str, rows: [Row], first: u64, n: u64, site: str, s
             if word(PHONELABEL_WORDS, v) { continue }
             if telephone(v) && phone_label(v) { phone = true; continue }
             if commercial_fields(v) { links = true; continue }
-            if links && v.starts_with("[![") && v.contains(")](https://") && v.ends_with(")") { continue }
-            if !confidential || v.contains("@") || v.contains("](") { return false }
+            if links && starts_bytes(v, "[![") && has_bytes(v, ")](https://") && ends_byte(v, ')') { continue }
+            if !confidential || has_byte(v, '@') || has_bytes(v, "](") { return false }
             if digit(v) && notice_contains(lower, REGISTERLEAD, false) { filed = true }
             else if notice_contains(lower, CORPORATESEAT, false) { business = true }
             else if authored(v) || v.len() > 64 { return false }
             continue
         }
         if split && company_site(v, site, false) { brand = true; continue }
-        if split && v.starts_with("\\_") && v.replace("\\_", "").is_empty() { continue }
+        if split && starts_bytes(v, "\\_") && v.replace("\\_", "").is_empty() { continue }
         if company(v) { business = true; continue }
         if postal_locality(v) { place = true; continue }
         if numbered_street(v) { street = true; continue }
-        if (try v.find(", ")) is .Ok(cut) {
-            if numbered_street(v[0..cut]) && postal_locality(v[cut+2..v.len()]) { street = true; place = true; continue }
+        if (try find_bytes(v, ", ")) is .Ok(cut) {
+            if numbered_street(sub_str(v, 0, cut)) && postal_locality(from_str(v, cut+2)) { street = true; place = true; continue }
         }
-        if authored(v) || digit(v) || v.contains("@") || v.len() > 112 { return false }
-        if v.contains(":") {
+        if authored(v) || digit(v) || has_byte(v, '@') || v.len() > 112 { return false }
+        if has_byte(v, ':') {
             if !notice_contains(lower, OFFICER, true) && !notice_contains(lower, REGISTERWORD, true) &&
-                !personal_name(v[(v.find(":") ?? return false) + 1..v.len()].trim_view()) { return false }
+                !personal_name(trim_s(v[(find_byte(v, ':') ?? return false) + 1..v.len()])) { return false }
         } else if !title_word(v) { return false }
     }
     if labelled { return phone && links && business == filed }
@@ -97,19 +97,19 @@ priv fn business_tail(source: str, rows: [Row], first: u64, n: u64, site: str, s
 
 priv fn business_card(source: str, mut doc: Document, owner: str) {
     let address = owner_address(owner)
-    let at = address.find("@") ?? return
-    let site = address[at+1..address.len()]
+    let at = find_byte(address, '@') ?? return
+    let site = from_str(address, at+1)
     let n = doc.rows.len()-1
     while n > 0 && doc.rows[n-1].kind == 2 { n -= 1 }
-    if n < 7 || !source[doc.rows[n - std.num.min(n, 54)].start..doc.rows[n].start].contains("**") { return }
+    if n < 7 || !has_bytes(sub_str(source, doc.rows[n - std.num.min(n, 54)].start, doc.rows[n].start), "**") { return }
     let mail = n
     let split = false
     for i in n - std.num.min(n, 54)..n {
         let row = doc.rows[i]
         if row.opaque || row.intro != 0 || row.level != 0 || row.blank || row.stop - row.start > 900 { continue }
-        let raw = line(source, row).trim_view()
-        if !raw.contains("@") { continue }
-        if raw == address || (raw.starts_with("|") && raw.trim().trim_matches("|").trim_view() == address) { mail = i; split = false }
+        let raw = trim_s(line(source, row))
+        if !has_byte(raw, '@') { continue }
+        if raw == address || (starts_byte(raw, '|') && trim_s(raw.trim().trim_matches("|")) == address) { mail = i; split = false }
         else if split_mailbox(raw, address) { mail = i; split = true }
     }
     if mail == n || mail < 4 { return }
@@ -121,18 +121,18 @@ priv fn business_card(source: str, mut doc: Document, owner: str) {
         let row = doc.rows[first]
         if row.opaque || row.level != 0 || row.intro != 0 || row.kind == 2 || row.stop - row.start > 512 { return }
         if row.blank { continue }
-        let raw = line(source, row).trim_view()
+        let raw = trim_s(line(source, row))
         if inline_image(raw) { continue }
         let v = raw.trim().trim_matches("*").trim()
         if v.is_empty() { continue }
         if closing_kind(v) != 0 { break }
         if word(CONTACTMAILLABEL_WORDS, v) { labelled = true; continue }
-        if v.contains("?") || v.contains("@") || v.contains(":") || authored(v) || speech(v) ||
-            notice_request(std.text.lower(v)) || !title_word(v) || digit(v) { return }
-        if v.contains(" ") && personal_name(v) { name = first }
-        if labelled && raw.starts_with("**") && raw.ends_with("**") && name == first { break }
+        if has_byte(v, '?') || has_byte(v, '@') || has_byte(v, ':') || authored(v) || speech(v) ||
+            notice_request(lower_s(v)) || !title_word(v) || digit(v) { return }
+        if has_byte(v, ' ') && personal_name(v) { name = first }
+        if labelled && starts_bytes(raw, "**") && ends_bytes(raw, "**") && name == first { break }
     }
-    if name >= mail || first == 0 || !doc.rows[first - 1].blank || (!labelled && closing_kind(line(source, doc.rows[first]).trim_view()) == 0) { return }
+    if name >= mail || first == 0 || !doc.rows[first - 1].blank || (!labelled && closing_kind(trim_s(row_line(source, doc.rows, first))) == 0) { return }
     if !business_tail(source, doc.rows, mail + 1, n, site, split, labelled) { return }
     for i in first..n { doc.rows[i].kind = 3; doc.rows[i].proof = 1 }
 }
@@ -153,13 +153,13 @@ test "counterexample one changed target invalidates all fragments" {
 // Require an independently confirmed identity and matching contact channels.
 priv fn inner_brand(source: str, mut doc: Document) {
     let n = doc.rows.len()-1
-    if n < 8 || n > 48 || !signoff(line(source, doc.rows[0]).trim_view()) { return }
-    let raw = line(source, doc.rows[n - 1]).trim_view()
-    if !raw.contains("](<mailto:") || !raw.ends_with(">)") || raw.len() > 512 { return }
+    if n < 8 || n > 48 || !signoff(trim_s(row_line(source, doc.rows, 0))) { return }
+    let raw = trim_s(row_line(source, doc.rows, n - 1))
+    if !has_bytes(raw, "](<mailto:") || !ends_bytes(raw, ">)") || raw.len() > 512 { return }
     let value = raw.trim().replace("](<mailto:", "](mailto:").replace(">)", ")")
     let email = linked_channel(value, true)
-    let at = email.find("@") ?? return
-    let site = email[at+1..email.len()]
+    let at = find_byte(email, '@') ?? return
+    let site = from_str(email, at+1)
     let name = false
     let last = n
     let image = n
@@ -172,17 +172,17 @@ priv fn inner_brand(source: str, mut doc: Document) {
         let row = doc.rows[i]
         if row.opaque || row.level != 0 || row.intro != 0 || row.stop - row.start > 512 { return }
         if row.blank { continue }
-        let text = line(source, row).trim_view()
+        let text = trim_s(line(source, row))
         if image == n {
             if inline_image(text) && !small_graphic(text) { image = i; continue }
             if !personal_name(text) || speech(text) { return }
-            if text.contains(" ") && same_mailbox(text, email[0..at]) { name = true }
+            if has_byte(text, ' ') && same_mailbox(text, sub_str(email, 0, at)) { name = true }
             last = i
         } else if company(text) { firm = i }
         else if company_site(text, site, false) { home = true }
         else if telephone(text) && phone_label(text) { phone = true }
         else if numbered_street(text) { street = true }
-        else if postal_locality(text[0..text.find("/") ?? text.len()]) { place = true }
+        else if postal_locality(sub_str(text, 0, find_byte(text, '/') ?? text.len())) { place = true }
         else if !word(COUNTRYNAME_WORDS, text) { return }
     }
     if !name || !home || !phone || !street || !place || last >= image || image >= firm || firm == n { return }

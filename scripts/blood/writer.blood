@@ -23,7 +23,7 @@ priv fn separate(parts: [u8]) -> str fails { Problem } {
     while at < source.len() {
         let start = source.find_from(marker, at) ?? break
         let first = start + marker.len() - 1
-        out.push_str(source[at..first])
+        out.push_str(sub_str(source, at, first))
         let depth: u64 = 1
         let quoted = false
         let i = first + 1
@@ -36,10 +36,10 @@ priv fn separate(parts: [u8]) -> str fails { Problem } {
             i += 1
         }
         if depth != 0 { fail Problem { reason: "Unclosed children" } }
-        std.json.push_str(mut out, source[first..i])
+        std.json.push_str(mut out, sub_str(source, first, i))
         at = i
     }
-    out.push_str(source[at..source.len()])
+    out.push_str(from_str(source, at))
     out.to_str() ?? fail Problem { reason: "Invalid JSON" }
 }
 
@@ -52,7 +52,7 @@ priv fn covers(text: Body, at: u64, end: u64, raw: [u8]) -> bool {
     let b = pos(text, end)
     let low = at != 0 && a < text.value.len() && text.value.byte(a) >= 240 && pos(text, at - 1) == a
     let high = end != 0 && b < text.value.len() && text.value.byte(b) >= 240 && pos(text, end - 1) == b
-    if !low && !high { return std.json.key_eq(raw, text.value[a..b]) }
+    if !low && !high { return std.json.key_eq(raw, sub_str(text.value, a, b)) }
     let start: u64 = 0
     let stop = raw.len()
     let half = std.bytes.Bytes.with_capacity(6)
@@ -73,108 +73,137 @@ priv fn covers(text: Body, at: u64, end: u64, raw: [u8]) -> bool {
     std.json.key_eq(raw[start..stop], text.value[a..b])
 }
 
+@inline(never)
+priv fn write_quoted_mail(text: Body, mail: std.json.Cursor, kind: str, at: u64, end: u64,
+    depth: u64, forward: bool, first: bool, mut previous: u64, mut w: TreeWriter) fails { Problem, std.json.Bad } {
+    let left = mail.field("start")?.as_u64()?
+    let right = mail.field("end")?.as_u64()?
+    let origin = mail.str_or("kind", "")?
+    if first && forward {
+        if left < at { fail Problem { reason: "The forwarded mail from ${left} starts before its message section at ${at}" } }
+        previous = left
+    }
+    if eq_bytes(origin, "forward") != forward {
+        fail Problem { reason: "The quoted mail from ${left} to ${right} is of kind ${origin} in a ${kind} section; a message section holds forwarded mails and a history section the mails of the history" }
+    }
+    let level = if w.annotate { 0 } else { mail.field("quoteDepth")?.as_u64()? }
+    let from_mail = ""
+    if !w.annotate {
+        w.lines.push("\n:::mail{start=")
+        std.text.push_u64(mut w.lines, left)
+        w.lines.push(" end=")
+        std.text.push_u64(mut w.lines, right)
+        w.lines.push(" quoteDepth=")
+        std.text.push_u64(mut w.lines, level)
+    }
+    let head = left
+    let body = left
+    if (try mail.field("header")) is .Ok(h) {
+        head = h.field("start")?.as_u64()?
+        body = h.field("end")?.as_u64()?
+        if w.annotate {
+            if (try h.field("from")) is .Ok(who) { from_mail = who.str_or("mailbox", who.str_or("name", "")?)? }
+        } else {
+            let format = h.str_or("format", "")?
+            w.lines.push(" header=")
+            w.lines.push(format)
+            w.lines.push(":")
+            std.text.push_u64(mut w.lines, head)
+            w.lines.push(":")
+            std.text.push_u64(mut w.lines, body)
+        }
+    }
+    if left != previous || head < left || body < head || body > right || right > end ||
+        !boundary(text, left) || (body < text.size && !boundary(text, body)) ||
+        !covers(text, left, right, mail.field("value")?.as_str_raw()?) {
+        fail Problem { reason: "The quoted mail from ${left} to ${right} does not continue its section at ${previous} with the text of that range" }
+    }
+    if w.annotate { fence(mut w, pos(text, left), annotation_label(from_mail, forward)) }
+    else {
+        if mail.bool_or("continues", false)? { w.lines.push(" continues=true") }
+        w.lines.push("}")
+    }
+    let items = mail.field("children")?
+    if depth == 0 && w.separated {
+        let child = items.as_str()?
+        write_tree(text, std.json.Cursor.new(child), body, right, depth + 1, mut w)?
+    } else {
+        write_tree(text, items, body, right, depth + 1, mut w)?
+    }
+    if w.annotate { fence(mut w, pos(text, right), "") }
+    else { w.lines.push("\n:::") }
+    previous = right
+}
+
+@inline(never)
+priv fn write_section(text: Body, section: std.json.Cursor, at: u64, depth: u64, mut w: TreeWriter) -> u64 fails { Problem, std.json.Bad } {
+    let start = section.u64_or("start", text.size + 1)?
+    let stop = section.field("end")?.as_i64()?
+    let kind = section.str_or("type", "")?
+    if start != at {
+        fail Problem { reason: "A mail section starts at ${start} where ${at} was expected; sections must cover the source in order, without gaps or overlaps" }
+    }
+    if stop < 0 || stop.to_u64() < at || stop.to_u64() > text.size {
+        fail Problem { reason: "A mail section ends at ${stop}, outside ${at} to ${text.size}" }
+    }
+    let end = stop.to_u64()
+    if !covers(text, at, end, section.field("value")?.as_str_raw()?) {
+        fail Problem { reason: "The value of the mail section from ${at} to ${end} differs from that range of the source" }
+    }
+    if !eq_bytes(kind, "message") && !boundary(text, at) {
+        fail Problem { reason: "A ${kind} section must start at a line boundary, not at ${at}" }
+    }
+    if !eq_bytes(kind, "message") && end < text.size && !boundary(text, end) {
+        fail Problem { reason: "A ${kind} section must end at a line boundary or the end of the source, not at ${end}" }
+    }
+    let label = if eq_bytes(kind, "quote") { "history" } else { kind.clone() }
+    let proof = section.str_or("signatureEvidence", "")?
+    if w.annotate {
+        if depth == 0 && w.omit {
+            w.hidden = eq_bytes(kind, "quote") || (eq_bytes(kind, "signature") && !eq_bytes(proof, "sender") && !eq_bytes(proof, "layout") && !eq_bytes(proof, "recurring"))
+            if w.hidden { w.skipped += pos(text, end)-pos(text, at) }
+            else { w.plain.push(sub_str(text.value, pos(text, at), pos(text, end))) }
+        }
+        if !eq_bytes(kind, "message") {
+            let tag = if eq_bytes(kind, "signature") && !proof.is_empty() { "signature{evidence=\"${proof}\"}" } else { label.clone() }
+            fence(mut w, pos(text, at), tag)
+        }
+    } else {
+        w.lines.push("\n:::")
+        w.lines.push(label)
+        w.lines.push("{end=")
+        std.text.push_u64(mut w.lines, end)
+        if !proof.is_empty() {
+            w.lines.push(" evidence=")
+            w.lines.push(proof)
+        }
+        w.lines.push("}")
+    }
+    if w.nested {
+        if (try section.field("quoted")) is .Ok(nested) {
+            let children = nested
+            let previous = at
+            let forward = eq_bytes(kind, "message")
+            let first = true
+            while children.next_elem()? is .Some(mail) {
+                write_quoted_mail(text, mail, kind, at, end, depth, forward, first, mut previous, mut w)?
+                first = false
+            }
+            if (previous != end && !(forward && first)) || eq_bytes(kind, "signature") {
+                fail Problem { reason: "The quoted mails of the ${kind} section from ${at} to ${end} end at ${previous}; they must cover a history section, or a message section from the first forwarded mail on" }
+            }
+        }
+    }
+    if w.annotate && !eq_bytes(kind, "message") { fence(mut w, pos(text, end), "") }
+    end
+}
+
 priv fn write_tree(text: Body, parts: std.json.Cursor, from: u64, limit: u64, depth: u64, mut w: TreeWriter) fails { Problem, std.json.Bad } {
     if depth > 32 { fail Problem { reason: "Quoted mail exceeds depth 32" } }
     let at = from
     let list = parts
     while list.next_elem()? is .Some(section) {
-        let start = section.u64_or("start", text.size + 1)?
-        let stop = section.field("end")?.as_i64()?
-        let kind = section.str_or("type", "")?
-        if start != at {
-            fail Problem { reason: "A mail section starts at ${start} where ${at} was expected; sections must cover the source in order, without gaps or overlaps" }
-        }
-        if stop < 0 || stop.to_u64() < at || stop.to_u64() > text.size {
-            fail Problem { reason: "A mail section ends at ${stop}, outside ${at} to ${text.size}" }
-        }
-        let end = stop.to_u64()
-        if !covers(text, at, end, section.field("value")?.as_str_raw()?) {
-            fail Problem { reason: "The value of the mail section from ${at} to ${end} differs from that range of the source" }
-        }
-        if kind != "message" && !boundary(text, at) {
-            fail Problem { reason: "A ${kind} section must start at a line boundary, not at ${at}" }
-        }
-        if kind != "message" && end < text.size && !boundary(text, end) {
-            fail Problem { reason: "A ${kind} section must end at a line boundary or the end of the source, not at ${end}" }
-        }
-        let label = if kind == "quote" { "history" } else { kind.clone() }
-        let proof = section.str_or("signatureEvidence", "")?
-        if w.annotate {
-            if depth == 0 && w.omit {
-                w.hidden = kind == "quote" || (kind == "signature" && proof != "sender" && proof != "layout" && proof != "recurring")
-                if w.hidden { w.skipped += pos(text, end)-pos(text, at) }
-                else { w.plain.push(text.value[pos(text, at)..pos(text, end)]) }
-            }
-            if kind != "message" {
-                let tag = if kind == "signature" && !proof.is_empty() { "signature{evidence=\"${proof}\"}" } else { label.clone() }
-                fence(mut w, pos(text, at), tag)
-            }
-        } else {
-            w.lines.push("\n:::${label}{end=${end}")
-            if !proof.is_empty() { w.lines.push(" evidence=${proof}") }
-            w.lines.push("}")
-        }
-        if w.nested {
-            if (try section.field("quoted")) is .Ok(nested) {
-                let children = nested
-                let previous = at
-                let forward = kind == "message"
-                let first = true
-                while children.next_elem()? is .Some(mail) {
-                    let left = mail.field("start")?.as_u64()?
-                    let right = mail.field("end")?.as_u64()?
-                    let origin = mail.str_or("kind", "")?
-                    if first && forward {
-                        if left < at { fail Problem { reason: "The forwarded mail from ${left} starts before its message section at ${at}" } }
-                        previous = left
-                    }
-                    first = false
-                    if (origin == "forward") != forward {
-                        fail Problem { reason: "The quoted mail from ${left} to ${right} is of kind ${origin} in a ${kind} section; a message section holds forwarded mails and a history section the mails of the history" }
-                    }
-                    let level = if w.annotate { 0 } else { mail.field("quoteDepth")?.as_u64()? }
-                    let from_mail = ""
-                    if !w.annotate { w.lines.push("\n:::mail{start=${left} end=${right} quoteDepth=${level}") }
-                    let head = left
-                    let body = left
-                    if (try mail.field("header")) is .Ok(h) {
-                        head = h.field("start")?.as_u64()?
-                        body = h.field("end")?.as_u64()?
-                        if w.annotate {
-                            if (try h.field("from")) is .Ok(who) { from_mail = who.str_or("mailbox", who.str_or("name", "")?)? }
-                        } else {
-                            let format = h.str_or("format", "")?
-                            w.lines.push(" header=${format}:${head}:${body}")
-                        }
-                    }
-                    if left != previous || head < left || body < head || body > right || right > end ||
-                        !boundary(text, left) || (body < text.size && !boundary(text, body)) ||
-                        !covers(text, left, right, mail.field("value")?.as_str_raw()?) {
-                        fail Problem { reason: "The quoted mail from ${left} to ${right} does not continue its section at ${previous} with the text of that range" }
-                    }
-                    if w.annotate { fence(mut w, pos(text, left), annotation_label(from_mail, forward)) }
-                    else {
-                        if mail.bool_or("continues", false)? { w.lines.push(" continues=true") }
-                        w.lines.push("}")
-                    }
-                    let items = mail.field("children")?
-                    if depth == 0 && w.separated {
-                        let child = items.as_str()?
-                        write_tree(text, std.json.Cursor.new(child), body, right, depth + 1, mut w)?
-                    } else {
-                        write_tree(text, items, body, right, depth + 1, mut w)?
-                    }
-                    if w.annotate { fence(mut w, pos(text, right), "") }
-                    else { w.lines.push("\n:::") }
-                    previous = right
-                }
-                if (previous != end && !(forward && first)) || kind == "signature" {
-                    fail Problem { reason: "The quoted mails of the ${kind} section from ${at} to ${end} end at ${previous}; they must cover a history section, or a message section from the first forwarded mail on" }
-                }
-            }
-        }
-        if w.annotate && kind != "message" { fence(mut w, pos(text, end), "") }
-        at = end
+        at = write_section(text, section, at, depth, mut w)?
     }
     if at != limit {
         let label = if from == 0 && limit == text.size { "source" } else { "quoted mail" }
@@ -197,9 +226,9 @@ priv fn serialize(source: str, parts: [u8], mut out: std.bytes.Bytes) {
     }
     if problem.is_empty() { std.json.push_str(mut out, w.lines) }
     else {
-        out.push_str("{\"error\":")
+        out.push_bytes("{\"error\":")
         std.json.push_str(mut out, problem)
-        out.push_str("}")
+        out.push_byte('}')
     }
 }
 

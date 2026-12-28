@@ -12,7 +12,7 @@ priv fn postal_block(source: str, mut doc: Document, end: u64, n: u64) {
     let phone = false
     let contact = false
     while i > 1 {
-        let v = line(source,doc.rows[i-1]).trim_view()
+        let v = trim_s(line(source,doc.rows[i-1]))
         if telephone(v) && phone_label(v) && !phone { phone = true }
         else if !contact && !thread_address(v).is_empty() { contact = true }
         else { break }
@@ -25,18 +25,18 @@ priv fn postal_block(source: str, mut doc: Document, end: u64, n: u64) {
     if location { i -= 1 }
     if i < 2 || !numbered_street(line(source,doc.rows[i-1])) { return }
     let firm = i-2
-    let label = line(source,doc.rows[firm]).trim_view()
-    if !(company(label) || (personal_name(label) && label.contains(" "))) { return }
+    let label = trim_s(line(source,doc.rows[firm]))
+    if !(company(label) || (personal_name(label) && has_byte(label, ' '))) { return }
     let start = firm+1
-    if location && firm > 0 && personal_name(line(source,doc.rows[firm-1])) && line(source,doc.rows[firm-1]).contains(" ") {
+    if location && firm > 0 && personal_name(line(source,doc.rows[firm-1])) && has_byte(line(source,doc.rows[firm-1]), ' ') {
         start = firm
     }
     if !location && (!phone || !contact || !company(label)) { return }
     let above = if start == firm { firm-1 } else { firm }
     while above > 0 && doc.rows[above-1].blank { above -= 1 }
     if above == 0 { return }
-    let lead = line(source,doc.rows[above-1]).trim_view()
-    if lead.ends_with(":") || word(CONTENTHEADING_WORDS,lead) || has_term(REFERRAL_WORDS,std.text.lower(lead)) { return }
+    let lead = trim_s(line(source,doc.rows[above-1]))
+    if ends_byte(lead, ':') || word(CONTENTHEADING_WORDS,lead) || has_term(REFERRAL_WORDS,lower_s(lead)) { return }
     if closing_kind(lead) == 1 { start = above-1 }
     else if !authored(lead) && start == firm { start -= 1 }
     if location && !contact && phone && company(label) && start > firm { start = firm }
@@ -59,8 +59,8 @@ priv fn adjacent_cards(source: str, mut doc: Document, end: u64, n: u64) {
         let i = end-1
         if !telephone(line(source,doc.rows[i])) || !phone_label(line(source,doc.rows[i])) { return }
         let mail = line(source,doc.rows[i-1])
-        let pos = mail.find("@") ?? return
-        if !personal_name(line(source,doc.rows[i-2])) || !same_mailbox(line(source,doc.rows[i-2]), mail[0..pos]) { return }
+        let pos = find_byte(mail, '@') ?? return
+        if !personal_name(line(source,doc.rows[i-2])) || !same_mailbox(line(source,doc.rows[i-2]), sub_str(mail, 0, pos)) { return }
         let earlier = i-2
         while earlier > 0 && doc.rows[earlier-1].blank { earlier -= 1 }
         if earlier == 0 || doc.rows[earlier-1].kind != 3 || doc.rows[earlier-1].proof != 1 { return }
@@ -72,24 +72,24 @@ priv fn adjacent_cards(source: str, mut doc: Document, end: u64, n: u64) {
     let phone = line(source,doc.rows[at-2])
     if !telephone(phone) || !phone_label(phone) { return }
     let mail = line(source,doc.rows[at-3])
-    let pos = mail.find("@") ?? return
+    let pos = find_byte(mail, '@') ?? return
     let name = line(source,doc.rows[at-4])
-    if !doc.rows[at-5].blank || !personal_name(name) || !same_mailbox(name,mail[0..pos]) { return }
+    if !doc.rows[at-5].blank || !personal_name(name) || !same_mailbox(name,sub_str(mail, 0, pos)) { return }
     card_rows(mut doc,at-4,at,3,1)
 }
 
 priv fn standalone_remark(source: str, mut doc: Document, end: u64, n: u64) {
     if end < 5 || !doc.rows[end-2].blank { return }
-    let last = line(source,doc.rows[end-1]).trim_view()
+    let last = trim_s(line(source,doc.rows[end-1]))
     let tel = line(source,doc.rows[end-3])
     if last.len() > 80 || !telephone(tel) || !phone_label(tel) { return }
     let start = end-2
     while start > 0 && doc.rows[start-1].kind == 3 && doc.rows[start-1].proof == 1 { start -= 1 }
     if start == 0 || start+4 >= end-2 || closing_kind(line(source,doc.rows[start])) != 1 { return }
     let name = line(source,doc.rows[start+1])
-    if !personal_name(name) || !name.contains(" ") || !line(source,doc.rows[end-4]).starts_with("www.") { return }
-    let token = name[0..name.find(" ") ?? name.len()]
-    if authored(last) || speech(last) || post_script(std.text.lower(last)) || notice_request(std.text.lower(last)) { return }
+    if !personal_name(name) || !has_byte(name, ' ') || !starts_bytes(line(source,doc.rows[end-4]), "www.") { return }
+    let token = sub_str(name, 0, find_byte(name, ' ') ?? name.len())
+    if authored(last) || speech(last) || post_script(lower_s(last)) || notice_request(lower_s(last)) { return }
     if !signoff(last) && !last.ends_with(" ${token}") { return }
     for i in start+2..end-4 {
         let v = line(source,doc.rows[i])
@@ -106,7 +106,7 @@ priv fn uncertain_name(source: str, mut doc: Document, end: u64, n: u64) {
     let start = end
     while start > 0 && doc.rows[start-1].kind == 3 && doc.rows[start-1].proof == 1 { start -= 1 }
     if start == 0 || start+2 >= end { return }
-    let lead = line(source,doc.rows[start]).trim_view()
+    let lead = trim_s(line(source,doc.rows[start]))
     let signed = closing_kind(lead) == 1
     let name = line(source,doc.rows[start+1]).trim()
     if signed && personal_name(name) && doc.rows[start+2].blank {
@@ -117,10 +117,10 @@ priv fn uncertain_name(source: str, mut doc: Document, end: u64, n: u64) {
         }
         return
     }
-    if signed && personal_name(name) && name.contains(" ") {
+    if signed && personal_name(name) && has_byte(name, ' ') {
         let calendar = false
         for part in name.split(" ") {
-            if notice_exact(std.text.lower(part),CALENDAR) || word(WEEKDAY_WORDS,part) { calendar = true; break }
+            if notice_exact(lower_s(part),CALENDAR) || word(WEEKDAY_WORDS,part) { calendar = true; break }
         }
         if calendar {
             for i in start+2..end-1 {
@@ -131,9 +131,9 @@ priv fn uncertain_name(source: str, mut doc: Document, end: u64, n: u64) {
             }
         }
     }
-    if signed || doc.rows[start-1].blank || !personal_name(lead) || !lead.contains(" ") ||
+    if signed || doc.rows[start-1].blank || !personal_name(lead) || !has_byte(lead, ' ') ||
         !personal_name(name) || start+3 >= end { return }
-    let prev = line(source,doc.rows[start-1]).trim_view()
+    let prev = trim_s(line(source,doc.rows[start-1]))
     if closing_kind(prev) != 0 || authored(prev) || speech(prev) || prev.len() > 72 { return }
     if phone_label(line(source,doc.rows[start+2])) && telephone(line(source,doc.rows[start+2])) &&
         !thread_address(line(source,doc.rows[start+3])).is_empty() { card_rows(mut doc,start,start+1,1,0) }
@@ -171,11 +171,11 @@ priv fn late_card(source: str, mut doc: Document) {
             }
             if doc.rows[i].kind != 2 { return }
             if i > 2 && doc.rows[i-1].kind == 1 && doc.rows[i-2].kind == 3 && doc.rows[i-2].proof == 0 &&
-                line(source,doc.rows[i-1]).ends_with(".") && !speech(line(source,doc.rows[i-1])) &&
-                !post_script(std.text.lower(line(source,doc.rows[i-1]))) && !notice_request(std.text.lower(line(source,doc.rows[i-1]))) {
+                ends_byte(line(source,doc.rows[i-1]), '.') && !speech(line(source,doc.rows[i-1])) &&
+                !post_script(lower_s(line(source,doc.rows[i-1]))) && !notice_request(lower_s(line(source,doc.rows[i-1]))) {
                 let first = i-2
                 while first > 0 && doc.rows[first-1].kind == 3 { first -= 1 }
-                if line(source,doc.rows[first]) == "-- " && first > 0 && line(source,doc.rows[first-1]).ends_with(":") {
+                if eq_bytes(line(source,doc.rows[first]), "-- ") && first > 0 && ends_byte(line(source,doc.rows[first-1]), ':') {
                     doc.rows[i-1].kind = 3
                 }
             }
@@ -192,45 +192,45 @@ priv fn late_card(source: str, mut doc: Document) {
     for i in 0..n {
         if doc.rows[i].level > 0 || doc.rows[i].opaque || doc.rows[i].boundary { return }
     }
-    let last = line(source,doc.rows[end-1]).trim_view()
+    let last = trim_s(line(source,doc.rows[end-1]))
     if last.len() > 768 { return }
-    if doc.rows[end-1].kind == 1 && (digit(last) || last.contains("@")) { postal_block(source,mut doc,end,n) }
-    if source.contains("@") {
+    if doc.rows[end-1].kind == 1 && (digit(last) || has_byte(last, '@')) { postal_block(source,mut doc,end,n) }
+    if has_byte(source, '@') {
         adjacent_cards(source,mut doc,end,n)
         uncertain_name(source,mut doc,end,n)
     }
     if doc.rows[end-1].kind == 1 && doc.rows[end-4].blank && signoff(line(source,doc.rows[end-3])) {
-        let identity = line(source,doc.rows[end-2]).trim_view()
+        let identity = trim_s(line(source,doc.rows[end-2]))
         if identity.is_empty() && personal_name(last) && closing_kind(line(source,doc.rows[end-3])) == 1 {
             card_rows(mut doc,end-3,n,3,1)
-        } else if identity.contains(" ") && ideographic_name(identity) && (ideographic_name(last) || personal_name(last)) {
+        } else if has_byte(identity, ' ') && ideographic_name(identity) && (ideographic_name(last) || personal_name(last)) {
             card_rows(mut doc,end-3,n,3,1)
         }
     }
-    if source.contains("www.") {
+    if has_bytes(source, "www.") {
         standalone_remark(source,mut doc,end,n)
         let at = end
         while at > 0 && doc.rows[at-1].kind == 1 { at -= 1 }
         if at > 0 && at < end && end-at <= 6 && doc.rows[at-1].proof == 1 &&
-            line(source,doc.rows[at-1]).starts_with("www.") && notice(last) {
+            starts_bytes(line(source,doc.rows[at-1]), "www.") && notice(last) {
             for j in at..end-1 {
                 if !doc.rows[j].blank && !tail_fragment(line(source,doc.rows[j])) { return }
             }
             card_rows(mut doc,at,n,3,1)
         }
-        if doc.rows[end-1].proof == 1 && line(source,doc.rows[end-2]).starts_with("www.") {
-            if last.contains(":") && digit(last) && (card_objection(last) || reference_field(std.text.lower(last))) {
+        if doc.rows[end-1].proof == 1 && starts_bytes(line(source,doc.rows[end-2]), "www.") {
+            if has_byte(last, ':') && digit(last) && (card_objection(last) || reference_field(lower_s(last))) {
                 let first = end
                 while first > 0 && doc.rows[first-1].kind == 3 && doc.rows[first-1].proof == 1 { first -= 1 }
                 if first < end && signoff(line(source,doc.rows[first])) { card_rows(mut doc,first,n,1,0) }
-            } else if !digit(last) && !last.contains("](") && (last.contains(" | ") ||
-                (last.contains(":") && !legal_row(last) && notice_exact(std.text.lower(last[0..last.find(":") ?? last.len()]), OFFICER))) {
+            } else if !digit(last) && !has_bytes(last, "](") && (has_bytes(last, " | ") ||
+                (has_byte(last, ':') && !legal_row(last) && notice_exact(lower_s(sub_str(last, 0, find_byte(last, ':') ?? last.len())), OFFICER))) {
                 card_rows(mut doc,end-1,n,1,0)
             }
         }
     }
     if doc.rows[end-1].proof == 1 && doc.rows[end-2].kind == 3 && closing_kind(line(source,doc.rows[end-2])) == 3 &&
-        !last.contains(" ") && personal_name(last) && doc.rows[end-3].blank && line(source,doc.rows[end-4]).ends_with("?") {
+        !has_byte(last, ' ') && personal_name(last) && doc.rows[end-3].blank && ends_byte(line(source,doc.rows[end-4]), '?') {
         card_rows(mut doc,end-2,n,1,0)
     }
 }

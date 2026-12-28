@@ -6,13 +6,13 @@ priv fn registered_closing(source: str, rows: [Row], n: u64) -> u64 {
     let end = n
     while end > 0 && rows[end-1].blank { end -= 1 }
     if end < 3 || rows[end-1].opaque { return n }
-    let text = line(source, rows[end-1]).trim()
-    if text.len() > 320 || !text.contains(", ") || !digit(text) || authored(text) || speech(text) { return n }
+    let text = row_line(source, rows, end-1).trim()
+    if text.len() > 320 || !has_bytes(text, ", ") || !digit(text) || authored(text) || speech(text) { return n }
     let entity = false
     let record = false
     for part in text.split(", ") {
         if company(part) { entity = true }
-        else if registered_number(std.text.lower(part)) { record = true }
+        else if registered_number(lower_s(part)) { record = true }
         else if !digit(part) || authored(part) || speech(part) { return n }
     }
     if !entity || !record { return n }
@@ -26,48 +26,48 @@ priv fn registered_closing(source: str, rows: [Row], n: u64) -> u64 {
 priv fn decorated_tail(source: str, mut doc: Document, owner: str) {
     let n = doc.rows.len()-1
     if n < 5 || doc.rows[n-1].opaque || doc.rows[n-1].kind == 2 { return }
-    let rule = line(source, doc.rows[n-1]).trim_view()
+    let rule = trim_s(row_line(source, doc.rows, n-1))
     if rule.len() <= 5 || rule.len() > 128 || (rule.byte(0) != '~' && rule.byte(0) != 96) { return }
     for i in 1..rule.len() { if rule.byte(i) != rule.byte(0) { return } }
     let start = n-1
     while start > 1 && n-start < 20 && !doc.rows[start-1].opaque && doc.rows[start-1].kind != 2 {
         start -= 1
-        if line(source,doc.rows[start]).trim_view() == rule { break }
+        if trim_s(line(source,doc.rows[start])) == rule { break }
     }
-    if start <= 2 || start + 2 >= n || line(source, doc.rows[start]).trim_view() != rule || doc.rows[start-1].opaque { return }
+    if start <= 2 || start + 2 >= n || trim_s(row_line(source, doc.rows, start)) != rule || doc.rows[start-1].opaque { return }
     if doc.rows[n-1].start - doc.rows[start].start > 4096 { return }
-    let lead = line(source, doc.rows[start-1]).trim_view()
-    if doc.layout && personal_name(lead) && signoff(line(source, doc.rows[start-2])) &&
+    let lead = trim_s(row_line(source, doc.rows, start-1))
+    if doc.layout && personal_name(lead) && signoff(row_line(source, doc.rows, start-2)) &&
         notice(notice_text(source, doc.rows, start+1, n-1)) {
         for j in start-2..n-1 { doc.rows[j].kind = 3; doc.rows[j].proof = 1 }
         return
     }
-    if closing_kind(lead) != 1 || !personal_name(line(source, doc.rows[start+1])) { return }
+    if closing_kind(lead) != 1 || !personal_name(row_line(source, doc.rows, start+1)) { return }
     let address = owner_address(owner).to_owned()
     if address.is_empty() {
         // With no envelope identity require both the person's name and
         // the website to corroborate a single plain-text address.
         if !doc.layout || rule.byte(0) != '~' { return }
         for i in start+2..n-1 {
-            let v = line(source,doc.rows[i]).trim_view()
-            if !v.contains("@") { continue }
-            if !address.is_empty() || v.contains(" ") { return }
+            let v = trim_s(line(source,doc.rows[i]))
+            if !has_byte(v, '@') { continue }
+            if !address.is_empty() || has_byte(v, ' ') { return }
             address = thread_address(v)
-            let pos = address.find("@") ?? return
-            if !same_mailbox(line(source,doc.rows[start+1]),address[0..pos]) { return }
+            let pos = find_byte(address, '@') ?? return
+            if !same_mailbox(line(source,doc.rows[start+1]),sub_str(address, 0, pos)) { return }
         }
     }
-    let at = address.find("@") ?? return
+    let at = find_byte(address, '@') ?? return
     let phone = false
     let mailbox = false
     let brand = false
     for i in start+2..n-1 {
-        let v = line(source, doc.rows[i]).trim_view()
+        let v = trim_s(row_line(source, doc.rows, i))
         if v.len() > 180 || speech(v) || authored(v) { return }
         if std.text.eq_fold(v, address) { mailbox = true }
         else if telephone(v) && phone_label(v) { phone = true }
         else if company(v) { if !owner.is_empty() { brand = true } }
-        else if v.starts_with("www.") && site_match(v, address[at+1..address.len()]) { brand = true }
+        else if starts_bytes(v, "www.") && site_match(v, from_str(address, at+1)) { brand = true }
         else if !v.is_empty() { return }
     }
     if phone && mailbox && brand {
@@ -100,9 +100,9 @@ priv fn team_copy(source: str, rows: [Row], first: u64, limit: u64) -> Option<Te
         at -= 1
         if rows[at].blank { continue }
         if rows[at].opaque || rows[at].level != 0 || rows[at].kind == 2 { return .None }
-        if signoff(line(source, rows[at])) { break }
+        if signoff(row_line(source, rows, at)) { break }
     }
-    if at <= first || at + 4 >= end || !rows[at-1].blank || !signoff(line(source, rows[at])) { return .None }
+    if at <= first || at + 4 >= end || !rows[at-1].blank || !signoff(row_line(source, rows, at)) { return .None }
     let card = TeamCopy { first: at, end }
     let team = false
     let legal = false
@@ -110,44 +110,44 @@ priv fn team_copy(source: str, rows: [Row], first: u64, limit: u64) -> Option<Te
     let fields = false
     for i in at+1..end {
         if rows[i].blank { continue }
-        let v = line(source, rows[i]).trim_view()
-        if v.len() > 320 || v.contains("?") || v.contains("!") { return .None }
+        let v = trim_s(row_line(source, rows, i))
+        if v.len() > 320 || has_byte(v, '?') || has_byte(v, '!') { return .None }
         if !team {
             if !team_label(v) && !word(TEAMNOUN_WORDS, v[(v.rfind("-") ?? v.len()-1)+1..v.len()]) && !personal_name(v) { return .None }
             card.headed = title_word(v)
             team = true
             continue
         }
-        let lower = std.text.lower(v)
-        let colon = lower.find(":") ?? lower.len()
+        let lower = lower_s(v)
+        let colon = find_byte(lower, ':') ?? lower.len()
         if company(v) {
             if card.entity.is_empty() { card.entity = lower.clone(); card.firm = i }
             else if !legal { return .None }
         } else if telephone(v) && phone_label(v) {
             if card.phone.is_empty() { card.phone = decimal_key(v) }
-        } else if colon < lower.len() && notice_exact(lower[0..colon], CONTACTWEBLABEL) {
-            let href = lower[colon + 1..lower.len()].trim().trim_matches("<").trim_matches(">")
+        } else if colon < lower.len() && notice_exact(sub_str(lower, 0, colon), CONTACTWEBLABEL) {
+            let href = from_str(lower, colon + 1).trim().trim_matches("<").trim_matches(">")
             if web(href) {
                 let url = std.url.parse_view(href) ?? return .None
                 if !url.userinfo.is_empty() || url.path.len() > 1 { return .None }
                 card.site = comparable(url.host).to_owned()
-            } else if href.starts_with("www.") && !href.contains("/") { card.site = comparable(href).to_owned() }
+            } else if starts_bytes(href, "www.") && !has_byte(href, '/') { card.site = comparable(href).to_owned() }
             else { return .None }
         } else if !card.entity.is_empty() && word(COUNTRYNAME_WORDS, v) { continue }
-        else if colon < lower.len() && word(FORMMAILLABEL_WORDS, lower[0..colon]) && card.mailbox.is_empty() {
-            let address = lower[colon+1..lower.len()].trim()
-            if !address.contains("@") || !address.contains(".") || address.contains(" ") { return .None }
+        else if colon < lower.len() && word(FORMMAILLABEL_WORDS, sub_str(lower, 0, colon)) && card.mailbox.is_empty() {
+            let address = from_str(lower, colon+1).trim()
+            if !has_byte(address, '@') || !has_byte(address, '.') || has_byte(address, ' ') { return .None }
             card.mailbox = address.clone()
         } else if legal_row(v) || (digit(v) && registered_number(lower.replace("-", ""))) {
             legal = true
             if digit(v) { card.record = true }
-        } else if legal && colon < lower.len() && registered_officer(v[colon+1..v.len()].trim_view()) &&
-            notice_exact(lower[0..colon], OFFICER) { continue }
+        } else if legal && colon < lower.len() && registered_officer(trim_s(from_str(v, colon+1))) &&
+            notice_exact(sub_str(lower, 0, colon), OFFICER) { continue }
         else if !card.entity.is_empty() && !legal && digit(v) && !authored(v) && !speech(v) &&
             (postal_locality(v) || numbered_street(v) || has_term(STREETSUFFIX_WORDS, lower)) { card.postal = true; continue }
-        else if legal && colon < lower.len() && notice_exact(lower[0..colon], OFFICER) && lower.ends_with(":") { continue }
-        else if legal && v.ends_with(":") && v.len() <= 60 && !speech(v) && !notice_request(lower) { projects = true }
-        else if projects && lower.contains(": <http") && lower.ends_with(">") && !speech(v) {
+        else if legal && colon < lower.len() && notice_exact(sub_str(lower, 0, colon), OFFICER) && ends_byte(lower, ':') { continue }
+        else if legal && ends_byte(v, ':') && v.len() <= 60 && !speech(v) && !notice_request(lower) { projects = true }
+        else if projects && has_bytes(lower, ": <http") && ends_byte(lower, '>') && !speech(v) {
             if card.links == 0 { card.links = i }
             fields = true
         }
@@ -162,8 +162,8 @@ priv fn team_copy(source: str, rows: [Row], first: u64, limit: u64) -> Option<Te
 priv fn translated_cards(source: str, mut doc: Document, owner: str) {
     let n = doc.rows.len()-1
     if n < 9 || n > 512 { return }
-    if !source.contains("######") && !source.contains("==========") {
-        if !source.contains(": <http") && !source.contains(": www.") { return }
+    if !has_bytes(source, "######") && !has_bytes(source, "==========") {
+        if !has_bytes(source, ": <http") && !has_bytes(source, ": www.") { return }
         let card = team_copy(source, doc.rows, 0, n) ?? return
         if !card.postal || card.site.is_empty() || (!owner.is_empty() && !owner_address(owner).ends_with("@${card.site}")) { return }
         let known = card.mailbox == owner_address(owner)
@@ -177,7 +177,7 @@ priv fn translated_cards(source: str, mut doc: Document, owner: str) {
     }
     for i in 1..n-1 {
         if !doc.rows[i-1].blank || !doc.rows[i+1].blank || doc.rows[i].opaque { continue }
-        let sep = line(source, doc.rows[i]).trim_view()
+        let sep = trim_s(row_line(source, doc.rows, i))
         if sep.len() < 6 || sep.len() > 160 || (owner.is_empty() && sep.len() < 10) { continue }
         if !sep.to_owned().trim_matches("#").is_empty() && !sep.to_owned().trim_matches("=").is_empty() { continue }
         let a = team_copy(source, doc.rows, 0, i) ?? return
@@ -185,8 +185,8 @@ priv fn translated_cards(source: str, mut doc: Document, owner: str) {
         if a.mailbox != b.mailbox || a.phone != b.phone || a.entity != b.entity { return }
         let sender = owner_address(owner)
         if !sender.is_empty() {
-            let domain = sender.find("@") ?? return
-            if !a.mailbox.ends_with(sender[domain..sender.len()]) { return }
+            let domain = find_byte(sender, '@') ?? return
+            if !a.mailbox.ends_with(from_str(sender, domain)) { return }
         }
         for j in a.first..a.end { doc.rows[j].kind = 3; doc.rows[j].proof = 1 }
         // A translated contact list can stand on its own. Extra legal

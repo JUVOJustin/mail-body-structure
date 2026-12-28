@@ -15,15 +15,15 @@ priv fn md_confirmed(source: str, rows: [Row], first: u64, end: u64, options: [u
         checked += 1
         if checked > 8 { break }
         let body = peer.str_or("body", "") ?? continue
-        if body.len() > 262144 || !body.contains("-- ") { continue }
+        if body.len() > 262144 || !has_bytes(body, "-- ") { continue }
         let prior = rows_of(body)
         let n = prior.len()-1
         if n <= end-first { continue }
         let start = n-(end-first)
-        if line(body, prior[start-1]) != "-- " || prior[start-1].level != 0 || prior[start-1].opaque { continue }
+        if !eq_bytes(row_line(body, prior, start-1), "-- ") || prior[start-1].level != 0 || prior[start-1].opaque { continue }
         let same = true
         for i in first..end {
-            if line(body, prior[start+i-first]).trim_view() != line(source, rows[i]).trim_view() { same = false; break }
+            if trim_s(row_line(body, prior, start+i-first)) != trim_s(row_line(source, rows, i)) { same = false; break }
         }
         if same { return true }
     }
@@ -39,21 +39,21 @@ priv fn md_owner(options: [u8]) -> str {
 }
 
 priv fn md_address(s: str) -> str {
-    if !s.contains("@") { return "" }
-    if (try s.find("](mailto:")) is .Ok(at) {
+    if !has_byte(s, '@') { return "" }
+    if (try find_bytes(s, "](mailto:")) is .Ok(at) {
         let end = s.find_from(")", at+9) ?? return ""
         let address = s[at+9..end]
-        if address.contains("@") && !address.contains("?") && !address.contains(" ") { return address.clone() }
+        if has_byte(address, '@') && !has_byte(address, '?') && !has_byte(address, ' ') { return address.clone() }
         return ""
     }
-    if s.contains(" ") || s.contains("[") || s.contains(">") { return "" }
+    if has_byte(s, ' ') || has_byte(s, '[') || has_byte(s, '>') { return "" }
     s.clone()
 }
 
 priv fn md_phone(s: str) -> bool {
-    if (try s.find("](tel:")) is .Ok(at) {
+    if (try find_bytes(s, "](tel:")) is .Ok(at) {
         let end = s.find_from(")", at+6) ?? return false
-        return telephone(s[at+6..end])
+        return telephone(sub_str(s, at+6, end))
     }
     telephone(s) && phone_label(s)
 }
@@ -73,14 +73,14 @@ priv fn md_card(source: str, rows: [Row], n: u64, options: [u8], owner: str, mut
         let row = rows[i]
         if row.opaque || row.level > 0 || row.intro != 0 || row.stop-row.start > 512 { break }
         if row.blank { continue }
-        let raw = line(source, row).trim_view()
-        let text = std.text.lower(raw)
-        if text.contains("?") || text.contains("!") || text.contains("`") { break }
+        let raw = trim_s(line(source, row))
+        let text = lower_s(raw)
+        if has_byte(text, '?') || has_byte(text, '!') || has_byte(text, '`') { break }
         let mail = md_address(text)
         if !mail.is_empty() { address = mail.clone() }
         if md_phone(text) { phone = true; continue }
         if !mail.is_empty() { continue }
-        if text.starts_with("[") && text.contains("](https://") { site = true; continue }
+        if starts_byte(text, '[') && has_bytes(text, "](https://") { site = true; continue }
         let rule = company_rule(raw) || graphic_rule(raw)
         let closing = single_closing(raw) == 1
         if rule || closing {
@@ -95,11 +95,11 @@ priv fn md_card(source: str, rows: [Row], n: u64, options: [u8], owner: str, mut
             r.foot = row.start
             return true
         }
-        if authored(raw) || speech(raw) || text.contains("[") || text.contains(":") || raw.ends_with("。") || raw.ends_with("？") { break }
+        if authored(raw) || speech(raw) || has_byte(text, '[') || has_byte(text, ':') || ends_bytes(raw, "。") || ends_bytes(raw, "？") { break }
         if !address.is_empty() && phone && text.len() <= 100 && !digit(text) {
-            if raw.contains(" ") { identity = true }
+            if has_byte(raw, ' ') { identity = true }
             start = i
-        } else if site && phone && text.contains(" ") { identity = true }
+        } else if site && phone && has_byte(text, ' ') { identity = true }
         else { break }
     }
     if start < n && start > 0 && rows[start-1].blank && identity && !owner.is_empty() && address == owner {
@@ -114,35 +114,35 @@ priv fn md_card(source: str, rows: [Row], n: u64, options: [u8], owner: str, mut
 // unrelated deep link, or action label. Keep these whole paragraphs visible.
 priv fn md_objection(raw: str, owner: str) -> bool {
     if raw.len() > 1024 { return true }
-    let s = std.text.lower(raw)
-    if s.contains(" | ") && !s.contains("@") && !s.contains("](") && !digit(s) { return true }
+    let s = lower_s(raw)
+    if has_bytes(s, " | ") && !has_byte(s, '@') && !has_bytes(s, "](") && !digit(s) { return true }
     if notice_contains(s, OFFICER, true) && !legal_row(raw) { return true }
-    if s.starts_with("[") && s.ends_with(")") {
-        let cut = s.find("](http") ?? return false
+    if starts_byte(s, '[') && ends_byte(s, ')') {
+        let cut = find_bytes(s, "](http") ?? return false
         if cut <= 1 { return true }
-        return !notice_exact(s[1..cut], SOCIALNETWORK) && social_site(s, owner).is_empty()
+        return !notice_exact(sub_str(s, 1, cut), SOCIALNETWORK) && social_site(s, owner).is_empty()
     }
-    if web(s) && !s.contains(" ") {
+    if web(s) && !has_byte(s, ' ') {
         let url = std.url.parse_view(s) ?? return true
         let at = owner.rfind("@") ?? owner.len()
-        return url.path.len() > 1 && (at == owner.len() || !site_match(url.host, owner[at+1..owner.len()]))
+        return url.path.len() > 1 && (at == owner.len() || !site_match(url.host, from_str(owner, at+1)))
     }
     false
 }
 
 priv fn md_footer(source: str, options: [u8], mut r: Rich) {
-    if source.starts_with("-- \n") || source.contains("\n-- \n") || source.contains("-- \r") {
+    if starts_bytes(source, "-- \n") || has_bytes(source, "\n-- \n") || has_bytes(source, "-- \r") {
         let rows = rows_of(source)
         for i in 0..rows.len()-1 {
             if rows[i].opaque || rows[i].level > 0 { continue }
-            if (i == 0 || rows[i-1].blank) && line(source, rows[i]) == "-- " && rows[i].stop < source.len() {
+            if (i == 0 || rows[i-1].blank) && eq_bytes(row_line(source, rows, i), "-- ") && rows[i].stop < source.len() {
                 r.foot = rows[i].start
                 r.explicit = true
                 return
             }
         }
     }
-    if !source.contains("@") && !source.contains("://") && !source.contains("www.") { return }
+    if !has_byte(source, '@') && !has_bytes(source, "://") && !source.contains("www.") { return }
     let doc = analyze(source, options, [])
     let n = doc.rows.len()-1
     while n > 0 && doc.rows[n-1].blank { n -= 1 }
@@ -152,9 +152,9 @@ priv fn md_footer(source: str, options: [u8], mut r: Rich) {
         let row = doc.rows[i]
         if row.kind != 3 || row.level != 0 || row.opaque || row.blank { continue }
         if i > 0 && !doc.rows[i-1].blank { continue }
-        let first = line(source, row).trim_view()
-        if first.starts_with("www.") || web(first) { return }
-        if md_objection(line(source, doc.rows[n-1]).trim_view(), owner) { return }
+        let first = trim_s(line(source, row))
+        if starts_bytes(first, "www.") || web(first) { return }
+        if md_objection(trim_s(row_line(source, doc.rows, n-1)), owner) { return }
         r.foot = row.start
         r.proof = row.proof
         for j in i..n {

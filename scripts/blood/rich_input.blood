@@ -10,7 +10,7 @@ priv fn rich_input(input: str, options: [u8], mut out: std.bytes.Bytes) {
         "text" => rich_body(value, options, mut out)
         "html" => rich_html(value, options, mut out)
         "markdown" => markdown_body(value, options, mut out)
-        _ => out.push_str("null")
+        _ => out.push_bytes("null")
     }
 }
 

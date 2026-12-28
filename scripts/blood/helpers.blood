@@ -8,11 +8,11 @@ priv fn inspect_link(label: str, target: str) -> str {
         if ch == 0x3002 || ch == 0xff0e || ch == 0xff61 { v.push(".") }
         else { v.push_char(ch) }
     }
-    let text = std.text.lower(v.trim_view())
+    let text = lower_s(trim_s(v))
     for ch in text.chars() { if std.text.is_whitespace(ch) || ch == 92 { return "" } }
     if !web(text) {
         let dot = text.rfind(".") ?? return ""
-        let suffix = text[dot+1..text.len()]
+        let suffix = from_str(text, dot+1)
         if word("|csv|doc|docx|gif|jpg|jpeg|pdf|png|ppt|pptx|svg|txt|webp|xls|xlsx|zip|",suffix) { return "" }
     }
     let input = if web(text) { text.clone() } else { "https://${text}" }
@@ -22,9 +22,9 @@ priv fn inspect_link(label: str, target: str) -> str {
     if !web(text) {
         let v = host.trim_matches(".")
         let at = v.rfind(".") ?? return ""
-        let suffix = v[at+1..v.len()]
+        let suffix = from_str(v, at+1)
         if suffix.len() < 2 || suffix.len() > 63 { return "" }
-        if !suffix.starts_with("xn--") {
+        if !starts_bytes(suffix, "xn--") {
             for i in 0..suffix.len() { if !std.text.is_ascii_alpha(suffix.byte(i)) { return "" } }
         }
     }
@@ -34,7 +34,7 @@ priv fn inspect_link(label: str, target: str) -> str {
 }
 
 priv fn optional_string(mut out: std.bytes.Bytes, s: str) {
-    if s.is_empty() { out.push_str("null") }
+    if s.is_empty() { out.push_bytes("null") }
     else { std.json.push_str(mut out,s) }
 }
 
@@ -44,7 +44,7 @@ priv fn helper_call(source: str, args: std.json.Cursor, mut out: std.bytes.Bytes
         "alignMailStructure" => align_structure(source,args,mut out)?
         "plainLine" => std.json.push_str(mut out, plain_line(source))
         "comparable" => std.json.push_str(mut out, line_key(source))
-        "authoredSections" | "compactMailText" => visible_parts(source,args,helper == "compactMailText",mut out)?
+        "authoredSections" | "compactMailText" => visible_parts(source,args,eq_bytes(helper, "compactMailText"),mut out)?
         "createMailThreads" => make_threads(args,mut out)?
         "callbackLines" => callback_lines(source,mut out)
         "markQuotedLegalFooter" => quoted_legal(args,mut out)?

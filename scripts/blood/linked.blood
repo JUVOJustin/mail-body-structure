@@ -3,33 +3,33 @@ namespace mail
 // Match a complete Markdown contact field. The visible address or number
 // must equal the destination and an optional label must name its channel.
 priv fn linked_channel(text: str, mail: bool) -> str {
-    if text.len() > 512 || !text.ends_with(")") { return "" }
+    if text.len() > 512 || !ends_byte(text, ')') { return "" }
     let lower = std.text.lower(text)
     let cut = lower.find(if mail { "](mailto:" } else { "](tel:" }) ?? return ""
-    let start = lower.find("[") ?? return ""
+    let start = find_byte(lower, '[') ?? return ""
     if cut <= start+1 || channel_mismatch(lower) { return "" }
     let label = lower[0..start].trim().trim_matches(":")
     if !label.is_empty() && !word(if mail { FORMMAILLABEL_WORDS } else { PHONELABEL_WORDS }, label) { return "" }
     let value = lower[start+1..cut]
     if mail {
-        if value.contains("@") && value.contains(".") && !value.contains(" ") && !value.contains("?") { return value.clone() }
+        if has_byte(value, '@') && has_byte(value, '.') && !has_byte(value, ' ') && !has_byte(value, '?') { return value.clone() }
     } else if telephone(value) && phone_label(value) { return value.clone() }
     ""
 }
 
 priv fn linked_site(text: str, domain: str) -> bool {
-    let at = text.find("](") ?? return false
+    let at = find_bytes(text, "](") ?? return false
     let end = text.find_from(")", at+2) ?? return false
-    let raw = text[at+2..end]
-    if !web(raw) || raw.contains(" ") { return false }
+    let raw = sub_str(text, at+2, end)
+    if !web(raw) || has_byte(raw, ' ') { return false }
     let url = std.url.parse_view(raw) ?? return false
     url.userinfo.is_empty() && site_match(url.host, domain)
 }
 
 priv fn tag_label(text: str) -> bool {
-    if text.len() > 90 || !text.contains("#") { return false }
+    if text.len() > 90 || !has_byte(text, '#') { return false }
     let value = text.trim_matches("*")
-    value.len() > 2 && value.starts_with("#") && !value.contains(" ") && !value.contains("?") && !value.contains("!")
+    value.len() > 2 && starts_byte(value, '#') && !has_byte(value, ' ') && !has_byte(value, '?') && !has_byte(value, '!')
 }
 
 priv fn linked_closing(source: str, mut doc: Document, before: u64) {
@@ -42,7 +42,7 @@ priv fn linked_closing(source: str, mut doc: Document, before: u64) {
         if row.blank || end+1 >= before || !doc.rows[end+1].blank || !personal_name(line(source, row)) { continue }
         let lead = social_previous(doc.rows, end)
         if lead >= end || lead <= first || !doc.rows[lead-1].blank || doc.rows[lead].opaque { continue }
-        let tier = closing_kind(line(source, doc.rows[lead]))
+        let tier = closing_kind(row_line(source, doc.rows, lead))
         if tier != 1 && tier != 2 { continue }
         for j in lead..end+1 { doc.rows[j].kind = 3; doc.rows[j].proof = 1 }
         return
@@ -54,18 +54,18 @@ priv fn linked_closing(source: str, mut doc: Document, before: u64) {
 // A social strip after a gap must independently carry its own heading.
 priv fn linked_card(source: str, mut doc: Document, owner: str) {
     let n = doc.rows.len()-1
-    if n < 5 || !source[doc.rows[0].start..doc.rows[n].start].contains("](mailto:") { return }
+    if n < 5 || !has_bytes(sub_str(source, doc.rows[0].start, doc.rows[n].start), "](mailto:") { return }
     let end = n
     let mail = n
     for i in 0..n {
         let row = doc.rows[i]
         if row.kind == 2 || row.intro != 0 || row.level != 0 { end = i; break }
-        if !row.opaque && line(source, row).contains("](mailto:") { mail = i }
+        if !row.opaque && has_bytes(line(source, row), "](mailto:") { mail = i }
     }
     if mail >= end || mail < 2 || end-mail > 64 || (doc.rows[mail].kind == 3 && doc.rows[mail].proof != 1) { return }
-    let address = linked_channel(line(source, doc.rows[mail]).trim_view(), true)
-    let at = address.find("@") ?? return
-    let domain = address[at+1..address.len()]
+    let address = linked_channel(trim_s(row_line(source, doc.rows, mail)), true)
+    let at = find_byte(address, '@') ?? return
+    let domain = from_str(address, at+1)
     let sender = owner_address(owner)
     if domain.is_empty() || (!sender.is_empty() && address != sender) { return }
     let first = mail
@@ -75,12 +75,12 @@ priv fn linked_card(source: str, mut doc: Document, owner: str) {
         let row = doc.rows[first]
         if row.opaque || row.kind == 2 || (row.kind == 3 && row.proof != 1) { return }
         if row.blank { continue }
-        let value = line(source, row).trim_view()
+        let value = trim_s(line(source, row))
         tag = tag_label(value)
         let tier = closing_kind(value)
         if tag || tier == 1 || tier == 2 { break }
     }
-    if !doc.rows[first-1].blank || (!tag && closing_kind(line(source, doc.rows[first])) == 0) { return }
+    if !doc.rows[first-1].blank || (!tag && closing_kind(row_line(source, doc.rows, first)) == 0) { return }
     if !tag && address == sender && signed_links(source, mut doc, first, mail, end, domain) { return }
     let image = false
     let name = false
@@ -97,32 +97,32 @@ priv fn linked_card(source: str, mut doc: Document, owner: str) {
         let row = doc.rows[i]
         if row.blank { continue }
         if row.opaque || row.kind == 2 || (row.kind == 3 && row.proof != 1) { break }
-        let v = line(source, row).trim_view()
-        if v.len() > 1600 || v.contains("?") { break }
+        let v = trim_s(line(source, row))
+        if v.len() > 1600 || has_byte(v, '?') { break }
         if i == mail { last = i; continue }
-        if v.contains("](tel:") {
+        if has_bytes(v, "](tel:") {
             if linked_channel(v, false).is_empty() { return }
             phone = true
-        } else if v.contains("![") && profile_row(v, true) {
+        } else if has_bytes(v, "![") && profile_row(v, true) {
             if !linked_site(v, domain) { return }
             if illustrated_links(v) { icons = true }
             else { image = true }
-        } else if v.contains("](") {
-            let lower = std.text.lower(v)
+        } else if has_bytes(v, "](") {
+            let lower = lower_s(v)
             if !linked_site(lower, domain) || notice_request(lower) ||
                 notice_contains(lower, MARKETINGCORRECTION, false) || notice_contains(lower, MARKETINGCHANGE, false) { break }
-            if v.starts_with("[") && v.ends_with(")") && v.contains(domain) { site = true; last_link = i }
+            if starts_byte(v, '[') && ends_byte(v, ')') && v.contains(domain) { site = true; last_link = i }
             else if tag && notice_contains(lower, NEWSLETTER, false) { campaign = true }
-            else if !campaign || !digit(v) || speech(v) || !v.ends_with(".") { break }
-        } else if v.starts_with("**") && v.ends_with("**") && personal_name(v.to_owned().trim_matches("*")) { name = true }
+            else if !campaign || !digit(v) || speech(v) || !ends_byte(v, '.') { break }
+        } else if starts_bytes(v, "**") && ends_bytes(v, "**") && personal_name(v.to_owned().trim_matches("*")) { name = true }
         else if company(v) { entity = true }
-        else if registered_number(std.text.lower(v).replace("-", "")) { record = true }
-        else if digit(v) && !authored(v) && !speech(v) && !notice_request(std.text.lower(v)) &&
-            (v.contains(" | ") || v.contains(" · ") || v.contains(", ")) { postal = true }
-        else if tag && v.ends_with(":") && v.len() < 60 && !word(CONTENTHEADING_WORDS, v[0..v.len()-1]) &&
-            has_address(std.text.lower(v)) { last = i; continue }
+        else if registered_number(lower_s(v).replace("-", "")) { record = true }
+        else if digit(v) && !authored(v) && !speech(v) && !notice_request(lower_s(v)) &&
+            (has_bytes(v, " | ") || has_bytes(v, " · ") || has_bytes(v, ", ")) { postal = true }
+        else if tag && ends_byte(v, ':') && v.len() < 60 && !word(CONTENTHEADING_WORDS, sub_str(v, 0, v.len()-1)) &&
+            has_address(lower_s(v)) { last = i; continue }
         else if !image && name && v.len() < 80 && !speech(v) && !authored(v) && !digit(v) &&
-            (!v.contains(":") || legal_row(v)) { last = i; continue }
+            (!has_byte(v, ':') || legal_row(v)) { last = i; continue }
         else if !tag && image && name && personal_name(v) { last = i; continue }
         else { break }
         last = i
@@ -140,16 +140,21 @@ priv fn linked_card(source: str, mut doc: Document, owner: str) {
     linked_closing(source, mut doc, first)
     for i in last+1..end {
         if doc.rows[i].opaque || doc.rows[i].kind != 1 { break }
-        let v = line(source, doc.rows[i]).trim_view()
+        let v = trim_s(row_line(source, doc.rows, i))
         if !illustrated_links(v) || !linked_site(v, domain) { continue }
         let heading = social_previous(doc.rows, i)
-        if heading <= last || heading >= i || campaign_row(line(source, doc.rows[heading])) != 3 { continue }
+        if heading <= last || heading >= i || campaign_row(row_line(source, doc.rows, heading)) != 3 { continue }
         for j in heading..i+1 { doc.rows[j].kind = 3; doc.rows[j].proof = 1 }
     }
 }
 
 priv fn has_address(label: str) -> bool {
-    for word in ADDRESSWORD { if label.ends_with("${word}:") { return true } }
+    if !ends_byte(label, ':') { return false }
+    let base = sub_str(label, 0, label.len() - 1)
+    let off = NOTICE_BASE[ADDRESSWORD].to_u64()
+    for k in NOTICE_TAB[ADDRESSWORD].to_u64()..NOTICE_TAB[ADDRESSWORD + 1].to_u64() - 1 {
+        if base.ends_with(notice_item(NOTICE_DATA, off, k)) { return true }
+    }
     false
 }
 

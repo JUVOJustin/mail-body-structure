@@ -46,16 +46,16 @@ priv fn md_bounded(source: str) -> str {
         if row.opaque { continue }
         if row.level == 0 { quoted = false }
         let content = line(source, row)
-        if row.level != 0 && (content.starts_with("```") || content.starts_with("~~~")) { quoted = !quoted; continue }
+        if row.level != 0 && (starts_bytes(content, "```") || starts_bytes(content, "~~~")) { quoted = !quoted; continue }
         if quoted || row.stop-row.start <= 32 { continue }
-        let text = source[row.start..row.stop]
-        if text.starts_with("    ") || text.starts_with("\t") { continue }
+        let text = sub_str(source, row.start, row.stop)
+        if starts_bytes(text, "    ") || starts_byte(text, '\t') { continue }
         let cut = md_excess(text)
         if cut == text.len() { continue }
-        result.push(source[from..row.start+cut])
+        result.push(sub_str(source, from, row.start+cut))
         result.push("\\")
         from = row.start+cut
     }
-    if from != 0 { result.push(source[from..source.len()]) }
+    if from != 0 { result.push(from_str(source, from)) }
     result
 }

@@ -17,22 +17,22 @@ priv fn closing_sentence(v: str) -> bool {
 }
 
 priv fn closing_list(v: str) -> bool {
-    let space = v.find(" ") ?? return false
+    let space = find_byte(v, ' ') ?? return false
     if space == 0 || space > 6 { return false }
     let prefix = v[0..space].clone()
-    if prefix.starts_with("#") && prefix.trim_matches("#").is_empty() { return true }
+    if starts_byte(prefix, '#') && prefix.trim_matches("#").is_empty() { return true }
     let clean = prefix.trim_matches("\\")
     if !clean.is_empty() && "-*+•·–".contains(clean) { return true }
-    if space < 2 || space > 3 || (!prefix.ends_with(")") && !prefix.ends_with(".")) { return false }
+    if space < 2 || space > 3 || (!ends_byte(prefix, ')') && !ends_byte(prefix, '.')) { return false }
     for i in 0..space-1 { if !std.text.is_ascii_digit(prefix.byte(i)) { return false } }
     true
 }
 
 priv fn title_list(v: str) -> bool {
-    if !v.contains(",") || v.contains(":") || v.contains("：") || v.contains(";") || units(v) > 100 { return false }
-    if v.ends_with(".") {
+    if !has_byte(v, ',') || has_byte(v, ':') || has_bytes(v, "：") || has_byte(v, ';') || units(v) > 100 { return false }
+    if ends_byte(v, '.') {
         let start = (v.rfind(" ") ?? return false)+1
-        if !v[start..v.len()-1].contains(".") { return false }
+        if !has_byte(sub_str(v, start, v.len()-1), '.') { return false }
     }
     let count: u64 = 0
     for part in v.split(",") {
@@ -40,7 +40,7 @@ priv fn title_list(v: str) -> bool {
         for word_part in part.split(" ") {
             if word_part.is_empty() { continue }
             words += 1
-            if words > 4 || !(title_word(word_part) || word_part.starts_with("(") || word(TITLECONNECTOR_WORDS,word_part)) { return false }
+            if words > 4 || !(title_word(word_part) || starts_byte(word_part, '(') || word(TITLECONNECTOR_WORDS,word_part)) { return false }
         }
         if words > 0 { count += 1 }
     }
@@ -50,7 +50,7 @@ priv fn title_list(v: str) -> bool {
 priv fn signatory_team(v: str) -> bool {
     let start = v.len()
     while start > 0 && v.byte(start-1) != '-' && v.byte(start-1) != 32 { start -= 1 }
-    let last = v[start..v.len()]
+    let last = from_str(v, start)
     word(TEAMNOUN_WORDS,last) || word(SUPPORTNOUN_WORDS,last)
 }
 
@@ -58,7 +58,7 @@ priv fn signatory_team(v: str) -> bool {
 // stand in for all the name words or turn a sentence into a signer.
 priv fn signing_title(v: str) -> bool {
     if v.is_empty() { return false }
-    let stem = v[0..if v.ends_with(".") { v.len()-1 } else { v.len() }]
+    let stem = sub_str(v, 0, if ends_byte(v, '.') { v.len()-1 } else { v.len() })
     if word(ACADEMICTITLE_WORDS,stem) || word(COURTESYTITLE_WORDS,stem) { return true }
     let length: u64 = 0
     let periods: u64 = 0
@@ -74,7 +74,7 @@ priv fn signing_title(v: str) -> bool {
             if length > 12 || (!suffix && length > 5) { return false }
         } else { return false }
     }
-    periods > 0 && (length == 0 || suffix) && !v.ends_with("-")
+    periods > 0 && (length == 0 || suffix) && !ends_byte(v, '-')
 }
 
 priv fn titled_writer(text: str) -> bool {
@@ -82,23 +82,23 @@ priv fn titled_writer(text: str) -> bool {
     let titles: u64 = 0
     for raw in text.split(" ") {
         if raw.is_empty() { continue }
-        let v = raw[0..if raw.ends_with(",") { raw.len()-1 } else { raw.len() }]
+        let v = sub_str(raw, 0, if ends_byte(raw, ',') { raw.len()-1 } else { raw.len() })
         if signing_title(v) { titles += 1; continue }
         if count > 0 && word(PARTICLE_WORDS,v) { continue }
-        if v.ends_with(".") || !closing_name_word(v) { return false }
+        if ends_byte(v, '.') || !closing_name_word(v) { return false }
         count += 1
     }
     titles > 0 && count > 0 && count <= 5
 }
 
 priv fn signatory_identity(text: str) -> bool {
-    if (text.contains(".") || text.contains(",")) && titled_writer(text) { return true }
+    if (has_byte(text, '.') || has_byte(text, ',')) && titled_writer(text) { return true }
     if is_team_signature(text) { return true }
     if !std.text.is_ascii(text) && graphic_name(text) { return true }
     for mark in [" | "," │ "," ｜ "," • "," · "] {
         let split = text.find(mark) ?? continue
-        let role = text[split+mark.len()..text.len()]
-        if role.is_empty() || units(role) > 41 || !personal_name(text[0..split]) { return false }
+        let role = from_str(text, split+mark.len())
+        if role.is_empty() || units(role) > 41 || !personal_name(sub_str(text, 0, split)) { return false }
         for ch in role.chars() {
             if !lf_alpha(ch) && ch != 32 && ch != 39 && ch != '-' { return false }
         }
@@ -116,7 +116,7 @@ priv fn signer_kind(row: str, f: LineFeatures) -> u32 {
     if title_list(v) { return 2 }
     if f.chars > 60 || f.words > 6 || f.ends_comma || closing_sentence(v) ||
         closing_kind(v) != 0 || notice_thanks(v) { return 0 }
-    let lower = std.text.lower(v)
+    let lower = lower_s(v)
     if row_request(lower) || (f.words > 1 && notice_contains(lower,FIRSTPERSON,false)) { return 0 }
     if f.name_like || signatory_identity(v) { return 1 }
     if f.title_like && !f.ends_sentence { 2 } else { 0 }
@@ -125,18 +125,18 @@ priv fn signer_kind(row: str, f: LineFeatures) -> u32 {
 // The organization and a shared role mailbox do not identify an author.
 // Match a whole normalized personal name against the local part only.
 priv fn closing_sender(text: str, owner: str) -> bool {
-    let at = owner.find("@") ?? return false
+    let at = find_byte(owner, '@') ?? return false
     if at == 0 || owner.len() > 512 { return false }
-    let local = identity_fold(owner[0..at])
+    let local = identity_fold(sub_str(owner, 0, at))
     if word(ROLEMAILBOX_WORDS,local) { return false }
     let site = organization_domain(owner)
-    let org = identity_fold(site[0..site.find(".") ?? site.len()])
+    let org = identity_fold(sub_str(site, 0, find_byte(site, '.') ?? site.len()))
     let lower = identity_fold(text)
     let i: u64 = 0
     while i < local.len() {
         let start = i
         while notice_letter(local,i) { i += std.text.scalar_len(local.byte(i)) }
-        let candidate = local[start..i]
+        let candidate = sub_str(local, start, i)
         if i < local.len() { i += std.text.scalar_len(local.byte(i)) }
         if units(candidate) < 2 || word(ROLEMAILBOX_WORDS,candidate) || word(FORM_WORDS,candidate) ||
             word(PARTICLE_WORDS,candidate) || !lower.contains(candidate) { continue }
@@ -147,7 +147,7 @@ priv fn closing_sender(text: str, owner: str) -> bool {
         while j < lower.len() {
             let from = j
             while notice_letter(lower,j) { j += std.text.scalar_len(lower.byte(j)) }
-            if lower[from..j] == candidate { return true }
+            if sub_str(lower, from, j) == candidate { return true }
             if j < lower.len() { j += std.text.scalar_len(lower.byte(j)) }
         }
     }
@@ -171,7 +171,7 @@ priv fn closing_mark(mut doc: Document, first: u64, name: u64, finish: u64, cert
 priv fn layout_closing(source: str, mut doc: Document, first: u64, end: u64, owner: str) {
     if first >= end || end >= doc.rows.len() { return }
     let limit = layout_trim(doc.rows,first,end)
-    while limit > first && lf_rule(line(source,doc.rows[limit-1]).trim_view()) {
+    while limit > first && lf_rule(trim_s(line(source,doc.rows[limit-1]))) {
         limit = layout_trim(doc.rows,first,limit-1)
     }
     if limit <= first || doc.rows[limit-1].kind != 1 { return }
@@ -192,7 +192,7 @@ priv fn layout_closing(source: str, mut doc: Document, first: u64, end: u64, own
         let f = line_features(raw,at)
         let tier = layout_closing_kind(f.text)
         let named = tier == 5 || tier == 6
-        let thanked = tier == 3 && full && f.text.ends_with(",") && word(ENGLISHTHANKS_WORDS,f.text[0..f.text.len()-1].trim_view())
+        let thanked = tier == 3 && full && ends_byte(f.text, ',') && word(ENGLISHTHANKS_WORDS,trim_s(sub_str(f.text, 0, f.text.len()-1)))
         if tier == 1 || tier == 2 || named || thanked {
             if name == limit && !named { return }
             if name < limit && (!person || name-at > 3) { return }
@@ -201,7 +201,7 @@ priv fn layout_closing(source: str, mut doc: Document, first: u64, end: u64, own
                 let prior_row = doc.rows[prior-1]
                 if prior_row.opaque { return }
                 let above = plain_line(line(source,prior_row))
-                if above.ends_with(":") || above.ends_with("：") { return }
+                if ends_byte(above, ':') || ends_bytes(above, "：") { return }
             }
             let exact = tier == 1 || tier == 5
             let confirmed = exact && !owner.is_empty() && (!named || closing_sender(f.text,owner)) &&

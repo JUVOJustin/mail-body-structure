@@ -6,13 +6,13 @@ priv fn md_escape(value: str) -> str {
     for i in 0..value.len() {
         let c = value.byte(i)
         if c != 92 && c != 96 && c != '*' && c != '_' && c != '[' && c != ']' && c != '<' { continue }
-        result.push(value[first..i])
+        result.push(sub_str(value, first, i))
         if c == '<' { result.push("&lt;") }
-        else { result.push("\\"); result.push(value[i..i+1]) }
+        else { result.push("\\"); result.push(sub_str(value, i, i+1)) }
         first = i + 1
     }
     if first == 0 { return value.clone() }
-    result.push(value[first..value.len()])
+    result.push(from_str(value, first))
     result
 }
 
@@ -30,11 +30,11 @@ priv fn md_image(src: str, alt: str) -> str {
     while at < alt.len() {
         let d = std.text.decode_char(alt, at)
         let end = at + d.len
-        let c = alt[at..end]
-        if c.trim_view().is_empty() { space = true }
+        let c = sub_str(alt, at, end)
+        if trim_s(c).is_empty() { space = true }
         else {
             if space && !label.is_empty() { label.push(" ") }
-            if c == "[" || c == "]" || c == "\\" { label.push("\\") }
+            if eq_bytes(c, "[") || eq_bytes(c, "]") || eq_bytes(c, "\\") { label.push("\\") }
             label.push(c)
             space = false
         }
@@ -54,10 +54,10 @@ priv fn md_code(raw: str, fenced: bool) -> str {
     }
     let ticks = std.text.repeat("`", max + 1)
     if fenced {
-        let body = raw[0..raw.len() - if raw.ends_with("\n") { 1 } else { 0 }]
+        let body = sub_str(raw, 0, raw.len() - if ends_byte(raw, '\n') { 1 } else { 0 })
         return "${ticks}\n${body}\n${ticks}"
     }
-    if raw.starts_with("`") || raw.ends_with("`") || (raw.starts_with(" ") && raw.ends_with(" ") && !raw.trim_view().is_empty()) {
+    if starts_byte(raw, '`') || ends_byte(raw, '`') || (starts_byte(raw, ' ') && ends_byte(raw, ' ') && !trim_s(raw).is_empty()) {
         return "${ticks} ${raw} ${ticks}"
     }
     "${ticks}${raw}${ticks}"
@@ -70,20 +70,20 @@ priv fn md_inert(value: str) -> str {
     for i in 0..value.len() {
         let c = value.byte(i)
         if c == ':' && i + 2 < value.len() && value.byte(i+1) == '/' && value.byte(i+2) == '/' {
-            if !lower[0..i].ends_with("http") && !lower[0..i].ends_with("https") && !lower[0..i].ends_with("ftp") { continue }
-        } else if c != '.' || !lower[0..i].ends_with("www") { continue }
-        rest.push(value[start..i])
+            if !ends_bytes(sub_str(lower, 0, i), "http") && !ends_bytes(sub_str(lower, 0, i), "https") && !ends_bytes(sub_str(lower, 0, i), "ftp") { continue }
+        } else if c != '.' || !ends_bytes(sub_str(lower, 0, i), "www") { continue }
+        rest.push(sub_str(value, start, i))
         rest.push("\\")
         start = i
     }
-    rest.push(value[start..value.len()])
+    rest.push(from_str(value, start))
     rest
 }
 
 priv fn md_render_inline(nodes: [RenderNode], i: u64, a: std.json.Cursor, content: str, level: u64) -> str {
     let tag = nodes[i].tag
-    if level != 0 { return std.text.repeat("#", level).concat(" ").concat(content.trim_view()) }
-    if tag == "a" {
+    if level != 0 { return std.text.repeat("#", level).concat(" ").concat(trim_s(content)) }
+    if eq_bytes(tag, "a") {
         let href = render_href(a)
         if href.is_empty() {
             if (try a.field("linkWarning")) is .Ok(_) { return md_inert(content) }
@@ -93,11 +93,11 @@ priv fn md_render_inline(nodes: [RenderNode], i: u64, a: std.json.Cursor, conten
         let dest = href.replace("(", "%28").replace(")", "%29")
         return "[${label}](${dest})"
     }
-    if tag == "code" || tag == "pre" { return md_code(md_raw(nodes, i), tag == "pre") }
+    if eq_bytes(tag, "code") || eq_bytes(tag, "pre") { return md_code(md_raw(nodes, i), eq_bytes(tag, "pre")) }
     let marker = match tag { "strong" => "**", "em" => "*", "s" => "~~", _ => return content.clone() }
-    let inner = content.trim_view()
+    let inner = trim_s(content)
     if inner.is_empty() { return content.clone() }
-    let before = content[0..content.len() - std.text.trim_start_view(content).len()]
-    let after = content[before.len() + inner.len()..content.len()]
+    let before = sub_str(content, 0, content.len() - std.text.trim_start_view(content).len())
+    let after = from_str(content, before.len() + inner.len())
     "${before}${marker}${inner}${marker}${after}"
 }

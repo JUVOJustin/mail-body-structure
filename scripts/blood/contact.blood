@@ -3,22 +3,22 @@ namespace mail
 // Contact labels belong to a card only when the entire field is a single
 // address on the named network or on the same domain as the mailbox.
 priv fn contact_target(value: str, domain: str) -> u32 {
-    if value.len() > 512 || value.contains("?") || value.contains("@") { return 0 }
-    let split = value.find(":") ?? return 0
+    if value.len() > 512 || has_byte(value, '?') || has_byte(value, '@') { return 0 }
+    let split = find_byte(value, ':') ?? return 0
     if split == 0 || split > 90 { return 0 }
-    let text = std.text.lower(value)
+    let text = lower_s(value)
     if text.len() != value.len() { return 0 }
-    let label = text[0..split].trim_view()
-    let href = text[split + 1..text.len()].trim_view()
-    if href.is_empty() || href.contains(" ") || href.contains("\\") { return 0 }
-    let absolute = if href.starts_with("www.") { "https://${href}" } else { href.to_owned() }
+    let label = trim_s(sub_str(text, 0, split))
+    let href = trim_s(from_str(text, split + 1))
+    if href.is_empty() || has_byte(href, ' ') || has_byte(href, '\\') { return 0 }
+    let absolute = if starts_bytes(href, "www.") { "https://${href}" } else { href.to_owned() }
     if !web(absolute) { return 0 }
     let url = std.url.parse_view(absolute) ?? return 0
     if !url.userinfo.is_empty() || url.host.is_empty() { return 0 }
     if notice_exact(label, SOCIALNETWORK) {
         let host = comparable(url.host)
-        let dot = host.find(".") ?? return 0
-        if host[0..dot] == label && !host[dot + 1..host.len()].contains(".") && url.path.len() > 1 { return 1 }
+        let dot = find_byte(host, '.') ?? return 0
+        if sub_str(host, 0, dot) == label && !has_byte(from_str(host, dot + 1), '.') && url.path.len() > 1 { return 1 }
         return 0
     }
     if !site_match(url.host, domain) { return 0 }
@@ -28,18 +28,18 @@ priv fn contact_target(value: str, domain: str) -> u32 {
 }
 
 priv fn notice_contact(text: str, company_name: str, phone: str) -> u32 {
-    if text.len() > 280 || text.contains("?") || text.contains("!") || text.contains("@") { return 0 }
-    let comma = text.find(",") ?? return 0
-    if text[0..comma].trim_view() != company_name { return 0 }
-    let field = text[comma + 1..text.len()].trim_view()
+    if text.len() > 280 || has_byte(text, '?') || has_byte(text, '!') || has_byte(text, '@') { return 0 }
+    let comma = find_byte(text, ',') ?? return 0
+    if trim_s(sub_str(text, 0, comma)) != company_name { return 0 }
+    let field = trim_s(from_str(text, comma + 1))
     if telephone(field) && phone_label(field) && decimal_key(field) == decimal_key(phone) { return 2 }
-    if digit(field) && field.contains(",") && !authored(field) && !notice_request(std.text.lower(field)) { return 1 }
+    if digit(field) && has_byte(field, ',') && !authored(field) && !notice_request(lower_s(field)) { return 1 }
     0
 }
 
 priv fn contact_fields(source: str, mut doc: Document, owner: str) {
     let n = doc.rows.len() - 1
-    if n < 6 || !source.contains("@") || !source.contains(":") || (!source.contains("://") && !source.contains("www.")) { return }
+    if n < 6 || !has_byte(source, '@') || !has_byte(source, ':') || (!has_bytes(source, "://") && !source.contains("www.")) { return }
     let end = n
     while end > 0 && (doc.rows[end - 1].blank || doc.rows[end - 1].kind == 2) { end -= 1 }
     if end < 5 { return }
@@ -55,29 +55,29 @@ priv fn contact_fields(source: str, mut doc: Document, owner: str) {
             phone = end
             continue
         }
-        let text = line(source, row).trim_view()
+        let text = trim_s(line(source, row))
         if text.is_empty() { continue }
         if start == end && row.kind == 3 { start = i }
         if text.len() > 512 { continue }
-        if text.contains("@") && !text.contains(" ") && !text.contains("](") { email = i }
+        if has_byte(text, '@') && !has_byte(text, ' ') && !has_bytes(text, "](") { email = i }
         else if telephone(text) && phone_label(text) { phone = i }
     }
     if email == end { return }
-    let address = std.text.lower(line(source, doc.rows[email]).trim())
-    let at = address.find("@") ?? return
-    let domain = address[at + 1..address.len()]
-    if !domain.contains(".") || address.contains("<") || address.contains(">") || at == 0 { return }
+    let address = lower_s(row_line(source, doc.rows, email).trim())
+    let at = find_byte(address, '@') ?? return
+    let domain = from_str(address, at + 1)
+    if !has_byte(domain, '.') || has_byte(address, '<') || has_byte(address, '>') || at == 0 { return }
     let sender = logo_mailbox(owner)
     if !sender.is_empty() && sender != address { return }
     let standalone = start == end
     if standalone {
         if sender.is_empty() || phone == end { return }
-        let last = std.text.lower(line(source, doc.rows[end - 1]).trim())
+        let last = lower_s(row_line(source, doc.rows, end - 1).trim())
         if !notice_exact(last, LEGALNOTICEHEADING) { return }
         start = email
         while start > limit && !doc.rows[start - 1].blank { start -= 1 }
-        if start == 0 || !personal_name(line(source, doc.rows[start]).trim_view()) { return }
-    } else if !signoff(line(source, doc.rows[start]).trim_view()) { return }
+        if start == 0 || !personal_name(trim_s(row_line(source, doc.rows, start))) { return }
+    } else if !signoff(trim_s(row_line(source, doc.rows, start))) { return }
     if start >= email || start == 0 { return }
     let company_at = end
     let marked = false
@@ -88,18 +88,18 @@ priv fn contact_fields(source: str, mut doc: Document, owner: str) {
     for i in start + 1..end {
         let row = doc.rows[i]
         if row.blank || i == email || i == phone { continue }
-        let value = line(source, row).trim_view()
-        if value.len() > 512 || value.contains("?") || value.contains("？") { return }
+        let value = trim_s(line(source, row))
+        if value.len() > 512 || has_byte(value, '?') || has_bytes(value, "？") { return }
         if i + 1 == end && heading != end { break }
-        if value.ends_with(":") && notice_exact(std.text.lower(value[0..value.len() - 1].trim()), LEGALNOTICEHEADING) {
+        if ends_byte(value, ':') && notice_exact(lower_s(sub_str(value, 0, value.len() - 1).trim()), LEGALNOTICEHEADING) {
             heading = i
             continue
         }
         if standalone && i + 1 == end { break }
-        if company(value) || (value.ends_with(".") && value.contains(". ")) {
+        if company(value) || (ends_byte(value, '.') && has_bytes(value, ". ")) {
             company_at = i
-            uncertain = value.ends_with(".") && value.contains(". ")
-        } else if value.starts_with("www.") || web(value) {
+            uncertain = ends_byte(value, '.') && has_bytes(value, ". ")
+        } else if starts_bytes(value, "www.") || web(value) {
             let url = if web(value) { value.to_owned() } else { "https://${value}" }
             let parsed = std.url.parse_view(url) ?? return
             if !site_match(parsed.host, domain) { return }
@@ -117,7 +117,7 @@ priv fn contact_fields(source: str, mut doc: Document, owner: str) {
         if phone == end || !website || sender.is_empty() { return }
         if heading != end {
             if heading + 2 != end { return }
-            last = notice_contact(line(source, doc.rows[end - 1]).trim_view(), line(source, doc.rows[company_at]).trim_view(), line(source, doc.rows[phone]).trim_view())
+            last = notice_contact(trim_s(row_line(source, doc.rows, end - 1)), trim_s(row_line(source, doc.rows, company_at)), trim_s(row_line(source, doc.rows, phone)))
             if last == 0 { return }
         } else if pages == 0 && !standalone { return }
     }

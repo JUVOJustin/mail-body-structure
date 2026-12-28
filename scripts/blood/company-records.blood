@@ -6,16 +6,16 @@ namespace mail
 priv fn register_reply(source: str, mut doc: Document, first: u64, site: u64, end: u64) {
     if site+2 >= end || doc.rows[site].kind != 3 { return }
     let entry = site+1
-    let record = line(source,doc.rows[entry]).trim_view()
-    if !record.contains(" · ") || !legal_row(record) { return }
-    let split = record.find(" · ") ?? return
-    if !company(record[0..split]) || !notice_contains(std.text.lower(record),REGISTERLEAD,false) { return }
+    let record = trim_s(line(source,doc.rows[entry]))
+    if !has_bytes(record, " · ") || !legal_row(record) { return }
+    let split = find_bytes(record, " · ") ?? return
+    if !company(sub_str(record, 0, split)) || !notice_contains(lower_s(record),REGISTERLEAD,false) { return }
     let next = entry+1
     while next < end && doc.rows[next].blank { next += 1 }
     if next+1 != end { return }
-    let reply = line(source,doc.rows[next]).trim_view()
-    if reply.len() > 48 || reply.contains(".") || reply.contains("!") { return }
-    let lead = reply[0..reply.find(" ") ?? reply.len()]
+    let reply = trim_s(line(source,doc.rows[next]))
+    if reply.len() > 48 || has_byte(reply, '.') || has_byte(reply, '!') { return }
+    let lead = sub_str(reply, 0, find_byte(reply, ' ') ?? reply.len())
     if word(REQUESTSTART_WORDS,lead) {
         company_span(mut doc,first,entry,3,1)
         company_span(mut doc,entry,end,1,0)
@@ -30,24 +30,24 @@ priv fn signed_record(source: str, mut doc: Document, first: u64, mail: u64, end
     let extra = mail+1
     while extra < end && doc.rows[extra].blank { extra += 1 }
     if extra >= end || doc.rows[mail].kind != 3 { return }
-    let record = line(source,doc.rows[extra]).trim_view()
+    let record = trim_s(line(source,doc.rows[extra]))
     if register_fields(record) && notice_row(doc.rows[extra]) {
         positioned_notice(source,mut doc,mail+1,end,0)
         let last = social_previous(doc.rows,end)
         let certified = last > extra && last < end && doc.rows[last].proof == 2
         company_span(mut doc,first,extra+1,3,if certified { 0 } else { 1 })
-    } else if extra+1 == end && record.contains(" · ") && digit(record) && !record.contains("?") {
+    } else if extra+1 == end && has_bytes(record, " · ") && digit(record) && !has_byte(record, '?') {
         let address = line(source,doc.rows[mail])
-        let at = address.find("@") ?? return
-        let local = address[0..at]
-        let lower = std.text.lower(record)
+        let at = find_byte(address, '@') ?? return
+        let local = sub_str(address, 0, at)
+        let lower = lower_s(record)
         if word(ROLEMAILBOX_WORDS,local) && notice_contains(lower,CORPORATESEAT,false) &&
             (legal_row(record) || row_registry(lower)) {
             company_span(mut doc,first,extra,3,0)
             company_span(mut doc,extra,end,3,2)
         }
-    } else if extra+1 == end && notice_row(doc.rows[extra]) && record.contains(", ") && record.ends_with(".") &&
-        (notice_contains(std.text.lower(record),REGISTERLEAD,true) || notice_contains(std.text.lower(record),CORPORATESEAT,true)) {
+    } else if extra+1 == end && notice_row(doc.rows[extra]) && has_bytes(record, ", ") && ends_byte(record, '.') &&
+        (notice_contains(lower_s(record),REGISTERLEAD,true) || notice_contains(lower_s(record),CORPORATESEAT,true)) {
         company_span(mut doc,first,mail+1,3,1)
     }
 }
@@ -55,7 +55,7 @@ priv fn signed_record(source: str, mut doc: Document, first: u64, mail: u64, end
 // A caption ending a compact card corroborates the card only when the
 // person's name and corporate site agree with the displayed mailbox.
 priv fn legal_heading_card(source: str, mut doc: Document, end: u64) {
-    if end < 6 || !notice_exact(std.text.lower(line(source,doc.rows[end-1]).trim_view()),LEGALNOTICEHEADING) { return }
+    if end < 6 || !notice_exact(lower_s(trim_s(line(source,doc.rows[end-1]))),LEGALNOTICEHEADING) { return }
     let site = ""
     let mail = ""
     let phone = false
@@ -65,20 +65,20 @@ priv fn legal_heading_card(source: str, mut doc: Document, end: u64) {
         start -= 1
         let row = doc.rows[start]
         if !notice_row(row) || row.stop-row.start > 200 { return }
-        let v = line(source,row).trim_view()
-        if web(v) && !v.contains(" ") {
+        let v = trim_s(line(source,row))
+        if web(v) && !has_byte(v, ' ') {
             let url = std.url.parse_view(v) ?? return
             site = url.host.to_owned()
-        } else if v.contains("@") && !v.contains(" ") { mail = v.to_owned() }
+        } else if has_byte(v, '@') && !has_byte(v, ' ') { mail = v.to_owned() }
         else if company(v) { business = true }
         else if telephone(v) && phone_label(v) { phone = true }
         else if !personal_name(v) { return }
     }
-    let split = mail.find("@") ?? return
-    if start < 2 || !phone || !business || !site_match(site,mail[split+1..mail.len()]) ||
-        !same_mailbox(line(source,doc.rows[start]),mail[0..split]) { return }
+    let split = find_byte(mail, '@') ?? return
+    if start < 2 || !phone || !business || !site_match(site,from_str(mail, split+1)) ||
+        !same_mailbox(line(source,doc.rows[start]),sub_str(mail, 0, split)) { return }
     let prior = social_previous(doc.rows,start)
-    if prior >= start || signoff(line(source,doc.rows[prior])) || line(source,doc.rows[prior]).ends_with(":") { return }
+    if prior >= start || signoff(line(source,doc.rows[prior])) || ends_byte(line(source,doc.rows[prior]), ':') { return }
     company_span(mut doc,start,end,3,1)
 }
 
@@ -87,8 +87,8 @@ priv fn legal_heading_card(source: str, mut doc: Document, end: u64) {
 priv fn registered_panel(source: str, mut doc: Document, end: u64) {
     let last = social_previous(doc.rows,end)
     if last >= end { return }
-    let entry = line(source,doc.rows[last]).trim_view()
-    if !entry.contains(" | ") || !digit(entry) || !notice_contains(std.text.lower(entry),REGISTERLEAD,false) { return }
+    let entry = trim_s(line(source,doc.rows[last]))
+    if !has_bytes(entry, " | ") || !digit(entry) || !notice_contains(lower_s(entry),REGISTERLEAD,false) { return }
     let officer = false
     let street = false
     let place = false
@@ -98,21 +98,21 @@ priv fn registered_panel(source: str, mut doc: Document, end: u64) {
         let r = doc.rows[start]
         if !notice_row(r) { return }
         if r.blank { continue }
-        let v = line(source,r).trim_view()
-        if v.len() > 250 || v.contains("?") { return }
-        if v.starts_with("**") && v.ends_with("**") && v.len() > 4 && company(v[2..v.len()-2]) { break }
+        let v = trim_s(line(source,r))
+        if v.len() > 250 || has_byte(v, '?') { return }
+        if starts_bytes(v, "**") && ends_bytes(v, "**") && v.len() > 4 && company(sub_str(v, 2, v.len()-2)) { break }
         if postal_locality(v) { place = true }
         else if numbered_street(v) { street = true }
-        else if notice_contains(std.text.lower(v),OFFICER,true) && v.contains(":") && v.contains(" | ") { officer = true }
+        else if notice_contains(lower_s(v),OFFICER,true) && has_byte(v, ':') && has_bytes(v, " | ") { officer = true }
         else { return }
     }
-    if !officer || !street || !place || start < 2 || !line(source,doc.rows[start]).starts_with("**") { return }
+    if !officer || !street || !place || start < 2 || !starts_bytes(line(source,doc.rows[start]), "**") { return }
     let mail = social_previous(doc.rows,start)
     if mail >= start { return }
-    if line(source,doc.rows[mail]).trim().trim_matches("|").trim_view().is_empty() { mail = social_previous(doc.rows,mail) }
+    if trim_s(line(source,doc.rows[mail]).trim().trim_matches("|")).is_empty() { mail = social_previous(doc.rows,mail) }
     let v = line(source,doc.rows[mail]).trim().trim_matches("|").trim()
-    let split = v.find("@") ?? return
-    if v.contains(" ") || !v.contains(".") { return }
+    let split = find_byte(v, '@') ?? return
+    if has_byte(v, ' ') || !has_byte(v, '.') { return }
     let head = start
     let named = false
     let i = mail
@@ -121,14 +121,14 @@ priv fn registered_panel(source: str, mut doc: Document, end: u64) {
         let row = doc.rows[i]
         if !notice_row(row) { break }
         if row.blank { continue }
-        let text = line(source,row).trim_view()
+        let text = trim_s(line(source,row))
         if text.len() > 100 || inline_image(text) || authored(text) { break }
         if word(ABBREVIATION_WORDS,text) || signoff(text) {
             if named { head = i }
             break
         }
         let name = text.to_owned().trim_matches("*")
-        if personal_name(name) && name.contains(" ") && same_mailbox(name,v[0..split]) { named = true }
+        if personal_name(name) && has_byte(name, ' ') && same_mailbox(name,sub_str(v, 0, split)) { named = true }
     }
     company_span(mut doc,head,end,3,1)
 }
@@ -136,7 +136,7 @@ priv fn registered_panel(source: str, mut doc: Document, end: u64) {
 priv fn ruled_officers(source: str, mut doc: Document, first: u64, business: u64, end: u64) {
     if business >= end || business <= first { return }
     let previous = social_previous(doc.rows,business)
-    if previous >= business || !inline_image(line(source,doc.rows[previous]).trim_view()) { return }
+    if previous >= business || !inline_image(trim_s(line(source,doc.rows[previous]))) { return }
     let disclaimer = false
     let newsletter = false
     let court = false
@@ -144,10 +144,10 @@ priv fn ruled_officers(source: str, mut doc: Document, first: u64, business: u64
     let record = false
     let rule = end
     for i in business+1..end {
-        let v = line(source,doc.rows[i]).trim_view()
+        let v = trim_s(line(source,doc.rows[i]))
         if v.is_empty() { continue }
         if company_rule(v) { rule = i; continue }
-        let lower = std.text.lower(v)
+        let lower = lower_s(v)
         if rule == end {
             if campaign_row(v) == 1 { newsletter = true }
             else if notice_contains(lower,CONFIDENTIALTOPIC,false) && notice_contains(lower,THISMESSAGE,false) { disclaimer = true }
@@ -166,21 +166,21 @@ priv fn registered_site(source: str, mut doc: Document, first: u64, business: u6
     let extra = site+1
     while extra < end && doc.rows[extra].blank { extra += 1 }
     if extra+1 != end { return }
-    let sentence = std.text.lower(line(source,doc.rows[extra]))
+    let sentence = lower_s(line(source,doc.rows[extra]))
     if !notice_contains(sentence,REGISTRATIONSENTENCE,false) || decimal_key(sentence).len() < 5 { return }
     if !row_registry(sentence) {
         if business < site && notice_row(doc.rows[extra]) { company_span(mut doc,first,site+1,3,1) }
         return
     }
-    let host = line(source,doc.rows[site]).trim_view()
-    if !host.starts_with("www.") || !register_title(sentence,host[4..host.len()]) { return }
+    let host = trim_s(line(source,doc.rows[site]))
+    if !starts_bytes(host, "www.") || !register_title(sentence,from_str(host, 4)) { return }
     let contact = false
     let entity = false
     for i in first+1..site {
-        let v = line(source,doc.rows[i]).trim_view()
+        let v = trim_s(line(source,doc.rows[i]))
         if v.is_empty() { continue }
-        if v.contains(" | ") && contact_numbers(std.text.lower(v.to_owned().replace(" | ",", "))) >= 2 { contact = true }
-        else if v.contains(" | ") && register_title(v,host[4..host.len()]) { entity = true }
+        if has_bytes(v, " | ") && contact_numbers(lower_s(v.to_owned().replace(" | ",", "))) >= 2 { contact = true }
+        else if has_bytes(v, " | ") && register_title(v,from_str(host, 4)) { entity = true }
         else if !personal_name(v) { return }
     }
     if contact && entity { company_span(mut doc,first,end,3,0) }
@@ -193,21 +193,21 @@ priv fn partner_projects(source: str, mut doc: Document, first: u64, business: u
     let sites: u64 = 0
     let rule = end
     for i in mail+1..end {
-        let v = line(source,doc.rows[i]).trim_view()
+        let v = trim_s(line(source,doc.rows[i]))
         if v.is_empty() { continue }
         if company_rule(v) { rule = i; break }
-        if v.contains("?") || v.contains("!") || v.contains("@") { return }
-        if v.contains(": <http") && v.ends_with(">") { sites += 1; continue }
-        let lower = std.text.lower(v)
+        if has_byte(v, '?') || has_byte(v, '!') || has_byte(v, '@') { return }
+        if has_bytes(v, ": <http") && ends_byte(v, '>') { sites += 1; continue }
+        let lower = lower_s(v)
         if row_request(lower) { return }
         if digit(v) && has_term(REGISTERCODE_WORDS,lower) { records += 1 }
-        else if notice_contains(lower,OFFICER,true) && v.contains(":") { official = true }
+        else if notice_contains(lower,OFFICER,true) && has_byte(v, ':') { official = true }
         else if authored(v) { return }
     }
     if records < 2 || !official { return }
     let signer = social_previous(doc.rows,business)
     if signer >= business || signer <= first { return }
-    let name = line(source,doc.rows[signer]).trim_view()
+    let name = trim_s(line(source,doc.rows[signer]))
     if rule == end {
         if team_label(name) && std.text.is_ascii_lower(name.byte(0)) { company_span(mut doc,first,business,1,0) }
         return

@@ -111,7 +111,7 @@ import {
   relocationWord,
 } from "../../dist/lexicon/speech.js";
 import { layoutTables } from "./layout-tables.mjs";
-import { noticeTables, programs } from "./notices.mjs";
+import { emitProgramTables, noticeTables, programs } from "./notices.mjs";
 
 const terms = (item) => Object.values(item.terms).filter(Array.isArray).flat();
 
@@ -646,8 +646,13 @@ tables.push(
   `priv const KOREAN_CLOSING: str = "|${koreanClosing.groups.suffixes}|"`
 );
 
+const lines = tables.filter((entry) => !entry.codes);
+const programTables = tables.filter((entry) => Boolean(entry.codes));
 const temporary = `catalog.blood.${process.pid}.tmp`;
 
-writeFileSync(temporary, `namespace mail\n\n${tables.join("\n")}\n`);
+writeFileSync(
+  temporary,
+  `namespace mail\n\n${[...lines, ...emitProgramTables(programTables)].join("\n")}\n`
+);
 
 renameSync(temporary, "catalog.blood");

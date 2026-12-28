@@ -1,16 +1,16 @@
 namespace mail
 
 priv fn identification(row: str, owner: str) -> bool {
-    if row.len() > 512 || owner.is_empty() || !row.ends_with("](https://aka.ms/LearnAboutSenderIdentification)") { return false }
-    let split = row.find(". [") ?? return false
-    let at = row[0..split].rfind(" ") ?? return false
-    let end = row.find("](") ?? return false
-    split + 3 < end && std.text.eq_fold(row[at+1..split], owner) &&
-        word(FIRSTCONTACT_WORDS, row[0..at]) && word(FIRSTCONTACTLINK_WORDS, row[split+3..end])
+    if row.len() > 512 || owner.is_empty() || !ends_bytes(row, "](https://aka.ms/LearnAboutSenderIdentification)") { return false }
+    let split = find_bytes(row, ". [") ?? return false
+    let at = sub_str(row, 0, split).rfind(" ") ?? return false
+    let end = find_bytes(row, "](") ?? return false
+    split + 3 < end && std.text.eq_fold(sub_str(row, at+1, split), owner) &&
+        word(FIRSTCONTACT_WORDS, sub_str(row, 0, at)) && word(FIRSTCONTACTLINK_WORDS, sub_str(row, split+3, end))
 }
 
 priv fn inline_image(value: str) -> bool {
-    value.starts_with("![") && value.contains("](") && value.ends_with(")")
+    starts_bytes(value, "![") && has_bytes(value, "](") && ends_byte(value, ')')
 }
 
 priv fn copy_markup(value: str) -> bool {
@@ -55,7 +55,7 @@ priv fn copy_score(source: str, rows: [Row], header: Heading, owner: str, body: 
         work += 1
         let row = rows[i]
         if row.kind != 2 || (row.intro != 0 && (header.format != 0 || i != header.body)) { break }
-        let value = line(source, row).trim_view()
+        let value = trim_s(line(source, row))
         if value.is_empty() || (score == 0 && identification(value, owner)) { continue }
         if score == 0 {
             first_len = value.len()
@@ -67,7 +67,7 @@ priv fn copy_score(source: str, rows: [Row], header: Heading, owner: str, body: 
             work += 1
             let candidate = before[old]
             if candidate.blank { old += 1; continue }
-            if same_copy_line(value, line(body, candidate).trim_view()) { break }
+            if same_copy_line(value, trim_s(line(body, candidate))) { break }
             if score != 0 || top == 1 { return if score >= 4 { score } else { 0 } }
             old += 1
             top += 1
@@ -90,7 +90,7 @@ priv fn release_edits(source: str, mut doc: Document, first: u64, end: u64, owne
             m += 1
             added = false
         } else {
-            let value = line(source, doc.rows[j]).trim_view()
+            let value = trim_s(row_line(source, doc.rows, j))
             if !added && (inline_image(value) || (m == 0 && (identification(value, owner) || preview_of(source, doc.rows, j, matched)))) { continue }
             if !doc.rows[j].blank { added = true }
             if added && (!doc.rows[j].blank || (m < matched.len() && j + 1 < matched[m])) { doc.rows[j].kind = 1 }
@@ -106,7 +106,7 @@ priv fn release_edits(source: str, mut doc: Document, first: u64, end: u64, owne
     let after = k
     k = delivered_card(source, mut doc, matched, k, trusted)
     if k == after && partial_repetition(source, mut doc, matched, k) { return }
-    if k == n || inline_image(line(source, doc.rows[k])) { return }
+    if k == n || inline_image(row_line(source, doc.rows, k)) { return }
     for j in k..n {
         if doc.rows[j].intro != 0 || doc.rows[j].level > 0 { break }
         doc.rows[j].kind = 1
@@ -123,7 +123,7 @@ priv fn old_anchors(source: str, rows: [Row], first: u64, matches: [u64]) -> boo
     for i in first..std.num.min(rows.len()-1, first+512) {
         let row = rows[i]
         if row.kind != 2 || row.intro != 0 { break }
-        let text = line(source, row).trim_view()
+        let text = trim_s(line(source, row))
         if text.len() < 12 || inline_image(text) { continue }
         candidate += 1
         while at < matches.len() && matches[at] < i { at += 1 }
@@ -165,7 +165,7 @@ priv fn refine(source: str, mut doc: Document, thread: std.json.Cursor, raw: [u8
             let pair = opening(prior)
             if pair.first != 0 && !keys.contains(pair.first) && !keys.contains(pair.second) { continue }
         }
-        let sender = std.text.lower(prior.str_or("from", "") ?? "")
+        let sender = lower_s(prior.str_or("from", "") ?? "")
 
         let body = prior.str_or("body", "") ?? continue
         if body.is_empty() || body.len() > 262144 { continue }
@@ -198,13 +198,13 @@ priv fn refine(source: str, mut doc: Document, thread: std.json.Cursor, raw: [u8
                 let complete = true
                 for old in before {
                     if old.blank { continue }
-                    let value = line(body, old).trim_view()
-                    if value.starts_with("![") && value.contains("](") { continue }
+                    let value = trim_s(line(body, old))
+                    if starts_bytes(value, "![") && has_bytes(value, "](") { continue }
                     let found = false
                     while k < n && doc.rows[k].intro == 0 && doc.rows[k].kind == 2 {
                         work += 1
                         if work > 262144 { break }
-                        if same_copy_line(line(source, doc.rows[k]).trim_view(), value) {
+                        if same_copy_line(trim_s(row_line(source, doc.rows, k)), value) {
                             matched.push(k)
                             k += 1
                             found = true
@@ -335,7 +335,7 @@ priv fn marked_copy(source: str, mut doc: Document, body: str, before: [Row], me
         let row = doc.rows[i]
         if row.kind == 2 { continued = true }
         if row.level == 0 || row.kind != 1 || row.opaque || row.stop - row.content > 2048 { i += 1; continue }
-        let text = line(source, row).trim_view()
+        let text = trim_s(line(source, row))
         if text.len() < 12 {
             // A short signed continuation needs a previously matched passage
             // in this mail and a complete, contiguous copy of its ending.
@@ -345,11 +345,11 @@ priv fn marked_copy(source: str, mut doc: Document, body: str, before: [Row], me
                 let here = i
                 while old < count && here < n && doc.rows[here].level == row.level &&
                     !doc.rows[here].opaque && doc.rows[here].kind == 1 &&
-                    line(source, doc.rows[here]).trim_view() == line(body, before[old]).trim_view() {
+                    trim_s(row_line(source, doc.rows, here)) == trim_s(row_line(body, before, old)) {
                     old += 1
                     here += 1
                 }
-                if old == count && personal_name(line(source, doc.rows[here-1]).trim_view()) &&
+                if old == count && personal_name(trim_s(row_line(source, doc.rows, here-1))) &&
                     (here == n || doc.rows[here].level != row.level) {
                     for j in i..here { doc.rows[j].kind = 2 }
                     after = old
@@ -367,7 +367,7 @@ priv fn marked_copy(source: str, mut doc: Document, body: str, before: [Row], me
             if old.blank { continue }
             work += 1
             if work > 262144 { return }
-            if same_copy_line(text, line(body, old).trim_view()) {
+            if same_copy_line(text, trim_s(line(body, old))) {
                 hit = true
                 after = idx + 1
                 break
@@ -378,7 +378,7 @@ priv fn marked_copy(source: str, mut doc: Document, body: str, before: [Row], me
         if !hit && text.len() >= 32 {
             let paragraph = text.to_owned()
             while end < n && doc.rows[end].level == row.level && doc.rows[end].kind == 1 && paragraph.len() < 4096 {
-                let extra = line(source, doc.rows[end]).trim_view()
+                let extra = trim_s(row_line(source, doc.rows, end))
                 if extra.is_empty() || extra.len() > 2048 { break }
                 paragraph.push(" ")
                 paragraph.push(extra)
@@ -394,7 +394,7 @@ priv fn marked_copy(source: str, mut doc: Document, body: str, before: [Row], me
             if !continued && doc.limit > 0 && top <= 1 && text.len() >= 24 {
                 let next_matches = true
                 if end < n && doc.rows[end].level == row.level {
-                    let sub = line(source, doc.rows[end]).trim_view()
+                    let sub = trim_s(row_line(source, doc.rows, end))
                     if sub.len() >= 32 && !body.contains(sub) && body.replace("\r", "").replace("\n", " ").contains(sub) { next_matches = false }
                 }
                 doc.headers.push(Heading { body: i, format: 0, message_id: if next_matches { message_id.clone() } else { "" } })

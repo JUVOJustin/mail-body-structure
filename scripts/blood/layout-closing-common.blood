@@ -6,17 +6,17 @@ priv fn closing_bare(v: str) -> u64 {
     let end = v.len()
     while end > 0 {
         let c = v.floor_char_boundary(end-1)
-        if !" ,;:!.。！，、".contains(v[c..end]) { break }
+        if !" ,;:!.。！，、".contains(sub_str(v, c, end)) { break }
         end = c
     }
     end
 }
 
 priv fn closing_atom(v: str) -> u32 {
-    let label = v[0..closing_bare(v)].trim_view()
+    let label = trim_s(sub_str(v, 0, closing_bare(v)))
     if label.is_empty() { return 0 }
     let end = label.floor_char_boundary(label.len()-1)
-    let raw = label[0..if "،۔।：".contains(label[end..label.len()]) { end } else { label.len() }]
+    let raw = sub_str(label, 0, if "،۔।：".contains(from_str(label, end)) { end } else { label.len() })
     if indexed_lower(CLOSING_WORDS,CLOSING_INDEX,raw) { return 1 }
     if word(ABBREVIATION_WORDS,label) || notice_exact(label,LOOSECLOSING) { return 2 }
     if indexed_lower(THANKS_WORDS,THANKS_INDEX,label) { return 3 }
@@ -26,7 +26,7 @@ priv fn closing_atom(v: str) -> u32 {
 
 priv fn compound_closing(label: str) -> u32 {
     let single = closing_atom(label)
-    if single != 0 || !label.contains(" ") { return single }
+    if single != 0 || !has_byte(label, ' ') { return single }
     let start: u64 = 0
     let at: u64 = 0
     let count: u64 = 0
@@ -34,14 +34,14 @@ priv fn compound_closing(label: str) -> u32 {
     let any = false
     while at < label.len() {
         let space = label.find_from(" ",at) ?? label.len()
-        let part = label[at..space]
-        let comma = part.ends_with(",")
+        let part = sub_str(label, at, space)
+        let comma = ends_byte(part, ',')
         let joined = comma || (!part.is_empty() && ("&+/–—-".contains(part) || word(CLOSING_JOINERS,part)))
         if space == label.len() || joined {
             if !joined && start == 0 { return 0 }
             let end = if comma || !joined { space } else { at }
             if end > start {
-                let tier = closing_atom(label[start..end])
+                let tier = closing_atom(sub_str(label, start, end))
                 if tier == 0 { return 0 }
                 any = any || tier <= 2
                 exact = exact && tier == 1
@@ -58,11 +58,11 @@ priv fn compound_closing(label: str) -> u32 {
 // A lowercase description cannot introduce a place. A named place with
 // a determiner supports only a loose closing, even after an exact greeting.
 priv fn closing_place(v: str) -> u32 {
-    let pos = v.find(" ") ?? return 0
+    let pos = find_byte(v, ' ') ?? return 0
     while pos < v.len() {
         let stop = v.find_from(" ",pos+1) ?? break
-        if word(PLACE_WORDS,v[pos+1..stop]) {
-            let place = v[stop+1..v.len()]
+        if word(PLACE_WORDS,sub_str(v, pos+1, stop)) {
+            let place = from_str(v, stop+1)
             let upper = false
             let count: u64 = 1
             for ch in place.chars() {
@@ -71,10 +71,10 @@ priv fn closing_place(v: str) -> u32 {
                 else if !lf_alpha(ch) && ch != 39 && ch != 0x2019 && ch != '.' && ch != '-' { return 0 }
             }
             if !upper || count > 4 { return 0 }
-            let tier = compound_closing(std.text.lower(v[0..pos]))
+            let tier = compound_closing(lower_s(sub_str(v, 0, pos)))
             if tier != 1 && tier != 2 { return 0 }
-            let gap = place.find(" ") ?? return tier
-            if notice_exact(std.text.lower(place[0..gap]),DETERMINER) { return 2 }
+            let gap = find_byte(place, ' ') ?? return tier
+            if notice_exact(lower_s(sub_str(place, 0, gap)),DETERMINER) { return 2 }
             return tier
         }
         pos = stop
@@ -84,59 +84,59 @@ priv fn closing_place(v: str) -> u32 {
 
 priv fn closing_name_word(v: str) -> bool {
     if v.is_empty() || !lf_upper(std.text.decode_char(v,0).c) { return false }
-    let end = if v.ends_with(".") { v.len()-1 } else { v.len() }
-    for ch in v[0..end].chars() {
+    let end = if ends_byte(v, '.') { v.len()-1 } else { v.len() }
+    for ch in sub_str(v, 0, end).chars() {
         if !lf_alpha(ch) && ch != 39 && ch != 0x2019 && ch != '-' { return false }
     }
     true
 }
 
 priv fn layout_closing_kind(text: str) -> u32 {
-    if text.is_empty() || text.len() > 640 || text.contains("@") || text.contains("?") || text.contains("？") ||
-        text.contains("|") || digit(text) { return 0 }
-    let raw = text.trim_view()
-    let special = raw.contains("  ") || raw.contains("\t")
+    if text.is_empty() || text.len() > 640 || has_byte(text, '@') || has_byte(text, '?') || has_bytes(text, "？") ||
+        has_byte(text, '|') || digit(text) { return 0 }
+    let raw = trim_s(text)
+    let special = has_bytes(raw, "  ") || has_byte(raw, '\t')
     if !special && !std.text.is_ascii(raw) {
         for c in raw.chars() {
             if c != 32 && std.text.is_whitespace(c) { special = true; break }
         }
     }
     let spaced = if special { client_label(raw) } else { "" }
-    let value = if special { spaced.trim_view() } else { raw.trim_view() }
-    let v = value[0..closing_bare(value)]
+    let value = if special { trim_s(spaced) } else { trim_s(raw) }
+    let v = sub_str(value, 0, closing_bare(value))
     if v.is_empty() || (v.len() > 80 && units(v) > 80) { return 0 }
     if v.byte(0) >= 224 && hangul_identity(v) { return 5 }
     // Every remaining form starts with a catalog phrase. Checking the
     // initial token avoids parsing prose as a compound, place or name.
-    let lower = std.text.lower(v)
+    let lower = lower_s(v)
     let stop: u64 = 0
     while stop < lower.len() {
         let c = lower.byte(stop)
         if c == 32 || c == ',' || c == ';' || c == ':' || c == '!' { break }
         stop += 1
     }
-    let first = lower[0..stop]
+    let first = sub_str(lower, 0, stop)
     if !indexed_lower(CLOSINGLEAD_WORDS,CLOSINGLEAD_INDEX,first) {
-        if first.is_empty() || std.text.is_ascii(first) && !first.ends_with(".") { return 0 }
+        if first.is_empty() || std.text.is_ascii(first) && !ends_byte(first, '.') { return 0 }
         let end = first.floor_char_boundary(first.len()-1)
-        if !"।،۔：。！.、，".contains(first[end..first.len()]) || !indexed_lower(CLOSINGLEAD_WORDS,CLOSINGLEAD_INDEX,first[0..end]) { return 0 }
+        if !"।،۔：。！.、，".contains(from_str(first, end)) || !indexed_lower(CLOSINGLEAD_WORDS,CLOSINGLEAD_INDEX,sub_str(first, 0, end)) { return 0 }
     }
     let tier = compound_closing(lower)
     if tier != 0 { return tier }
-    if v.contains(" ") {
+    if has_byte(v, ' ') {
         let place = closing_place(v)
         if place != 0 { return place }
     }
     if (try v.rfind(",")) is .Ok(comma) {
-        let tail = v[comma+1..v.len()].trim()
+        let tail = from_str(v, comma+1).trim()
         let words: u64 = 0
         for part in tail.split(" ") {
             if !closing_name_word(part) { return 0 }
             words += 1
         }
         if words > 3 || hint_note(tail) { return 0 }
-        let head = v[0..comma].trim_view()
-        let left = compound_closing(std.text.lower(head))
+        let head = trim_s(sub_str(v, 0, comma))
+        let left = compound_closing(lower_s(head))
         if left != 0 { return left+4 }
         let placed = closing_place(head)
         if placed != 0 { return placed+4 }
@@ -145,9 +145,9 @@ priv fn layout_closing_kind(text: str) -> u32 {
     // without an intervening comma.
     let end = v.len()
     for _ in 0..2 {
-        let space = v[0..end].rfind(" ") ?? break
-        if !closing_name_word(v[space+1..end]) || hint_note(v[space+1..v.len()]) { break }
-        let head = std.text.lower(v[0..space])
+        let space = sub_str(v, 0, end).rfind(" ") ?? break
+        if !closing_name_word(sub_str(v, space+1, end)) || hint_note(from_str(v, space+1)) { break }
+        let head = lower_s(sub_str(v, 0, space))
         if word(ABBREVIATION_WORDS,head) { return 6 }
         if notice_exact(head,GERMANCLOSING) { return 5 }
         if notice_exact(head,LOOSEGERMANCLOSING) { return 6 }
@@ -168,7 +168,7 @@ priv fn is_team_signature(v: str) -> bool {
     let end = v.len()
     while end > at {
         let c = v.floor_char_boundary(end-1)
-        if !" ,;:!.。！，、".contains(v[c..end]) { break }
+        if !" ,;:!.。！，、".contains(sub_str(v, c, end)) { break }
         end = c
     }
     if at >= end { return false }
@@ -179,10 +179,10 @@ priv fn is_team_signature(v: str) -> bool {
     if !team {
         for stem in SUPPORTNOUN_WORDS.split("|") {
             if stem.is_empty() || suffix.len() <= stem.len() || suffix.floor_char_boundary(stem.len()) != stem.len() { continue }
-            if !std.text.eq_fold(suffix[0..stem.len()],stem) { continue }
+            if !std.text.eq_fold(sub_str(suffix, 0, stem.len()),stem) { continue }
             let pos = stem.len()
             if suffix.byte(pos) == '-' { pos += 1 }
-            if word(TEAMNOUN_WORDS,suffix[pos..suffix.len()]) { team = true; break }
+            if word(TEAMNOUN_WORDS,from_str(suffix, pos)) { team = true; break }
         }
     }
     if !team || start == brand.len() { return team }

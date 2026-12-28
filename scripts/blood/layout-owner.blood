@@ -17,14 +17,14 @@ priv fn organization_domain(value: str) -> str {
 priv fn on_domain(value: str, domain: str) -> bool {
     if domain.is_empty() { return false }
     let start = if (try value.rfind("@")) is .Ok(at) { at+1 } else { 0u64 }
-    let host = value[start..value.len()]
+    let host = from_str(value, start)
     if host.len() < domain.len() { return false }
     let cut = host.len() - domain.len()
-    (cut == 0 || host.byte(cut-1) == '.') && std.text.eq_fold(host[cut..host.len()],domain)
+    (cut == 0 || host.byte(cut-1) == '.') && std.text.eq_fold(from_str(host, cut),domain)
 }
 
 priv fn identity_fold(value: str) -> str {
-    let lower = std.text.lower(value)
+    let lower = lower_s(value)
     if std.text.is_ascii(lower) { return lower }
     let text = ""
     for ch in lower.chars() {
@@ -33,7 +33,7 @@ priv fn identity_fold(value: str) -> str {
         let one = ""
         one.push_char(ch)
         for group in ["aàáâãäåāăą", "cçćĉċč", "dď", "eèéêëēĕėęě", "gĝğġģ", "hĥ", "iìíîïĩīĭį", "jĵ", "kķ", "lĺļľ", "nñńņň", "oòóôõöōŏő", "rŕŗř", "sśŝşš", "tţť", "uùúûüũūŭůűų", "wŵ", "yýÿŷ", "zźżž"] {
-            if group.contains(one) { one = group[0..1].trim(); break }
+            if group.contains(one) { one = sub_str(group, 0, 1).trim(); break }
         }
         text.push(one)
     }
@@ -56,13 +56,13 @@ priv fn owner_words(text: str, mut target: Vec<str>) {
 }
 
 priv fn sender_identity(address: str, display_name: str) -> SenderIdentity {
-    let sender = SenderIdentity { mailbox: std.text.lower(address.trim_view()) }
+    let sender = SenderIdentity { mailbox: lower_s(trim_s(address)) }
     if !display_name.is_empty() { owner_words(display_name,mut sender.name_tokens) }
-    if (try sender.mailbox.find("@")) is .Ok(at) {
-        owner_words(sender.mailbox[0..at],mut sender.name_tokens)
+    if (try find_byte(sender.mailbox, '@')) is .Ok(at) {
+        owner_words(sub_str(sender.mailbox, 0, at),mut sender.name_tokens)
         sender.site = organization_domain(sender.mailbox)
         if !sender.site.is_empty() {
-            sender.domain = identity_fold(sender.site[0..sender.site.find(".") ?? sender.site.len()])
+            sender.domain = identity_fold(sub_str(sender.site, 0, find_byte(sender.site, '.') ?? sender.site.len()))
             sender.name_tokens.push(sender.domain.clone())
         }
     }
@@ -80,7 +80,7 @@ priv fn sender_name_hits(f: LineFeatures, sender: SenderIdentity) -> u64 {
         while notice_letter(v,i) { i += std.text.scalar_len(v.byte(i)); chars += 1 }
         if chars >= 3 || (chars == 2 && v.byte(start) >= 224) {
             for name in sender.name_tokens {
-                if name == v[start..i] { hits += 1; break }
+                if name == sub_str(v, start, i) { hits += 1; break }
             }
         }
         if i < v.len() { i += std.text.scalar_len(v.byte(i)) }

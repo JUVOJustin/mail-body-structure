@@ -1,7 +1,7 @@
 namespace mail
 
 priv fn keeps_authored(s: str) -> bool {
-    s == "sender" || s == "layout" || s == "recurring"
+    eq_bytes(s, "sender") || eq_bytes(s, "layout") || eq_bytes(s, "recurring")
 }
 
 priv fn authored_value(value: str) -> view str {
@@ -14,7 +14,7 @@ priv fn authored_value(value: str) -> view str {
         start = i + 1
     }
     let end = value.trim_end_view().len()
-    value[std.num.min(start,end)..end]
+    sub_str(value, std.num.min(start,end), end)
 }
 
 priv fn visible_parts(source: str, args: std.json.Cursor, reduced: bool, mut out: std.bytes.Bytes) fails { std.json.Bad } {
@@ -24,9 +24,9 @@ priv fn visible_parts(source: str, args: std.json.Cursor, reduced: bool, mut out
     while list.next_elem()? is .Some(item) {
         let evidence = item.str_or("signatureEvidence", "")?
         if keeps_authored(evidence) { changed = true }
-        else if item.str_or("type", "")? != "message" { hidden = true }
+        else if !eq_bytes(item.str_or("type", "")?, "message") { hidden = true }
     }
-    if (reduced && !hidden) || (!reduced && !changed) { out.push_str("null"); return }
+    if (reduced && !hidden) || (!reduced && !changed) { out.push_bytes("null"); return }
     let body = indexed(source)
     let text = std.bytes.Bytes.new()
     if !reduced { out.push_byte(91) }
@@ -35,7 +35,7 @@ priv fn visible_parts(source: str, args: std.json.Cursor, reduced: bool, mut out
     while sections.next_elem()? is .Some(raw) {
         let saved = std.text.from_utf8_slice(raw.raw()?) ?? return
         let item = std.json.Cursor.new(saved)
-        let message = item.str_or("type", "")? == "message" || keeps_authored(item.str_or("signatureEvidence", "")?)
+        let message = eq_bytes(item.str_or("type", "")?, "message") || keeps_authored(item.str_or("signatureEvidence", "")?)
         if !reduced && i > 0 { out.push_byte(44) }
         i += 1
         if !message {
@@ -48,7 +48,7 @@ priv fn visible_parts(source: str, args: std.json.Cursor, reduced: bool, mut out
         if changed {
             let look = sections
             while look.next_elem()? is .Some(next) {
-                if next.str_or("type", "")? != "message" && !keeps_authored(next.str_or("signatureEvidence", "")?) { break }
+                if !eq_bytes(next.str_or("type", "")?, "message") && !keeps_authored(next.str_or("signatureEvidence", "")?) { break }
                 end = next.u64_or("end", end)?
                 sections = look
                 merged = true
@@ -60,21 +60,21 @@ priv fn visible_parts(source: str, args: std.json.Cursor, reduced: bool, mut out
         if reduced {
             let part = authored_value(value)
             if !part.is_empty() {
-                if !text.is_empty() { text.push_str("\n\n") }
+                if !text.is_empty() { text.push_bytes("\n\n") }
                 text.push_str(part)
             }
         } else {
-            out.push_str("{\"type\":\"message\"")
+            out.push_bytes("{\"type\":\"message\"")
             bounds(mut out, start, end)
-            out.push_str(",\"value\":")
+            out.push_bytes(",\"value\":")
             std.json.push_str(mut out, value)
             let fields = item
             while fields.next_field()? is .Some(field) {
                 if std.json.key_eq(field.key_raw, "type") || std.json.key_eq(field.key_raw, "start") ||
                     std.json.key_eq(field.key_raw, "end") || std.json.key_eq(field.key_raw, "value") { continue }
-                out.push_str(",\"")
+                out.push_bytes(",\"")
                 out.push_bytes(field.key_raw)
-                out.push_str("\":")
+                out.push_bytes("\":")
                 out.push_bytes(field.value.raw()?)
             }
             out.push_byte(125)

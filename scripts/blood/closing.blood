@@ -6,7 +6,7 @@ priv fn personal_name(value: str) -> bool {
     for part in value.split(" ") {
         if part.is_empty() { continue }
         if count > 0 && (word(PARTICLE_WORDS, part) || word(CONJUNCTION_WORDS, part)) { continue }
-        if part.ends_with(".") && word(ACADEMICTITLE_WORDS, part[0..part.len() - 1]) { continue }
+        if ends_byte(part, '.') && word(ACADEMICTITLE_WORDS, sub_str(part, 0, part.len() - 1)) { continue }
         count += 1
         if !title_word(part) || count > 4 { return false }
         for i in 0..part.len() {
@@ -19,20 +19,20 @@ priv fn personal_name(value: str) -> bool {
 
 priv fn closing_at(source: str, rows: [Row], first: u64, end: u64) -> u64 {
     let last = end
-    while last > first && line(source, rows[last - 1]).trim_view().is_empty() { last -= 1 }
+    while last > first && trim_s(row_line(source, rows, last - 1)).is_empty() { last -= 1 }
     if last <= first + 1 || rows[last - 1].opaque { return end }
-    let value = line(source, rows[last - 1]).trim_view()
+    let value = trim_s(row_line(source, rows, last - 1))
     if value.len() > 160 { return end }
     if (try value.rfind(",")) is .Ok(at) {
-        if indexed_word(CLOSING_WORDS, CLOSING_INDEX, value[0..at].trim_view()) && personal_name(value[at + 1..value.len()].trim_view()) {
+        if indexed_word(CLOSING_WORDS, CLOSING_INDEX, trim_s(sub_str(value, 0, at))) && personal_name(trim_s(from_str(value, at + 1))) {
             return last - 1
         }
     }
     if last <= first + 2 || !personal_name(value) { return end }
     let prev = last - 1
-    while prev > first && line(source, rows[prev - 1]).trim_view().is_empty() { prev -= 1 }
+    while prev > first && trim_s(row_line(source, rows, prev - 1)).is_empty() { prev -= 1 }
     if prev > first + 1 && !rows[prev - 1].opaque {
-        let lead = line(source, rows[prev - 1]).trim()
+        let lead = row_line(source, rows, prev - 1).trim()
         if indexed_word(CLOSING_WORDS, CLOSING_INDEX, lead.trim_matches(",")) { return prev - 1 }
     }
     end
@@ -56,32 +56,32 @@ test "counterexample authored sentence after a closing" {
 // A weak closing is evidence for layout only. A wish or thanks can be
 // authored in its own right and must not disappear along with the card.
 priv fn single_closing(text: str) -> u32 {
-    if text.is_empty() || text.len() > 128 || text.contains("@") || text.contains(":") ||
-        text.contains("?") || text.contains("|") || digit(text) { return 0 }
+    if text.is_empty() || text.len() > 128 || has_byte(text, '@') || has_byte(text, ':') ||
+        has_byte(text, '?') || has_byte(text, '|') || digit(text) { return 0 }
     let stop = text.len()
     while stop > 0 {
         let c = text.byte(stop - 1)
         if c == 32 || c == 44 || c == 33 || c == 46 || c == 59 { stop -= 1 }
         else { break }
     }
-    let raw = text[0..stop].trim().trim_matches("،").trim_matches("。").trim_matches("！").trim_matches("।").trim_matches("、").trim_matches("，")
+    let raw = sub_str(text, 0, stop).trim().trim_matches("،").trim_matches("。").trim_matches("！").trim_matches("।").trim_matches("、").trim_matches("，")
     if raw.is_empty() { return 0 }
-    let label = std.text.lower(raw)
+    let label = lower_s(raw)
     if indexed_lower(CLOSING_WORDS, CLOSING_INDEX, label) { return 1 }
     if word(ABBREVIATION_WORDS, label.trim_matches(".")) || notice_exact(label, LOOSECLOSING) { return 2 }
     let clean = label.trim_matches("!")
     if indexed_lower(THANKS_WORDS, THANKS_INDEX, clean) { return 3 }
     if notice_exact(clean, FAREWELL) { return 4 }
-    if !label.contains(" ") { return 0 }
+    if !has_byte(label, ' ') { return 0 }
     for prep in PLACE_WORDS.split("|") {
         if prep.is_empty() { continue }
         let at = label.find(" ${prep} ") ?? continue
-        if at == 0 || !indexed_word(CLOSING_WORDS, CLOSING_INDEX, label[0..at]) { continue }
+        if at == 0 || !indexed_word(CLOSING_WORDS, CLOSING_INDEX, sub_str(label, 0, at)) { continue }
         let pos = at + prep.len() + 2
-        let place = label[pos..label.len()]
-        let space = place.find(" ") ?? place.len()
-        if space < place.len() && notice_exact(place[0..space], DETERMINER) { return 2 }
-        if raw.len() == label.len() && personal_name(raw[pos..raw.len()]) { return 1 }
+        let place = from_str(label, pos)
+        let space = find_byte(place, ' ') ?? place.len()
+        if space < place.len() && notice_exact(sub_str(place, 0, space), DETERMINER) { return 2 }
+        if raw.len() == label.len() && personal_name(from_str(raw, pos)) { return 1 }
     }
     0
 }
@@ -102,26 +102,26 @@ test "counterexample initials in a question are not a signoff" {
 }
 
 priv fn closing_kind(text: str) -> u32 {
-    if text.len() > 128 || text.is_empty() || text.contains("?") || text.contains("@") || text.contains(":") ||
-        text.contains("|") || digit(text) { return 0 }
+    if text.len() > 128 || text.is_empty() || has_byte(text, '?') || has_byte(text, '@') || has_byte(text, ':') ||
+        has_byte(text, '|') || digit(text) { return 0 }
     // Each joined greeting, named signoff and place-qualified closing
     // starts with a catalog phrase. Leave all punctuation and Unicode
     // to the full grammar, including abbreviations and quoted names.
-    if (try text.find(" ")) is .Ok(first) {
+    if (try find_byte(text, ' ')) is .Ok(first) {
         let plain = first > 0
         for i in 0..first {
             if !std.text.is_ascii_alpha(text.byte(i)) { plain = false; break }
         }
-        if plain && !indexed_word(CLOSINGLEAD_WORDS, CLOSINGLEAD_INDEX, text[0..first]) { return 0 }
+        if plain && !indexed_word(CLOSINGLEAD_WORDS, CLOSINGLEAD_INDEX, sub_str(text, 0, first)) { return 0 }
     }
     let tier = single_closing(text)
     if tier != 0 { return tier }
-    if !text.contains(" ") { return 0 }
+    if !has_byte(text, ' ') { return 0 }
     // A name following a comma signs the closing only if the entire right
     // side is a name. Joined greetings require evidence on each side.
     if (try text.rfind(", ")) is .Ok(at) {
-        let head = single_closing(text[0..at])
-        let tail = text[at + 2..text.len()]
+        let head = single_closing(sub_str(text, 0, at))
+        let tail = from_str(text, at + 2)
         let end = single_closing(tail)
         if head != 0 && end != 0 && (head <= 2 || end <= 2) { return 2 }
         if (head == 1 || head == 2) && personal_name(tail) && !hint_note(tail) { return 5 }
@@ -130,11 +130,11 @@ priv fn closing_kind(text: str) -> u32 {
     while at < text.len() {
         let space = text.find_from(" ", at) ?? break
         let next = text.find_from(" ", space + 1) ?? break
-        let join = text[space + 1..next]
-        if join == "&" || join == "+" || join == "/" || join == "-" || join == "–" || join == "—" ||
+        let join = sub_str(text, space + 1, next)
+        if eq_bytes(join, "&") || eq_bytes(join, "+") || eq_bytes(join, "/") || eq_bytes(join, "-") || eq_bytes(join, "–") || eq_bytes(join, "—") ||
             word(CONJUNCTION_WORDS, join) {
-            let head = single_closing(text[0..space])
-            let end = single_closing(text[next + 1..text.len()])
+            let head = single_closing(sub_str(text, 0, space))
+            let end = single_closing(from_str(text, next + 1))
             if head != 0 && end != 0 && (head <= 2 || end <= 2) { return 2 }
         }
         at = space + 1
@@ -160,7 +160,7 @@ test "counterexample authored followup cannot supply a second greeting" {
 priv fn numbered_label(value: str) -> bool {
     if value.len() > 48 || value.len() < 3 { return false }
     let split = value.rfind(" ") ?? return false
-    if split + 1 == value.len() || value.len() - split > 4 || !personal_name(value[0..split]) { return false }
+    if split + 1 == value.len() || value.len() - split > 4 || !personal_name(sub_str(value, 0, split)) { return false }
     for i in split + 1..value.len() {
         if !std.text.is_ascii_digit(value.byte(i)) { return false }
     }
@@ -171,7 +171,7 @@ priv fn only_names_above(source: str, rows: [Row], end: u64) -> bool {
     if end > 32 { return false }
     for j in 0..end {
         if rows[j].blank { continue }
-        if rows[j].opaque || rows[j].kind != 1 || !personal_name(line(source, rows[j])) { return false }
+        if rows[j].opaque || rows[j].kind != 1 || !personal_name(row_line(source, rows, j)) { return false }
     }
     true
 }
@@ -182,20 +182,20 @@ priv fn repeated_closing(source: str, mut doc: Document, index: std.json.Cursor,
     let start = end - std.num.min(end, 6)
     for i in start..end - 1 {
         if i == 0 || !doc.rows[i - 1].blank || doc.rows[i].blank { continue }
-        let lead = line(source, doc.rows[i])
+        let lead = row_line(source, doc.rows, i)
         if closing_kind(lead) != 1 && !signoff(lead) { continue }
-        let who = line(source, doc.rows[i + 1])
+        let who = row_line(source, doc.rows, i + 1)
         if !personal_name(who) && who != author { continue }
         let next = i + 2
         while next < end && doc.rows[next].blank { next += 1 }
         if next + 1 < end { continue }
-        let extra = if next < end { line(source, doc.rows[next]).trim() } else { "" }
-        if signoff(extra) || extra.len() > 48 || digit(extra) || extra.contains("@") || extra.contains(":") { continue }
+        let extra = if next < end { row_line(source, doc.rows, next).trim() } else { "" }
+        if signoff(extra) || extra.len() > 48 || digit(extra) || has_byte(extra, '@') || has_byte(extra, ':') { continue }
         for j in i..end {
             if doc.rows[j].opaque || doc.rows[j].kind == 2 || doc.rows[j].level > 0 || doc.rows[j].intro != 0 { return }
         }
         let peers = index.field("messages") ?? return
-        let suffix = source[doc.rows[i].start..doc.rows[end].start].trim_view()
+        let suffix = trim_s(sub_str(source, doc.rows[i].start, doc.rows[end].start))
         if suffix.len() > 320 { return }
         for k in 0..at + 16 {
             let peer = (peers.next_elem() ?? .None) ?? break
@@ -204,19 +204,19 @@ priv fn repeated_closing(source: str, mut doc: Document, index: std.json.Cursor,
             let body = peer.str_or("body", "") ?? continue
             if body.len() > 262144 || body == source { continue }
             if k < at && !mailbox.is_empty() && (hint_note(who) || personal_name(who)) && extra.is_empty() &&
-                body.contains("\n\n${suffix}\n\n") && (body.contains("\n-- ") || body.contains("\n> ")) {
+                body.contains("\n\n${suffix}\n\n") && (has_bytes(body, "\n-- ") || has_bytes(body, "\n> ")) {
                 for j in i..end { doc.rows[j].kind = 3; doc.rows[j].proof = 0 }
                 return
             }
-            if !body.trim_view().ends_with(suffix) { continue }
-            let cut = body.trim_view().len() - suffix.len()
-            if cut < 2 || body.trim_view().byte(cut - 1) != 10 { continue }
-            let question = extra.ends_with("?")
+            if !trim_s(body).ends_with(suffix) { continue }
+            let cut = trim_s(body).len() - suffix.len()
+            if cut < 2 || trim_s(body).byte(cut - 1) != 10 { continue }
+            let question = ends_byte(extra, '?')
             let titled = who.starts_with("${author} ") && next == i + 2 && personal_name(extra)
             if k > at && !titled { continue }
             if who == author && !extra.is_empty() && mailbox.is_empty() {
-                let before = body.trim_view()[0..cut].trim_view()
-                let declared = before.ends_with("--") && !authored(extra)
+                let before = trim_s(sub_str(trim_s(body), 0, cut))
+                let declared = ends_bytes(before, "--") && !authored(extra)
                 for j in i..end {
                     if !declared && j >= i + 2 { break }
                     doc.rows[j].kind = 3
@@ -224,7 +224,7 @@ priv fn repeated_closing(source: str, mut doc: Document, index: std.json.Cursor,
                 }
                 return
             }
-            if !extra.is_empty() && !titled && !question && (authored(extra) || extra.contains("/") || extra.contains("!")) { continue }
+            if !extra.is_empty() && !titled && !question && (authored(extra) || has_byte(extra, '/') || has_byte(extra, '!')) { continue }
             for j in i..end {
                 if question && j >= i + 2 { break }
                 doc.rows[j].kind = 3
@@ -244,7 +244,7 @@ priv fn indexed_lower(words: str, offsets: [u16], key: str) -> bool {
     let right = offsets[width].to_u64()
     while left < right {
         let middle = left + (right - left) / (width * 2) * width
-        match std.text.cmp(key, words[middle..middle + width]) {
+        match std.text.cmp(key, sub_str(words, middle, middle + width)) {
             .Less => { right = middle }
             .Greater => { left = middle + width }
             _ => return true
@@ -255,7 +255,7 @@ priv fn indexed_lower(words: str, offsets: [u16], key: str) -> bool {
 
 priv fn indexed_word(words: str, offsets: [u16], key: str) -> bool {
     if key.is_empty() || key.len() > 160 { return false }
-    indexed_lower(words, offsets, std.text.lower(key))
+    indexed_lower(words, offsets, lower_s(key))
 }
 
 test "original a place after the signoff preserves closing evidence" {

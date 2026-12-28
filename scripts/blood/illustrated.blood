@@ -8,9 +8,9 @@ priv fn illustrated_links(text: str) -> bool {
     let links: u64 = 0
     while at < text.len() {
         if whitespace(text.byte(at)) { at += 1; continue }
-        let linked = text[at..text.len()].starts_with("[![")
+        let linked = starts_bytes(from_str(text, at), "[![")
         if linked { at += 1 }
-        if !text[at..text.len()].starts_with("![") { return false }
+        if !starts_bytes(from_str(text, at), "![") { return false }
         let cut = text.find_from("](", at + 2) ?? return false
         let image_end = text.find_from(")", cut + 2) ?? return false
         if image_end <= cut + 2 { return false }
@@ -22,10 +22,10 @@ priv fn illustrated_links(text: str) -> bool {
             label = at + 1
             at = text.find_from("](", label) ?? return false
         }
-        if !text[at..text.len()].starts_with("](") { return false }
+        if !starts_bytes(from_str(text, at), "](") { return false }
         let end = text.find_from(")", at + 2) ?? return false
-        let url = text[at + 2..end]
-        if !web(url) || url.contains(" ") || (label != 0 && text[label..at] != url) { return false }
+        let url = sub_str(text, at + 2, end)
+        if !web(url) || has_byte(url, ' ') || (label != 0 && sub_str(text, label, at) != url) { return false }
         at = end + 1
         links += 1
     }
@@ -34,7 +34,7 @@ priv fn illustrated_links(text: str) -> bool {
 
 priv fn illustrated_rule(s: str) -> bool {
     if s.len() < 3 { return false }
-    let start = if s.starts_with("\\") { 1u64 } else { 0u64 }
+    let start = if starts_byte(s, '\\') { 1u64 } else { 0u64 }
     for i in start..s.len() {
         let c = s.byte(i)
         if c != '-' && c != '=' && c != '_' { return false }
@@ -53,19 +53,19 @@ priv fn illustrated_legal(source: str, rows: [Row], first: u64, end: u64) -> boo
         let row = rows[i]
         if row.opaque || row.level != 0 || row.intro != 0 { return false }
         if row.blank { continue }
-        let text = line(source, row).trim_view()
-        if text.len() > 1024 || text.contains("?") || text.contains("？") { return false }
+        let text = trim_s(line(source, row))
+        if text.len() > 1024 || has_byte(text, '?') || has_bytes(text, "？") { return false }
         if illustrated_rule(text) {
             if closed || !identity || !registered { return false }
             closed = true
             continue
         }
-        let lower = std.text.lower(text).trim_matches("*")
+        let lower = lower_s(text).trim_matches("*")
         if closed {
-            if !text.contains("](http") || !notice_contains(lower, POLICYPAGE, false) ||
+            if !has_bytes(text, "](http") || !notice_contains(lower, POLICYPAGE, false) ||
                 !has_term(CONFIDENTIALITY_WORDS, lower) || !has_term(ADDRESSEE_WORDS, lower) { return false }
         } else if company(lower) { identity = true }
-        else if legal_row(text) || (lower.contains("-") && registered_number(lower.replace("-", ""))) { if digit(text) { registered = true } }
+        else if legal_row(text) || (has_byte(lower, '-') && registered_number(lower.replace("-", ""))) { if digit(text) { registered = true } }
         else if identity && digit(text) && text.len() < 100 && !authored(text) && !speech(text) &&
             !notice_request(lower) && !notice_contains(lower, MARKETINGCORRECTION, false) { address = true }
         else { return false }
@@ -79,7 +79,7 @@ priv fn illustrated_peer(source: str, rows: [Row], first: u64, end: u64, thread:
     if sender.is_empty() { return 0 }
     let index = thread.field("index") ?? return 0
     let key = thread_image(index, at)
-    let legal = source[rows[first].start..rows[end].start].trim_view()
+    let legal = trim_s(sub_str(source, rows[first].start, rows[end].start))
     let evidence: u32 = 0
     for candidate in sender_peers(index,at,sender,false) {
         let k = candidate.at
@@ -106,16 +106,16 @@ priv fn illustrated_card(source: str, mut doc: Document, owner: str, options: [u
     for i in end - std.num.min(end, 48)..end {
         let row = doc.rows[i]
         if row.opaque || row.level != 0 || row.intro != 0 || row.blank { continue }
-        let text = line(source, row).trim_view()
-        if !text.starts_with("[![") && !text.starts_with("![") { continue }
+        let text = trim_s(line(source, row))
+        if !starts_bytes(text, "[![") && !starts_bytes(text, "![") { continue }
         if !illustrated_links(text) { continue }
         let prior = social_previous(doc.rows, i)
         if prior == i || doc.rows[prior].opaque || doc.rows[prior].level != 0 { continue }
-        let links = std.text.lower(line(source, doc.rows[prior]).trim())
+        let links = lower_s(row_line(source, doc.rows, prior).trim())
         if social_site(links, owner).is_empty() { continue }
         let rule = i + 1
         while rule < end && doc.rows[rule].blank { rule += 1 }
-        if rule == end || !illustrated_rule(line(source, doc.rows[rule]).trim_view()) { continue }
+        if rule == end || !illustrated_rule(trim_s(row_line(source, doc.rows, rule))) { continue }
         site = prior
         image = i
         first = rule
@@ -124,9 +124,9 @@ priv fn illustrated_card(source: str, mut doc: Document, owner: str, options: [u
     if site == end || !illustrated_legal(source, doc.rows, first, end) { return }
     let before = social_previous(doc.rows, site)
     let strong = doc.rows[site].kind == 3 && doc.rows[site].proof == 0
-    let above = line(source, doc.rows[before]).trim_view()
-    if !strong && (!doc.layout || before == site || above.ends_with(":") || above.ends_with("?") ||
-        above.ends_with("？") || notice_request(std.text.lower(above))) { return }
+    let above = trim_s(row_line(source, doc.rows, before))
+    if !strong && (!doc.layout || before == site || ends_byte(above, ':') || ends_byte(above, '?') ||
+        ends_bytes(above, "？") || notice_request(lower_s(above))) { return }
     let evidence: u32 = 0
     if !strong && !options.is_empty() {
         if (try std.json.Cursor.new(options).field("thread")) is .Ok(thread) {
@@ -154,8 +154,8 @@ priv fn listed_people(text: str) -> bool {
 }
 
 priv fn policy_line(text: str) -> bool {
-    if text.len() > 900 || !text.contains("](http") || text.contains("?") { return false }
-    let plain = std.text.lower(client_label(text))
+    if text.len() > 900 || !has_bytes(text, "](http") || has_byte(text, '?') { return false }
+    let plain = lower_s(client_label(text))
     notice_contains(plain, POLICYLINKLEAD, false) && notice_contains(plain, POLICYPAGE, false) &&
         !notice_contains(plain, MARKETINGCORRECTION, false)
 }
@@ -177,30 +177,30 @@ priv fn ruled_card(source: str, mut doc: Document, owner: str) {
         }
         if row.kind == 3 && start == n { start = i }
         if start == n || row.blank { continue }
-        if !illustrated_rule(line(source, row).trim_view()) { continue }
+        if !illustrated_rule(trim_s(line(source, row))) { continue }
         if rule == n { rule = i } else if close == n { close = i } else { return }
     }
     if close == n || rule <= start || close - rule > 32 || doc.rows[n].unit - doc.rows[start].unit > 10000 { return }
-    if !signoff(line(source, doc.rows[start]).trim_view()) { return }
+    if !signoff(trim_s(row_line(source, doc.rows, start))) { return }
     let company_name = false
     let registered = false
     let officer = false
     let more = false
     for i in rule + 1..close {
         if doc.rows[i].blank { continue }
-        let value = line(source, doc.rows[i]).trim_view()
-        if value.len() > 512 || value.contains("?") || value.contains("？") { return }
-        let lower = std.text.lower(value).trim_matches("*")
+        let value = trim_s(row_line(source, doc.rows, i))
+        if value.len() > 512 || has_byte(value, '?') || has_bytes(value, "？") { return }
+        let lower = lower_s(value).trim_matches("*")
         if notice_contains(lower, MARKETINGCORRECTION, false) || notice_request(lower) { return }
-        let colon = lower.find(":") ?? lower.len()
+        let colon = find_byte(lower, ':') ?? lower.len()
         if company(lower) { company_name = true }
         else if registered_number(lower) { registered = true }
         else if notice_contains(lower, CORPORATESEAT, true) && !authored(value) { continue }
-        else if colon < value.len() && value.byte(colon) == ':' && notice_exact(lower[0..colon], OFFICER) &&
-            listed_people(value[colon + 1..value.len()].trim_view()) {
+        else if colon < value.len() && value.byte(colon) == ':' && notice_exact(sub_str(lower, 0, colon), OFFICER) &&
+            listed_people(trim_s(from_str(value, colon + 1))) {
             officer = true
-            more = value.ends_with(",")
-        } else if more && listed_people(value) { more = value.ends_with(",") }
+            more = ends_byte(value, ',')
+        } else if more && listed_people(value) { more = ends_byte(value, ',') }
         else { return }
     }
 
@@ -215,11 +215,11 @@ priv fn ruled_card(source: str, mut doc: Document, owner: str) {
     let sender = logo_mailbox(owner)
     for i in start + 1..rule {
         if doc.rows[i].blank { continue }
-        let value = line(source, doc.rows[i]).trim_view()
+        let value = trim_s(row_line(source, doc.rows, i))
         if value.len() > 1800 { return }
-        if value.ends_with("?") || value.ends_with("？") { question = i; prior = i; continue }
-        if value.contains("@") && std.text.lower(value) == sender { mailbox = i }
-        else if value.starts_with("www.") || web(value) { web_at = i }
+        if ends_byte(value, '?') || ends_bytes(value, "？") { question = i; prior = i; continue }
+        if has_byte(value, '@') && lower_s(value) == sender { mailbox = i }
+        else if starts_bytes(value, "www.") || web(value) { web_at = i }
         else if telephone(value) && phone_label(value) { phone = i }
         else if company(value) { company_at = i }
         else if postal_locality(value) { post = i }
@@ -227,7 +227,7 @@ priv fn ruled_card(source: str, mut doc: Document, owner: str) {
         else if campaign_row(value) != 0 {
             if promo == n { promo = prior + 1 }
             continue
-        } else if !digit(value) || authored(value) || notice_request(std.text.lower(value)) || value.len() > 100 { return }
+        } else if !digit(value) || authored(value) || notice_request(lower_s(value)) || value.len() > 100 { return }
         if promo != n { return }
         prior = i
     }
@@ -248,11 +248,11 @@ priv fn ruled_card(source: str, mut doc: Document, owner: str) {
     let correction = n
     for i in close + 1..n {
         if doc.rows[i].blank { continue }
-        let value = line(source, doc.rows[i]).trim_view()
+        let value = trim_s(row_line(source, doc.rows, i))
         if after == close + 1 && policy_line(value) { last = i; continue }
         let kind = campaign_row(value)
         if kind == 0 {
-            if !value.contains("?") && !value.contains("？") && i + 1 == n && last > close && notice_contains(std.text.lower(value), MARKETINGCORRECTION, false) {
+            if !has_byte(value, '?') && !has_bytes(value, "？") && i + 1 == n && last > close && notice_contains(lower_s(value), MARKETINGCORRECTION, false) {
                 correction = i
                 break
             }

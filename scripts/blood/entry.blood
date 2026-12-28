@@ -3,17 +3,17 @@ namespace mail
 priv fn render_html(source: str, options: [u8], mut out: std.bytes.Bytes) {
     let p = project_html(source, options)
     let doc = analyze_html(mut p, options)
-    out.push_str("{\"document\":")
+    out.push_bytes("{\"document\":")
     document(p.text, doc, p.links, mut out)
-    out.push_str(",\"structure\":")
+    out.push_bytes(",\"structure\":")
     structure(p, mut out)
-    out.push_str(",\"text\":")
+    out.push_bytes(",\"text\":")
     std.json.push_str(mut out, p.text)
-    out.push_str(",\"mentions\":[")
+    out.push_bytes(",\"mentions\":[")
     out.push_str(p.links.mentions)
-    out.push_str("],\"linkWarnings\":[")
+    out.push_bytes("],\"linkWarnings\":[")
     out.push_str(p.links.warnings)
-    out.push_str("]}")
+    out.push_bytes("]}")
 }
 
 // The native and Worker bindings share dispatch and serialization.

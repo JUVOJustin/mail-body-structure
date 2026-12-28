@@ -1,10 +1,10 @@
 namespace mail
 
 priv fn linked_brand(text: str, site: str) -> bool {
-    if !text.starts_with("[![") || !text.ends_with(")") { return false }
-    let cut = text.find(")](") ?? return false
-    if cut + 4 >= text.len() || !small_graphic(text[1..cut + 1]) { return false }
-    let url = std.url.parse_view(text[cut + 3..text.len() - 1]) ?? return false
+    if !starts_bytes(text, "[![") || !ends_byte(text, ')') { return false }
+    let cut = find_bytes(text, ")](") ?? return false
+    if cut + 4 >= text.len() || !small_graphic(sub_str(text, 1, cut + 1)) { return false }
+    let url = std.url.parse_view(sub_str(text, cut + 3, text.len() - 1)) ?? return false
     url.userinfo.is_empty() && comparable(url.host) == site
 }
 
@@ -22,44 +22,44 @@ priv fn linked_company(source: str, mut doc: Document, owner: str, options: [u8]
         let row = doc.rows[i]
         if !notice_row(row) || row.stop - row.start > 700 { firm = n; channels = 0; continue }
         if row.blank { continue }
-        let v = line(source, row).trim_view()
-        if company(v) && !v.contains(":") && !v.contains("?") && !digit(v) {
+        let v = trim_s(line(source, row))
+        if company(v) && !has_byte(v, ':') && !has_byte(v, '?') && !digit(v) {
             firm = i; channels = 0; address = false; site = ""; continue
         }
         if firm == n { continue }
-        if v.ends_with(":") && word(ADDRESSLABEL_WORDS, v[0..v.len() - 1]) { address = true; continue }
+        if ends_byte(v, ':') && word(ADDRESSLABEL_WORDS, sub_str(v, 0, v.len() - 1)) { address = true; continue }
         if address {
-            let at = v.find(" | ") ?? return
-            if !numbered_street(v[0..at]) || !postal_locality(v[at + 3..v.len()]) { return }
+            let at = find_bytes(v, " | ") ?? return
+            if !numbered_street(sub_str(v, 0, at)) || !postal_locality(from_str(v, at + 3)) { return }
             address = false
             stop = i + 1
             continue
         }
         if stop <= n { break }
-        if v.starts_with("[") { site = social_site(std.text.lower(v), owner); if site.is_empty() { return }; continue }
-        if v.contains("](mailto:") && linked_channel(v, true) == owner_address(owner) { channels |= 1 }
-        else if v.contains("](tel:") && !linked_channel(v, false).is_empty() { channels |= 2 }
+        if starts_byte(v, '[') { site = social_site(lower_s(v), owner); if site.is_empty() { return }; continue }
+        if has_bytes(v, "](mailto:") && linked_channel(v, true) == owner_address(owner) { channels |= 1 }
+        else if has_bytes(v, "](tel:") && !linked_channel(v, false).is_empty() { channels |= 2 }
         else { return }
     }
     if firm >= n || stop > n || site.is_empty() || channels != 3 || address { return }
     let icon = social_previous(doc.rows, firm)
-    if icon == firm || !linked_brand(line(source, doc.rows[icon]).trim_view(), site) { return }
+    if icon == firm || !linked_brand(trim_s(row_line(source, doc.rows, icon)), site) { return }
     first = icon
     let tag = social_previous(doc.rows, icon)
-    if tag_label(line(source, doc.rows[tag]).trim_view()) { first = tag }
+    if tag_label(trim_s(row_line(source, doc.rows, tag))) { first = tag }
     let gap = social_previous(doc.rows, first)
     let name = social_previous(doc.rows, gap)
     let signed = social_previous(doc.rows, name)
     if signed >= name || name >= gap || gap >= first || signed == 0 || first - signed > 16 { return }
-    let announcement = line(source, doc.rows[gap]).trim_view()
-    if !announcement.starts_with("**") || !digit(announcement) || !signoff(line(source, doc.rows[signed]).trim_view()) ||
-        !personal_name(line(source, doc.rows[name]).trim_view()) { return }
+    let announcement = trim_s(row_line(source, doc.rows, gap))
+    if !starts_bytes(announcement, "**") || !digit(announcement) || !signoff(trim_s(row_line(source, doc.rows, signed))) ||
+        !personal_name(trim_s(row_line(source, doc.rows, name))) { return }
     for i in signed..firm {
         if !notice_row(doc.rows[i]) || (!doc.rows[i].blank && i != signed && i != name && i != gap && i != first && i != icon) { return }
     }
     let known = false
     if (try std.json.Cursor.new(options).field("thread")) is .Ok(thread) {
-        let sample = source[doc.rows[signed].start..doc.rows[stop - 1].stop]
+        let sample = sub_str(source, doc.rows[signed].start, doc.rows[stop - 1].stop)
         known = earlier_campaign(source, sample, thread, owner)
     }
     if !known {
@@ -67,9 +67,9 @@ priv fn linked_company(source: str, mut doc: Document, owner: str, options: [u8]
         for i in stop..n {
             if !notice_row(doc.rows[i]) { return }
             if doc.rows[i].blank { continue }
-            let v = line(source, doc.rows[i]).trim_view()
-            if v.len() > 360 || !v.contains("](http") || !v.contains(site) || v.contains("?") { return }
-            let plain = std.text.lower(client_label(v))
+            let v = trim_s(row_line(source, doc.rows, i))
+            if v.len() > 360 || !has_bytes(v, "](http") || !v.contains(site) || has_byte(v, '?') { return }
+            let plain = lower_s(client_label(v))
             if notice_request(plain) || notice_contains(plain, MARKETINGCORRECTION, false) { return }
             if campaign_row(v) == 1 { news = true }
             else if !news || notice_contains(plain, FIRSTPERSON, false) { return }
@@ -107,23 +107,23 @@ priv fn company_panel(source: str, rows: [Row], first: u64, n: u64, domain: str)
         let row = rows[i]
         if !notice_row(row) || row.stop - row.start > 1800 { return false }
         if row.blank { continue }
-        let v = line(source, row).trim_view()
-        if v.contains("?") { return false }
+        let v = trim_s(line(source, row))
+        if has_byte(v, '?') { return false }
         if inline_image(v) && linked_site(v, domain) { image = true; continue }
         if image && campaign_row(v) == 3 { heading = true; continue }
         if heading && illustrated_links(v) && linked_site(v, domain) { icons = true; continue }
         if !icons { return false }
-        let lower = std.text.lower(v)
+        let lower = lower_s(v)
         if registry && (notice(v) || (linked_site(v, domain) && notice_contains(lower, DATAPROTECTIONLAW, false))) { continue }
-        if notice_request(lower) || !v.contains(" | ") { return false }
+        if notice_request(lower) || !has_bytes(v, " | ") { return false }
         let number = false
         let company_name = false
         let postal = false
         for item in v.to_owned().split(" | ") {
-            let field = item.trim_view()
+            let field = trim_s(item)
             if company(field) { company_name = true }
             if postal_locality(field) { postal = true }
-            if registered_number(std.text.lower(field)) { number = true }
+            if registered_number(lower_s(field)) { number = true }
         }
         if !number || !company_name || !postal { return false }
         registry = true
@@ -141,15 +141,15 @@ priv fn signed_links(source: str, mut doc: Document, first: u64, mail: u64, end:
         let row = doc.rows[i]
         if row.blank { continue }
         if row.kind != 3 || row.proof != 1 || row.stop - row.start > 180 { return false }
-        let value = line(source, row).trim_view()
+        let value = trim_s(line(source, row))
         if company(value) { firm = true }
         if telephone(value) && phone_label(value) { phone = true }
-        if value.contains("., ") && value.ends_with(".") { credentials = true; signed = i+1 }
+        if has_bytes(value, "., ") && ends_byte(value, '.') { credentials = true; signed = i+1 }
     }
     if !firm || !phone { return false }
     let home = mail+1
     while home < end && doc.rows[home].blank { home += 1 }
-    if home == end || !company_site(line(source, doc.rows[home]).trim_view(), domain, false) { return false }
+    if home == end || !company_site(trim_s(row_line(source, doc.rows, home)), domain, false) { return false }
     let tail = home+1
     while tail < end && doc.rows[tail].blank { tail += 1 }
     if tail == end { return false }
@@ -161,13 +161,13 @@ priv fn signed_links(source: str, mut doc: Document, first: u64, mail: u64, end:
         let row = doc.rows[i]
         if !notice_row(row) || row.stop - row.start > 900 { return false }
         if row.blank { continue }
-        let v = line(source, row).trim_view()
+        let v = trim_s(line(source, row))
         if inline_image(v) { image = i; break }
-        if v.ends_with(":") && v.len() < 80 && (word(ADDRESSLABEL_WORDS, v[0..v.len()-1]) || has_address(std.text.lower(v))) { labelled = true; continue }
-        if (try v.find(" | ")) is .Ok(cut) {
-            if numbered_street(v[0..cut]) && postal_locality(v[cut+3..v.len()]) { address = true; last = i+1; continue }
+        if ends_byte(v, ':') && v.len() < 80 && (word(ADDRESSLABEL_WORDS, sub_str(v, 0, v.len()-1)) || has_address(lower_s(v))) { labelled = true; continue }
+        if (try find_bytes(v, " | ")) is .Ok(cut) {
+            if numbered_street(sub_str(v, 0, cut)) && postal_locality(from_str(v, cut+3)) { address = true; last = i+1; continue }
         }
-        if !address || !v.starts_with("**") || !v.ends_with("**") { return false }
+        if !address || !starts_bytes(v, "**") || !ends_bytes(v, "**") { return false }
     }
     if image < end && !company_panel(source, doc.rows, image, end, domain) { return false }
     if image == end && (!address || last != end) { return false }

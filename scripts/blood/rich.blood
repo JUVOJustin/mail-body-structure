@@ -26,7 +26,7 @@ priv struct Rich {
 }
 
 priv fn rich_next(mut r: Rich, mut out: std.bytes.Bytes) {
-    if !r.first { out.push_str(",") }
+    if !r.first { out.push_byte(',') }
     r.first = false
 }
 
@@ -39,9 +39,9 @@ priv fn rich_text(mut r: Rich, mut out: std.bytes.Bytes, value: str) {
         return
     }
     rich_next(mut r, mut out)
-    out.push_str("{\"type\":\"text\",\"value\":")
+    out.push_bytes("{\"type\":\"text\",\"value\":")
     std.json.push_str(mut out, value)
-    out.push_str("}")
+    out.push_byte('}')
 }
 
 // Leave one level for a reply quote and reserve the intervening list
@@ -85,15 +85,15 @@ priv fn rich_open_attrs(mut r: Rich, mut out: std.bytes.Bytes, tag: str, attr: s
         return
     }
     rich_next(mut r, mut out)
-    out.push_str("{\"type\":\"element\",\"tag\":\"")
+    out.push_bytes("{\"type\":\"element\",\"tag\":\"")
     out.push_str(tag)
-    out.push_str("\"")
+    out.push_byte('"')
     if !attr.is_empty() {
-        out.push_str(",\"attributes\":{")
+        out.push_bytes(",\"attributes\":{")
         out.push_str(attr)
-        out.push_str("}")
+        out.push_byte('}')
     }
-    out.push_str(",\"children\":[")
+    out.push_bytes(",\"children\":[")
     r.first = true
 }
 
@@ -116,13 +116,13 @@ priv fn rich_close(mut r: Rich, mut out: std.bytes.Bytes, attr: str) {
         if !attr.is_empty() { r.tree.nodes[at].attributes = "{${attr}}" }
         return
     }
-    out.push_str("]")
+    out.push_byte(']')
     if !attr.is_empty() {
-        out.push_str(",\"attributes\":{")
+        out.push_bytes(",\"attributes\":{")
         out.push_str(attr)
-        out.push_str("}")
+        out.push_byte('}')
     }
-    out.push_str("}")
+    out.push_byte('}')
     r.first = false
 }
 
@@ -144,7 +144,7 @@ priv fn rich_proof(proof: u32) -> str {
 
 priv fn rich_image(src: str, alt: str) -> str {
     let a = std.bytes.Bytes.new()
-    a.push_str("\"alt\":")
+    a.push_bytes("\"alt\":")
     std.json.push_str(mut a, alt)
     if !safe_image(src).is_empty() { prop(mut a, "src", src) }
     a.to_str() ?? ""
@@ -156,24 +156,24 @@ priv fn rich_anchor(label: str, href: str, prefix: str, image: bool, remove: boo
     if safe { warning(mut links, label, href) }
     let a = std.bytes.Bytes.new()
     if safe && (!remove || links.warnings.is_empty()) {
-        a.push_str("\"href\":")
+        a.push_bytes("\"href\":")
         std.json.push_str(mut a, href)
     }
     if !links.warnings.is_empty() {
-        if a.len() != 0 { a.push_str(",") }
-        a.push_str("\"linkWarning\":")
+        if a.len() != 0 { a.push_byte(',') }
+        a.push_bytes("\"linkWarning\":")
         a.push_str(links.warnings)
     }
     if !image {
-        let activated = !prefix.is_empty() && !label.starts_with("+") && !label.starts_with("@") &&
-            !label.starts_with(" ") && std.text.ascii_lower_str(href).starts_with("mailto:")
+        let activated = !prefix.is_empty() && !starts_byte(label, '+') && !starts_byte(label, '@') &&
+            !starts_byte(label, ' ') && starts_bytes(std.text.ascii_lower_str(href), "mailto:")
         if activated { mention(mut links, "${prefix}${label}", 0, href, marked) }
         else { mention(mut links, label, 0, href, marked) }
         if !links.mentions.is_empty() {
             let item = std.json.Cursor.new(links.mentions)
             if (try item.field("target")) is .Ok(target) {
-                if a.len() != 0 { a.push_str(",") }
-                a.push_str("\"mention\":")
+                if a.len() != 0 { a.push_byte(',') }
+                a.push_bytes("\"mention\":")
                 a.push_str(std.text.from_utf8_slice(target.raw() ?? []) ?? "null")
             }
         }
@@ -203,11 +203,11 @@ priv fn collapsed_spaces(text: str) -> Option<str> {
             at += 1
         }
         if b == 32 && at == start+1 { continue }
-        result.push(text[pos..start])
+        result.push(sub_str(text, pos, start))
         result.push(" ")
         pos = at
     }
     if pos == 0 { return .None }
-    result.push(text[pos..text.len()])
+    result.push(from_str(text, pos))
     .Some(result)
 }

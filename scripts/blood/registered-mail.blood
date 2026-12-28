@@ -17,23 +17,23 @@ priv fn repeated_register(source: str, mut doc: Document, first: u64) {
         if row.opaque || row.intro != 0 || row.level != 0 || row.kind == 2 { return }
         if row.blank { continue }
         let v = line(source,row)
-        if v.len() > 320 || v.contains("?") || v.contains("!") { return }
-        if v == "-- " { continue }
-        let text = v.trim_view()
+        if v.len() > 320 || has_byte(v, '?') || has_byte(v, '!') { return }
+        if eq_bytes(v, "-- ") { continue }
+        let text = trim_s(v)
         if company(text) {
             if firm == n { firm = i }
-            if text != line(source,doc.rows[firm]).trim_view() { return }
+            if text != trim_s(line(source,doc.rows[firm])) { return }
             repeats += 1
             continue
         }
         if firm == n { return }
         if telephone(text) && phone_label(text) { phones += 1; continue }
-        if text.contains("@") {
-            let at = text.find(":") ?? text.len()
+        if has_byte(text, '@') {
+            let at = find_byte(text, ':') ?? text.len()
             let address = text
             if at < text.len() {
-                if !word(FORMMAILLABEL_WORDS, text[0..at]) { return }
-                address = text[at+1..text.len()].trim_view()
+                if !word(FORMMAILLABEL_WORDS, sub_str(text, 0, at)) { return }
+                address = trim_s(from_str(text, at+1))
             }
             if thread_address(address).is_empty() { return }
             addresses += 1
@@ -41,7 +41,7 @@ priv fn repeated_register(source: str, mut doc: Document, first: u64) {
         }
         if legal_row(text) { registered = true; continue }
         if numbered_street(text) || postal_locality(text) || extra_detail(text) { continue }
-        let lower = std.text.lower(header_text(text))
+        let lower = lower_s(header_text(text))
         if notice_exact(lower, PRIVACYHEADING) { privacy = i; break }
         if notice_contains(lower, OFFICER, true) && !authored(text) && !notice_request(lower) { continue }
         return
@@ -51,14 +51,14 @@ priv fn repeated_register(source: str, mut doc: Document, first: u64) {
     while stop < n && doc.rows[stop].blank { stop += 1 }
     if stop < n {
         let v = line(source,doc.rows[stop])
-        if v.len() <= 2048 && v.contains("](") && has_term(PERSONALDATA_WORDS,std.text.lower(v)) {
+        if v.len() <= 2048 && has_bytes(v, "](") && has_term(PERSONALDATA_WORDS,lower_s(v)) {
             while stop < n {
                 let row = doc.rows[stop]
                 if row.opaque || row.level != 0 || row.intro != 0 || row.kind == 2 { break }
-                let text = line(source,row).trim_view()
-                if text.len() > 2048 || text.contains("?") { break }
-                if !row.blank && !tail_fragment(text) && !notice_exact(std.text.lower(header_text(text)), PRIVACYHEADING) &&
-                    !(text.contains("](") && has_term(PERSONALDATA_WORDS,std.text.lower(text))) { break }
+                let text = trim_s(line(source,row))
+                if text.len() > 2048 || has_byte(text, '?') { break }
+                if !row.blank && !tail_fragment(text) && !notice_exact(lower_s(header_text(text)), PRIVACYHEADING) &&
+                    !(has_bytes(text, "](") && has_term(PERSONALDATA_WORDS,lower_s(text))) { break }
                 stop += 1
             }
         }
@@ -80,13 +80,13 @@ priv fn closing_only(source: str, mut doc: Document, n: u64) {
         let row = doc.rows[i]
         if row.opaque || row.intro != 0 || row.level != 0 || row.kind != 1 { return }
         if row.blank { continue }
-        let v = line(source,row).trim_view()
-        if v.len() > 160 || v.contains("?") || v.contains("!") || authored(v) || speech(v) { return }
+        let v = trim_s(line(source,row))
+        if v.len() > 160 || has_byte(v, '?') || has_byte(v, '!') || authored(v) || speech(v) { return }
         if !identity {
-            if !personal_name(v) || !v.contains(" ") { return }
+            if !personal_name(v) || !has_byte(v, ' ') { return }
             identity = true
         } else if telephone(v) && phone_label(v) { phone = true }
-        else if v.starts_with("www.") && v[4..v.len()].contains(".") && !v.contains(" ") { site = true }
+        else if starts_bytes(v, "www.") && has_byte(from_str(v, 4), '.') && !has_byte(v, ' ') { site = true }
         else if !company(v) && !postal_locality(v) && !numbered_street(v) && !personal_name(v) { return }
     }
     if !phone || !site { return }

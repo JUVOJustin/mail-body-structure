@@ -11,10 +11,10 @@ priv fn md_flush(mut r: Rich, mut out: std.bytes.Bytes) {
 }
 
 priv fn md_prefix(tail: str) -> str {
-    if !tail.ends_with("@") && !tail.ends_with("+") { return "" }
-    let prev = tail[0..tail.len()-1]
-    if prev.is_empty() || prev.ends_with(" ") || prev.ends_with("(") || prev.ends_with("[") ||
-        prev.ends_with("{") || prev.ends_with("“") || prev.ends_with("‘") || prev.ends_with("„") {
+    if !ends_byte(tail, '@') && !ends_byte(tail, '+') { return "" }
+    let prev = sub_str(tail, 0, tail.len()-1)
+    if prev.is_empty() || ends_byte(prev, ' ') || ends_byte(prev, '(') || ends_byte(prev, '[') ||
+        ends_byte(prev, '{') || ends_bytes(prev, "“") || ends_bytes(prev, "‘") || ends_bytes(prev, "„") {
         return tail[tail.len()-1..tail.len()].clone()
     }
     ""
@@ -126,11 +126,11 @@ priv fn md_escaped(bytes: [u8], mut r: Rich, mut out: std.bytes.Bytes) -> bool {
     if n != r.run.len() || escapes.is_empty() { return false }
     let start: u64 = 0
     for slash in escapes {
-        md_plain(mut r, mut out, text[start..slash])
-        rich_text(mut r, mut out, text[slash+1..slash+2])
+        md_plain(mut r, mut out, sub_str(text, start, slash))
+        rich_text(mut r, mut out, sub_str(text, slash+1, slash+2))
         start = slash+2
     }
-    md_plain(mut r, mut out, text[start..text.len()])
+    md_plain(mut r, mut out, from_str(text, start))
     r.run.clear()
     true
 }

@@ -32,8 +32,9 @@ priv fn notice_end(s: str, from: u64, program: str, start: u64, mut budget: u64)
             if op == '+' && i == first { return 0 }
         } else if op == '%' {
             let end: u64 = 0
-            for noun in PRINTEDMAIL {
-                end = notice_end(s, i, noun, 0, mut budget)
+            let base = NOTICE_BASE[PRINTEDMAIL].to_u64()
+            for k in NOTICE_TAB[PRINTEDMAIL].to_u64()..NOTICE_TAB[PRINTEDMAIL + 1].to_u64() - 1 {
+                end = notice_end(s, i, notice_item(NOTICE_DATA, base, k), 0, mut budget)
                 if end != 0 { break }
             }
             if end == 0 { return 0 }
@@ -50,29 +51,40 @@ priv fn notice_end(s: str, from: u64, program: str, start: u64, mut budget: u64)
     if notice_letter(s, i) { 0 } else { i }
 }
 
+priv fn notice_off(idx: u64) -> u64 {
+    let at = idx * 2
+    NOTICE_OFF.byte(at).to_u64() + (NOTICE_OFF.byte(at + 1).to_u64() << 7)
+}
+
+priv fn notice_item(data: view str, base: u64, idx: u64) -> view str {
+    sub_str(data, base + notice_off(idx), base + notice_off(idx + 1))
+}
+
 // programs() groups alternatives and word stems first, then literals by
 // their leading UTF-8 byte. Skip nonmatching runs in the larger catalogs.
-priv fn notice_probe(s: str, i: u64, programs: [str], exact: bool, mut budget: u64) -> bool {
+priv fn notice_probe_range(s: str, i: u64, base: u64, first: u64, stop: u64, exact: bool, mut budget: u64) -> bool {
     let b = s.byte(i)
-    let low: u64 = 0
-    while low < programs.len() {
-        let lead = programs[low].byte(0)
+    let low = first
+    while low < stop {
+        let item = notice_item(NOTICE_DATA, base, low)
+        let lead = item.byte(0)
         if lead != '?' && lead != '*' { break }
-        let end = notice_end(s, i, programs[low], 0, mut budget)
+        let end = notice_end(s, i, item, 0, mut budget)
         if end != 0 && (!exact || end == s.len()) { return true }
         if budget == 0 { return false }
         low += 1
     }
-    let high = programs.len()
+    let high = stop
     while high > low + 6 {
         let mid = (low + high) / 2
-        if programs[mid].byte(0) < b { low = mid + 1 } else { high = mid }
+        if notice_item(NOTICE_DATA, base, mid).byte(0) < b { low = mid + 1 } else { high = mid }
     }
-    while low < programs.len() {
-        let lead = programs[low].byte(0)
+    while low < stop {
+        let item = notice_item(NOTICE_DATA, base, low)
+        let lead = item.byte(0)
         if lead > b { break }
         if lead == b {
-            let end = notice_end(s, i, programs[low], 0, mut budget)
+            let end = notice_end(s, i, item, 0, mut budget)
             if end != 0 && (!exact || end == s.len()) { return true }
             if budget == 0 { return false }
         }
@@ -81,16 +93,20 @@ priv fn notice_probe(s: str, i: u64, programs: [str], exact: bool, mut budget: u
     false
 }
 
-priv fn notice_contains(s: str, programs: [str], anchored: bool) -> bool {
+priv fn notice_contains_range(s: str, base: u64, first: u64, stop: u64, anchored: bool) -> bool {
     let budget: u64 = 32768
     let i: u64 = 0
     while i < s.len() {
-        if notice_probe(s, i, programs, false, mut budget) { return true }
+        if notice_probe_range(s, i, base, first, stop, false, mut budget) { return true }
         if anchored || budget == 0 { break }
         while notice_letter(s, i) { i += std.text.scalar_len(s.byte(i)) }
         if i < s.len() { i += std.text.scalar_len(s.byte(i)) }
     }
     false
+}
+
+priv fn notice_contains(s: str, table: u64, anchored: bool) -> bool {
+    notice_contains_range(s, NOTICE_BASE[table].to_u64(), NOTICE_TAB[table].to_u64(), NOTICE_TAB[table + 1].to_u64() - 1, anchored)
 }
 
 priv fn misdelivery(s: str) -> bool {
@@ -101,20 +117,21 @@ priv fn notice_request(lower: str) -> bool {
     let i: u64 = 0
     while i < lower.len() {
         let end = lower.find_from(". ", i) ?? lower.len()
-        let s = lower[i..end].trim_view()
+        let s = trim_s(sub_str(lower, i, end))
         i = end + 2
         if !notice_contains(s, NOTICEREQUESTS, true) { continue }
         if notice_contains(s, NOTICEFRAMING, true) ||
             (notice_contains(s, RISKNOUNS, false) && notice_contains(s, PRINTEDMAIL, false)) { continue }
-        for i in 0..POLICYCONDITIONS.len() {
-            if !notice_contains(s, POLICYCONDITIONS[i..i + 1], false) { return true }
+        let base = NOTICE_BASE[POLICYCONDITIONS].to_u64()
+        for k in NOTICE_TAB[POLICYCONDITIONS].to_u64()..NOTICE_TAB[POLICYCONDITIONS + 1].to_u64() - 1 {
+            if !notice_contains_range(s, base, k, k + 1, false) { return true }
         }
     }
     false
 }
 
 priv fn notice_protected(s: str) -> bool {
-    s.contains("?") || s.contains("？") || s.contains("@") || s.ends_with(":") ||
+    has_byte(s, '?') || has_bytes(s, "？") || has_byte(s, '@') || ends_byte(s, ':') ||
         notice_contains(s, CHANGEREQUEST, false) || notice_contains(s, EXAMPLEFRAMING, false)
 }
 
@@ -130,10 +147,10 @@ priv fn automated_notice(lower: str) -> bool {
     while at < lower.len() {
         let end = at
         while end < lower.len() && lower.byte(end) != '.' && lower.byte(end) != '!' && lower.byte(end) != 10 { end += 1 }
-        let sentence = lower[at..end].trim_view()
+        let sentence = trim_s(sub_str(lower, at, end))
         at = end + 1
         if sentence.is_empty() { continue }
-        if sentence.contains(";") || sentence.ends_with(":") { return false }
+        if has_byte(sentence, ';') || ends_byte(sentence, ':') { return false }
         if notice_contains(sentence, NOREPLYREQUEST, false) { no_reply = true }
         else if !automated_statement(sentence) { return false }
     }
@@ -142,26 +159,26 @@ priv fn automated_notice(lower: str) -> bool {
 
 priv fn subscription_notice(s: str) -> bool {
     if notice_protected(s) { return false }
-    if s.starts_with("©") && digit(s) && notice_contains(s, COPYRIGHT, false) { return true }
-    if s.len() <= 100 && !s.contains(". ") && notice_contains(s, POWEREDBY, true) { return true }
+    if starts_bytes(s, "©") && digit(s) && notice_contains(s, COPYRIGHT, false) { return true }
+    if s.len() <= 100 && !has_bytes(s, ". ") && notice_contains(s, POWEREDBY, true) { return true }
     notice_contains(s, SUBSCRIPTIONREASON, false) && notice_contains(s, UNSUBSCRIBE, false)
 }
 
 // A company, street address and postal locality separated into cells support
 // the previous subscription notice. A numeric postcode can also stand alone.
 priv fn notice_address(s: str) -> u32 {
-    if s.len() > 320 || s.contains("?") || s.contains("@") { return 0 }
+    if s.len() > 320 || has_byte(s, '?') || has_byte(s, '@') { return 0 }
     for sep in [" · ", " | ", " • "] {
         let first = s.find(sep) ?? continue
         let last = s.find_from(sep, first + sep.len()) ?? continue
-        if !company(s[0..first]) || !digit(s[first..last]) { continue }
-        let tail = s[last + sep.len()..s.len()]
+        if !company(sub_str(s, 0, first)) || !digit(sub_str(s, first, last)) { continue }
+        let tail = from_str(s, last + sep.len())
         if !digit(tail) { continue }
         let len: u64 = 0
         while len < tail.len() && std.text.is_ascii_digit(tail.byte(len)) { len += 1 }
-        let street = s[first + sep.len()..last]
-        let split = street.find(" ") ?? street.len()
-        let numbered = digit(street[0..split])
+        let street = sub_str(s, first + sep.len(), last)
+        let split = find_byte(street, ' ') ?? street.len()
+        let numbered = digit(sub_str(street, 0, split))
         let title = split < street.len() && split + 1 < street.len() && std.text.is_ascii_upper(street.byte(split + 1))
         if (!numbered || title) && len >= 4 && len <= 6 && len < tail.len() && tail.byte(len) == ' ' { return 2 }
         return 1
@@ -185,25 +202,27 @@ priv fn notice_paragraph(rows: [Row], end: u64) -> u64 {
     i
 }
 
-priv fn notice_exact(text: str, choice: [str]) -> bool {
+priv fn notice_exact(text: str, table: u64) -> bool {
     let budget: u64 = 32768
-    !text.is_empty() && notice_probe(text, 0, choice, true, mut budget)
+    !text.is_empty() && notice_probe_range(text, 0, NOTICE_BASE[table].to_u64(), NOTICE_TAB[table].to_u64(), NOTICE_TAB[table + 1].to_u64() - 1, true, mut budget)
 }
 
 // A statement of terms may be followed by a numbered clause that repeats
 // the same terms code and gives a numeric limit. Never absorb a request.
 priv fn terms_clause(s: str) -> bool {
     if s.len() > 480 || !digit(s) { return false }
-    let at = s.find(". ") ?? return false
-    let first = s[0..at]
+    let at = find_bytes(s, ". ") ?? return false
+    let first = sub_str(s, 0, at)
     if !notice_exact(first, TERMSREFERENCE) { return false }
-    let terms = s[at + 2..s.len()]
+    let terms = from_str(s, at + 2)
     if notice_protected(terms) || notice_request(terms) || notice_contains(terms, FIRSTPERSON, true) ||
         notice_contains(terms, NOTICEREQUESTS, false) { return false }
-    for code in TERMSACRONYM {
+    let base = NOTICE_BASE[TERMSACRONYM].to_u64()
+    for k in NOTICE_TAB[TERMSACRONYM].to_u64()..NOTICE_TAB[TERMSACRONYM + 1].to_u64() - 1 {
+        let code = notice_item(NOTICE_DATA, base, k)
         if first.contains(code) {
-            if (try terms.find(" ${code} ")) is .Ok(index) && digit(terms[0..index]) &&
-                digit(terms[index + code.len() + 2..terms.len()]) { return true }
+            if (try terms.find(" ${code} ")) is .Ok(index) && digit(sub_str(terms, 0, index)) &&
+                digit(from_str(terms, index + code.len() + 2)) { return true }
         }
     }
     false
@@ -217,7 +236,7 @@ priv fn template_notice(s: str) -> bool {
     while at < s.len() {
         let end = at
         while end < s.len() && s.byte(end) != '.' && s.byte(end) != '!' && s.byte(end) != '|' { end += 1 }
-        let piece = s[at..end].trim_view()
+        let piece = trim_s(sub_str(s, at, end))
         at = end + 1
         if piece.is_empty() { continue }
         if notice_exact(piece, PRINTNOTICE) { printed = true }
@@ -234,7 +253,7 @@ priv fn statute(s: str) -> bool {
             while stop > 0 && (s.byte(stop - 1) == ' ' || s.byte(stop - 1) == '.') { stop -= 1 }
             let start = stop
             while start > 0 && s.byte(start - 1) != ' ' && s.byte(start - 1) != 39 { start -= 1 }
-            if notice_exact(s[start..stop], STATUTEARTICLE) { return true }
+            if notice_exact(sub_str(s, start, stop), STATUTEARTICLE) { return true }
         }
         i += 1
     }
@@ -242,15 +261,15 @@ priv fn statute(s: str) -> bool {
 }
 
 priv fn notice_links(s: str) -> bool {
-    if !s.contains("|") || s.len() > 512 { return false }
+    if !has_byte(s, '|') || s.len() > 512 { return false }
     let i: u64 = 0
     while i < s.len() {
         let end = s.find_from("|", i) ?? s.len()
-        let label = s[i..end].trim_view()
+        let label = trim_s(sub_str(s, i, end))
         if !notice_exact(label, FOOTERPAGELABEL) && !notice_exact(label, POLICYPAGE) && !notice_exact(label, UNSUBSCRIBE) { return false }
         i = end + 1
     }
-    !s.ends_with("|")
+    !ends_byte(s, '|')
 }
 
 priv fn court_evidence(source: str, rows: [Row], first: u64) -> bool {
@@ -258,8 +277,8 @@ priv fn court_evidence(source: str, rows: [Row], first: u64) -> bool {
     while i > 0 && first - i < 12 {
         i -= 1
         if rows[i].kind != 3 || rows[i].proof != 1 { return false }
-        let text = line(source, rows[i])
-        if text.len() <= 320 && digit(text) && has_term(REGISTERCOURT_WORDS, std.text.lower(text)) { return true }
+        let text = row_line(source, rows, i)
+        if text.len() <= 320 && digit(text) && has_term(REGISTERCOURT_WORDS, lower_s(text)) { return true }
     }
     false
 }
@@ -267,8 +286,8 @@ priv fn court_evidence(source: str, rows: [Row], first: u64) -> bool {
 // Only a standalone declaration about this message can follow a confirmed
 // contact card. A request, correction, extra sentence or example stays put.
 priv fn short_notice(s: str) -> bool {
-    if s.len() > 152 || !s.ends_with(".") || s.contains(",") || s.contains(";") || s.contains(":") ||
-        s.contains(". ") || !notice_contains(s, THISMESSAGE, true) { return false }
+    if s.len() > 152 || !ends_byte(s, '.') || has_byte(s, ',') || has_byte(s, ';') || has_byte(s, ':') ||
+        has_bytes(s, ". ") || !notice_contains(s, THISMESSAGE, true) { return false }
     let restricted = has_term(CONFIDENTIALITY_WORDS, s) ||
         (has_term(ADDRESSEE_WORDS, s) && notice_contains(s, MEANTFOR, false))
     restricted && !notice_contains(s, FIRSTPERSON, false) && !notice_contains(s, NOTICEREQUESTS, false)
@@ -281,7 +300,7 @@ priv fn card_notice(s: str, proof: u32) -> u32 {
     if proof != 1 { return 0 }
     if notice_links(s) { return 3 }
     if notice_contains(s, PRIVACYNOTICE, true) && notice_contains(s, DATAPROTECTIONLAW, false) && statute(s) { return 1 }
-    if s.contains("](https://") && s.ends_with(").") && notice_contains(s, POLICYLINKLEAD, false) &&
+    if has_bytes(s, "](https://") && ends_bytes(s, ").") && notice_contains(s, POLICYLINKLEAD, false) &&
         notice_contains(s, COMPANYPOSSESSIVE, false) && notice_contains(s, POLICYPAGE, false) { return 3 }
     0
 }
@@ -289,13 +308,13 @@ priv fn card_notice(s: str, proof: u32) -> u32 {
 // Wrapped text may end mid-sentence immediately before an inline reply.
 priv fn safe_disclaimer_rows(source: str, rows: [Row], first: u64, end: u64) -> bool {
     for j in first + 1..end {
-        let lower = std.text.lower(line(source, rows[j]).trim_view())
+        let lower = lower_s(trim_s(row_line(source, rows, j)))
         if notice_contains(lower, FIRSTPERSON, true) { return false }
         if notice_request(lower) && !notice_contains(lower, MISDELIVERYREMEDY, false) &&
             !notice_contains(lower, MISDELIVERYACTION, false) {
-            let previous = line(source, rows[j - 1]).trim_view()
-            if previous.ends_with(".") || previous.len() > 512 || !notice_contains(std.text.lower(previous), MISDELIVERYACTION, false) ||
-                !std.text.is_ascii_lower(line(source, rows[j]).trim_view().byte(0)) { return false }
+            let previous = trim_s(row_line(source, rows, j - 1))
+            if ends_byte(previous, '.') || previous.len() > 512 || !notice_contains(lower_s(previous), MISDELIVERYACTION, false) ||
+                !std.text.is_ascii_lower(trim_s(row_line(source, rows, j)).byte(0)) { return false }
         }
     }
     true
@@ -306,7 +325,7 @@ priv fn disclaimer_tail(s: str) -> bool {
         if !s.starts_with(frame) { continue }
         let close = s.find_from(frame, frame.len()) ?? s.len()
         if close < s.len() && close + frame.len() != s.len() { return false }
-        return disclaimer_sentences(s[frame.len()..close].trim_view())
+        return disclaimer_sentences(trim_s(sub_str(s, frame.len(), close)))
     }
     disclaimer_sentences(s)
 }
@@ -315,7 +334,7 @@ priv fn notice_thanks(s: str) -> bool {
     if s.len() > 80 { return false }
     let i = s.len()
     while i > 0 && (s.byte(i - 1) == '.' || s.byte(i - 1) == '!' || s.byte(i - 1) == '*') { i -= 1 }
-    indexed_word(THANKS_WORDS, THANKS_INDEX, s[0..i])
+    indexed_word(THANKS_WORDS, THANKS_INDEX, sub_str(s, 0, i))
 }
 
 priv fn disclaimer_sentences(s: str) -> bool {
@@ -324,7 +343,7 @@ priv fn disclaimer_sentences(s: str) -> bool {
     let at: u64 = 0
     while at < s.len() {
         let end = s.find_from(". ", at) ?? s.len()
-        let part = s[at..end]
+        let part = sub_str(s, at, end)
         if notice_contains(part, FIRSTPERSON, true) { return false }
         if notice_request(part) {
             if !misdelivery(part) && (!notice_contains(part, MISDELIVERYREMEDY, false) || !notice_contains(part, THISMESSAGE, false)) { return false }
@@ -340,13 +359,13 @@ priv fn disclaimer_sentences(s: str) -> bool {
 }
 
 priv fn notice_text(source: str, rows: [Row], first: u64, end: u64) -> str {
-    if first + 1 == end { return std.text.lower(line(source, rows[first]).trim_view()) }
+    if first + 1 == end { return lower_s(trim_s(row_line(source, rows, first))) }
     let out = ""
     for i in first..end {
         if i > first { out.push(" ") }
-        out.push(line(source, rows[i]).trim_view())
+        out.push(trim_s(row_line(source, rows, i)))
     }
-    std.text.lower(out)
+    lower_s(out)
 }
 
 priv fn notice_closing(source: str, rows: [Row], end: u64) -> u64 {
@@ -363,9 +382,9 @@ priv fn notice_closing(source: str, rows: [Row], end: u64) -> u64 {
             if identity && business { return i }
             break
         }
-        if text.len() > 96 || text.contains("?") || text.contains(":") { break }
+        if text.len() > 96 || has_byte(text, '?') || has_byte(text, ':') { break }
         if company(text) { business = true }
-        else if text.contains(" ") && !authored(text) && !speech(text) && !digit(text) { identity = true }
+        else if has_byte(text, ' ') && !authored(text) && !speech(text) && !digit(text) { identity = true }
         else { break }
     }
     end
@@ -375,15 +394,15 @@ priv fn automatic_tail(source: str, mut doc: Document, first: u64, end: u64, s: 
     let before = notice_blank_start(doc.rows.view_of(), first)
     if before == 0 || before == first { return false }
     if !automated_notice(s) { return false }
-    let lead = line(source, doc.rows[before - 1])
-    if lead.ends_with(":") || (lead.len() <= 512 && notice_contains(std.text.lower(lead), EXAMPLEFRAMING, false)) { return false }
+    let lead = row_line(source, doc.rows, before - 1)
+    if ends_byte(lead, ':') || (lead.len() <= 512 && notice_contains(lower_s(lead), EXAMPLEFRAMING, false)) { return false }
     let start = first
     let upper = notice_paragraph(doc.rows.view_of(), before)
     let legal = false
     if upper > 0 && doc.rows[before].start - doc.rows[upper].start <= 2500 {
         let prev = notice_text(source, doc.rows.view_of(), upper, before)
         if notice_contains(prev, AUTOMATEDNOTICE, true) && notice_contains(prev, MACHINEGENERATED, false) &&
-            !notice_protected(prev) && !prev.contains(". ") { start = upper }
+            !notice_protected(prev) && !has_bytes(prev, ". ") { start = upper }
         else if disclaimer_tail(prev) && safe_disclaimer_rows(source, doc.rows.view_of(), upper, before) { start = upper; legal = true }
     }
     let card = notice_closing(source, doc.rows.view_of(), start)
@@ -408,7 +427,7 @@ priv fn notice_before_card(source: str, mut doc: Document, end: u64) {
     if first < 2 || last <= first || doc.rows[last].start - doc.rows[first].start > 2500 { return }
     let above = notice_blank_start(doc.rows.view_of(), first)
     if above == 0 || above == first || !notice_row(doc.rows[above - 1]) ||
-        !signoff(line(source, doc.rows[above - 1]).trim_view()) { return }
+        !signoff(trim_s(row_line(source, doc.rows, above - 1))) { return }
     if !automated_notice(notice_text(source, doc.rows.view_of(), first, last)) { return }
     for i in above - 1..card {
         doc.rows[i].kind = 3
@@ -420,28 +439,28 @@ priv fn notice_before_card(source: str, mut doc: Document, end: u64) {
 
 priv fn team_closing(source: str, rows: [Row], end: u64) -> u64 {
     if end < 3 || !notice_row(rows[end - 1]) || !notice_row(rows[end - 2]) { return end }
-    let name = line(source, rows[end - 1]).trim_view()
-    let closing = line(source, rows[end - 2]).trim_view()
-    if name.contains("?") || name.contains(":") || !team_label(name) || !signoff(closing) { return end }
-    if notice_request(std.text.lower(name)) || authored(name) { return end }
+    let name = trim_s(row_line(source, rows, end - 1))
+    let closing = trim_s(row_line(source, rows, end - 2))
+    if has_byte(name, '?') || has_byte(name, ':') || !team_label(name) || !signoff(closing) { return end }
+    if notice_request(lower_s(name)) || authored(name) { return end }
     end - 2
 }
 
 priv fn mailing_tail(source: str, mut doc: Document, start: u64, previous: u64, end: u64) -> bool {
-    if start + 2 >= end || !line(source, doc.rows[end - 1]).contains("©") { return false }
+    if start + 2 >= end || !has_bytes(row_line(source, doc.rows, end - 1), "©") { return false }
     let closing = team_closing(source, doc.rows.view_of(), previous)
     if closing == previous { return false }
-    let lead = std.text.lower(line(source, doc.rows[start]).trim_view())
+    let lead = lower_s(trim_s(row_line(source, doc.rows, start)))
     if notice_protected(lead) || !notice_contains(lead, AUTOMATEDNOTICE, true) ||
         !notice_contains(lead, SUBSCRIPTIONREASON, false) { return false }
     let pages = false
     for i in start + 1..end - 1 {
-        let row = std.text.lower(line(source, doc.rows[i]).trim_view())
+        let row = lower_s(trim_s(row_line(source, doc.rows, i)))
         if !notice_links(row) { return false }
         if notice_contains(row, UNSUBSCRIBE, false) { pages = true }
     }
-    let mark = line(source, doc.rows[end - 1]).trim_view()
-    if !pages || !mark.starts_with("©") || mark.contains("?") || !digit(mark) || notice_request(std.text.lower(mark)) { return false }
+    let mark = trim_s(row_line(source, doc.rows, end - 1))
+    if !pages || !starts_bytes(mark, "©") || has_byte(mark, '?') || !digit(mark) || notice_request(lower_s(mark)) { return false }
     for i in closing..end {
         doc.rows[i].kind = 3
         doc.rows[i].proof = 1
@@ -454,16 +473,16 @@ priv fn mailing_tail(source: str, mut doc: Document, start: u64, previous: u64, 
 // A ruled automatic attribution needs the sender's name in both its
 // generated-by line and the host of the final link.
 priv fn attributed_notice(source: str, mut doc: Document, first: u64, previous: u64, end: u64) -> bool {
-    if previous < 3 || first + 2 != end || !company_rule(line(source, doc.rows[first]).trim_view()) { return false }
-    if !notice_row(doc.rows[previous - 2]) || !signoff(line(source, doc.rows[previous - 2]).trim_view()) { return false }
-    let actor = line(source, doc.rows[previous - 1]).trim_view()
+    if previous < 3 || first + 2 != end || !company_rule(trim_s(row_line(source, doc.rows, first))) { return false }
+    if !notice_row(doc.rows[previous - 2]) || !signoff(trim_s(row_line(source, doc.rows, previous - 2))) { return false }
+    let actor = trim_s(row_line(source, doc.rows, previous - 1))
     if actor.len() < 3 || actor.len() > 64 || !personal_name(actor) { return false }
-    let text = std.text.lower(line(source, doc.rows[first + 1]).trim_view())
-    let at = text.find("https://") ?? return false
-    let name = std.text.lower(actor)
-    if !text[at + 8..text.len()].starts_with("${name}.") || !text[0..at].contains(name) ||
-        notice_protected(text) || !notice_contains(text, AUTOMATEDNOTICE, true) || text.contains(". ") ||
-        notice_contains(text, FIRSTPERSON, false) || !text.ends_with(">") && !text.ends_with(">)") { return false }
+    let text = lower_s(trim_s(row_line(source, doc.rows, first + 1)))
+    let at = find_bytes(text, "https://") ?? return false
+    let name = lower_s(actor)
+    if !from_str(text, at + 8).starts_with("${name}.") || !sub_str(text, 0, at).contains(name) ||
+        notice_protected(text) || !notice_contains(text, AUTOMATEDNOTICE, true) || has_bytes(text, ". ") ||
+        notice_contains(text, FIRSTPERSON, false) || !ends_byte(text, '>') && !ends_bytes(text, ">)") { return false }
     for i in previous - 2..end { doc.rows[i].kind = 3; doc.rows[i].proof = 1 }
     doc.rows[first + 1].boundary = true
     true
@@ -472,17 +491,17 @@ priv fn attributed_notice(source: str, mut doc: Document, first: u64, previous: 
 // Confirm each field independently. Corporate seats are only accepted
 // alongside an identified officer and a numbered registration or tax row.
 priv fn register_fields(text: str) -> bool {
-    if text.len() > 1024 || !text.contains(" | ") || !digit(text) || text.contains("?") || text.contains("!") { return false }
+    if text.len() > 1024 || !has_bytes(text, " | ") || !digit(text) || has_byte(text, '?') || has_byte(text, '!') { return false }
     let officer = false
     let number = false
     for cell in text.split(" | ") {
-        let field = cell.trim_view()
-        let colon = field.find(":") ?? return false
-        let label = std.text.lower(field[0..colon].trim_view())
-        let value = field[colon + 1..field.len()].trim_view()
+        let field = trim_s(cell)
+        let colon = find_byte(field, ':') ?? return false
+        let label = lower_s(trim_s(sub_str(field, 0, colon)))
+        let value = trim_s(from_str(field, colon + 1))
         if notice_exact(label, OFFICER) && registered_officer(value) { officer = true }
         else if notice_exact(label, CORPORATESEAT) && personal_name(value) { continue }
-        else if registered_number(std.text.lower(field)) || numbered_tax(std.text.lower(field)) { number = true }
+        else if registered_number(lower_s(field)) || numbered_tax(lower_s(field)) { number = true }
         else { return false }
     }
     officer && number
@@ -497,7 +516,7 @@ priv fn position_notice(text: str) -> bool {
     let i: u64 = 0
     while i < text.len() {
         let end = text.find_from(". ", i) ?? text.len()
-        let clause = text[i..end].trim_view()
+        let clause = trim_s(sub_str(text, i, end))
         if notice_contains(clause, FIRSTPERSON, true) ||
             (notice_request(clause) && !notice_contains(clause, MISDELIVERYACTION, false)) { return false }
         if !has_term(CONFIDENTIALITY_WORDS, clause) && !has_term(ADDRESSEE_WORDS, clause) &&
@@ -515,9 +534,9 @@ priv fn company_registration(source: str, rows: [Row], first: u64, n: u64) -> u6
     let registry = false
     let director = false
     while end < n && !rows[end].blank && notice_row(rows[end]) && end - first < 16 {
-        let text = line(source, rows[end]).trim_view()
-        if text.len() > 240 || authored(text) || text.contains("@") { return first }
-        let lower = std.text.lower(text)
+        let text = trim_s(row_line(source, rows, end))
+        if text.len() > 240 || authored(text) || has_byte(text, '@') { return first }
+        let lower = lower_s(text)
         if company(text) { business = true }
         else if digit(text) && notice_contains(lower, REGISTERLEAD, false) && has_term(REGISTERCODE_WORDS, lower) &&
             (notice_contains(lower, CORPORATESEAT, true) || registered_number(lower)) { registry = true }
@@ -536,19 +555,19 @@ priv fn delimited_card(source: str, rows: [Row], end: u64) -> bool {
         i -= 1
         let row = rows[i]
         if row.kind != 3 || row.proof != 0 { return false }
-        let text = line(source, row).trim_view()
-        if text == "--" { return phone && site }
+        let text = trim_s(line(source, row))
+        if eq_bytes(text, "--") { return phone && site }
         if telephone(text) && phone_label(text) { phone = true }
-        if text.starts_with("www.") || text.starts_with("https://") || text.contains("@") { site = true }
+        if starts_bytes(text, "www.") || starts_bytes(text, "https://") || has_byte(text, '@') { site = true }
     }
     false
 }
 
 priv fn notice_fragment(source: str, mut doc: Document, first: u64, start: u64, n: u64) -> bool {
     if !doc.layout || start + 2 >= n || !doc.rows[start + 1].blank || !notice_row(doc.rows[n - 1]) ||
-        !tail_fragment(line(source, doc.rows[n - 1])) { return false }
-    let text = line(source, doc.rows[start]).trim_view()
-    if text.len() > 320 || !template_notice(std.text.lower(text)) { return false }
+        !tail_fragment(row_line(source, doc.rows, n - 1)) { return false }
+    let text = trim_s(row_line(source, doc.rows, start))
+    if text.len() > 320 || !template_notice(lower_s(text)) { return false }
     for j in start + 1..n - 1 { if !doc.rows[j].blank || !notice_row(doc.rows[j]) { return false } }
     for j in first..n {
         doc.rows[j].kind = 3
@@ -561,7 +580,7 @@ priv fn positioned_notice(source: str, mut doc: Document, i: u64, n: u64, proof:
     let start = i
     while start < n && doc.rows[start].blank && notice_row(doc.rows[start]) { start += 1 }
     if start == n || !notice_row(doc.rows[start]) { return }
-    let lead = line(source, doc.rows[start]).trim_view()
+    let lead = trim_s(row_line(source, doc.rows, start))
     if proof == 0 && notice_fragment(source, mut doc, i, start, n) { return }
     let fields = proof == 0 && register_fields(lead)
     let explicit = proof == 0 && !fields && delimited_card(source, doc.rows.view_of(), i)
@@ -574,11 +593,11 @@ priv fn positioned_notice(source: str, mut doc: Document, i: u64, n: u64, proof:
     }
     while start < n && doc.rows[start].blank && notice_row(doc.rows[start]) { start += 1 }
     if start == n || !notice_row(doc.rows[start]) { return }
-    let heading = line(source, doc.rows[start]).trim_view()
-    let titled = heading.len() <= 100 && heading.ends_with(":") &&
-        word(DISCLAIMERHEADING_WORDS, heading[0..heading.len() - 1])
-    if !fields && !titled && !heading.starts_with("*") &&
-        ((!explicit && proof == 0) || heading.len() > 4096 || !notice_contains(std.text.lower(heading), THISMESSAGE, true)) { return }
+    let heading = trim_s(row_line(source, doc.rows, start))
+    let titled = heading.len() <= 100 && ends_byte(heading, ':') &&
+        word(DISCLAIMERHEADING_WORDS, sub_str(heading, 0, heading.len() - 1))
+    if !fields && !titled && !starts_byte(heading, '*') &&
+        ((!explicit && proof == 0) || heading.len() > 4096 || !notice_contains(lower_s(heading), THISMESSAGE, true)) { return }
     let content = if titled { start + 1 } else { start }
     if content >= n { return }
     let next = content
@@ -587,9 +606,9 @@ priv fn positioned_notice(source: str, mut doc: Document, i: u64, n: u64, proof:
         while end < n && notice_row(doc.rows[end]) && !doc.rows[end].blank { end += 1 }
         if end == next || doc.rows[end].start - doc.rows[content].start > 6000 { return }
         if explicit && end == n && end > next + 1 && doc.layout {
-            let fragment = line(source, doc.rows[end - 1]).trim_view()
+            let fragment = trim_s(row_line(source, doc.rows, end - 1))
             if !fragment.is_empty() && std.text.is_ascii_lower(fragment.byte(0)) && tail_fragment(fragment) &&
-                line(source, doc.rows[end - 2]).trim_view().ends_with(".") &&
+                ends_byte(trim_s(row_line(source, doc.rows, end - 2)), '.') &&
                 position_notice(notice_text(source, doc.rows.view_of(), next, end - 1)) &&
                 safe_disclaimer_rows(source, doc.rows.view_of(), next, end - 1) {
                 for j in i..end { doc.rows[j].kind = 3; doc.rows[j].proof = if j + 1 == end { 1 } else { 0 } }
@@ -601,7 +620,7 @@ priv fn positioned_notice(source: str, mut doc: Document, i: u64, n: u64, proof:
         next = end
         while next < n && notice_row(doc.rows[next]) && doc.rows[next].blank { next += 1 }
         if next == n || doc.rows[next].kind == 2 || doc.rows[next].intro != 0 ||
-            (doc.rows[next].kind == 3 && line(source, doc.rows[next]).trim_view() == "--") { break }
+            (doc.rows[next].kind == 3 && eq_bytes(trim_s(row_line(source, doc.rows, next)), "--")) { break }
     }
     for j in i..next {
         doc.rows[j].kind = 3
@@ -613,7 +632,7 @@ priv fn machine_reference(text: str) -> bool {
     if text.len() > 200 || !digit(text) { return false }
     let at = text.rfind(":") ?? return false
     if at == 0 || at > 120 { return false }
-    let value = text[at + 1..text.len()].trim().replace("\\_", "_")
+    let value = from_str(text, at + 1).trim().replace("\\_", "_")
     if value.len() < 12 || value.len() > 64 { return false }
     let letters = false
     let digits: u64 = 0
@@ -624,56 +643,56 @@ priv fn machine_reference(text: str) -> bool {
         else if c != '-' && c != '_' && c != '.' { return false }
     }
     if !letters || digits < 2 { return false }
-    let label = std.text.lower(text[0..at])
+    let label = lower_s(sub_str(text, 0, at))
     notice_contains(label, MESSAGEREFERENCE, true) && notice_contains(label, PRINTEDMAIL, false) &&
         !notice_contains(label, FIRSTPERSON, false) && !notice_request(label) && !notice_protected(label)
 }
 
 priv fn notice_place(text: str, registered: bool) -> bool {
-    if text.len() > 320 || text.contains("?") || text.contains("@") || text.contains(":") || authored(text) { return false }
-    let comma = text.find(", ") ?? return false
-    if !company(text[0..comma]) && (registered || !personal_name(text[0..comma])) { return false }
+    if text.len() > 320 || has_byte(text, '?') || has_byte(text, '@') || has_byte(text, ':') || authored(text) { return false }
+    let comma = find_bytes(text, ", ") ?? return false
+    if !company(sub_str(text, 0, comma)) && (registered || !personal_name(sub_str(text, 0, comma))) { return false }
     let next = text.find_from(", ", comma + 2) ?? return false
-    digit(text[comma + 2..next]) && digit(text[next + 2..text.len()]) && !notice_request(std.text.lower(text))
+    digit(sub_str(text, comma + 2, next)) && digit(from_str(text, next + 2)) && !notice_request(lower_s(text))
 }
 
 // A delivery explanation with a linked mailbox needs a company address and
 // two links on the sender's domain. A bare inline mention remains authored.
 priv fn shared_delivery(text: str, site: str, owner: str) -> bool {
-    if text.len() > 1400 || !text.contains("](mailto:") || text.contains("?") || !text.ends_with(")") ||
-        !site.starts_with("[") || !site.ends_with(")") { return false }
+    if text.len() > 1400 || !has_bytes(text, "](mailto:") || has_byte(text, '?') || !ends_byte(text, ')') ||
+        !starts_byte(site, '[') || !ends_byte(site, ')') { return false }
     let sender = owner_address(owner)
-    let at = sender.find("@") ?? return false
-    let domain = sender[at + 1..sender.len()]
+    let at = find_byte(sender, '@') ?? return false
+    let domain = from_str(sender, at + 1)
     let link = text.rfind("](") ?? return false
-    if !linked_site(site, domain) || !linked_site(text[link..text.len()], domain) { return false }
-    let lower = std.text.lower(text)
+    if !linked_site(site, domain) || !linked_site(from_str(text, link), domain) { return false }
+    let lower = lower_s(text)
     notice_contains(lower, AUTOMATEDNOTICE, true) && notice_contains(lower, REASONCLAUSE, false) &&
         !notice_request(lower) && !notice_contains(lower, CHANGEREQUEST, false) &&
         !notice_contains(lower, FIRSTPERSON, false)
 }
 
 priv fn service_notice(source: str, mut doc: Document, owner: str, first: u64, previous: u64, n: u64) -> bool {
-    let last = line(source, doc.rows[first]).trim_view()
+    let last = trim_s(row_line(source, doc.rows, first))
     if last.len() > 512 || previous == 0 { return false }
     let start = first
-    if last.contains(":") && machine_reference(last) {
-        if previous < 2 || !doc.rows[previous - 2].blank || !notice_place(line(source, doc.rows[previous - 1]).trim_view(), false) { return false }
+    if has_byte(last, ':') && machine_reference(last) {
+        if previous < 2 || !doc.rows[previous - 2].blank || !notice_place(trim_s(row_line(source, doc.rows, previous - 1)), false) { return false }
         start = previous - 1
-    } else if last.starts_with("[") && last.ends_with(")") && previous > 2 {
+    } else if starts_byte(last, '[') && ends_byte(last, ')') && previous > 2 {
         if !notice_row(doc.rows[previous - 2]) || !doc.rows[previous - 3].blank ||
-            !notice_place(line(source, doc.rows[previous - 2]).trim_view(), true) ||
-            !shared_delivery(line(source, doc.rows[previous - 1]).trim_view(), last, owner) { return false }
+            !notice_place(trim_s(row_line(source, doc.rows, previous - 2)), true) ||
+            !shared_delivery(trim_s(row_line(source, doc.rows, previous - 1)), last, owner) { return false }
         start = previous - 2
     } else {
-        if last.len() > 160 || !last.ends_with(".") || last.contains(",") || last.contains(". ") ||
-            last.contains(":") || last.contains(";") || last.contains("?") { return false }
-        let lower = std.text.lower(last)
+        if last.len() > 160 || !ends_byte(last, '.') || has_byte(last, ',') || has_bytes(last, ". ") ||
+            has_byte(last, ':') || has_byte(last, ';') || has_byte(last, '?') { return false }
+        let lower = lower_s(last)
         if !notice_contains(lower, AUTOMATEDNOTICE, true) || !notice_contains(lower, THISMESSAGE, true) ||
             !notice_contains(lower, MACHINEGENERATED, false) || notice_protected(lower) ||
             notice_contains(lower, FIRSTPERSON, false) || notice_contains(lower, NOTICEREQUESTS, false) { return false }
-        let lead = line(source, doc.rows[previous - 1]).trim_view()
-        if lead.ends_with(":") || lead.len() > 512 || notice_contains(std.text.lower(lead), EXAMPLEFRAMING, false) { return false }
+        let lead = trim_s(row_line(source, doc.rows, previous - 1))
+        if ends_byte(lead, ':') || lead.len() > 512 || notice_contains(lower_s(lead), EXAMPLEFRAMING, false) { return false }
     }
     for i in start..n { doc.rows[i].kind = 3; doc.rows[i].proof = 1 }
     true
@@ -691,19 +710,19 @@ priv fn fold_notices(source: str, mut doc: Document, owner: str) {
     let previous = notice_blank_start(doc.rows.view_of(), start)
     if previous == 0 { return }
     if previous < start && previous > 1 && notice_row(doc.rows[previous - 1]) {
-        let marker = line(source, doc.rows[previous - 1]).trim_view()
-        if marker.len() >= 3 && marker.len() <= 120 && (marker.starts_with("***") ||
-            marker.starts_with("---")) && marker.to_owned().trim_matches("*").trim_matches("-").is_empty() {
+        let marker = trim_s(row_line(source, doc.rows, previous - 1))
+        if marker.len() >= 3 && marker.len() <= 120 && (starts_bytes(marker, "***") ||
+            starts_bytes(marker, "---")) && marker.to_owned().trim_matches("*").trim_matches("-").is_empty() {
             start = previous - 1
             previous = notice_blank_start(doc.rows.view_of(), start)
             if previous == 0 { return }
         }
     }
     let prev = doc.rows[previous - 1]
-    let text = source[doc.rows[start].start..doc.rows[end].start].trim_view()
-    let opening = line(source, doc.rows[start]).trim_view()
+    let text = trim_s(sub_str(source, doc.rows[start].start, doc.rows[end].start))
+    let opening = trim_s(row_line(source, doc.rows, start))
     if prev.kind == 2 {
-        if text.len() <= 2500 && opening.starts_with("---") && opening.to_owned().trim_matches("-").is_empty() &&
+        if text.len() <= 2500 && starts_bytes(opening, "---") && opening.to_owned().trim_matches("-").is_empty() &&
             disclaimer_tail(notice_text(source, doc.rows.view_of(), start, end)) &&
             safe_disclaimer_rows(source, doc.rows.view_of(), start, end) {
             for j in start..n { doc.rows[j].kind = 3 }
@@ -711,14 +730,14 @@ priv fn fold_notices(source: str, mut doc: Document, owner: str) {
         return
     }
     if prev.kind == 3 {
-        let heading = if start + 1 < end && opening.len() <= 120 && notice_exact(std.text.lower(opening), PRIVACYHEADING) { start + 1 } else { start }
+        let heading = if start + 1 < end && opening.len() <= 120 && notice_exact(lower_s(opening), PRIVACYHEADING) { start + 1 } else { start }
         let kind = card_notice(notice_text(source, doc.rows.view_of(), heading, end), prev.proof)
         // A device line establishes no company identity for a short
         // confidentiality statement below it.
         if kind == 1 && prev.proof == 0 && mobile_line(line(source,prev)) { return }
         if kind == 1 && heading == start && prev.proof == 1 {
             let label = line(source, prev)
-            if label.len() <= 120 && notice_exact(std.text.lower(label), PRIVACYHEADING) &&
+            if label.len() <= 120 && notice_exact(lower_s(label), PRIVACYHEADING) &&
                 !court_evidence(source, doc.rows.view_of(), previous - 1) {
                 doc.rows[previous - 1].kind = 1
                 doc.rows[previous - 1].proof = 0
@@ -738,7 +757,7 @@ priv fn fold_notices(source: str, mut doc: Document, owner: str) {
     if mailing_tail(source, mut doc, start, previous, end) || attributed_notice(source, mut doc, start, previous, end) { return }
     if previous >= 3 && doc.rows[previous - 3].blank && opening.len() <= 256 {
         let closing = team_closing(source, doc.rows.view_of(), previous)
-        if closing < previous && notice_request(std.text.lower(opening)) {
+        if closing < previous && notice_request(lower_s(opening)) {
             for j in closing..previous { doc.rows[j].kind = 3; doc.rows[j].proof = 1 }
             return
         }
@@ -748,12 +767,12 @@ priv fn fold_notices(source: str, mut doc: Document, owner: str) {
     if address != 0 {
         first = notice_paragraph(doc.rows.view_of(), previous)
         if first == 0 || !doc.rows[first - 1].blank || source.len() - doc.rows[first].start > 8192 { return }
-        let notice = std.text.lower(source[doc.rows[first].start..doc.rows[previous].start].trim_view())
+        let notice = lower_s(trim_s(sub_str(source, doc.rows[first].start, doc.rows[previous].start)))
         if !subscription_notice(notice) { return }
         let heading = notice_blank_start(doc.rows.view_of(), first)
         if heading > 0 && notice_row(doc.rows[heading - 1]) {
-            let title = line(source, doc.rows[heading - 1])
-            if title.len() <= 160 && title.ends_with("?") && notice_contains(std.text.lower(title), WHYRECEIVED, true) { first = heading - 1 }
+            let title = row_line(source, doc.rows, heading - 1)
+            if title.len() <= 160 && ends_byte(title, '?') && notice_contains(lower_s(title), WHYRECEIVED, true) { first = heading - 1 }
         }
         doc.rows[start].boundary = address == 2
     } else {
@@ -1205,21 +1224,21 @@ priv fn service_contacts(source: str, mut doc: Document, end: u64) -> bool {
     while i > 0 && end-i < 12 {
         let row = doc.rows[i-1]
         if row.opaque || row.kind == 2 || row.intro != 0 || row.level != 0 || row.stop-row.start > 200 { return false }
-        let text = line(source,row).trim_view()
+        let text = trim_s(line(source,row))
         if telephone(text) && phone_label(text) { phone = true }
-        else if text.starts_with("www.") && !text.contains(" ") && !text.contains("/") { site = std.text.lower(text) }
+        else if starts_bytes(text, "www.") && !has_byte(text, ' ') && !has_byte(text, '/') { site = lower_s(text) }
         else { break }
         i -= 1
     }
     if !phone || site.is_empty() || i < 4 { return false }
     let company_row = i-1
     let title = company_row-1
-    let company_name = line(source,doc.rows[company_row]).trim_view()
-    if !company(company_name) || notice_request(std.text.lower(company_name)) || speech(company_name) { return false }
-    let brand = line(source,doc.rows[title]).trim_view()
+    let company_name = trim_s(line(source,doc.rows[company_row]))
+    if !company(company_name) || notice_request(lower_s(company_name)) || speech(company_name) { return false }
+    let brand = trim_s(line(source,doc.rows[title]))
     if !personal_name(brand) || brand.len() > 80 { return false }
-    let split = company_name.find(" ") ?? company_name.len()
-    if split >= 3 && site.contains(std.text.lower(company_name[0..split])) { return false }
+    let split = find_byte(company_name, ' ') ?? company_name.len()
+    if split >= 3 && site.contains(lower_s(sub_str(company_name, 0, split))) { return false }
     let before = notice_blank_start(doc.rows.view_of(),title)
     let start = before
     while start > 0 && before-start < 12 && !doc.rows[start-1].blank { start -= 1 }

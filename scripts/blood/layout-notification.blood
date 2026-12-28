@@ -48,17 +48,17 @@ test "counterexample a gap above the signature belongs to authored text" {
 // A bare site, a logo or a short tracking number can join an existing
 // notification but contributes no evidence by itself.
 priv fn notification_signal(v: str) -> u32 {
-    if v.is_empty() || v.len() > 4096 || v.starts_with(">") { return 0 }
+    if v.is_empty() || v.len() > 4096 || starts_byte(v, '>') { return 0 }
     if company_rule(v) { return 1 }
-    if inline_image(v) || ((web(v) || v.starts_with("www.")) && !v.contains(" ")) { return 2 }
-    if v.ends_with(":") || v.contains("?") || v.contains("？") { return 0 }
-    if company(v) && short_field(v,6) && !v.contains(":") && !v.contains("@") { return 4 }
+    if inline_image(v) || ((web(v) || starts_bytes(v, "www.")) && !has_byte(v, ' ')) { return 2 }
+    if ends_byte(v, ':') || has_byte(v, '?') || has_bytes(v, "？") { return 0 }
+    if company(v) && short_field(v,6) && !has_byte(v, ':') && !has_byte(v, '@') { return 4 }
     if postal_locality(v) || lf_street(v) { return 8 }
     if v.len() < 12 && !digit(v) { return 0 }
-    if v.contains("@") && !v.contains(" ") { return 0 }
+    if has_byte(v, '@') && !has_byte(v, ' ') { return 0 }
     if registration_clause(v) || notice(v) || layout_footer(v) { return 16 }
     if v.len() > 1024 { return 0 }
-    let lower = std.text.lower(v)
+    let lower = lower_s(v)
     if misdelivery(lower) && !notice_contains(lower,FIRSTPERSON,false) && !notice_contains(lower,EXAMPLEFRAMING,false) { return 16 }
     if legal_row(v) { return 32 }
     0
@@ -79,7 +79,7 @@ priv fn notification_block(source: str, mut doc: Document, first: u64, limit: u6
         let row = doc.rows[i]
         if row.blank { continue }
         if row.opaque || row.level > 0 { break }
-        let v = layout_text(source,row).trim_view()
+        let v = trim_s(layout_text(source,row))
         let signal = notification_signal(v)
         if signal == 0 { break }
         if signal == 1 {
@@ -99,27 +99,27 @@ priv fn notification_block(source: str, mut doc: Document, first: u64, limit: u6
     if evidence == 0 { return }
     let previous = layout_trim(doc.rows,first,top)
     if previous > first {
-        let v = layout_text(source,doc.rows[previous-1]).trim_view()
+        let v = trim_s(layout_text(source,doc.rows[previous-1]))
         if v.len() <= 240 && closing_kind(v) != 0 { top = previous-1 }
         else if personal_name(v) && line_features(v.to_owned(),previous-1).name_like {
             let at = layout_trim(doc.rows,first,previous-1)
-            if at > first && closing_kind(layout_text(source,doc.rows[at-1]).trim_view()) != 0 { top = at-1 }
+            if at > first && closing_kind(trim_s(layout_text(source,doc.rows[at-1]))) != 0 { top = at-1 }
         }
         if !ruled && top < previous { evidence |= 64 }
     }
     if (evidence & (evidence-1)) == 0 || (evidence == 12 && !ruled && !logo) { return }
     let above = layout_trim(doc.rows,first,top)
     if above > first {
-        let v = layout_text(source,doc.rows[above-1]).trim_view()
-        if v.ends_with(":") || v.ends_with("：") { return }
+        let v = trim_s(layout_text(source,doc.rows[above-1]))
+        if ends_byte(v, ':') || ends_bytes(v, "：") { return }
     }
     // A standalone final request can follow an automated block. A
     // policy link or an established footer paragraph stays with it.
     if !doc.nested_mail && end > top+1 && doc.rows[end-2].blank && limit == doc.rows.len()-1 {
-        let v = layout_text(source,doc.rows[end-1]).trim_view()
+        let v = trim_s(layout_text(source,doc.rows[end-1]))
         let reason = objection_reason(v)
-        if (reason == "request" || reason == "question" || reason == "postscript") &&
-            !v.contains("](") && !editorial_footer(std.text.lower(v),std.text.lower(visible_row(v))) { end -= 1 }
+        if (eq_bytes(reason, "request") || eq_bytes(reason, "question") || eq_bytes(reason, "postscript")) &&
+            !has_bytes(v, "](") && !editorial_footer(lower_s(v),lower_s(visible_row(v))) { end -= 1 }
     }
     // Keep distinct marks on either side of an already scored card,
     // even when both spans have the same kind of evidence.

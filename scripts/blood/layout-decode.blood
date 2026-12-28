@@ -39,7 +39,7 @@ priv struct LayoutRoute {
 }
 
 priv fn rule_bonus(f: LineFeatures) -> f64 {
-    if signature_delimiter(f.raw.trim_view()) { 3.0 } else if f.rule { 2.0 } else { 0.0 }
+    if signature_delimiter(trim_s(f.raw)) { 3.0 } else if f.rule { 2.0 } else { 0.0 }
 }
 
 priv fn decode_card(run: [LineFeatures], offset: u64, lines: [LayoutScore], loose: bool, above_forward: bool) -> LayoutRoute {
@@ -93,7 +93,7 @@ priv fn decode_card(run: [LineFeatures], offset: u64, lines: [LayoutScore], loos
 priv fn brief_reply(raw: str) -> bool {
     let second = false
     let size: u64 = 0
-    for ch in raw.trim_view().chars() {
+    for ch in trim_s(raw).chars() {
         if ch == 32 {
             if second && size != 0 { return false }
             second = true

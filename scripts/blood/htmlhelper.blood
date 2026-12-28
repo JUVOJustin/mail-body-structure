@@ -16,7 +16,7 @@ priv fn stored_html(source: str, links: bool) -> Projection {
         while j < rows.len()-1 && rows[j].blank { j += 1 }
         if j >= rows.len()-1 || rows[j].level > 0 { continue }
         if is_attribution(result.text,rows,j) || header_block(result.text,rows,j) is .Some(_) ||
-            quote_rule(line(result.text,rows[j]).trim_view()) { continue }
+            quote_rule(trim_s(line(result.text,rows[j]))) { continue }
         skip.push(at)
     }
     if skip.is_empty() { return result }
@@ -33,7 +33,7 @@ priv fn plain_alternative(source: str, markup: str) -> str {
         i -= 1
         let r = p.ranges[i]
         if r.kind != 3 || r.first+1 >= r.end || r.end >= rows.len() { continue }
-        return mark_text(source,p.text[rows[r.first+1].start..rows[r.end].start].clone())
+        return mark_text(source,sub_str(p.text, rows[r.first+1].start, rows[r.end].start).clone())
     }
     source.clone()
 }
@@ -41,31 +41,31 @@ priv fn plain_alternative(source: str, markup: str) -> str {
 priv fn html_helper(source: str, options: [u8], mut out: std.bytes.Bytes) {
     let args = std.json.Cursor.new(options)
     let op = args.str_or("helper","") ?? return
-    if op == "isSignatureElement" || op == "isTrailingSignature" {
-        let yes = if op == "isTrailingSignature" { starts_history(source) } else {
+    if eq_bytes(op, "isSignatureElement") || eq_bytes(op, "isTrailingSignature") {
+        let yes = if eq_bytes(op, "isTrailingSignature") { starts_history(source) } else {
             signature_attrs(source,args.str_or("id","") ?? "",args.str_or("smart","") ?? "")
         }
         out.push_str(if yes { "true" } else { "false" })
-    } else if op == "plainMailText" {
+    } else if eq_bytes(op, "plainMailText") {
         std.json.push_str(mut out, plain_alternative(source,args.str_or("html","") ?? ""))
-    } else if op == "htmlToText" {
+    } else if eq_bytes(op, "htmlToText") {
         let p = project_mode(source,"",false,true,[])
         std.json.push_str(mut out,p.text)
-    } else if op == "htmlMailText" {
+    } else if eq_bytes(op, "htmlMailText") {
         let p = stored_html(source,false)
         std.json.push_str(mut out,p.text)
-    } else if op == "htmlMailBody" || op == "htmlMailStructure" {
-        let structured = op == "htmlMailStructure"
+    } else if eq_bytes(op, "htmlMailBody") || eq_bytes(op, "htmlMailStructure") {
+        let structured = eq_bytes(op, "htmlMailStructure")
         let p = if structured { project_html(source,options) } else { stored_html(source,true) }
-        out.push_str("{\"mentions\":[")
+        out.push_bytes("{\"mentions\":[")
         out.push_str(p.links.mentions)
-        out.push_str("],\"text\":")
+        out.push_bytes("],\"text\":")
         std.json.push_str(mut out,p.text)
         if structured {
             if !p.ranges.is_empty() { analyze_html(mut p,options) }
-            out.push_str(",\"structure\":")
+            out.push_bytes(",\"structure\":")
             structure(p,mut out)
         }
-        out.push_str("}")
+        out.push_byte('}')
     }
 }

@@ -55,7 +55,7 @@ priv fn lf_limit(text: str) -> view str {
         if size > 2048 { break }
         at += c.len
     }
-    text[0..at]
+    sub_str(text, 0, at)
 }
 
 priv fn lf_lower(c: std.text.Char) -> bool { c == 0x00df || std.text.upper_char(c) != c }
@@ -82,9 +82,9 @@ priv fn lf_profiles(m: FeatureMarkup) -> bool {
         let host = lf_host(href)
         let dot = host.rfind(".") ?? return false
         if dot+3 > host.len() { return false }
-        let start = (host[0..dot].rfind(".") ?? dot)
+        let start = (sub_str(host, 0, dot).rfind(".") ?? dot)
         start = if start == dot { 0 } else { start+1 }
-        if !word(LAYOUTPROFILES_WORDS,host[start..dot]) { return false }
+        if !word(LAYOUTPROFILES_WORDS,sub_str(host, start, dot)) { return false }
         for i in dot+1..host.len() { if !std.text.is_ascii_alpha(host.byte(i)) { return false } }
     }
     true
@@ -114,27 +114,27 @@ priv fn lf_rule(text: str) -> bool {
 }
 
 priv fn lf_image_size(alt: str, target: str) -> bool {
-    if (try target.find("size=")) is .Ok(pos) {
+    if (try find_bytes(target, "size=")) is .Ok(pos) {
         let start = pos+5
         let split = target.find_from("x",start) ?? target.len()
         if split > start && split-start <= 5 && split < target.len() {
             let at = split+1
             while at < target.len() && std.text.is_ascii_digit(target.byte(at)) { at += 1 }
             if at > split+1 && at-split <= 6 && (at == target.len() || target.byte(at) == '"' || target.byte(at) == 32) {
-                let w = std.text.parse_u64(target[start..split]) ?? 0
-                let h = std.text.parse_u64(target[split+1..at]) ?? 0
+                let w = std.text.parse_u64(sub_str(target, start, split)) ?? 0
+                let h = std.text.parse_u64(sub_str(target, split+1, at)) ?? 0
                 if w > 0 { return w > 600 || h > 300 || w*h > 120000 }
             }
         }
     }
-    let label = alt.trim_view()
+    let label = trim_s(alt)
     if units(label) > 80 { return true }
     let dot = label.rfind(".") ?? label.len()
     if label.len()-dot >= 4 && label.len()-dot <= 5 {
         let alpha = for i in dot+1..label.len() { if !std.text.is_ascii_alpha(label.byte(i)) { break false } } else { true }
         if alpha { return true }
     }
-    !has_term(LOGOWORD_WORDS,std.text.lower(label))
+    !has_term(LOGOWORD_WORDS,lower_s(label))
 }
 
 priv struct FeatureMarkup {
@@ -153,27 +153,27 @@ priv fn lf_links(text: str, images: bool, mut m: FeatureMarkup) -> str {
         let pos = text.find_from(if images { "![" } else { "[" },at) ?? break
         let start = if images { pos+1 } else { pos }
         if plain_link(text,start) is .Some(part) {
-            let label = text[part.label..part.end]
+            let label = sub_str(text, part.label, part.end)
             let target = text[part.end+2..part.stop]
             if images {
                 m.images += 1
                 if lf_image_size(label,target) { m.large = true }
             } else {
-                let end = target.find(" \"") ?? target.len()
+                let end = find_bytes(target, " \"") ?? target.len()
                 let url = target[0..end].clone().trim_matches("<").trim_matches(">")
-                if url.contains(" ") || url.contains("<") || url.contains(">") { out.push_str(text[at..pos+1]); at = pos+1; continue }
+                if has_byte(url, ' ') || has_byte(url, '<') || has_byte(url, '>') { out.push_str(sub_str(text, at, pos+1)); at = pos+1; continue }
                 m.hrefs.push(url.clone())
             }
-            out.push_str(text[at..pos])
+            out.push_str(sub_str(text, at, pos))
             out.push_byte(32)
             if !images { out.push_str(label); out.push_byte(32) }
             at = part.stop+1
         } else {
-            out.push_str(text[at..start+1])
+            out.push_str(sub_str(text, at, start+1))
             at = start+1
         }
     }
-    out.push_str(text[at..text.len()])
+    out.push_str(from_str(text, at))
     out.to_str() ?? ""
 }
 
@@ -221,7 +221,7 @@ priv fn lf_strip(raw: str, mut m: FeatureMarkup) -> str {
         if at < raw.len() && raw.byte(at) == 32 { at += 1 }
     }
     // Already-normalized plain rows do not need a reconstruction buffer.
-    let clean = raw[at..raw.len()].trim_view()
+    let clean = trim_s(from_str(raw, at))
     let ordinary = true
     let spaced = false
     for i in 0..clean.len() {
@@ -231,16 +231,16 @@ priv fn lf_strip(raw: str, mut m: FeatureMarkup) -> str {
         spaced = c == 32
     }
     if ordinary { return clean.to_owned() }
-    let text = raw[at..raw.len()].trim_start_view().to_owned()
-    if text.contains("](") {
-        if text.contains("![") { text = lf_links(text,true,mut m) }
-        if text.contains("](") { text = lf_links(text,false,mut m) }
+    let text = from_str(raw, at).trim_start_view().to_owned()
+    if has_bytes(text, "](") {
+        if has_bytes(text, "![") { text = lf_links(text,true,mut m) }
+        if has_bytes(text, "](") { text = lf_links(text,false,mut m) }
     }
-    if text.contains("<") { text = lf_auto(text,mut m) }
-    if text.contains("&") {
+    if has_byte(text, '<') { text = lf_auto(text,mut m) }
+    if has_byte(text, '&') {
         text = text.replace("&lt;","<").replace("&gt;",">").replace("&quot;","\"").replace("&#39;","'").replace("&nbsp;"," ").replace("&amp;","&")
     }
-    if text.contains("\\") {
+    if has_byte(text, '\\') {
         let unescaped = ""
         let slash = false
         for c in text.chars() {
@@ -253,19 +253,19 @@ priv fn lf_strip(raw: str, mut m: FeatureMarkup) -> str {
         if slash { unescaped.push_byte(92) }
         text = move unescaped
     }
-    if text.starts_with("#") {
+    if starts_byte(text, '#') {
         let n: u64 = 0
         while n < text.len() && text.byte(n) == '#' { n += 1 }
-        if n <= 6 && n < text.len() && whitespace(text.byte(n)) { text = text[n..text.len()].trim() }
+        if n <= 6 && n < text.len() && whitespace(text.byte(n)) { text = from_str(text, n).trim() }
     }
     text = text.trim()
-    if text.len() >= 3 && (text.starts_with("*") || text.starts_with("_")) && (text.ends_with("*") || text.ends_with("_")) {
+    if text.len() >= 3 && (starts_byte(text, '*') || starts_byte(text, '_')) && (ends_byte(text, '*') || ends_byte(text, '_')) {
         let n: u64 = 1
         while n < text.len() && text.byte(n) == text.byte(0) { n += 1 }
         m.emphasized = n <= 3 && n+1 < text.len() && text.byte(n) != '*' && text.byte(n) != '_'
         if m.emphasized {
             let from = n+std.text.scalar_len(text.byte(n))
-            for ch in text[from..text.len()].chars() {
+            for ch in from_str(text, from).chars() {
                 if ch == 10 || ch == 13 || ch == 0x2028 || ch == 0x2029 { m.emphasized = false; break }
             }
         }
@@ -308,7 +308,7 @@ priv fn lf_word_count(text: str, mut f: LineFeatures, classify: bool) -> u64 {
         }
         count += 1
         if !classify { continue }
-        let token = text[start..i]
+        let token = sub_str(text, start, i)
         let size = units(token)
         if suspended { f.capital += 1 }
         else if lf_lower(initial) {
@@ -331,7 +331,7 @@ priv fn lf_word_count(text: str, mut f: LineFeatures, classify: bool) -> u64 {
 // A title is an abbreviation ending in a period, not a sentence end.
 // Dotted initialisms can be mixed case and contain multiple periods.
 priv fn lf_abbreviation(text: str, max_letters: u64, dotted: bool) -> bool {
-    if !text.ends_with(".") { return false }
+    if !ends_byte(text, '.') { return false }
     let pos = text.len()-1
     let parts: u64 = 0
     while pos > 0 {
@@ -345,7 +345,7 @@ priv fn lf_abbreviation(text: str, max_letters: u64, dotted: bool) -> bool {
             pos = prev
         }
         if pos == end || count > max_letters { return false }
-        if !dotted && pos > 0 && ".!?…。！？".contains(text[std.text.char_start_before(text,pos)..pos]) { return false }
+        if !dotted && pos > 0 && ".!?…。！？".contains(sub_str(text, std.text.char_start_before(text,pos), pos)) { return false }
         if parts == 0 && std.text.is_ascii_upper(text.byte(pos)) && (pos == 0 || !lf_ascii_word(text.byte(pos-1))) { return true }
         if !dotted { return false }
         parts += 1
@@ -357,9 +357,9 @@ priv fn lf_abbreviation(text: str, max_letters: u64, dotted: bool) -> bool {
 }
 
 priv fn lf_label(text: str) -> str {
-    let colon = text.find(": ") ?? text.find("： ") ?? return ""
+    let colon = find_bytes(text, ": ") ?? find_bytes(text, "： ") ?? return ""
     if colon == 0 || colon > 100 || !std.text.is_alphabetic(std.text.decode_char(text,0).c) { return "" }
-    let label = text[0..colon].trim_view()
+    let label = trim_s(sub_str(text, 0, colon))
     if units(label) > 25 { return "" }
     let spaces: u64 = 0
     for ch in label.chars() {
@@ -376,12 +376,12 @@ priv fn lf_punctuation(text: str, rest: str, mut f: LineFeatures) -> u64 {
         if !"\"”»“’')]".contains(text[prev..end]) { break }
         end = prev
     }
-    let v = text[0..end]
-    f.question = rest.contains("?") || rest.contains("？") || rest.contains("؟")
-    f.exclamation = rest.contains("!") || rest.contains("！")
-    f.ends_sentence = end > 0 && ".!?…。！？؟".contains(v[std.text.char_start_before(v,end)..end]) && !lf_abbreviation(v,4,true)
-    f.ends_colon = v.ends_with(":") || v.ends_with("：")
-    f.ends_comma = v.ends_with(",") || v.ends_with("،") || v.ends_with("，")
+    let v = sub_str(text, 0, end)
+    f.question = has_byte(rest, '?') || has_bytes(rest, "？") || has_bytes(rest, "؟")
+    f.exclamation = has_byte(rest, '!') || has_bytes(rest, "！")
+    f.ends_sentence = end > 0 && ".!?…。！？؟".contains(sub_str(v, std.text.char_start_before(v,end), end)) && !lf_abbreviation(v,4,true)
+    f.ends_colon = ends_byte(v, ':') || ends_bytes(v, "：")
+    f.ends_comma = ends_byte(v, ',') || ends_bytes(v, "،") || ends_bytes(v, "，")
     if end > 1 {
         for i in 0..end-1 { if text.byte(i) == ',' || text.byte(i) == ';' { f.commas += 1 } }
     }
@@ -415,27 +415,27 @@ priv fn lf_forms(text: str, end: str, mut f: LineFeatures) {
         f.name_like = false
         return
     }
-    let plain = end.is_empty() || !".!?…。！？".contains(end[std.text.char_start_before(end,end.len())..end.len()]) || lf_abbreviation(end,6,false)
+    let plain = end.is_empty() || !".!?…。！？".contains(from_str(end, std.text.char_start_before(end,end.len()))) || lf_abbreviation(end,6,false)
     f.name_like = f.name_like && plain && f.digits == 0 && f.chars <= 48 && !f.question && !f.exclamation && !f.ends_colon &&
-        (!text.contains("|") || (f.cells == 2 && text.contains(" | "))) &&
-        (!text.contains("/") || (f.cells == 2 && text.contains(" // ")))
+        (!has_byte(text, '|') || (f.cells == 2 && has_bytes(text, " | "))) &&
+        (!has_byte(text, '/') || (f.cells == 2 && has_bytes(text, " // ")))
     f.title_like = !f.question && !f.exclamation && !f.ends_colon && !f.ends_sentence &&
         f.words >= 1 && f.words <= 9 && f.chars <= 90 && f.short_lower <= 2 &&
         (2*f.lower <= f.words || f.emphasized || f.cells > 1)
     f.closing_form = f.digits == 0 && f.label.is_empty() && f.words >= 1 && f.words <= 6 && f.chars <= 48 &&
-        !f.question && !f.ends_colon && f.cells <= 1 && !end.ends_with(".") && !end.ends_with("…")
+        !f.question && !f.ends_colon && f.cells <= 1 && !ends_byte(end, '.') && !ends_bytes(end, "…")
 }
 
 priv fn lf_legal(text: str) -> str {
-    let dot = text.find(".") ?? return text.clone()
-    if dot+1 >= text.len() || !text[dot+1..text.len()].contains(".") || units(text) > 160 { return text.clone() }
+    let dot = find_byte(text, '.') ?? return text.clone()
+    if dot+1 >= text.len() || !has_byte(from_str(text, dot+1), '.') || units(text) > 160 { return text.clone() }
     let out = ""
     let i: u64 = 0
     while i < text.len() {
         let end = text.find_from(" ",i) ?? text.len()
         let stop = end
         let hit = false
-        if text[i..end].contains(".") {
+        if has_byte(sub_str(text, i, end), '.') {
             let from = i
             while from < end && (text.byte(from) == 40 || text.byte(from) == 91 || text.byte(from) == 123 ||
                 text.byte(from) == 34 || text.byte(from) == 39) { from += 1 }
@@ -446,15 +446,15 @@ priv fn lf_legal(text: str) -> str {
                 let trim = b
                 while trim > a && (text.byte(trim-1) == 41 || text.byte(trim-1) == 93 || text.byte(trim-1) == 125 ||
                     text.byte(trim-1) == 34 || text.byte(trim-1) == 39 || text.byte(trim-1) == 44 || text.byte(trim-1) == 59) { trim -= 1 }
-                candidate.push(text[a..trim])
-                if candidate.ends_with(".") && word(LAYOUTFORMS_WORDS,candidate) { hit = true; stop = b; break }
+                candidate.push(sub_str(text, a, trim))
+                if ends_byte(candidate, '.') && word(LAYOUTFORMS_WORDS,candidate) { hit = true; stop = b; break }
                 if b == text.len() || candidate.len() > 10 { break }
                 a = b+1
                 b = text.find_from(" ",a) ?? text.len()
             }
         }
         if !out.is_empty() { out.push(" ") }
-        if hit { out.push("ABBR") } else { out.push(text[i..end]) }
+        if hit { out.push("ABBR") } else { out.push(sub_str(text, i, end)) }
         i = stop+1
     }
     out
@@ -471,8 +471,8 @@ priv fn lf_push(mut items: Vec<str>, value: str) {
 
 priv fn lf_host(s: str) -> str {
     let v = std.text.lower(s)
-    let at: u64 = if v.starts_with("https://") { 8 } else if v.starts_with("http://") { 7 } else { 0 }
-    if v[at..v.len()].starts_with("www.") { at += 4 }
+    let at: u64 = if starts_bytes(v, "https://") { 8 } else if starts_bytes(v, "http://") { 7 } else { 0 }
+    if starts_bytes(v[at..v.len()], "www.") { at += 4 }
     let i = at
     while i < v.len() {
         let c = v.byte(i)
@@ -515,13 +515,13 @@ priv fn lf_mail(text: str, mut f: LineFeatures) -> str {
             if end == text.len() || text.byte(end) != '.' { break }
         }
         if segments < 2 { continue }
-        lf_push(mut f.mailboxes,std.text.lower(text[start..end]))
-        out.push_str(text[pos..start])
+        lf_push(mut f.mailboxes,lower_s(sub_str(text, start, end)))
+        out.push_str(sub_str(text, pos, start))
         out.push_str(LF_TARGET)
         pos = end
         at = end
     }
-    out.push_str(text[pos..text.len()])
+    out.push_str(from_str(text, pos))
     out.to_str() ?? ""
 }
 
@@ -567,27 +567,27 @@ priv fn lf_urls(text: str, mut f: LineFeatures) -> str {
     while i < text.len() {
         let c = lower.byte(i)
         if c != 'h' && c != 'w' { i += 1; continue }
-        let part = lower[i..lower.len()].trim_start_view()
-        let prefix: u64 = if part.starts_with("www.") { 4 } else if part.starts_with("http://") { 7 }
-            else if part.starts_with("https://") { 8 } else { i += 1; continue }
+        let part = from_str(lower, i).trim_start_view()
+        let prefix: u64 = if starts_bytes(part, "www.") { 4 } else if starts_bytes(part, "http://") { 7 }
+            else if starts_bytes(part, "https://") { 8 } else { i += 1; continue }
         let stop = lf_url_stop(text,i+prefix)
         if stop == i+prefix { i += 1; continue }
-        lf_push(mut f.hosts,lf_host(text[i..stop]))
-        out.push_str(text[pos..i])
+        lf_push(mut f.hosts,lf_host(sub_str(text, i, stop)))
+        out.push_str(sub_str(text, pos, i))
         out.push_str(LF_TARGET)
         pos = stop
         i = stop
     }
     if pos == 0 { return text.clone() }
-    out.push_str(text[pos..text.len()])
+    out.push_str(from_str(text, pos))
     out.to_str() ?? ""
 }
 
 priv fn lf_sites(text: str, mut f: LineFeatures) -> str {
-    let row = if text.contains("://") || text.contains("www.") || text.contains("W") {
+    let row = if has_bytes(text, "://") || text.contains("www.") || text.contains("W") {
         lf_urls(text,mut f)
     } else { text.clone() }
-    let dot = row.find(".") ?? return row
+    let dot = find_byte(row, '.') ?? return row
     if dot+1 >= row.len() { return row }
     let out = std.bytes.Bytes.with_capacity(row.len())
     let pos: u64 = 0
@@ -601,14 +601,14 @@ priv fn lf_sites(text: str, mut f: LineFeatures) -> str {
         }
         let end = lf_site_end(row,i)
         if end == i { i += c.len; continue }
-        lf_push(mut f.hosts,lf_host(row[i..end]))
-        out.push_str(row[pos..i])
+        lf_push(mut f.hosts,lf_host(sub_str(row, i, end)))
+        out.push_str(sub_str(row, pos, i))
         out.push_str(LF_TARGET)
         pos = end
         i = end
     }
     if pos == 0 { return row }
-    out.push_str(row[pos..row.len()])
+    out.push_str(from_str(row, pos))
     out.to_str() ?? ""
 }
 
@@ -644,12 +644,12 @@ priv fn lf_stamps(text: str) -> str {
         if !std.text.is_ascii_digit(text.byte(i)) { i += 1; continue }
         let end = lf_stamp_end(text,i)
         if end == i { i = lf_digits_end(text,i); continue }
-        out.push_str(text[pos..i])
+        out.push_str(sub_str(text, pos, i))
         out.push_str(LF_STAMP)
         pos = end
         i = end
     }
-    out.push_str(text[pos..text.len()])
+    out.push_str(from_str(text, pos))
     out.to_str() ?? ""
 }
 
@@ -710,28 +710,28 @@ priv fn lf_phones(text: str,mut phones: u64) -> str {
         if stop-start < 7 || (c.c == 40 && stop-start < 9) { continue }
         i = stop
         if count < 7 || count > 15 { continue }
-        if c.c != 43 && c.c != 40 && !lf_dial(text[0..start]) { continue }
+        if c.c != 43 && c.c != 40 && !lf_dial(sub_str(text, 0, start)) { continue }
         phones += 1
-        out.push_str(text[pos..start])
+        out.push_str(sub_str(text, pos, start))
         out.push_str(LF_TARGET)
         pos = stop
     }
-    out.push_str(text[pos..text.len()])
+    out.push_str(from_str(text, pos))
     out.to_str() ?? ""
 }
 
 priv fn lf_targets(text: str, hrefs: [str], mut phones: u64, mut f: LineFeatures) -> str {
     for href in hrefs {
         let v = std.text.lower(href)
-        if v.starts_with("mailto:") {
-            let end = std.num.min(v.find("?") ?? v.len(),v.find("#") ?? v.len())
+        if starts_bytes(v, "mailto:") {
+            let end = std.num.min(find_byte(v, '?') ?? v.len(),find_byte(v, '#') ?? v.len())
             lf_push(mut f.mailboxes,v[7..end].clone())
-        } else if v.starts_with("tel:") { f.phones += 1 }
+        } else if starts_bytes(v, "tel:") { f.phones += 1 }
         else if web(v) { lf_push(mut f.hosts,lf_host(href)) }
     }
-    let result = if text.contains("@") { lf_mail(text,mut f) } else { text.clone() }
-    if (try result.find(".")) is .Ok(dot) {
-        if dot+1 < result.len() || result.contains("://") { result = lf_sites(result,mut f) }
+    let result = if has_byte(text, '@') { lf_mail(text,mut f) } else { text.clone() }
+    if (try find_byte(result, '.')) is .Ok(dot) {
+        if dot+1 < result.len() || has_bytes(result, "://") { result = lf_sites(result,mut f) }
     }
     if f.digits > 0 {
         result = lf_phones(lf_stamps(result),mut phones)
@@ -741,8 +741,8 @@ priv fn lf_targets(text: str, hrefs: [str], mut phones: u64, mut f: LineFeatures
 }
 priv fn lf_postal(v: str) -> bool {
     if v.len() < 6 || v.len() > 320 || units(v) > 80 { return false }
-    if v.starts_with("〒") {
-        let code = v[3..v.len()].trim_start_view()
+    if starts_bytes(v, "〒") {
+        let code = from_str(v, 3).trim_start_view()
         let end = lf_digits_end(code,0)
         if end == 7 { return end == code.len() || code.byte(end) == 32 }
         if end != 3 || end >= code.len() || code.byte(end) != 45 { return false }
@@ -761,7 +761,7 @@ priv fn lf_postal(v: str) -> bool {
         if end+3 >= v.len() || !std.text.is_ascii_upper(v.byte(end)) || !std.text.is_ascii_upper(v.byte(end+1)) || v.byte(end+2) != 32 { return false }
         end += 2
     }
-    let city = v[end+1..v.len()]
+    let city = from_str(v, end+1)
     if !lf_upper(std.text.decode_char(city,0).c) { return false }
     // A hyphen joins words only when it has text on both sides. A slash
     // starts a new locality, and cannot end the address by itself.
@@ -791,7 +791,7 @@ priv fn lf_postal(v: str) -> bool {
 }
 
 priv fn lf_street(v: str) -> bool {
-    if v.is_empty() || !digit(v) || v.contains(":") || v.contains("+") || v.contains("@") || v.contains(",") { return false }
+    if v.is_empty() || !digit(v) || has_byte(v, ':') || has_byte(v, '+') || has_byte(v, '@') || has_byte(v, ',') { return false }
     let first_digit = std.text.is_ascii_digit(v.byte(0))
     let words: u64 = 0
     let numbers: u64 = 0
@@ -822,15 +822,15 @@ priv fn lf_cells(text: str, rest: str, mut f: LineFeatures) {
     let boundary = false
     let wordy = false
     if f.digits == 0 && f.mailboxes.is_empty() && f.hosts.is_empty() && f.phones == 0 &&
-        !text.contains(".") && !text.contains("|") && !text.contains("//") && !text.contains(" - ") &&
-        !text.contains(" l ") && text.len() == f.chars {
+        !has_byte(text, '.') && !has_byte(text, '|') && !has_bytes(text, "//") && !text.contains(" - ") &&
+        !has_bytes(text, " l ") && text.len() == f.chars {
         f.cells = if rest.is_empty() { 0 } else { 1 }
         f.residue_words = f.words
         return
     }
     let row = rest.clone()
-    if (try row.find(" l ")) is .Ok(at) {
-        if row[at+3..row.len()].contains(" l ") { row = row.replace(" l "," | ") }
+    if (try find_bytes(row, " l ")) is .Ok(at) {
+        if has_bytes(from_str(row, at+3), " l ") { row = row.replace(" l "," | ") }
     }
     for sep in [" | "," │ "," ｜ "," · "," • "," ‣ "," ▪ "," ● "," // "," – "," — "," - ","   "] {
         if row.contains(sep) { row = row.replace(sep,"\t") }
@@ -838,24 +838,24 @@ priv fn lf_cells(text: str, rest: str, mut f: LineFeatures) {
     let location = false
     let road = false
     for cell in row.split("\t") {
-        let v = cell.trim_view()
+        let v = trim_s(cell)
         if v.is_empty() { continue }
         f.cells += 1
         let words = lf_word_count(v,mut f,false)
         f.residue_words += words
-        if v.contains("\u{e000}") { boundary = true; if words > 2 { wordy = true } }
+        if has_bytes(v, "\u{e000}") { boundary = true; if words > 2 { wordy = true } }
         else if words > 4 { wordy = true }
-        if f.digits > 0 && !v.contains("\u{e000}") {
+        if f.digits > 0 && !has_bytes(v, "\u{e000}") {
             if lf_postal(v) { location = true }
             if lf_street(v) { road = true }
         }
     }
     if f.digits > 0 {
-        let plain = if text.ends_with(",") || text.ends_with(";") { text[0..text.len()-1].clone() } else { text.clone() }
-        if plain.contains(", ") {
-            let pos = plain.find(", ") ?? 0
-            let suffix = plain[pos+2..plain.len()]
-            if lf_postal(suffix) { location = true; if lf_street(plain[0..pos]) { road = true } }
+        let plain = if ends_byte(text, ',') || ends_byte(text, ';') { text[0..text.len()-1].clone() } else { text.clone() }
+        if has_bytes(plain, ", ") {
+            let pos = find_bytes(plain, ", ") ?? 0
+            let suffix = from_str(plain, pos+2)
+            if lf_postal(suffix) { location = true; if lf_street(sub_str(plain, 0, pos)) { road = true } }
             if !f.ends_sentence && f.words <= 10 {
                 for part in plain.split(", ") { if lf_postal(part) { location = true; break } }
             }
@@ -889,7 +889,7 @@ priv fn line_features(text: str, index: u64) -> LineFeatures {
     f.large_image = markup.large && !lf_profiles(markup)
     lf_cells(plain,rest,mut f)
     f.link_only = (!markup.hrefs.is_empty() || markup.images > 0) && f.residue_words == 0 && phones == 0
-    lf_forms(plain,plain[0..ending],mut f)
+    lf_forms(plain,sub_str(plain, 0, ending),mut f)
     f.text = plain.clone()
     let prose = lf_prose(f)
     f.prose = prose

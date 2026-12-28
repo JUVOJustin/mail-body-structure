@@ -24,7 +24,7 @@ test "counterexample a ruled boundary closes the deeper quoted mail" {
 // Match the normalized text used for quote depth. A presentation-only row
 // has no text to resume the parent, but a formatting rule is significant.
 priv fn history_gap(source: str, row: Row) -> bool {
-    let v = line(source, row).trim_view()
+    let v = trim_s(line(source, row))
     if v.is_empty() { return true }
     let first = v.byte(0)
     if row.opaque || (first != 96 && first != 42 && first != 95) { return false }

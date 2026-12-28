@@ -42,9 +42,9 @@ priv fn opening(prior: std.json.Cursor) -> Opening {
         if stop < end && (stop+1 >= end || (raw[stop+1] != 'n' && raw[stop+1] != 'r')) { return Opening {} }
         let row = std.text.from_utf8_slice(raw[at..stop]) ?? return Opening {}
         at = stop+2
-        let v = row.trim_view()
+        let v = trim_s(row)
         if v.is_empty() { continue }
-        if v.starts_with(">") { return Opening {} }
+        if starts_byte(v, '>') { return Opening {} }
         let key = opening_key(v)
         if key == 0 { return Opening {} }
         if first != 0 { return Opening { first, second: key } }
@@ -62,16 +62,16 @@ priv fn prepare_context(options: [u8], mut dest: [u8]) -> u32 {
     let messages = index.field("messages") ?? return 0
     if !((messages.kind() ?? return 0) is .Array) { return 0 }
     let out = std.bytes.Bytes.with_capacity(128 + RECORD_BYTES * std.num.min(at,2048))
-    out.push_str("{\"thread\":{\"at\":")
+    out.push_bytes("{\"thread\":{\"at\":")
     out.push_u64(at)
     prop(mut out,"from",thread.str_or("from","") ?? "")
     out.push_byte(125)
     let fields = raw
     while (fields.next_field() ?? return 0) is .Some(field) {
         if std.json.key_eq(field.key_raw,"thread") { continue }
-        out.push_str(",\"")
+        out.push_bytes(",\"")
         out.push_bytes(field.key_raw)
-        out.push_str("\":")
+        out.push_bytes("\":")
         out.push_bytes(field.value.raw() ?? return 0)
     }
     out.push_byte(125)
@@ -135,7 +135,7 @@ priv fn opening_filter(source: str, doc: Document, raw: [u8], table: [u8], at: u
     for i in h.body..n {
         let row = doc.rows[i]
         if row.blank { continue }
-        let key = opening_key(line(source,row).trim_view())
+        let key = opening_key(trim_s(line(source,row)))
         if key == 0 { return false }
         let _ = keys.insert(key)
     }

@@ -6,9 +6,9 @@ priv fn corroborated_channel(source: str, rows: [Row], first: u64, end: u64, own
     let domain = organization_domain(owner_address(owner))
     for i in first..end {
         if rows[i].blank { continue }
-        let v = line(source,rows[i]).trim_view()
+        let v = trim_s(line(source,rows[i]))
         if (website && (company(v) || team_label(v))) || lf_street(v) || postal_locality(v) { return true }
-        if !domain.is_empty() && (web(v) || v.starts_with("www.")) && on_domain(lf_host(v),domain) { return true }
+        if !domain.is_empty() && (web(v) || starts_bytes(v, "www.")) && on_domain(lf_host(v),domain) { return true }
     }
     false
 }

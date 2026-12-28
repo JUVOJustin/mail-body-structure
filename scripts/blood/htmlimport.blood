@@ -84,10 +84,10 @@ priv fn decoration_flags(value: str) -> u32 {
 }
 
 priv fn declaration_value(part: str) -> view str from { part } {
-    let v = part.trim_view()
-    if v.ends_with("!important") {
-        let short: view str = v[0..v.len()-10]
-        return short.trim_view()
+    let v = trim_s(part)
+    if ends_bytes(v, "!important") {
+        let short: view str = sub_str(v, 0, v.len()-10)
+        return trim_s(short)
     }
     v
 }
@@ -97,16 +97,16 @@ priv fn inline_style(css: str) -> InlineStyle {
     let pos: u64 = 0
     while pos < css.len() {
         let end = css.find_from(";",pos) ?? css.len()
-        let part = css[pos..end]
+        let part = sub_str(css, pos, end)
         pos = end+1
-        let sep = part.find(":") ?? continue
-        let value = declaration_value(part[sep+1..part.len()])
-        match part[0..sep].trim_view() {
-            "visibility" => result.invisible = value == "hidden" || value == "collapse"
-            "mso-hide" => result.mso = value == "all"
-            "display" => { result.display = !value.is_empty(); result.none = value == "none" }
-            "font-weight" => result.bold = value == "bold" || value == "bolder" || value == "600" || value == "700" || value == "800" || value == "900"
-            "font-style" => result.italic = value == "italic" || value == "oblique"
+        let sep = find_byte(part, ':') ?? continue
+        let value = declaration_value(from_str(part, sep+1))
+        match trim_s(sub_str(part, 0, sep)) {
+            "visibility" => result.invisible = eq_bytes(value, "hidden") || eq_bytes(value, "collapse")
+            "mso-hide" => result.mso = eq_bytes(value, "all")
+            "display" => { result.display = !value.is_empty(); result.none = eq_bytes(value, "none") }
+            "font-weight" => result.bold = eq_bytes(value, "bold") || eq_bytes(value, "bolder") || eq_bytes(value, "600") || eq_bytes(value, "700") || eq_bytes(value, "800") || eq_bytes(value, "900")
+            "font-style" => result.italic = eq_bytes(value, "italic") || eq_bytes(value, "oblique")
             "text-decoration-line" => { result.explicit_line = !value.is_empty(); result.line = decoration_flags(value) }
             "text-decoration" => result.shorthand = decoration_flags(value)
             _ => {}
@@ -120,10 +120,10 @@ priv fn css_value(css: str, key: str) -> str {
     let pos: u64 = 0
     while pos < css.len() {
         let end = css.find_from(";",pos) ?? css.len()
-        let part = css[pos..end]
+        let part = sub_str(css, pos, end)
         pos = end+1
-        let sep = part.find(":") ?? continue
-        if part[0..sep].trim_view() == key { result = declaration_value(part[sep+1..part.len()]).to_owned() }
+        let sep = find_byte(part, ':') ?? continue
+        if trim_s(sub_str(part, 0, sep)) == key { result = declaration_value(from_str(part, sep+1)).to_owned() }
     }
     result
 }
@@ -187,8 +187,8 @@ priv fn html_pop(mut nodes: Vec<Imported>, mut frames: Vec<HtmlFrame>, keep: u64
 }
 
 priv fn html_name(src: str, frame: HtmlFrame, tag: str) -> bool {
-    if frame.implied { return tag == "tbody" }
-    std.text.eq_ignore_ascii_case(src[frame.first..frame.attrs], tag)
+    if frame.implied { return eq_bytes(tag, "tbody") }
+    std.text.eq_ignore_ascii_case(sub_str(src, frame.first, frame.attrs), tag)
 }
 
 priv fn auto_end(src: str, frames: [HtmlFrame], tag: str) -> u64 {
@@ -198,7 +198,7 @@ priv fn auto_end(src: str, frames: [HtmlFrame], tag: str) -> u64 {
     while k > 1 && frames.len()-k < 64 {
         k -= 1
         let frame = frames[k]
-        let action = if frame.implied { auto_action(kind,"tbody") } else { auto_action(kind,src[frame.first..frame.attrs]) }
+        let action = if frame.implied { auto_action(kind,"tbody") } else { auto_action(kind,sub_str(src, frame.first, frame.attrs)) }
         if action == 1 { return k }
         if action == 2 { break }
     }
@@ -207,9 +207,9 @@ priv fn auto_end(src: str, frames: [HtmlFrame], tag: str) -> u64 {
 
 priv fn html_append(mut nodes: Vec<Imported>, move value: str, frame: HtmlFrame, decode: bool) {
     if frame.hidden || value.is_empty() { return }
-    if decode && value.contains("&") { value = html.decode_entities(value) }
+    if decode && has_byte(value, '&') { value = html.decode_entities(value) }
     if frame.pre {
-        if value.contains("\r") { value = value.replace("\r\n","\n").replace("\r","\n") }
+        if has_byte(value, '\r') { value = value.replace("\r\n","\n").replace("\r","\n") }
     } else if collapsed_spaces(value) is .Some(folded) { value = folded }
     nodes.push(Imported { value, parent: frame.node, after: nodes.len() + 1, marks: frame.marks, literal: frame.literal })
 }
@@ -220,7 +220,7 @@ priv fn html_append(mut nodes: Vec<Imported>, move value: str, frame: HtmlFrame,
 priv fn import_parent(mut frames: Vec<HtmlFrame>, tag: str, attrs: str) -> HtmlFrame {
     let i = frames.len()-1
     if !htmltokens.in_foreign(frames[i].space) { return frames[i] }
-    let styled = tag == "font" && (htmltokens.attribute(attrs,"color").is_some() ||
+    let styled = eq_bytes(tag, "font") && (htmltokens.attribute(attrs,"color").is_some() ||
         htmltokens.attribute(attrs,"face").is_some() || htmltokens.attribute(attrs,"size").is_some())
     if htmltokens.exits_foreign(tag,styled) {
         while i > 0 && htmltokens.in_foreign(frames[i].space) {
@@ -240,9 +240,9 @@ priv fn import_open(src: str, raw: str, first: u64, pos: u64, end: u64,
     frame.implied = false
     frame.first = first
     frame.attrs = pos
-    let attrs = src[pos..end]
-    if htmltokens.in_foreign(parent.space) || (!parent.hidden && (raw == "svg" || raw == "math")) {
-        let encoded = raw == "annotation-xml" && htmltokens.html_encoding(attr(attrs,"encoding"))
+    let attrs = sub_str(src, pos, end)
+    if htmltokens.in_foreign(parent.space) || (!parent.hidden && (eq_bytes(raw, "svg") || eq_bytes(raw, "math"))) {
+        let encoded = eq_bytes(raw, "annotation-xml") && htmltokens.html_encoding(attr(attrs,"encoding"))
         frame.space = htmltokens.child_space(parent.space,raw,encoded)
     }
     frame.hidden = frame.hidden || html_omit(raw)
@@ -255,18 +255,18 @@ priv fn import_open(src: str, raw: str, first: u64, pos: u64, end: u64,
     if !frame.hidden {
         let tag = html_tag(raw)
         if !attrs.is_empty() && signature_marker(attrs, attr(attrs,"class"), attr(attrs,"id")) {
-            if raw == "table" {
+            if eq_bytes(raw, "table") {
                 let section = nodes.len()
                 nodes.push(Imported { tag: "signature", parent: frame.node })
                 frame.node = section
             } else { tag = "signature" }
         }
-        frame.pre = frame.pre || tag == "pre"
-        frame.literal = frame.literal || frame.pre || tag == "code"
+        frame.pre = frame.pre || eq_bytes(tag, "pre")
+        frame.literal = frame.literal || frame.pre || eq_bytes(tag, "code")
         frame.marks = html_styles(css,tag,frame.marks)
         if !tag.is_empty() {
             let index = nodes.len()
-            if tag == "a" { frame.anchor = index }
+            if eq_bytes(tag, "a") { frame.anchor = index }
             nodes.push(Imported { tag, attrs: pos, end, parent: frame.node, after: index+1, literal: frame.literal })
             frame.node = index
         }
@@ -301,7 +301,7 @@ priv fn token_import(src: str) -> Vec<Imported> {
                 if html_name(src, frames[k], raw) { html_pop(mut nodes, mut frames, k); found = true; break }
             }
             if !found { budget -= std.num.min(budget,frames.len()-k) }
-            if !found && raw == "p" && !frames[frames.len()-1].hidden {
+            if !found && eq_bytes(raw, "p") && !frames[frames.len()-1].hidden {
                 nodes.push(Imported { tag: "p", parent: frames[frames.len()-1].node, after: nodes.len()+1 })
             }
             continue
@@ -319,7 +319,7 @@ priv fn token_import(src: str) -> Vec<Imported> {
         }
         let frame = import_parent(mut frames,raw,src[pos..end])
         if resume != 0 { frame.marks = resume }
-        if raw == "tr" && !frame.hidden && nodes[frame.node].tag == "table" {
+        if eq_bytes(raw, "tr") && !frame.hidden && eq_bytes(nodes[frame.node].tag, "table") {
             let rowgroup = nodes.len()
             nodes.push(Imported { tag: "tbody", parent: frame.node })
             frame.node = rowgroup
@@ -327,7 +327,7 @@ priv fn token_import(src: str) -> Vec<Imported> {
             frames.push(frame)
         }
         frame = import_open(src,raw,first,pos,end,frame,mut nodes)
-        if raw == "pre" && !frame.hidden { skip_first_newline(mut cursor,src) }
+        if eq_bytes(raw, "pre") && !frame.hidden { skip_first_newline(mut cursor,src) }
         if !html_void(raw) && !(t.kind == htmltokens.EMPTY && frame.space != .Html) { frames.push(frame) }
     }
     html_pop(mut nodes, mut frames, 1)

@@ -19,9 +19,22 @@ const root = pathUtils.resolve(
 
 mkdirSync(root, { recursive: true });
 
+const forbiddenMdRenderer =
+  /\bmd\.(?:to_html(?:_with)?|to_ansi|HtmlStream|Renderer\.(?:html|ansi))\b/u;
+
 const sources = readdirSync(".")
   .filter((file) => file.endsWith(".blood") || file === "package.lock")
-  .map((file) => [file, readFileSync(file, "utf-8")]);
+  .map((file) => {
+    const content = readFileSync(file, "utf-8");
+
+    if (file.endsWith(".blood") && forbiddenMdRenderer.test(content)) {
+      throw new Error(
+        `Unexpected md HTML/ANSI renderer reference in ${file}; update release/wasm.mjs pruning`
+      );
+    }
+
+    return [file, content];
+  });
 
 const workerOutput = readFileSync("destination.wasm.blood.in", "utf-8");
 
@@ -149,17 +162,9 @@ const compact = (name, cwd) => {
 
   const verify = prepareRelease(
     `dist/${name}-z.wasm`,
-    `dist/${name}-release.wasm`
+    `dist/${name}-compact.wasm`
   );
 
-  optimize(`${name}-release`, `${name}-compact`, [
-    "--merge-similar-functions",
-    "-Oz",
-    "--strip-producers",
-    "--strip-debug",
-    "--strip-target-features",
-    "--converge",
-  ]);
   verify(new WebAssembly.Module(readFileSync(`dist/${name}-compact.wasm`)));
 };
 

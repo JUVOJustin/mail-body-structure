@@ -45,7 +45,7 @@ priv fn read_node(data: [u8], mut tree: RenderTree, depth: u64) fails { Problem,
         let key = field.read_str()?
         tree.pos += field.offset()
         if !consume(data, mut tree, ':') { fail Problem { reason: bad } }
-        if key == "children" {
+        if eq_bytes(key, "children") {
             if children || !consume(data, mut tree, '[') { fail Problem { reason: bad } }
             children = true
             while !consume(data, mut tree, ']') {
@@ -75,13 +75,13 @@ priv fn read_node(data: [u8], mut tree: RenderTree, depth: u64) fails { Problem,
     }
     node.end = tree.nodes.len()
     node.stop = tree.pos
-    node.text = kind == "text"
+    node.text = eq_bytes(kind, "text")
     if depth == 0 {
-        if kind != "document" || !children { fail Problem { reason: bad } }
+        if !eq_bytes(kind, "document") || !children { fail Problem { reason: bad } }
     } else if node.text {
         if !has_text { fail Problem { reason: "Expected a text node with a string value" } }
         node.tag = ""
-    } else if kind != "element" || !children { fail Problem { reason: bad } }
+    } else if !eq_bytes(kind, "element") || !children { fail Problem { reason: bad } }
     else if depth > 256 { fail Problem { reason: "Mail body nesting limit exceeded" } }
     tree.nodes[index] = node
 }
@@ -101,45 +101,45 @@ priv fn quote_tree(source: str, mut tree: RenderTree, options: std.json.Cursor, 
     while i > 1 {
         i -= 1
         let n = tree.nodes[i]
-        if n.tag == "signature" && !signatures && !render_kept(std.json.Cursor.new(n.attributes)) { continue }
-        if n.tag == "blockquote" && !quotes { continue }
+        if eq_bytes(n.tag, "signature") && !signatures && !render_kept(std.json.Cursor.new(n.attributes)) { continue }
+        if eq_bytes(n.tag, "blockquote") && !quotes { continue }
         let j = i + 1
         while j < n.end && !tree.nodes[j].selected { j = tree.nodes[j].end }
         if i + 1 < n.end && j == n.end { continue }
-        if n.depth == 1 && (!n.text || !n.value.trim_view().is_empty()) { any = true }
+        if n.depth == 1 && (!n.text || !trim_s(n.value).is_empty()) { any = true }
         tree.nodes[i].selected = true
     }
     let result = std.bytes.Bytes.new()
-    result.push_str("{\"type\":\"document\",\"children\":[")
+    result.push_bytes("{\"type\":\"document\",\"children\":[")
     if any {
-        result.push_str("{\"type\":\"element\",\"tag\":\"blockquote\",\"attributes\":{\"replyHistory\":true},\"children\":[")
+        result.push_bytes("{\"type\":\"element\",\"tag\":\"blockquote\",\"attributes\":{\"replyHistory\":true},\"children\":[")
         let level: u64 = 1
         let comma = false
         while i < tree.nodes.len() {
             let n = tree.nodes[i]
             if !n.selected { i = n.end; continue }
-            while level > n.depth { result.push_str("]}"); level -= 1; comma = true }
-            if comma { result.push_str(",") }
+            while level > n.depth { result.push_bytes("]}"); level -= 1; comma = true }
+            if comma { result.push_byte(',') }
             if n.text {
-                result.push_str(source[n.start..n.stop])
+                result.push_str(sub_str(source, n.start, n.stop))
                 comma = true
             } else {
                 if n.depth >= 256 { fail Problem { reason: "Mail body nesting limit exceeded" } }
-                result.push_str("{\"type\":\"element\",\"tag\":")
+                result.push_bytes("{\"type\":\"element\",\"tag\":")
                 std.json.push_str(mut result, n.tag)
                 if !n.attributes.is_empty() {
-                    result.push_str(",\"attributes\":")
+                    result.push_bytes(",\"attributes\":")
                     result.push_str(n.attributes)
                 }
-                result.push_str(",\"children\":[")
+                result.push_bytes(",\"children\":[")
                 level += 1
                 comma = false
             }
             i += 1
         }
-        while level > 0 { result.push_str("]}"); level -= 1 }
+        while level > 0 { result.push_bytes("]}"); level -= 1 }
     }
-    result.push_str("]}")
+    result.push_bytes("]}")
     out.push_str(result.to_str() ?? "")
 }
 
@@ -148,7 +148,7 @@ priv fn process_tree(source: str, options: [u8], op: u32, mut out: std.bytes.Byt
     let tree = RenderTree { format: opts.str_or("format", "html") ?? "html" }
     read_node(source, mut tree, 0)?
     if op == 13 { quote_tree(source, mut tree, opts, mut out)?; return }
-    if tree.format != "html" && tree.format != "text" && tree.format != "markdown" {
+    if !eq_bytes(tree.format, "html") && !eq_bytes(tree.format, "text") && !eq_bytes(tree.format, "markdown") {
         fail Problem { reason: "Unsupported mail body output format" }
     }
     let root = opts.u64_or("root", 0) ?? 0
@@ -172,12 +172,12 @@ priv fn process_tree(source: str, options: [u8], op: u32, mut out: std.bytes.Byt
             let n = tree.nodes[j]
             if n.replaced { j = n.end; continue }
             if !n.text && !n.selected {
-                out.push_str("{\"request\":")
+                out.push_bytes("{\"request\":")
                 out.push_u64(j)
                 prop(mut out, "format", tree.format)
-                out.push_str(",\"node\":")
-                out.push_str(source[n.start..n.stop])
-                out.push_str("}")
+                out.push_bytes(",\"node\":")
+                out.push_str(sub_str(source, n.start, n.stop))
+                out.push_byte('}')
                 return
             }
             j += 1
@@ -191,20 +191,20 @@ priv fn render_nodes(mut tree: RenderTree, root: u64, children: bool, mut out: s
     while at > root {
         at -= 1
         if tree.nodes[at].replaced { continue }
-        let result = if children && at == root { rendered_children(tree.nodes, at, "\n\n", tree.format == "html") }
+        let result = if children && at == root { rendered_children(tree.nodes, at, "\n\n", eq_bytes(tree.format, "html")) }
             else { render_one(tree.nodes, at, tree.format) }
         tree.nodes[at].rendered = result
         // Text lists and tables consume their own item/cell children. All
         // other nodes can release their direct children's temporary strings.
         let tag = tree.nodes[at].tag
-        if tree.format != "html" && (tag == "li" || tag == "td" || tag == "th") { continue }
+        if !eq_bytes(tree.format, "html") && (eq_bytes(tag, "li") || eq_bytes(tag, "td") || eq_bytes(tag, "th")) { continue }
         let j = at + 1
         while j < tree.nodes[at].end {
             tree.nodes[j].rendered = ""
             j = tree.nodes[j].end
         }
     }
-    if tree.format == "markdown" && root == 0 { std.json.push_str(mut out, tree.nodes[0].rendered.trim_view()) }
+    if eq_bytes(tree.format, "markdown") && root == 0 { std.json.push_str(mut out, trim_s(tree.nodes[0].rendered)) }
     else { std.json.push_str(mut out, tree.nodes[root].rendered) }
 }
 
@@ -217,8 +217,8 @@ priv fn render_tree(source: str, options: [u8], op: u32, mut out: std.bytes.Byte
         std.json.Bad { .. } => "Invalid body JSON"
     }
     if !problem.is_empty() {
-        out.push_str("{\"error\":")
+        out.push_bytes("{\"error\":")
         std.json.push_str(mut out, problem)
-        out.push_str("}")
+        out.push_byte('}')
     }
 }

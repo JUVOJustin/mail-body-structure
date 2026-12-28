@@ -2,19 +2,19 @@ namespace mail
 
 priv fn rich_line(text: str, opaque: bool, mut r: Rich, mut out: std.bytes.Bytes) {
     let from: u64 = 0
-    if !opaque && text.contains("@") {
+    if !opaque && has_byte(text, '@') {
         let at: u64 = 0
         while at < text.len() {
             let open = text.find_from("<", at) ?? break
             let end = text.find_from(">", open) ?? break
-            let left = text[at..open].rfind("@") ?? (open-at)
+            let left = sub_str(text, at, open).rfind("@") ?? (open-at)
             let start = at+left
             if start < open && open-start <= 512 && (start == 0 || whitespace(text.byte(start-1))) &&
-                !whitespace(text.byte(open-1)) && end-open > 8 && std.text.eq_ignore_ascii_case(text[open+1..text.floor_char_boundary(open+8)], "mailto:") {
-                let label = text[start..open]
-                let attr = rich_anchor(label, text[open+1..end], "", false, false, "")
-                if attr.contains("\"mention\":") {
-                    rich_text(mut r, mut out, text[from..start])
+                !whitespace(text.byte(open-1)) && end-open > 8 && std.text.eq_ignore_ascii_case(sub_str(text, open+1, text.floor_char_boundary(open+8)), "mailto:") {
+                let label = sub_str(text, start, open)
+                let attr = rich_anchor(label, sub_str(text, open+1, end), "", false, false, "")
+                if has_bytes(attr, "\"mention\":") {
+                    rich_text(mut r, mut out, sub_str(text, from, start))
                     rich_open_attrs(mut r, mut out, "a", attr)
                     rich_text(mut r, mut out, label)
                     rich_close(mut r, mut out, "")
@@ -24,7 +24,7 @@ priv fn rich_line(text: str, opaque: bool, mut r: Rich, mut out: std.bytes.Bytes
             at = end+1
         }
     }
-    rich_text(mut r, mut out, text[from..text.len()])
+    rich_text(mut r, mut out, from_str(text, from))
 }
 
 priv fn rich_section(source: str, rows: [Row], mut r: Rich, mut out: std.bytes.Bytes) {
@@ -43,8 +43,8 @@ priv fn rich_section(source: str, rows: [Row], mut r: Rich, mut out: std.bytes.B
             level += 1
         }
         if level == 0 { at = row.start; if history { level = 1 } }
-        let text = source[at..row.stop]
-        let blank = text.trim_view().is_empty()
+        let text = sub_str(source, at, row.stop)
+        let blank = trim_s(text).is_empty()
         if paragraph && (level != depth || blank) { rich_close(mut r, mut out, ""); paragraph = false }
         while depth > level { rich_close(mut r, mut out, ""); depth -= 1 }
         while depth < level {

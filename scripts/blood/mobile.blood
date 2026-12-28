@@ -7,8 +7,8 @@ priv fn lead_size(table: str, text: str, exact: bool) -> u64 {
     let best: u64 = 0
     for i in 0..text.len() {
         if text.byte(i) != 32 { continue }
-        let phrase = text[0..i]
-        let accepted = if exact { !phrase.contains("|") && catalog_has(table,phrase) } else { word(table,phrase) }
+        let phrase = sub_str(text, 0, i)
+        let accepted = if exact { !has_byte(phrase, '|') && catalog_has(table,phrase) } else { word(table,phrase) }
         if accepted { best = i + 1 }
         count += 1
         if count == 5 { break }
@@ -23,7 +23,7 @@ priv fn title_word(text: str) -> bool {
     for ch in text.chars() {
         let c = ""
         c.push_char(ch)
-        return std.text.lower(c) != c
+        return lower_s(c) != c
     }
     false
 }
@@ -34,7 +34,7 @@ priv fn device_brand(item: str) -> bool {
         for c in item.chars() { if !std.text.is_alphabetic(c) { letters = false; break } }
         if letters { return true }
     }
-    let lower = std.text.lower(item)
+    let lower = lower_s(item)
     if word(BRAND_WORDS,lower) { return true }
     for suffix in DEVICE_ENDINGS {
         if lower.len() <= suffix.len() || !lower.ends_with(suffix) { continue }
@@ -53,11 +53,11 @@ priv fn device_name(text: str, initial: bool) -> bool {
         count += 1
         if count > 5 { return false }
         let cut = raw.len()
-        if cut > 2 && raw.byte(cut-1) < 128 && DEVICE_INFLECTION.contains(raw[cut-1..cut]) {
+        if cut > 2 && raw.byte(cut-1) < 128 && DEVICE_INFLECTION.contains(sub_str(raw, cut-1, cut)) {
             if raw.byte(cut-2) == 39 { cut -= 2 }
-            else if cut > 4 && raw[0..cut-1].ends_with("’") { cut -= 4 }
+            else if cut > 4 && ends_bytes(sub_str(raw, 0, cut-1), "’") { cut -= 4 }
         }
-        let item = raw[0..cut]
+        let item = sub_str(raw, 0, cut)
         let mixed = item.len() > 1 && (item.byte(0) == 'i' || item.byte(0) == 'e') && std.text.is_ascii_upper(item.byte(1))
         if word(DEVICE_WORDS,item) { known = true; continue }
         if !mixed && !(initial && count == 1) && !title_word(item) && !word(APP_WORDS,item) &&
@@ -70,65 +70,65 @@ priv fn device_name(text: str, initial: bool) -> bool {
 priv fn client_format(raw: str, initial: bool) -> bool {
     if !initial {
         let last = raw.rfind(" ") ?? return false
-        let verb = raw[last + 1..raw.len()]
+        let verb = from_str(raw, last + 1)
         if word(MOBILETURKISH_WORDS, verb) {
             // Possessive and case endings follow the brand after an apostrophe.
-            let mark = raw.find("'") ?? (raw.find("’") ?? return false)
+            let mark = find_byte(raw, '\'') ?? (find_bytes(raw, "’") ?? return false)
             let after = mark + if raw.byte(mark) == 39 { 1 } else { 3 }
-            if after >= last || !raw[after..last].ends_with(CLIENT_CASE) { return false }
+            if after >= last || !sub_str(raw, after, last).ends_with(CLIENT_CASE) { return false }
             for i in after..last {
                 let b = raw.byte(i)
                 if b < 128 && !std.text.is_ascii_lower(b) { return false }
             }
-            return device_name(raw[0..mark],true)
+            return device_name(sub_str(raw, 0, mark),true)
         }
         if !word(APPAFTER_WORDS, verb) { return false }
     }
     let preface = lead_size(SENTMESSAGE_WORDS, raw, false)
-    let text = raw[preface..raw.len()]
+    let text = from_str(raw, preface)
     let end = text.rfind(" ") ?? return false
-    let last = text[end + 1..text.len()]
+    let last = from_str(text, end + 1)
     let start = lead_size(SENT_WORDS, text, false)
     if start != 0 {
         for _ in 0..2 {
-            let size = lead_size(POSSESSIVE_WORDS, text[start..text.len()], false)
+            let size = lead_size(POSSESSIVE_WORDS, from_str(text, start), false)
             if size == 0 { break }
             start += size
         }
-        return device_name(text[start..text.len()],false)
+        return device_name(from_str(text, start),false)
     }
     if word(PARTICIPLE_WORDS, last) {
         let cut = lead_size(SENTOWNER_WORDS, text, false)
-        return cut > 0 && cut < end && device_name(text[cut..end],false)
+        return cut > 0 && cut < end && device_name(sub_str(text, cut, end),false)
     }
     let prefix = lead_size(GETAPP_WORDS, text, true)
     let suffix = word(APPAFTER_WORDS, last)
     if prefix == 0 && !suffix { return false }
     let limit = if suffix { end } else { text.len() }
     if limit <= prefix { return false }
-    let phrase = text[prefix..limit]
+    let phrase = sub_str(text, prefix, limit)
     let names: u64 = 0
     let parts: u64 = 0
     for i in 0..phrase.len() {
         if phrase.byte(i) != 32 { continue }
         parts += 1
-        if parts > 3 || (!title_word(phrase[names..i]) && !(suffix && names == 0)) { return false }
+        if parts > 3 || (!title_word(sub_str(phrase, names, i)) && !(suffix && names == 0)) { return false }
         for j in names..i {
             let b = phrase.byte(j)
             if b < 128 && !std.text.is_ascii_alpha(b) && b != '.' { return false }
         }
         names = i + 1
-        let size = lead_size(PLATFORMLINK_WORDS, phrase[names..phrase.len()], true)
+        let size = lead_size(PLATFORMLINK_WORDS, from_str(phrase, names), true)
         if size > 0 {
-            let platform = phrase[names + size..phrase.len()]
-            let space = platform.find(" ") ?? platform.len()
+            let platform = from_str(phrase, names + size)
+            let space = find_byte(platform, ' ') ?? platform.len()
             if space < platform.len() {
                 for j in space + 1..platform.len() {
                     if !std.text.is_ascii_digit(platform.byte(j)) { return false }
                 }
             }
-            let target = platform[0..space]
-            if target.is_empty() || target.contains("|") { return false }
+            let target = sub_str(platform, 0, space)
+            if target.is_empty() || has_byte(target, '|') { return false }
             let allowed = if space < platform.len() { VERSIONEDPLATFORM_WORDS } else { PLATFORM_WORDS }
             return catalog_has(allowed,target)
         }
@@ -153,8 +153,8 @@ priv fn client_label(value: str) -> str {
             if close != value.len() { return "" }
             close = value.find_from("](",i+1) ?? return ""
             let end = value.find_from(")",close+2) ?? return ""
-            let url = value[close+2..end]
-            if url.contains("(") { return "" }
+            let url = sub_str(value, close+2, end)
+            if has_byte(url, '(') { return "" }
             for ch in url.chars() { if std.text.is_whitespace(ch) { return "" } }
             after = end+1
             i += 1
@@ -163,9 +163,9 @@ priv fn client_label(value: str) -> str {
         if c == '<' {
             let end = value.find_from(">",i+1) ?? return ""
             if end >= close { return "" }
-            let url = value[i+1..end]
-            let target = std.text.lower(url)
-            if !web(target) && !target.starts_with("mailto:") { return "" }
+            let url = sub_str(value, i+1, end)
+            let target = lower_s(url)
+            if !web(target) && !starts_bytes(target, "mailto:") { return "" }
             for ch in url.chars() { if std.text.is_whitespace(ch) || ch == '<' { return "" } }
             gap = !output.is_empty()
             i = end+1
@@ -182,42 +182,43 @@ priv fn client_label(value: str) -> str {
 
 priv fn mobile_line(value: str) -> bool {
     if value.len() > 1920 || value.len() < 5 || (value.len() > 480 && units(value) > 480) { return false }
-    let special = value.contains("\t")
+    let special = has_byte(value, '\t')
     if !special && !std.text.is_ascii(value) {
         for c in value.chars() {
             if c != 32 && std.text.is_whitespace(c) { special = true; break }
         }
     }
-    if !special && !value.contains(" ") { return false }
-    let formatted = special || value.contains("[") || value.contains("<") || value.contains("*") ||
-        value.contains("_") || value.contains("  ")
+    if !special && !has_byte(value, ' ') { return false }
+    let formatted = special || has_byte(value, '[') || has_byte(value, '<') || has_byte(value, '*') ||
+        has_byte(value, '_') || has_bytes(value, "  ")
     let label = if formatted { client_label(value) } else { "" }
-    let raw = if formatted { label.trim_view() } else { value.trim_view() }
-    if raw.is_empty() || raw.contains("?") || (raw.len() > 120 && units(raw) > 120) { return false }
+    let raw = if formatted { trim_s(label) } else { trim_s(value) }
+    if raw.is_empty() || has_byte(raw, '?') || (raw.len() > 120 && units(raw) > 120) { return false }
     // Reject ordinary prose before scanning separators or building a
     // normalized apology. Verb-final promotions and possessives have
     // their own positive catalog evidence.
-    let first = raw.find(" ") ?? return false
-    let initial = indexed_word(MOBILELEAD_WORDS,MOBILELEAD_INDEX,raw[0..first])
+    let first = find_byte(raw, ' ') ?? return false
+    let initial = indexed_word(MOBILELEAD_WORDS,MOBILELEAD_INDEX,sub_str(raw, 0, first))
     if !initial && !has_term(APPAFTER_WORDS,raw) && !has_term(MOBILETURKISH_WORDS,raw) { return false }
-    let trim = if raw.ends_with(".") || raw.ends_with("!") { 1u64 } else { 0u64 }
-    let text = raw[0..raw.len() - trim]
+    let trim = if ends_byte(raw, '.') || ends_byte(raw, '!') { 1u64 } else { 0u64 }
+    let text = sub_str(raw, 0, raw.len() - trim)
     let end = text.len()
     let suffix = end
     for sep in [", ", "; ", ". ", "! ", " – ", " — ", " - "] {
         let found = text.find(sep) ?? end
         if found < end { end = found; suffix = end + sep.len() }
     }
-    if !client_format(text[0..end],initial) { return false }
+    if !client_format(sub_str(text, 0, end),initial) { return false }
     if end == text.len() { return true }
-    let tail = std.text.lower(text[suffix..text.len()].trim_view())
+    let tail = lower_s(trim_s(from_str(text, suffix)))
     for sep in [", ", "; ", ". ", "! ", " – ", " — ", " - "] {
         if tail.contains(sep) { tail = tail.replace(sep," ") }
     }
     if tail.is_empty() { return false }
     let budget: u64 = 32768
-    for program in MOBILEAPOLOGY {
-        if notice_end(tail, 0, program, 0, mut budget) == tail.len() { return true }
+    let base = NOTICE_BASE[MOBILEAPOLOGY].to_u64()
+    for k in NOTICE_TAB[MOBILEAPOLOGY].to_u64()..NOTICE_TAB[MOBILEAPOLOGY + 1].to_u64() - 1 {
+        if notice_end(tail, 0, notice_item(NOTICE_DATA, base, k), 0, mut budget) == tail.len() { return true }
     }
     false
 }
@@ -232,10 +233,10 @@ priv fn above_client(rows: [Row], at: u64) -> u64 {
 }
 
 priv fn client_person(raw: str) -> bool {
-    if raw.is_empty() || raw.len() > 192 || raw.contains("@") || raw.contains("/") || raw.contains("|") || digit(raw) { return false }
+    if raw.is_empty() || raw.len() > 192 || has_byte(raw, '@') || has_byte(raw, '/') || has_byte(raw, '|') || digit(raw) { return false }
     let text = plain_line(raw)
-    if text.is_empty() || units(text) > 48 || text.contains("?") || text.contains("!") || text.ends_with(":") ||
-        text.ends_with("。") || text.ends_with("…") || closing_kind(text) != 0 { return false }
+    if text.is_empty() || units(text) > 48 || has_byte(text, '?') || has_byte(text, '!') || ends_byte(text, ':') ||
+        ends_bytes(text, "。") || ends_bytes(text, "…") || closing_kind(text) != 0 { return false }
     let words: u64 = 0
     let names: u64 = 0
     let at: u64 = 0
@@ -249,7 +250,7 @@ priv fn client_person(raw: str) -> bool {
             if !std.text.is_alphabetic(b) && b != 39 && b != '-' && b != 0x2019 && (b < 768 || b > 879) { break }
             at += std.text.scalar_len(text.byte(at))
         }
-        let item = text[start..at]
+        let item = sub_str(text, start, at)
         words += 1
         if words > 3 { return false }
         if !title_word(item) && word(PARTICLE_WORDS,item) { continue }
@@ -269,8 +270,8 @@ priv fn client_signer(source: str, rows: [Row], at: u64, layout: bool, mut detac
     if above == name || rows[above].opaque || rows[above].kind == 2 { return at }
     if rows[name].kind == 3 && rows[name].proof != 1 { return at }
     if rows[above].kind == 3 && rows[above].proof != 1 { return at }
-    if !client_person(line(source,rows[name]).trim_view()) { return at }
-    let prior = source[rows[above].start..rows[above].stop].trim_view()
+    if !client_person(trim_s(line(source,rows[name]))) { return at }
+    let prior = trim_s(sub_str(source, rows[above].start, rows[above].stop))
     let tier = closing_kind(prior)
     if tier == 1 || tier == 2 || tier == 5 {
         if above_client(rows,above) != above { return above }
@@ -284,7 +285,7 @@ priv fn client_signer(source: str, rows: [Row], at: u64, layout: bool, mut detac
     let end = prior.len()
     let last = prior.floor_char_boundary(end-1)
     if "\"”»)".contains(prior[last..end]) { end = last }
-    if end > 0 && ".!?。！？".contains(prior[prior.floor_char_boundary(end-1)..end]) { return name }
+    if end > 0 && ".!?。！？".contains(sub_str(prior, prior.floor_char_boundary(end-1), end)) { return name }
     at
 }
 
@@ -306,8 +307,8 @@ priv fn ends_mobile_run(source: str, rows: [Row], at: u64, mut scan: ClientScan)
         if row.opaque || row.kind != 1 || row.level != 0 || row.intro != 0 { break }
         if !row.blank {
             let raw = line(source,row)
-            let v = raw.trim_view()
-            if signature_delimiter(raw) || ((v.starts_with("P") || v.starts_with("p")) && post_script(std.text.lower(v))) ||
+            let v = trim_s(raw)
+            if signature_delimiter(raw) || ((starts_byte(v, 'P') || starts_byte(v, 'p')) && post_script(lower_s(v))) ||
                 mail_opening(source,rows,i) { break }
             if below_objection(v,true) {
                 scan.terminal = false

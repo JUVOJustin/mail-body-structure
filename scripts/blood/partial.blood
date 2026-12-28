@@ -25,7 +25,7 @@ priv fn partial_history(source: str, mut doc: Document, first: u64, index: std.j
         let row = doc.rows[i]
         if row.opaque || row.intro != 0 || row.level != 0 || row.kind != 2 { return }
         if row.blank { continue }
-        let text = line(source,row).trim_view()
+        let text = trim_s(line(source,row))
         let key = line_key(text)
         let seen = prior.contains(key)
         known.push(seen)
@@ -35,7 +35,7 @@ priv fn partial_history(source: str, mut doc: Document, first: u64, index: std.j
     let matched: u64 = 0
     for j in 0..positions.len() {
         let i = positions[j]
-        let text = line(source,doc.rows[i]).trim_view()
+        let text = trim_s(line(source,doc.rows[i]))
         let key = line_key(text)
         if !known[j] {
             let joined = key.clone()
@@ -59,7 +59,7 @@ priv fn partial_history(source: str, mut doc: Document, first: u64, index: std.j
     for j in 0..positions.len() {
         let i = positions[j]
         if known[j] { continue }
-        let text = line(source,doc.rows[i]).trim_view()
+        let text = trim_s(line(source,doc.rows[i]))
         let between = j > 0 && j+1 < known.len() && known[j-1] && known[j+1]
         let reply = if inline_image(text) { j > 0 && doc.rows[positions[j-1]].kind == 1 }
             else { between || units(line_key(text)) >= 12 }
@@ -104,7 +104,7 @@ priv fn identify_partial(source: str, mut doc: Document, thread: std.json.Cursor
     let id = ""
     for _ in 0..at {
         let prior = (stream.next_elem() ?? .None) ?? break
-        let sender = std.text.lower(prior.str_or("from","") ?? "")
+        let sender = lower_s(prior.str_or("from","") ?? "")
         if !owner.is_empty() && !sender.is_empty() && owner != sender { continue }
         let body = prior.str_or("body","") ?? continue
         if body.is_empty() || body.len() > 262144 { continue }

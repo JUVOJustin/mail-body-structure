@@ -62,12 +62,12 @@ priv fn aligned_keys(source: str, side: str) -> Vec<str> {
     let rows = rows_of(source)
     let keys: Vec<str> = []
     let n = rows.len()-1
-    if source.ends_with("\n") || source.ends_with("\r") { n += 1 }
+    if ends_byte(source, '\n') || ends_byte(source, '\r') { n += 1 }
     for i in 0..n {
-        let raw = source[rows[i].start..rows[i].stop]
+        let raw = sub_str(source, rows[i].start, rows[i].stop)
         let words = ""
         let gap = false
-        for c in std.text.lower(raw).chars() {
+        for c in lower_s(raw).chars() {
             let ch = if c >= 0xff01 && c <= 0xff5e { std.text.Char(c - 0xfee0) } else { c }
             if std.text.is_alphanumeric(ch) {
                 if gap { words.push(" "); gap = false }
@@ -137,7 +137,7 @@ priv fn apply_votes(a: [str], b: [str], owner: [u64], unknown: u64, mut assigned
 
 priv fn align_structure(source: str, args: std.json.Cursor, mut out: std.bytes.Bytes) fails { std.json.Bad } {
     let input = args.field("structure")?
-    if input.str_or("checksum","")? != checksum(source) { out.push_str("null"); return }
+    if input.str_or("checksum","")? != checksum(source) { out.push_bytes("null"); return }
     let target = args.str_or("to","")?
     let ranges: Vec<AlignedRange> = [AlignedRange {kind:"",origin:""}]
     let a = aligned_keys(source,"a")
@@ -148,7 +148,7 @@ priv fn align_structure(source: str, args: std.json.Cursor, mut out: std.bytes.B
             let start = item.u64_or("start",a.len()) ?? continue
             let end = item.u64_or("end",0) ?? continue
             let kind = item.str_or("kind","") ?? continue
-            if end > a.len() || start >= end || (kind != "forward" && kind != "history" && kind != "signature") { continue }
+            if end > a.len() || start >= end || (!eq_bytes(kind, "forward") && !eq_bytes(kind, "history") && !eq_bytes(kind, "signature")) { continue }
             for i in start..end { owner[i] = ranges.len() }
             ranges.push(AlignedRange {kind,origin:item.str_or("source","")?})
         }
@@ -157,11 +157,11 @@ priv fn align_structure(source: str, args: std.json.Cursor, mut out: std.bytes.B
     if ranges.len() > 1 {
         let b = aligned_keys(target,"b")
         assigned = Vec.filled<u64>(b.len(),ranges.len())
-        if !apply_votes(a,b,owner,ranges.len(),mut assigned) { out.push_str("null"); return }
+        if !apply_votes(a,b,owner,ranges.len(),mut assigned) { out.push_bytes("null"); return }
     }
-    out.push_str("{\"version\":1")
+    out.push_bytes("{\"version\":1")
     prop(mut out,"checksum",checksum(target))
-    out.push_str(",\"ranges\":[")
+    out.push_bytes(",\"ranges\":[")
     let i: u64 = 0
     let first = true
     while i < assigned.len() {
@@ -173,11 +173,11 @@ priv fn align_structure(source: str, args: std.json.Cursor, mut out: std.bytes.B
             ranges[id].origin == ranges[assigned[i]].origin { i += 1 }
         if !first { out.push_byte(44) }
         first = false
-        out.push_str("{\"kind\":")
+        out.push_bytes("{\"kind\":")
         std.json.push_str(mut out,ranges[id].kind)
         prop(mut out,"source",ranges[id].origin)
         bounds(mut out,start,i)
         out.push_byte(125)
     }
-    out.push_str("]}")
+    out.push_bytes("]}")
 }

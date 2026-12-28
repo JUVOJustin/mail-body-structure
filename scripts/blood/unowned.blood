@@ -16,16 +16,16 @@ priv fn unowned_record(source: str, mut doc: Document, first: u64, mail: u64, en
     let close = end
     let objection = false
     for i in mail+1..end {
-        let v = line(source,doc.rows[i]).trim_view()
+        let v = trim_s(line(source,doc.rows[i]))
         if company_rule(v) {
             if open == end { open = i }
             else { close = i; break }
         }
-        if v.contains("[![") || row_request(std.text.lower(v)) { objection = true }
+        if has_bytes(v, "[![") || row_request(lower_s(v)) { objection = true }
     }
     if open == end || close == end || open+1 >= close { return }
-    let heading = line(source,doc.rows[open+1]).trim_view()
-    if heading.len() < 5 || !heading.starts_with("**") || !heading.ends_with("**") || !company(heading[2..heading.len()-2]) { return }
+    let heading = trim_s(line(source,doc.rows[open+1]))
+    if heading.len() < 5 || !starts_bytes(heading, "**") || !ends_bytes(heading, "**") || !company(sub_str(heading, 2, heading.len()-2)) { return }
     let stop = mail+1
     if objection || close+1 < end {
         stop = first
@@ -36,7 +36,7 @@ priv fn unowned_record(source: str, mut doc: Document, first: u64, mail: u64, en
     company_span(mut doc,first,stop,3,1)
     company_span(mut doc,stop,end,1,0)
     if stop > first && close+1 == end && end < n && doc.rows[end].kind == 2 &&
-        line(source,doc.rows[close]).starts_with("\\-") {
+        starts_bytes(line(source,doc.rows[close]), "\\-") {
         doc.rows[close].kind = 2
         doc.rows[close].intro = doc.rows[end].intro
         doc.rows[end].intro = 0
@@ -46,9 +46,9 @@ priv fn unowned_record(source: str, mut doc: Document, first: u64, mail: u64, en
 priv fn unowned_company(source: str, mut doc: Document) {
     let n = doc.rows.len()-1
     if n < 6 { return }
-    let tail = source[doc.rows[n-std.num.min(n,96)].start..source.len()]
+    let tail = from_str(source, doc.rows[n-std.num.min(n,96)].start)
     if tail.len() > 32768 { return }
-    if !tail.contains("@") && !tail.contains("www.") && !tail.contains("](") && n > 24 { return }
+    if !has_byte(tail, '@') && !has_bytes(tail, "www.") && !has_bytes(tail, "](") && n > 24 { return }
     let first = n
     let unsigned = n
     let mail = n
@@ -64,54 +64,54 @@ priv fn unowned_company(source: str, mut doc: Document) {
             break
         }
         if row.blank { continue }
-        let text = line(source,row).trim_view()
+        let text = trim_s(line(source,row))
         if text.len() > 1600 { return }
-        if text.contains("@") { last_mail = i }
+        if has_byte(text, '@') { last_mail = i }
         if first == n {
             if signoff(text) {
                 if row.kind == 3 { first = i } else if unsigned == n { unsigned = i }
             }
-            if text.starts_with("www.") && unsigned < i { site = i }
+            if starts_bytes(text, "www.") && unsigned < i { site = i }
             continue
         }
-        if mail == n && text.contains("@") { mail = i }
+        if mail == n && has_byte(text, '@') { mail = i }
         if !phone && digit(text) && telephone(text) && phone_label(text) { phone = true }
         if business == n && company(text) { business = i }
-        if site == n && text.starts_with("www.") && !text.contains(" ") { site = i }
+        if site == n && starts_bytes(text, "www.") && !has_byte(text, ' ') { site = i }
     }
     let closest = std.num.min(first,unsigned)
     if closest < end { no_contact_close(source,mut doc,closest,n) }
-    if unsigned < last_mail && last_mail < end && tail.contains(" // ") && !tail.contains("](") &&
-        line(source,doc.rows[last_mail]).contains(" // ") { joined_links(source,mut doc,unsigned,last_mail,end) }
-    if tail.contains(" • ") && first < end && unsigned < first { team_reprise(source,mut doc,unsigned,first,end) }
-    if tail.contains("###") && unsigned < end { divided_register(source,mut doc,unsigned,end) }
-    if unsigned < end && tail.contains("@") && end == n { repeated_profile(source,mut doc,unsigned,end) }
+    if unsigned < last_mail && last_mail < end && has_bytes(tail, " // ") && !tail.contains("](") &&
+        has_bytes(line(source,doc.rows[last_mail]), " // ") { joined_links(source,mut doc,unsigned,last_mail,end) }
+    if has_bytes(tail, " • ") && first < end && unsigned < first { team_reprise(source,mut doc,unsigned,first,end) }
+    if has_bytes(tail, "###") && unsigned < end { divided_register(source,mut doc,unsigned,end) }
+    if unsigned < end && has_byte(tail, '@') && end == n { repeated_profile(source,mut doc,unsigned,end) }
     if first < site && site < end && business == n && mail == n { absence_channels(source,mut doc,first,site,end) }
-    if first < mail && mail < end && business < mail && tail.contains(": www.") { delivery_location(source,mut doc,mail,end) }
+    if first < mail && mail < end && business < mail && has_bytes(tail, ": www.") { delivery_location(source,mut doc,mail,end) }
     if last_mail < end { senderless_channel(source,mut doc,closest,last_mail,end) }
     else if end == n && site == n { telephone_tail(source,mut doc,end) }
     if first >= end {
-        if tail.contains("**") && tail.contains(" | ") { registered_panel(source,mut doc,end) }
-        if unsigned < site && site < end && tail.contains(" | ") { registered_site(source,mut doc,unsigned,business,site,end) }
-        if tail.contains("://") { legal_heading_card(source,mut doc,end) }
+        if has_bytes(tail, "**") && has_bytes(tail, " | ") { registered_panel(source,mut doc,end) }
+        if unsigned < site && site < end && has_bytes(tail, " | ") { registered_site(source,mut doc,unsigned,business,site,end) }
+        if has_bytes(tail, "://") { legal_heading_card(source,mut doc,end) }
         return
     }
-    if phone && site < end && tail.contains(" · ") { register_reply(source,mut doc,first,site,end) }
+    if phone && site < end && has_bytes(tail, " · ") { register_reply(source,mut doc,first,site,end) }
     if site < end && site+1 < end { registered_site(source,mut doc,first,business,site,end) }
     if first >= mail || mail >= end {
-        if tail.contains("![") { ruled_officers(source,mut doc,first,business,end) }
+        if has_bytes(tail, "![") { ruled_officers(source,mut doc,first,business,end) }
         return
     }
-    if phone && business < mail && tail.contains(": <http") { partner_projects(source,mut doc,first,business,mail,end) }
-    if phone && mail+1 < end && (tail.contains(":") || tail.contains(", ")) { signed_record(source,mut doc,first,mail,end) }
-    let address = line(source,doc.rows[mail]).trim_view()
+    if phone && business < mail && has_bytes(tail, ": <http") { partner_projects(source,mut doc,first,business,mail,end) }
+    if phone && mail+1 < end && (has_byte(tail, ':') || has_bytes(tail, ", ")) { signed_record(source,mut doc,first,mail,end) }
+    let address = trim_s(line(source,doc.rows[mail]))
     if !phone || business >= end { return }
-    if address.starts_with("[") && address.contains("](<mailto:") && business < mail {
+    if starts_byte(address, '[') && has_bytes(address, "](<mailto:") && business < mail {
         unowned_postal(source,mut doc,first,business,mail,end,n)
-    } else if site < end && !address.contains(" ") && !address.contains("[") {
+    } else if site < end && !has_byte(address, ' ') && !has_byte(address, '[') {
         unowned_campaign(source,mut doc,first,business,mail,site,end)
         if business > site && business > mail { detached_address(source,mut doc,first,mail,site,business,end) }
-    } else if address.starts_with("[") && address.ends_with("]") && !address.contains("](") {
+    } else if starts_byte(address, '[') && ends_byte(address, ']') && !has_bytes(address, "](") {
         unowned_record(source,mut doc,first,mail,end,n)
     }
 }
@@ -121,27 +121,27 @@ priv fn unowned_company(source: str, mut doc: Document) {
 priv fn unowned_postal(source: str, mut doc: Document, first: u64, business: u64, mail: u64, end: u64, n: u64) {
     let logo = social_previous(doc.rows,business)
     if logo <= first || logo >= business { return }
-    let image = line(source,doc.rows[logo]).trim_view()
-    if !image.starts_with("![") || !inline_image(image) { return }
-    let link = line(source,doc.rows[mail]).trim_view()
-    let close = link.find("](") ?? return
+    let image = trim_s(line(source,doc.rows[logo]))
+    if !starts_bytes(image, "![") || !inline_image(image) { return }
+    let link = trim_s(line(source,doc.rows[mail]))
+    let close = find_bytes(link, "](") ?? return
     if close < 3 { return }
-    let address = link[1..close]
-    let at = address.find("@") ?? return
+    let address = sub_str(link, 1, close)
+    let at = find_byte(address, '@') ?? return
     if !std.text.eq_fold(link,"[${address}](<mailto:${address}>)") { return }
-    let domain = address[at+1..address.len()]
+    let domain = from_str(address, at+1)
     let site = false
     let street = false
     for i in business+1..mail {
-        let v = line(source,doc.rows[i]).trim_view()
+        let v = trim_s(line(source,doc.rows[i]))
         if company_site(v,domain,false) { site = true }
         if numbered_street(v) { street = true }
     }
     if !site || !street { return }
-    let record = postal_record(source,doc.rows.view_of(),mail+1,n,domain,line(source,doc.rows[business]).trim_view())
+    let record = postal_record(source,doc.rows.view_of(),mail+1,n,domain,trim_s(line(source,doc.rows[business])))
     let marker = end
     for i in mail+1..end {
-        let v = line(source,doc.rows[i]).trim_view()
+        let v = trim_s(line(source,doc.rows[i]))
         if signature_delimiter(v) { marker = i }
         if record == mail+1 && !doc.rows[i].blank {
             company_span(mut doc,first,end,1,0)
@@ -171,7 +171,7 @@ priv fn unowned_campaign(source: str, mut doc: Document, first: u64, business: u
     let issue = false
     for i in start..end {
         if doc.rows[i].blank { continue }
-        let v = line(source,doc.rows[i]).trim_view()
+        let v = trim_s(line(source,doc.rows[i]))
         if company_rule(v) {
             if open == end { open = i }
             else { close = i }
@@ -183,14 +183,14 @@ priv fn unowned_campaign(source: str, mut doc: Document, first: u64, business: u
         if kind == 4 { group = i }
         if close < i {
             if policy_line(v) { policy = true }
-            else if notice_request(std.text.lower(v)) { request = i }
+            else if notice_request(lower_s(v)) { request = i }
             else { issue = true }
         }
-        if v.contains("?") || v.contains("？") { issue = true }
+        if has_byte(v, '?') || has_bytes(v, "？") { issue = true }
     }
     if promo == end && open == end {
-        let line = line(source,doc.rows[start]).trim_view()
-        if start+1 == end && (post_script(std.text.lower(line)) || notice_request(std.text.lower(line))) {
+        let line = trim_s(line(source,doc.rows[start]))
+        if start+1 == end && (post_script(lower_s(line)) || notice_request(lower_s(line))) {
             company_span(mut doc,first,end,1,0)
         }
         return
@@ -216,9 +216,9 @@ priv fn unowned_campaign(source: str, mut doc: Document, first: u64, business: u
     let seat = false
     for i in open+1..close {
         if doc.rows[i].blank { continue }
-        let v = line(source,doc.rows[i]).trim_view()
-        let lower = std.text.lower(v)
-        if v.to_owned().trim_matches("*") == line(source,doc.rows[business]).trim_view() { legal = true }
+        let v = trim_s(line(source,doc.rows[i]))
+        let lower = lower_s(v)
+        if v.to_owned().trim_matches("*") == trim_s(line(source,doc.rows[business])) { legal = true }
         else if notice_contains(lower,CORPORATESEAT,true) { seat = true }
         else if notice_contains(lower,OFFICER,true) && legal_row(v) { directors = true }
         else if registered_number(lower) && !row_request(lower) && !notice_contains(lower,REGISTERCHANGE,false) { court = true }
@@ -236,22 +236,22 @@ priv fn unowned_campaign(source: str, mut doc: Document, first: u64, business: u
 // company name. It cannot inherit the stronger proof of the contact block.
 priv fn detached_address(source: str, mut doc: Document, first: u64, mail: u64, site: u64, business: u64, end: u64) {
     if mail >= business || site >= business || !doc.rows[business-1].blank { return }
-    let email = line(source,doc.rows[mail]).trim_view()
-    let at = email.find("@") ?? return
-    if !site_match(line(source,doc.rows[site]).trim_view(),email[at+1..email.len()]) { return }
+    let email = trim_s(line(source,doc.rows[mail]))
+    let at = find_byte(email, '@') ?? return
+    if !site_match(trim_s(line(source,doc.rows[site])),from_str(email, at+1)) { return }
     let name = false
     for i in first+1..business {
         if doc.rows[i].blank { continue }
         if doc.rows[i].kind != 3 { return }
-        let v = line(source,doc.rows[i]).trim_view()
-        if personal_name(v) && same_mailbox(v,email[0..at]) { name = true }
+        let v = trim_s(line(source,doc.rows[i]))
+        if personal_name(v) && same_mailbox(v,sub_str(email, 0, at)) { name = true }
     }
     if !name { return }
     let street = false
     let place = false
     for i in business+1..end {
         if doc.rows[i].blank { continue }
-        let v = line(source,doc.rows[i]).trim_view()
+        let v = trim_s(line(source,doc.rows[i]))
         if postal_locality(v) { place = true }
         else if numbered_street(v) { street = true }
         else { return }

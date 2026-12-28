@@ -18,12 +18,12 @@ priv fn recurring(source: str, mut doc: Document, thread: std.json.Cursor, owner
     let author = message.str_or("author", "") ?? return
     if author.is_empty() || author.len() > 160 { return }
     let mailbox = logo_mailbox(message.str_or("from", "") ?? "")
-    if !owner.is_empty() && !mailbox.is_empty() && owner_address(owner) != std.text.lower(mailbox) { return }
+    if !owner.is_empty() && !mailbox.is_empty() && owner_address(owner) != lower_s(mailbox) { return }
     let start = end - std.num.min(end, 120)
     let name = end
     for i in start..end {
         if doc.rows[i].opaque || doc.rows[i].level > 0 { name = end; continue }
-        if line(source, doc.rows[i]).trim_view() == author { name = i }
+        if trim_s(row_line(source, doc.rows, i)) == author { name = i }
     }
     if at > 0 && !mailbox.is_empty() && joined_footer(source, mut doc, index, at, author, mailbox, end) { return }
     if partial_address(source, mut doc, index, at, mailbox, author, end) { return }
@@ -31,63 +31,63 @@ priv fn recurring(source: str, mut doc: Document, thread: std.json.Cursor, owner
     if name == end && !mailbox.is_empty() {
         for i in start + 1..end {
             if doc.rows[i].level > 0 || doc.rows[i].opaque || !doc.rows[i - 1].blank { continue }
-            let v = line(source, doc.rows[i]).trim_view()
+            let v = trim_s(row_line(source, doc.rows, i))
             if company(v) && site_in_card(source, doc.rows, i, end, mailbox) { name = i; break }
         }
     }
-    if name == end || name + 2 >= end || (name + 3 >= end && name > start && signoff(line(source, doc.rows[name - 1]))) {
+    if name == end || name + 2 >= end || (name + 3 >= end && name > start && signoff(row_line(source, doc.rows, name - 1))) {
         repeated_closing(source, mut doc, index, at, author, mailbox, end)
         return
     }
     if name == start { return }
-    let first_line = line(source, doc.rows[name]).trim_view()
+    let first_line = trim_s(row_line(source, doc.rows, name))
     let last = name
     let phone = false
     let email = false
     let web = false
     let postal = false
-    let domain = mailbox.find("@") ?? mailbox.len()
+    let domain = find_byte(mailbox, '@') ?? mailbox.len()
     let own_site = false
     for i in name + 1..std.num.min(end, name + 24) {
-        let v = line(source, doc.rows[i]).trim_view()
+        let v = trim_s(row_line(source, doc.rows, i))
         if doc.rows[i].blank { if last > name { break }; continue }
-        if domain < mailbox.len() && v == mailbox[domain + 1..mailbox.len()] && v.contains(".") {
+        if domain < mailbox.len() && v == from_str(mailbox, domain + 1) && has_byte(v, '.') {
             own_site = true
             web = true
             last = i
         }
         else if telephone(v) { phone = true; last = i }
-        else if v.contains("@") && !v.contains(" ") {
+        else if has_byte(v, '@') && !has_byte(v, ' ') {
             if !mailbox.is_empty() && v != mailbox { break }
             email = true
             last = i
-        } else if v.starts_with("www.") || v.starts_with("https://") {
+        } else if starts_bytes(v, "www.") || starts_bytes(v, "https://") {
             web = true
             last = i
-        } else if !company(v) && (authored(v) || speech(v) || v.ends_with(":")) { break }
-        else if v.contains("**") && digit(v) { return }
+        } else if !company(v) && (authored(v) || speech(v) || ends_byte(v, ':')) { break }
+        else if has_bytes(v, "**") && digit(v) { return }
         else if digit(v) { postal = true }
     }
 
     let before = name
     while before > start && doc.rows[before - 1].blank { before -= 1 }
     if before == start { return }
-    let lead = line(source, doc.rows[before - 1]).trim_view()
-    let explicit = lead == "--"
+    let lead = trim_s(row_line(source, doc.rows, before - 1))
+    let explicit = eq_bytes(lead, "--")
     let tier = closing_kind(lead)
     let signed = tier == 1 || tier == 2
     let first = if explicit || signed { before - 1 } else { name }
     let prev = first
     while prev > start && doc.rows[prev - 1].blank { prev -= 1 }
     if prev == start { return }
-    let above = line(source, doc.rows[prev - 1]).trim_view()
-    if above.ends_with(":") && before < name && (!postal || (!speech(above) && has_term(LEADIN_WORDS, std.text.lower(above)))) { return }
+    let above = trim_s(row_line(source, doc.rows, prev - 1))
+    if ends_byte(above, ':') && before < name && (!postal || (!speech(above) && has_term(LEADIN_WORDS, lower_s(above)))) { return }
     let after = last + 1
     while after < end && doc.rows[after].blank { after += 1 }
-    let extra = if after < end { line(source, doc.rows[after]).trim() } else { "" }
+    let extra = if after < end { row_line(source, doc.rows, after).trim() } else { "" }
     let named = named_salutation(above, author)
     let suffix_name = shared_component(author, above)
-    let affiliation = company(above) || (!mailbox.is_empty() && name + 1 < last && above == line(source, doc.rows[name + 1]))
+    let affiliation = company(above) || (!mailbox.is_empty() && name + 1 < last && above == row_line(source, doc.rows, name + 1))
     let matching = ((suffix_name && personal_name(above)) || affiliation) && prev == first && !signed && !explicit
     let found = false
     let earlier = false
@@ -107,11 +107,11 @@ priv fn recurring(source: str, mut doc: Document, thread: std.json.Cursor, owner
         let peer_mail = thread_address(peer.str_or("from", "") ?? "")
         let body = peer.str_or("body", "") ?? continue
         if body.is_empty() || body.len() > 262144 || body == source { continue }
-        let copied = source.contains(body.trim_view())
+        let copied = source.contains(trim_s(body))
         if copied && (mailbox.is_empty() || peer_mail != mailbox) { return }
         if !copied && signed && phone && !email && !web && !mailbox.is_empty() && peer_mail == mailbox &&
             end - name <= 48 && doc.rows[end].start - doc.rows[first].start <= 8192 &&
-            body.ends_with(source[doc.rows[first].start..doc.rows[end].start]) {
+            body.ends_with(sub_str(source, doc.rows[first].start, doc.rows[end].start)) {
             let rule = recurring_register(source, doc.rows.view_of(), first, name, end, mailbox)
             if rule < end {
                 for r in first..end {
@@ -126,17 +126,17 @@ priv fn recurring(source: str, mut doc: Document, thread: std.json.Cursor, owner
         let limit = tail.len() - 1
         let lo = limit - std.num.min(limit, 120)
         for j in lo..limit {
-            if tail[j].level > 0 || tail[j].opaque || line(body, tail[j]).trim_view() != first_line { continue }
-            if k < at && peer_mail == mailbox && j > lo && line(body, tail[j - 1]).trim_view() == "--" && signed && postal && phone && web && after == end {
+            if tail[j].level > 0 || tail[j].opaque || trim_s(row_line(body, tail, j)) != first_line { continue }
+            if k < at && peer_mail == mailbox && j > lo && eq_bytes(trim_s(row_line(body, tail, j - 1)), "--") && signed && postal && phone && web && after == end {
                 let both = last + 1
                 let prev_row = limit
-                while both > name && prev_row > j && line(source, doc.rows[both - 1]) == line(body, tail[prev_row - 1]) {
+                while both > name && prev_row > j && row_line(source, doc.rows, both - 1) == row_line(body, tail, prev_row - 1) {
                     both -= 1
                     prev_row -= 1
                 }
                 if both > name && last >= both + 2 {
                     for r in both..last + 1 {
-                        if !postal_locality(line(source, doc.rows[r])) { continue }
+                        if !postal_locality(row_line(source, doc.rows, r)) { continue }
                         for x in r..last + 1 { doc.rows[x].kind = 3; doc.rows[x].proof = 3 }
                         return
                     }
@@ -144,8 +144,8 @@ priv fn recurring(source: str, mut doc: Document, thread: std.json.Cursor, owner
             }
             if k < at && peer_mail == mailbox && own_site && !explicit && j > 0 &&
                 same_domain_card(source, mut doc, name, last, body, tail, j) { return }
-            if k < at && peer_mail == mailbox && (try peer.field("structure")).is_err() && !explicit && !above.ends_with(":") && (before < name || !signed) &&
-                source[0..doc.rows[name].start] != body[0..tail[j].start] &&
+            if k < at && peer_mail == mailbox && (try peer.field("structure")).is_err() && !explicit && !ends_byte(above, ':') && (before < name || !signed) &&
+                sub_str(source, 0, doc.rows[name].start) != sub_str(body, 0, tail[j].start) &&
                 confirmed_rows(source, mut doc, first, name, end, body, tail, j, mailbox) { return }
             if last < name + 2 || !(phone || email || web) { continue }
             let p = j
@@ -153,15 +153,15 @@ priv fn recurring(source: str, mut doc: Document, thread: std.json.Cursor, owner
             for r in name..last + 1 {
                 if doc.rows[r].blank { continue }
                 while p < limit && tail[p].blank { p += 1 }
-                if p >= limit || tail[p].level > 0 || tail[p].opaque || line(body, tail[p]).trim_view() != line(source, doc.rows[r]).trim_view() {
+                if p >= limit || tail[p].level > 0 || tail[p].opaque || trim_s(row_line(body, tail, p)) != trim_s(row_line(source, doc.rows, r)) {
                     same = false
                     break
                 }
                 p += 1
             }
-            if !same || source[0..doc.rows[name].start] == body[0..tail[j].start] { continue }
+            if !same || sub_str(source, 0, doc.rows[name].start) == sub_str(body, 0, tail[j].start) { continue }
             if copied && k < at && peer_mail == mailbox && !signed && !explicit && postal && (!authored(above) || after < end) &&
-                !above.ends_with(":") && (email || (phone && web)) {
+                !ends_byte(above, ':') && (email || (phone && web)) {
                 for r in name..last + 1 { doc.rows[r].kind = 3; doc.rows[r].proof = 0 }
                 for r in last + 1..end { doc.rows[r].kind = 1; doc.rows[r].proof = 0 }
                 return
@@ -173,7 +173,7 @@ priv fn recurring(source: str, mut doc: Document, thread: std.json.Cursor, owner
                 if peer_mail == mailbox && !mailbox.is_empty() { previous_mailbox = true; previous_cards += 1 }
             }
             while p < limit && tail[p].blank { p += 1 }
-            if p < limit && line(body, tail[p]).trim_view() == extra {
+            if p < limit && trim_s(row_line(body, tail, p)) == extra {
                 following = true
                 if k < at {
                     followed_before = true
@@ -182,7 +182,7 @@ priv fn recurring(source: str, mut doc: Document, thread: std.json.Cursor, owner
                             if (try markup.field("ranges")) is .Ok(ranges) {
                                 let blocks = ranges
                                 while (blocks.next_elem() ?? .None) is .Some(block) {
-                                    if (block.str_or("kind","") ?? "") == "signature" &&
+                                    if eq_bytes((block.str_or("kind","") ?? ""), "signature") &&
                                         (block.u64_or("start",limit) ?? limit) <= j &&
                                         (block.u64_or("end",0) ?? 0) > p { marked_suffix = true }
                                 }
@@ -190,9 +190,9 @@ priv fn recurring(source: str, mut doc: Document, thread: std.json.Cursor, owner
                         }
                     }
                 }
-                if after + 1 < end && p + 1 < limit && signed && email && postal && extra.ends_with(":") && line(body, tail[p + 1]) == line(source, doc.rows[after + 1]) {
-                    let hours = line(source, doc.rows[after + 1])
-                    if hours.len() <= 100 && digit(hours) && hours.contains(":") && (hours.contains("–") || hours.contains("-")) && !hours.contains("?") {
+                if after + 1 < end && p + 1 < limit && signed && email && postal && ends_byte(extra, ':') && row_line(body, tail, p + 1) == row_line(source, doc.rows, after + 1) {
+                    let hours = row_line(source, doc.rows, after + 1)
+                    if hours.len() <= 100 && digit(hours) && has_byte(hours, ':') && (has_bytes(hours, "–") || has_byte(hours, '-')) && !has_byte(hours, '?') {
                         for r in last + 1..after + 2 {
                             doc.rows[r].kind = 3
                             doc.rows[r].proof = if r < after { 4 } else { 3 }
@@ -204,11 +204,11 @@ priv fn recurring(source: str, mut doc: Document, thread: std.json.Cursor, owner
             else if k < at { other_suffix = true }
             let b = j
             while b > lo && tail[b - 1].blank { b -= 1 }
-            if b > lo && (signed || explicit) && line(body, tail[b - 1]).trim_view() == lead {
+            if b > lo && (signed || explicit) && trim_s(row_line(body, tail, b - 1)) == lead {
                 b -= 1
                 while b > lo && tail[b - 1].blank { b -= 1 }
             }
-            if b > lo && line(body, tail[b - 1]).trim_view() == above {
+            if b > lo && trim_s(row_line(body, tail, b - 1)) == above {
                 repeated_above = true
                 if k < at || explicit || above == author { preceding = true }
             }
@@ -218,12 +218,12 @@ priv fn recurring(source: str, mut doc: Document, thread: std.json.Cursor, owner
     }
     if !found { return }
     if !signed && !explicit && phone && web && postal && !email && after == end &&
-        name + 1 < last && company(line(source, doc.rows[name + 1])) && has_term(LEADIN_WORDS, std.text.lower(above)) {
+        name + 1 < last && company(row_line(source, doc.rows, name + 1)) && has_term(LEADIN_WORDS, lower_s(above)) {
         for j in name + 2..last {
-            if !postal_locality(line(source, doc.rows[j])) { continue }
-            let ref = line(source, doc.rows[name])
-            let local = mailbox[0..mailbox.find("@") ?? mailbox.len()]
-            let spelled = std.text.eq_fold(ref[0..ref.find(" ") ?? ref.len()], local)
+            if !postal_locality(row_line(source, doc.rows, j)) { continue }
+            let ref = row_line(source, doc.rows, name)
+            let local = sub_str(mailbox, 0, find_byte(mailbox, '@') ?? mailbox.len())
+            let spelled = std.text.eq_fold(sub_str(ref, 0, find_byte(ref, ' ') ?? ref.len()), local)
             for x in name..end {
                 doc.rows[x].kind = if x < j && !spelled && !speech(above) { 1 } else { 3 }
                 doc.rows[x].proof = if doc.rows[x].kind == 1 { 0 } else if x < j { 1 } else { 3 }
@@ -232,15 +232,15 @@ priv fn recurring(source: str, mut doc: Document, thread: std.json.Cursor, owner
         }
     }
     let lone = after + 1 == end
-    let question = extra.ends_with("?") || extra.ends_with("？")
+    let question = ends_byte(extra, '?') || ends_bytes(extra, "？")
     let gratitude = indexed_word(THANKS_WORDS, THANKS_INDEX, extra.trim_matches(","))
     let witnessed = previous_mailbox
-    let statutory = extra.contains(" · ") || (extra.contains(": ") && !extra.starts_with("http")) || (extra.contains(" ") && (decimal_key(extra).len() >= 6 || (extra.len() <= 120 && registered_location(std.text.lower(extra)))))
+    let statutory = has_bytes(extra, " · ") || (has_bytes(extra, ": ") && !starts_bytes(extra, "http")) || (has_byte(extra, ' ') && (decimal_key(extra).len() >= 6 || (extra.len() <= 120 && registered_location(lower_s(extra)))))
     if after < end && following && ((statutory && legal_row(extra)) || notice(extra)) {
-        if above.starts_with("![") && !email && first >= 2 {
+        if starts_bytes(above, "![") && !email && first >= 2 {
             let extended = first
-            while extended > start && (doc.rows[extended - 1].blank || line(source, doc.rows[extended - 1]).starts_with("![")) { extended -= 1 }
-            if extended > start && signoff(line(source, doc.rows[extended - 1])) {
+            while extended > start && (doc.rows[extended - 1].blank || starts_bytes(row_line(source, doc.rows, extended - 1), "![")) { extended -= 1 }
+            if extended > start && signoff(row_line(source, doc.rows, extended - 1)) {
                 let small = small_graphic(above)
                 for j in extended - 1..end {
                     doc.rows[j].kind = 3
@@ -250,32 +250,32 @@ priv fn recurring(source: str, mut doc: Document, thread: std.json.Cursor, owner
             }
         }
         let tail = after + 1
-        while tail < end && legal_row(line(source, doc.rows[tail])) { tail += 1 }
-        if tail == end || (tail + 1 == end && tail > after + 1 && tail_fragment(line(source, doc.rows[tail]))) ||
-            (tail + 1 == end && notice(extra) && tail_fragment(line(source, doc.rows[tail]))) {
+        while tail < end && legal_row(row_line(source, doc.rows, tail)) { tail += 1 }
+        if tail == end || (tail + 1 == end && tail > after + 1 && tail_fragment(row_line(source, doc.rows, tail))) ||
+            (tail + 1 == end && notice(extra) && tail_fragment(row_line(source, doc.rows, tail))) {
             if witnessed && company(first_line) && prev > start + 2 && prev < first && above.len() <= 80 && !authored(above) &&
-                author.starts_with("${line(source, doc.rows[prev - 2])} ") && signoff(line(source, doc.rows[prev - 3])) {
+                author.starts_with("${row_line(source, doc.rows, prev - 2)} ") && signoff(row_line(source, doc.rows, prev - 3)) {
                 first = prev - 3
             }
             let sender_notice = signed && postal && email && phone && before < name && !mailbox.is_empty() &&
-                lone && notice(extra) && position_notice(std.text.lower(extra))
+                lone && notice(extra) && position_notice(lower_s(extra))
             for j in first..tail {
                 doc.rows[j].kind = 3
                 doc.rows[j].proof = if sender_notice { 4 } else if witnessed { 0 } else { 3 }
             }
-            if tail < end { doc.rows[tail].kind = 3; doc.rows[tail].proof = if digit(line(source, doc.rows[tail])) { 3 } else { 1 } }
+            if tail < end { doc.rows[tail].kind = 3; doc.rows[tail].proof = if digit(row_line(source, doc.rows, tail)) { 3 } else { 1 } }
             return
         }
     }
     if !lone && after + 1 < end && legal_row(extra) {
-        if following && postal && web && phone && doc.rows[after + 1].blank && authored(line(source, doc.rows[end - 1])) {
+        if following && postal && web && phone && doc.rows[after + 1].blank && authored(row_line(source, doc.rows, end - 1)) {
             for j in first..after + 1 { doc.rows[j].kind = 3; doc.rows[j].proof = if witnessed { 0 } else { 1 } }
             for j in after + 1..end { doc.rows[j].kind = 1; doc.rows[j].proof = 0 }
             return
         }
         let suffix = after + 1
         while suffix < end && doc.rows[suffix].blank { suffix += 1 }
-        let tentative = suffix + 1 == end && tail_fragment(line(source, doc.rows[suffix])) && legal_row(extra)
+        let tentative = suffix + 1 == end && tail_fragment(row_line(source, doc.rows, suffix)) && legal_row(extra)
         for j in first..after { doc.rows[j].kind = 3; doc.rows[j].proof = if tentative { 0 } else { 1 } }
         doc.rows[after].kind = 3
         doc.rows[after].proof = if tentative { 2 } else { 3 }
@@ -285,12 +285,12 @@ priv fn recurring(source: str, mut doc: Document, thread: std.json.Cursor, owner
         }
         return
     }
-    if witnessed && postal && phone && web && after + 1 < end && following && company_rule(line(source, doc.rows[end - 1])) {
+    if witnessed && postal && phone && web && after + 1 < end && following && company_rule(row_line(source, doc.rows, end - 1)) {
         let tentative = true
         for j in after..end - 1 {
-            let v = line(source, doc.rows[j])
+            let v = row_line(source, doc.rows, j)
             if doc.rows[j].opaque || doc.rows[j].level > 0 || v.len() > 80 { return }
-            if authored(v) || v.contains("?") { tentative = false }
+            if authored(v) || has_byte(v, '?') { tentative = false }
         }
         for j in first..after { doc.rows[j].kind = 3; doc.rows[j].proof = 0 }
         for j in after..end {
@@ -300,59 +300,59 @@ priv fn recurring(source: str, mut doc: Document, thread: std.json.Cursor, owner
         return
     }
     if signed && lone && following && postal && web && phone && statutory && !digit(extra) &&
-        !extra.contains("](") && !extra.contains("://") && !extra.contains("@") && after > last + 1 {
+        !has_bytes(extra, "](") && !has_bytes(extra, "://") && !extra.contains("@") && after > last + 1 {
         for j in first..last + 1 { doc.rows[j].kind = 3; doc.rows[j].proof = if witnessed { 0 } else { 3 } }
         return
     }
     if witnessed && postal && web && phone && lone && following && extra.len() <= 512 &&
-        (profile_row(std.text.lower(extra.replace("\\|", "|").replace("](<", "](").replace(">)", ")")), false) || company_rule(extra) || extra.replace("\\", "") == "--" || company_rule(extra.replace("\\", ""))) {
+        (profile_row(lower_s(extra.replace("\\|", "|").replace("](<", "](").replace(">)", ")")), false) || company_rule(extra) || eq_bytes(extra.replace("\\", ""), "--") || company_rule(extra.replace("\\", ""))) {
         for j in first..end { doc.rows[j].kind = 3; doc.rows[j].proof = 0 }
         return
     }
     if lone && witnessed && postal && phone && web && telephone(extra) && phone_label(extra) && after > last + 1 {
         let repeated = false
         for j in name..last + 1 {
-            if line(source, doc.rows[j]) == extra { repeated = true; break }
+            if row_line(source, doc.rows, j) == extra { repeated = true; break }
         }
         if repeated {
             for j in first..end {
                 doc.rows[j].kind = 3
-                doc.rows[j].proof = if line(source, doc.rows[j]) == extra && (j == after || !followed_before) {
+                doc.rows[j].proof = if row_line(source, doc.rows, j) == extra && (j == after || !followed_before) {
                     if signed { 3 } else { 1 }
                 } else { 0 }
             }
             return
         }
     }
-    if !extra.is_empty() && (!lone || (extra.contains(":") && extra.len() > 3) || extra.contains("](")) { return }
+    if !extra.is_empty() && (!lone || (has_byte(extra, ':') && extra.len() > 3) || has_bytes(extra, "](")) { return }
     let short = lone && extra.len() <= 80 && !authored(extra) && !gratitude
-    let request = short && notice_request(std.text.lower(extra))
+    let request = short && notice_request(lower_s(extra))
     let closing_tail = signed && !postal && phone && web && following && (gratitude || (short && shared_component(author, extra)))
     let layout_tail = closing_tail || (short && !request && following && (!other_suffix || (postal && !signed)) && (!signed || postal))
     let strong = (phone && (web || email || (postal && layout_tail && followed_before))) || (web && email)
-    let channel_above = above.contains("://") || above.contains("www.") || above.contains("@") || telephone(above)
+    let channel_above = has_bytes(above, "://") || above.contains("www.") || above.contains("@") || telephone(above)
     let repeated_channel = (explicit || signed) && !postal && repeated_above && channel_above &&
-        (above.starts_with("www.") || (above.contains("@") && !above.contains(" ")))
+        (starts_bytes(above, "www.") || (has_byte(above, '@') && !has_byte(above, ' ')))
     let evidence = !mailbox.is_empty() && strong && earlier && !question && !gratitude && !request
     let prior = evidence && ((matching && suffix_name && repeated_above && personal_name(above)) ||
-        (postal && !signed && !explicit && after == end && ((authored(above) && (!has_term(LEADIN_WORDS, std.text.lower(above)) || speech(above))) || named || suffix_name || (above.len() > 32 && !channel_above))) ||
+        (postal && !signed && !explicit && after == end && ((authored(above) && (!has_term(LEADIN_WORDS, lower_s(above)) || speech(above))) || named || suffix_name || (above.len() > 32 && !channel_above))) ||
         (after < end && (postal || !signed)) ||
-        (preceding && prev < first && (digit(above) || above.contains("/")) && !telephone(above) && above.len() > 3) ||
+        (preceding && prev < first && (digit(above) || has_byte(above, '/')) && !telephone(above) && above.len() > 3) ||
         (signed && name == first + 1 && after == end))
     let anchor = evidence && !signed && !explicit && after == end &&
         ((postal && (company_rule(above) || (small_graphic(above) && repeated_above))) ||
         (!postal && (suffix_name || (!digit(above) && shared_component_fold(author, above))) && repeated_above && prev == first) ||
-        (prev < first && !postal && !repeated_above && !above.contains(":") && above.contains(" ") && !authored(above)))
+        (prev < first && !postal && !repeated_above && !has_byte(above, ':') && has_byte(above, ' ') && !authored(above)))
     let certain = explicit || (witnessed && !signed && request && following && previous_cards > 1 && strong) || anchor || prior || closing_tail || repeated_channel || (signed && doc.rows[first].proof == 0 &&
         doc.rows[first].kind == 3 && after == end && !channel_above)
     let registry = email && !phone && !web && registered_card(source, doc.rows, name, last)
     let sender = !registry && !explicit && email && !mailbox.is_empty() && (above == author || (!signed && after == end) || (signed && postal && after == end && !channel_above) ||
         (prev >= 2 && !doc.rows[prev - 2].blank && !authored(above)))
-    let noun = above[0..above.find(" ") ?? above.len()]
-    let heading_overlap = !postal && !signed && !explicit && prev == first && above.contains(" ") &&
+    let noun = sub_str(above, 0, find_byte(above, ' ') ?? above.len())
+    let heading_overlap = !postal && !signed && !explicit && prev == first && has_byte(above, ' ') &&
         repeated_above && noun.len() >= 3 && !authored(above) && hint_note(above) &&
         ((mailbox.is_empty() && team_label(author) && author.contains(noun)) ||
-        (domain < mailbox.len() && mailbox[domain + 1..mailbox.len()].contains(std.text.lower(noun))))
+        (domain < mailbox.len() && from_str(mailbox, domain + 1).contains(lower_s(noun))))
     let proof: u32 = if heading_overlap { 1 } else if marked_suffix && layout_tail && !explicit { 3 } else if sender { 4 } else if certain || (registry && witnessed) { 0 } else if (question && (signed || postal)) || (signed && (authored(extra) || (short && !layout_tail))) { 1 } else { 3 }
     let until = if layout_tail || after == end { after } else { last + 1 }
     for i in first..until {
@@ -366,13 +366,13 @@ priv fn recurring(source: str, mut doc: Document, thread: std.json.Cursor, owner
     if certain && !signed && !explicit && postal && repeated_above && prev > start + 1 && (company_rule(above) || small_graphic(above)) {
         let head = prev - 1
         while head > start && doc.rows[head - 1].blank { head -= 1 }
-        if head > start + 1 && author.starts_with("${line(source, doc.rows[head - 1])} ") { head -= 1 }
+        if head > start + 1 && author.starts_with("${row_line(source, doc.rows, head - 1)} ") { head -= 1 }
         else { head = prev - 1 }
         for j in head..first { doc.rows[j].kind = 3; doc.rows[j].proof = 0 }
         return
     }
     if preceding && !signed && !explicit && prev == first && telephone(above) && prev >= start + 3 &&
-        line(source, doc.rows[prev - 2]).contains("@") && personal_name(line(source, doc.rows[prev - 3])) {
+        has_byte(row_line(source, doc.rows, prev - 2), '@') && personal_name(row_line(source, doc.rows, prev - 3)) {
         for j in prev - 3..first { doc.rows[j].kind = 3; doc.rows[j].proof = 1 }
         return
     }
@@ -380,35 +380,35 @@ priv fn recurring(source: str, mut doc: Document, thread: std.json.Cursor, owner
         let p = prev - 1
         while p > start && doc.rows[p - 1].blank { p -= 1 }
         if p > start + 1 {
-            let v = line(source, doc.rows[p - 1])
-            if v.len() <= 80 && !v.ends_with(",") && !authored(v) && !digit(v) && !v.contains(":") && !v.contains("@") && !word(CONTENTHEADING_WORDS, v) {
+            let v = row_line(source, doc.rows, p - 1)
+            if v.len() <= 80 && !ends_byte(v, ',') && !authored(v) && !digit(v) && !has_byte(v, ':') && !has_byte(v, '@') && !word(CONTENTHEADING_WORDS, v) {
                 for j in p - 1..first { doc.rows[j].kind = 3; doc.rows[j].proof = if j >= prev - 1 || closing_kind(v) != 0 && v.len() <= 4 { 0 } else { 3 } }
                 return
             }
         }
     }
-    if !signed && email && !mailbox.is_empty() && !explicit && prev == first && after == end && !postal && personal_name(above) && !above.contains(" ") {
+    if !signed && email && !mailbox.is_empty() && !explicit && prev == first && after == end && !postal && personal_name(above) && !has_byte(above, ' ') {
         if sender && !suffix_name { doc.rows[prev - 1].kind = 1; doc.rows[prev - 1].proof = 0 }
         return
     }
-    if repeated_channel && (!mailbox.is_empty() || (above.contains("@") && earlier)) && prev > start + 1 {
+    if repeated_channel && (!mailbox.is_empty() || (has_byte(above, '@') && earlier)) && prev > start + 1 {
         for j in prev - 1..first { doc.rows[j].kind = 3; doc.rows[j].proof = 1 }
         return
     }
     if explicit && repeated_above && prev > start + 1 && above.len() <= 80 && above != author &&
-        (above.contains(author) || (above.contains(",") && shared_component(author, above))) && !authored(above) {
+        (above.contains(author) || (has_byte(above, ',') && shared_component(author, above))) && !authored(above) {
         for j in prev - 1..first { doc.rows[j].kind = 3; doc.rows[j].proof = 3 }
         return
     }
     if repeated_above && prev > start + 1 && (matching || named || (suffix_name && prev < first && !signed && !explicit)) &&
-        !word(CONTENTHEADING_WORDS, above) && !above.contains(":") && !authored(above) && !other_prefix {
+        !word(CONTENTHEADING_WORDS, above) && !has_byte(above, ':') && !authored(above) && !other_prefix {
         for j in prev - 1..first {
             doc.rows[j].kind = 3
             doc.rows[j].proof = if certain && !signed && !explicit && prev < first && (named || author.starts_with("${above} ")) { 0 } else { 1 }
         }
         return
     }
-    if preceding && tier != 3 && (above != author || signed || explicit) && !word(CONTENTHEADING_WORDS, above) && (!other_prefix || (postal && prev == first)) && !telephone(above) && !above.contains(": ") && !above.contains("!") && above.len() <= 80 && !authored(above) && !above.ends_with(":") && !(above.starts_with(":") && above.ends_with(")") && above.len() <= 2) && above.len() <= 32 && !signoff(above) &&
+    if preceding && tier != 3 && (above != author || signed || explicit) && !word(CONTENTHEADING_WORDS, above) && (!other_prefix || (postal && prev == first)) && !telephone(above) && !has_bytes(above, ": ") && !has_byte(above, '!') && above.len() <= 80 && !authored(above) && !ends_byte(above, ':') && !(starts_byte(above, ':') && ends_byte(above, ')') && above.len() <= 2) && above.len() <= 32 && !signoff(above) &&
         ((!signed && !explicit) || above == author) && prev > start + 1 && (above == author || doc.rows[prev - 2].blank) {
         for i in prev - 1..first {
             doc.rows[i].kind = 3
@@ -436,7 +436,7 @@ test "counterexample copied contact details from another author remain visible" 
 }
 
 priv fn shared_component(name: str, candidate: str) -> bool {
-    if candidate.len() > 64 || candidate.contains("@") || candidate.contains("/") || digit(candidate) { return false }
+    if candidate.len() > 64 || has_byte(candidate, '@') || has_byte(candidate, '/') || digit(candidate) { return false }
     let rest = candidate.rfind(" ") ?? candidate.len()
     let last = if rest == candidate.len() { candidate } else { candidate[rest + 1..candidate.len()] }
     if last.len() < 3 || !title_word(last) { return false }
@@ -449,24 +449,24 @@ priv fn shared_component(name: str, candidate: str) -> bool {
 priv fn named_salutation(value: str, author: str) -> bool {
     if value.len() > 100 { return false }
     let at = value.rfind(" ") ?? return false
-    let name = value[at + 1..value.len()]
-    let form = closing_kind(value[0..at])
+    let name = from_str(value, at + 1)
+    let form = closing_kind(sub_str(value, 0, at))
     (form == 1 || form == 2) && name.len() > 1 && author.starts_with("${name} ")
 }
 
 
 priv fn registered_card(source: str, rows: [Row], first: u64, last: u64) -> bool {
     for j in first..last {
-        let v = line(source, rows[j])
-        if v.len() <= 320 && digit(v) && registered_number(std.text.lower(v)) { return true }
+        let v = row_line(source, rows, j)
+        if v.len() <= 320 && digit(v) && registered_number(lower_s(v)) { return true }
     }
     false
 }
 
 priv fn shared_component_fold(name: str, candidate: str) -> bool {
-    if candidate.len() > 64 || candidate.contains("@") || candidate.contains("/") || digit(candidate) { return false }
+    if candidate.len() > 64 || has_byte(candidate, '@') || has_byte(candidate, '/') || digit(candidate) { return false }
     let cut = candidate.rfind(" ") ?? return false
-    let token = candidate[cut + 1..candidate.len()]
+    let token = from_str(candidate, cut + 1)
     if token.len() < 3 { return false }
     for part in name.split(" ") {
         if std.text.eq_fold(token, part) { return true }

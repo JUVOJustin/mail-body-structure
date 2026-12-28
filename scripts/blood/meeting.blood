@@ -4,14 +4,14 @@ namespace mail
 priv fn meeting_ahead(source: str, rows: [Row], first: u64) -> bool {
     for i in first..std.num.min(rows.len() - 1, first + 7) {
         if rows[i].level > 0 || rows[i].opaque || rows[i].intro != 0 { break }
-        let raw = line(source, rows[i])
-        if raw.len() > 4096 || !raw.contains("/") { continue }
-        let v = std.text.lower(raw)
-        if v.contains("teams.microsoft.com/l/meetup-join") || v.contains("teams.microsoft.com/meet/") ||
-            v.contains("teams.live.com/meet/") || v.contains("aka.ms/jointeamsmeeting") ||
-            v.contains("zoom.us/j/") || v.contains("zoom.us/my/") || v.contains("zoom.us/w/") ||
-            (v.contains(".webex.com/") && (v.contains("/j.php") || v.contains("/meet/"))) ||
-            v.contains("meet.google.com/") || v.contains("meet.jit.si/") { return true }
+        let raw = row_line(source, rows, i)
+        if raw.len() > 4096 || !has_byte(raw, '/') { continue }
+        let v = lower_s(raw)
+        if has_bytes(v, "teams.microsoft.com/l/meetup-join") || has_bytes(v, "teams.microsoft.com/meet/") ||
+            has_bytes(v, "teams.live.com/meet/") || has_bytes(v, "aka.ms/jointeamsmeeting") ||
+            has_bytes(v, "zoom.us/j/") || has_bytes(v, "zoom.us/my/") || has_bytes(v, "zoom.us/w/") ||
+            (has_bytes(v, ".webex.com/") && (has_bytes(v, "/j.php") || has_bytes(v, "/meet/"))) ||
+            has_bytes(v, "meet.google.com/") || has_bytes(v, "meet.jit.si/") { return true }
     }
     false
 }
@@ -35,23 +35,23 @@ test "counterexample service help link is authored content" {
 // official details and invitation separately so that the link, heading and
 // meeting credentials remain in the authored part even with layout disabled.
 priv fn protect_meeting(source: str, mut doc: Document) {
-    if !source.contains("://") { return }
+    if !has_bytes(source, "://") { return }
     let n = doc.rows.len() - 1
     let floor = n - std.num.min(n, 64)
     let link = n
     for i in floor..n {
         if doc.rows[i].opaque || doc.rows[i].level > 0 || doc.rows[i].kind == 2 { continue }
-        let v = line(source, doc.rows[i])
-        if v.len() <= 4096 && v.contains("://") && meeting_ahead(source, doc.rows[0..i + 2], i) { link = i; break }
+        let v = row_line(source, doc.rows, i)
+        if v.len() <= 4096 && has_bytes(v, "://") && meeting_ahead(source, doc.rows[0..i + 2], i) { link = i; break }
     }
     if link == n { return }
-    if link > floor && line(source, doc.rows[link - 1]) == "--" && !doc.rows[link - 1].opaque && doc.rows[link - 1].level == 0 { doc.rows[link - 1].kind = 3; doc.rows[link - 1].proof = 0 }
+    if link > floor && eq_bytes(row_line(source, doc.rows, link - 1), "--") && !doc.rows[link - 1].opaque && doc.rows[link - 1].level == 0 { doc.rows[link - 1].kind = 3; doc.rows[link - 1].proof = 0 }
     let mark = link
     while mark > floor && link - mark < 6 {
         let row = doc.rows[mark - 1]
         if row.blank || row.opaque || row.kind != 3 || row.level > 0 { break }
         let v = line(source, row)
-        if v.len() > 128 || !has_term(MEETING_WORDS, std.text.lower(v)) || v.contains("@") || telephone(v) { break }
+        if v.len() > 128 || !has_term(MEETING_WORDS, lower_s(v)) || has_byte(v, '@') || telephone(v) { break }
         mark -= 1
     }
     let prior = mark

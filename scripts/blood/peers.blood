@@ -4,11 +4,11 @@ namespace mail
 // and every occurrence with an address identifies the same participant.
 priv fn participant_key(raw: str) -> str {
     if raw.len() > 400 { return "" }
-    let left = raw.find("<") ?? raw.len()
-    let name = std.text.lower(raw[0..left].trim_view())
-    let comma = name.find(",") ?? name.len()
-    if comma < name.len() { name = "${name[comma+1..name.len()].trim_view()} ${name[0..comma].trim_view()}" }
-    if name.contains(" ") && !name.contains("@") && !digit(name) { name } else { "" }
+    let left = find_byte(raw, '<') ?? raw.len()
+    let name = lower_s(trim_s(sub_str(raw, 0, left)))
+    let comma = find_byte(name, ',') ?? name.len()
+    if comma < name.len() { name = "${trim_s(name[comma+1..name.len()])} ${trim_s(name[0..comma])}" }
+    if has_byte(name, ' ') && !has_byte(name, '@') && !digit(name) { name } else { "" }
 }
 
 priv fn participant(doc: Document, id: u64) -> str {
@@ -41,12 +41,12 @@ priv struct QuotedCard {
 
 priv fn labelled_hours(source: str, rows: [Row], end: u64) -> bool {
     if end < 3 || rows[end-1].opaque || rows[end-2].opaque { return false }
-    let v = line(source, rows[end-1]).trim_view()
-    let lead = line(source, rows[end-2]).trim_view()
-    if lead.len() > 80 || !lead.ends_with(":") || v.len() > 160 || authored(v) || v.contains("?") || v.contains("？") ||
-        !line(source, rows[end-3]).trim_view().is_empty() { return false }
+    let v = trim_s(row_line(source, rows, end-1))
+    let lead = trim_s(row_line(source, rows, end-2))
+    if lead.len() > 80 || !ends_byte(lead, ':') || v.len() > 160 || authored(v) || has_byte(v, '?') || has_bytes(v, "？") ||
+        !trim_s(row_line(source, rows, end-3)).is_empty() { return false }
     let clock = stamped_time(v)
-    clock != 0 && stamped_time(v[clock..v.len()]) != 0 && has_term(WEEKDAY_WORDS,std.text.lower(v))
+    clock != 0 && stamped_time(from_str(v, clock)) != 0 && has_term(WEEKDAY_WORDS,lower_s(v))
 }
 
 // A contact tail follows independent prose and a gap in its mail. A
@@ -54,28 +54,28 @@ priv fn labelled_hours(source: str, rows: [Row], end: u64) -> bool {
 priv fn contact_tail(source: str, rows: [Row], first: u64, end: u64, owner: str) -> Option<QuotedCard> {
     if first + 3 >= end { return .None }
     let last = end
-    while last > first && line(source, rows[last-1]).trim_view().is_empty() { last -= 1 }
+    while last > first && trim_s(row_line(source, rows, last-1)).is_empty() { last -= 1 }
     if last > first + 3 && labelled_hours(source,rows,last) { last -= 3 }
     if last <= first + 2 { return .None }
     let email = last - 1
-    let address = line(source, rows[email]).trim_view()
-    if address.len() > 254 || !address.contains("@") || address.contains(" ") || !address.contains(".") { return .None }
+    let address = trim_s(row_line(source, rows, email))
+    if address.len() > 254 || !has_byte(address, '@') || has_byte(address, ' ') || !has_byte(address, '.') { return .None }
     let start = email
     let phone = false
     let registration = end
     while start > first && email - start < 24 {
         let row = rows[start - 1]
-        let v = line(source, row).trim_view()
+        let v = trim_s(line(source, row))
         if v.is_empty() { break }
-        if row.opaque || v.len() > 150 || authored(v) || v.contains("@") || v.contains("](") || speech(v) { return .None }
+        if row.opaque || v.len() > 150 || authored(v) || has_byte(v, '@') || has_bytes(v, "](") || speech(v) { return .None }
         if telephone(v) && phone_label(v) { phone = true }
-        if registered_number(std.text.lower(v)) { registration = start-1 }
+        if registered_number(lower_s(v)) { registration = start-1 }
         start -= 1
     }
     if start <= first + 1 || start + 2 >= email || (!phone && registration == end) { return .None }
-    let signed = signoff(line(source, rows[start]))
+    let signed = signoff(row_line(source, rows, start))
     let identity = if signed { start + 1 } else { start }
-    if !personal_name(line(source, rows[identity])) { return .None }
+    if !personal_name(row_line(source, rows, identity)) { return .None }
     if !signed && (registration == end || owner.is_empty()) { return .None }
     .Some(QuotedCard { first: start, end, email, registered: registration, signed, phone, owner: owner.clone() })
 }
@@ -83,7 +83,7 @@ priv fn contact_tail(source: str, rows: [Row], first: u64, end: u64, owner: str)
 priv fn equal_contact(source: str, rows: [Row], a: QuotedCard, b: QuotedCard) -> bool {
     if a.email - a.first != b.email - b.first { return false }
     for i in 0..=a.email - a.first {
-        if line(source, rows[a.first+i]).trim_view() != line(source, rows[b.first+i]).trim_view() { return false }
+        if trim_s(row_line(source, rows, a.first+i)) != trim_s(row_line(source, rows, b.first+i)) { return false }
     }
     true
 }
@@ -111,7 +111,7 @@ priv fn peer_contacts(source: str, mut doc: Document, owner: str) {
     if cards.is_empty() { return }
     let direct = contact_tail(source, doc.rows, 0, first, owner)
     for card in cards {
-        let address = std.text.lower(line(source, doc.rows[card.email]).trim_view())
+        let address = lower_s(trim_s(row_line(source, doc.rows, card.email)))
         let matched = address == card.owner
         let proof: u32 = 1
         let start = card.first
@@ -138,12 +138,12 @@ priv fn peer_contacts(source: str, mut doc: Document, owner: str) {
             while end < first && doc.rows[end].blank { end += 1 }
             let a = own.end
             let b = card.end
-            while a > own.email+1 && line(source, doc.rows[a-1]).trim_view().is_empty() { a -= 1 }
-            while b > card.email+1 && line(source, doc.rows[b-1]).trim_view().is_empty() { b -= 1 }
+            while a > own.email+1 && trim_s(row_line(source, doc.rows, a-1)).is_empty() { a -= 1 }
+            while b > card.email+1 && trim_s(row_line(source, doc.rows, b-1)).is_empty() { b -= 1 }
             let recurring = sender && doc.peers && end < first && b - card.email == a - own.email
             if recurring {
                 for j in 1..a-own.email {
-                    if line(source, doc.rows[own.email+j]).trim_view() != line(source, doc.rows[card.email+j]).trim_view() { recurring = false; break }
+                    if trim_s(row_line(source, doc.rows, own.email+j)) != trim_s(row_line(source, doc.rows, card.email+j)) { recurring = false; break }
                 }
             }
             for j in own.first..first {
@@ -161,18 +161,18 @@ priv fn peer_contacts(source: str, mut doc: Document, owner: str) {
 priv fn expanded_contact(source: str, rows: [Row], first: u64, end: u64) -> u64 {
     if end <= first + 3 { return end }
     let last = end
-    while last > first && line(source, rows[last-1]).trim_view().is_empty() { last -= 1 }
+    while last > first && trim_s(row_line(source, rows, last-1)).is_empty() { last -= 1 }
     if last <= first + 3 { return end }
-    let label = line(source, rows[last-1]).trim_view()
-    if label.len() > 320 || !label.contains(" | ") || authored(label) { return end }
-    let split = label.find(" | ") ?? return end
+    let label = trim_s(row_line(source, rows, last-1))
+    if label.len() > 320 || !has_bytes(label, " | ") || authored(label) { return end }
+    let split = find_bytes(label, " | ") ?? return end
     let phone = label.rfind(" | ") ?? return end
-    if !telephone(label[phone+3..label.len()]) || !personal_name(label[0..split]) { return end }
+    if !telephone(from_str(label, phone+3)) || !personal_name(sub_str(label, 0, split)) { return end }
     let name = last - 1
-    while name > first && line(source, rows[name-1]).trim_view().is_empty() { name -= 1 }
+    while name > first && trim_s(row_line(source, rows, name-1)).is_empty() { name -= 1 }
     if name <= first + 2 { return end }
-    let short = line(source, rows[name - 1]).trim_view()
-    if personal_name(short) && label.starts_with("${short} ") && signoff(line(source, rows[name-2])) { return name-2 }
+    let short = trim_s(row_line(source, rows, name - 1))
+    if personal_name(short) && label.starts_with("${short} ") && signoff(row_line(source, rows, name-2)) { return name-2 }
     end
 }
 
@@ -183,15 +183,15 @@ priv fn detached_closing(source: str, mut doc: Document) {
         while prev > 0 && doc.rows[prev - 1].blank { prev -= 1 }
         if prev == 0 { continue }
         let h = doc.headers[doc.rows[i].intro - 1]
-        let rule = line(source, doc.rows[prev-1]).trim()
-        let separated = rule.starts_with("___") && rule.trim_matches("_").is_empty()
+        let rule = row_line(source, doc.rows, prev-1).trim()
+        let separated = starts_bytes(rule, "___") && rule.trim_matches("_").is_empty()
         if separated || (h.forward && h.format == 3 && prev < i) {
             let stop = if separated { prev-1 } else { prev }
             while stop > 0 && doc.rows[stop-1].blank { stop -= 1 }
             let start = stop
             while start > 0 && doc.rows[start-1].kind == 3 && stop-start < 32 { start -= 1 }
-            if start > 0 && start + 2 < stop && signoff(line(source, doc.rows[start])) &&
-                line(source, doc.rows[stop-1]).contains("@") {
+            if start > 0 && start + 2 < stop && signoff(row_line(source, doc.rows, start)) &&
+                has_byte(row_line(source, doc.rows, stop-1), '@') {
                 for j in start..stop { doc.rows[j].proof = 1 }
                 for j in stop..prev { doc.rows[j].kind = 1; doc.rows[j].proof = 0 }
                 if !separated {
@@ -206,7 +206,7 @@ priv fn detached_closing(source: str, mut doc: Document) {
             let at = prev - 2
             while at > 0 && doc.rows[at-1].blank { at -= 1 }
             if at <= 1 || doc.rows[at-1].kind != 1 || doc.rows[at-1].opaque || !doc.rows[at-2].blank { continue }
-            let tier = closing_kind(line(source, doc.rows[at-1]))
+            let tier = closing_kind(row_line(source, doc.rows, at-1))
             if tier == 1 || tier == 2 {
                 for j in at-1..i { doc.rows[j].kind = 3; doc.rows[j].proof = 1 }
             }
@@ -227,14 +227,14 @@ priv fn preserve_forward(source: str, mut doc: Document, owner: str) {
     let last = n
     while last > 0 && doc.rows[last-1].blank { last -= 1 }
     if last == 0 { return }
-    let address = line(source, doc.rows[last-1]).trim_view()
-    if !address.contains("@") || address.contains(" ") || std.text.eq_fold(address, owner) { return }
+    let address = trim_s(row_line(source, doc.rows, last-1))
+    if !has_byte(address, '@') || has_byte(address, ' ') || std.text.eq_fold(address, owner) { return }
     let start = last - 1
     while start > 0 && doc.rows[start-1].kind == 3 && doc.rows[start-1].proof == 1 { start -= 1 }
-    if start <= 2 || !signoff(line(source, doc.rows[start])) { return }
+    if start <= 2 || !signoff(row_line(source, doc.rows, start)) { return }
     for i in start-std.num.min(start, 32)..start-1 {
-        let v = line(source, doc.rows[i]).trim_view()
-        if v.len() > 120 || !v.ends_with(":") || !has_term(FORWARDLEAD_WORDS, std.text.lower(v)) { continue }
+        let v = trim_s(row_line(source, doc.rows, i))
+        if v.len() > 120 || !ends_byte(v, ':') || !has_term(FORWARDLEAD_WORDS, lower_s(v)) { continue }
         for j in start..n { doc.rows[j].kind = 1; doc.rows[j].proof = 0 }
         return
     }

@@ -13,7 +13,7 @@ priv struct HtmlContact {
 priv fn projected_card(p: Projection, mut doc: Document, options: [u8]) {
     let n = doc.rows.len()-1
     if n < 4 || n > 128 || p.text.len() > 65536 || p.anchors.len() >= 32 { return }
-    if p.anchors.is_empty() && !p.text.contains("@") && !p.text.contains("www.") && !p.text.contains("://") { return }
+    if p.anchors.is_empty() && !has_byte(p.text, '@') && !has_bytes(p.text, "www.") && !has_bytes(p.text, "://") { return }
     let end = n
     while end > 0 && (doc.rows[end-1].kind == 2 || doc.rows[end-1].blank) { end -= 1 }
     let first = end
@@ -24,7 +24,7 @@ priv fn projected_card(p: Projection, mut doc: Document, options: [u8]) {
     for i in 0..end {
         let row = doc.rows[i]
         if row.opaque || row.level != 0 || row.intro != 0 { return }
-        let v = line(p.text,row).trim_view()
+        let v = trim_s(line(p.text,row))
         if graphic_rule(v) || signoff(v) {
             first = i
             rule = graphic_rule(v)
@@ -32,7 +32,7 @@ priv fn projected_card(p: Projection, mut doc: Document, options: [u8]) {
             site = false
             locality = false
         } else if telephone(v) { phone = true }
-        else if v.starts_with("www.") || web(v) { site = true }
+        else if starts_bytes(v, "www.") || web(v) { site = true }
         else if postal_locality(v) { locality = true }
     }
     if first == end {
@@ -48,9 +48,9 @@ priv fn projected_card(p: Projection, mut doc: Document, options: [u8]) {
         if !own_block { return }
     }
     let opts = std.json.Cursor.new(options)
-    let owner = std.text.lower(owner_address(opts.str_or("from","") ?? "").to_owned())
+    let owner = lower_s(owner_address(opts.str_or("from","") ?? "").to_owned())
     if (try opts.field("thread")) is .Ok(thread) {
-        if owner.is_empty() { owner = std.text.lower(owner_address(thread.str_or("from","") ?? "").to_owned()) }
+        if owner.is_empty() { owner = lower_s(owner_address(thread.str_or("from","") ?? "").to_owned()) }
     }
     let alternate = ""
     let normalized = ""
@@ -73,33 +73,33 @@ priv fn projected_card(p: Projection, mut doc: Document, options: [u8]) {
         while link < p.anchors.len() && p.anchors[link].row == i {
             let a = p.anchors[link]
             if a.start < at || a.end > stop { return }
-            let label = p.text[a.start..a.end]
-            alternate.push(p.text[at..a.start])
+            let label = sub_str(p.text, a.start, a.end)
+            alternate.push(sub_str(p.text, at, a.start))
             alternate.push("[${label}](${a.href})")
             if rule {
-                normalized.push(p.text[at..a.start])
+                normalized.push(sub_str(p.text, at, a.start))
                 let target = std.text.ascii_lower_str(a.href)
-                if target.starts_with("mailto:") && !target.contains("?") { normalized.push(target[7..target.len()]) }
-                else if target.starts_with("tel:") && telephone(target[4..target.len()]) { normalized.push(target[4..target.len()]) }
+                if starts_bytes(target, "mailto:") && !has_byte(target, '?') { normalized.push(from_str(target, 7)) }
+                else if starts_bytes(target, "tel:") && telephone(from_str(target, 4)) { normalized.push(from_str(target, 4)) }
                 else if web(target) { normalized.push(target) }
                 else {
-                    if target.starts_with("#") && target.len() > 1 && a.start == doc.rows[i].start && a.end == stop &&
-                        notice_exact(std.text.lower(label),CONTACTWEBLABEL) { local_site = i }
+                    if starts_byte(target, '#') && target.len() > 1 && a.start == doc.rows[i].start && a.end == stop &&
+                        notice_exact(lower_s(label),CONTACTWEBLABEL) { local_site = i }
                     normalized.push(label)
                 }
             }
             at = a.end
             link += 1
         }
-        alternate.push(p.text[at..stop])
-        if rule { normalized.push(p.text[at..stop]) }
+        alternate.push(sub_str(p.text, at, stop))
+        if rule { normalized.push(sub_str(p.text, at, stop)) }
     }
     if rule {
         let rows = rows_of(normalized)
         let proof = html_card(normalized,rows,first,end,owner,doc.layout,local_site)
         if proof == 0 { return }
         if (try opts.field("thread")) is .Ok(thread) {
-            if confirmed_html_text(alternate[cut..alternate.len()],thread,owner) { proof = 0 }
+            if confirmed_html_text(from_str(alternate, cut),thread,owner) { proof = 0 }
         }
         for i in first..end { doc.rows[i].kind = 3; doc.rows[i].proof = proof }
         return
@@ -124,8 +124,8 @@ priv fn projected_card(p: Projection, mut doc: Document, options: [u8]) {
     }
     for a in p.anchors {
         if a.row <= first || a.row+1 != end || !web(a.href) { continue }
-        let label = line(p.text,doc.rows[a.row]).trim_view()
-        if label == p.text[a.start..a.end] && !notice_exact(std.text.lower(label),SOCIALNETWORK) && !web(label) {
+        let label = trim_s(line(p.text,doc.rows[a.row]))
+        if label == sub_str(p.text, a.start, a.end) && !notice_exact(lower_s(label),SOCIALNETWORK) && !web(label) {
             doc.rows[a.row].kind = 1
             doc.rows[a.row].proof = 0
         }

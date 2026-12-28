@@ -6,10 +6,10 @@ priv fn visible_card(source: str, mut doc: Document, owner: str) {
     let n = doc.rows.len()-1
     if n < 3 || doc.rows[n-1].kind != 1 || doc.rows[n-1].level > 0 || doc.rows[n-1].opaque { return }
     let floor = n-std.num.min(n, 24)
-    let last = line(source, doc.rows[n-1]).trim_view()
+    let last = trim_s(row_line(source, doc.rows, n-1))
     if last.len() > 1200 { return }
     let start = n
-    if last.contains(" | ") && digit(last) { start = expanded_contact(source, doc.rows, floor, n) }
+    if has_bytes(last, " | ") && digit(last) { start = expanded_contact(source, doc.rows, floor, n) }
     if start == n && telephone(last) && phone_label(last) && owner.is_empty() {
         let email = ""
         let name = false
@@ -18,23 +18,23 @@ priv fn visible_card(source: str, mut doc: Document, owner: str) {
             i -= 1
             let row = doc.rows[i]
             if row.blank || row.opaque || row.kind != 1 || row.level != 0 || row.stop-row.start > 256 { break }
-            let v = line(source, row).trim_view()
+            let v = trim_s(line(source, row))
             if graphic_rule(v) && name && !email.is_empty() && i > 0 && doc.rows[i-1].blank {
                 let lead = i-1
                 while lead > 0 && doc.rows[lead].blank { lead -= 1 }
-                let prose = line(source, doc.rows[lead]).trim_view()
+                let prose = trim_s(row_line(source, doc.rows, lead))
                 if doc.rows[lead].kind == 1 && (authored(prose) || speech(prose)) { start = i }
                 break
             }
-            if v.contains("@") && email.is_empty() { email = thread_address(v); if email.is_empty() { break } }
-            else if personal_name(v) && v.contains(" ") && !name { name = true }
+            if has_byte(v, '@') && email.is_empty() { email = thread_address(v); if email.is_empty() { break } }
+            else if personal_name(v) && has_byte(v, ' ') && !name { name = true }
             else { break }
         }
     }
     if start == n && !owner.is_empty() && notice(last) {
         let mailbox = owner_address(owner)
-        let at = mailbox.find("@") ?? return
-        let host = mailbox[at+1..mailbox.len()]
+        let at = find_byte(mailbox, '@') ?? return
+        let host = from_str(mailbox, at+1)
         let legal = false
         let i = n-1
         while i > floor+1 {
@@ -42,14 +42,14 @@ priv fn visible_card(source: str, mut doc: Document, owner: str) {
             let row = doc.rows[i]
             if row.level != 0 || row.opaque || row.intro != 0 || row.stop-row.start > 512 { break }
             if row.blank { continue }
-            let v = line(source, row).trim_view()
-            if v.starts_with("www.") && v[4..v.len()] == host && legal {
-                let name = line(source, doc.rows[i-1])
-                if name.contains(" ") && personal_name(name) && same_mailbox(name, mailbox[0..at]) { start = i-1 }
+            let v = trim_s(line(source, row))
+            if starts_bytes(v, "www.") && from_str(v, 4) == host && legal {
+                let name = row_line(source, doc.rows, i-1)
+                if has_byte(name, ' ') && personal_name(name) && same_mailbox(name, sub_str(mailbox, 0, at)) { start = i-1 }
                 break
             }
-            if authored(v) || speech(v) || v.contains("?") { break }
-            if legal_row(v) || registered_number(std.text.lower(v)) { legal = true }
+            if authored(v) || speech(v) || has_byte(v, '?') { break }
+            if legal_row(v) || registered_number(lower_s(v)) { legal = true }
         }
     }
     for i in start..n {

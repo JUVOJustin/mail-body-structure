@@ -1,7 +1,7 @@
 namespace mail
 
 priv fn html_escape(v: str) -> str {
-    if !v.contains("&") && !v.contains("<") && !v.contains(">") { return v.clone() }
+    if !has_byte(v, '&') && !has_byte(v, '<') && !has_byte(v, '>') { return v.clone() }
     v.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
 }
 
@@ -37,40 +37,40 @@ priv fn heading_level(tag: str) -> u64 {
 }
 
 priv fn render_attributes(tag: str, a: std.json.Cursor, mut attrs: str) {
-    let cell = tag == "td" || tag == "th"
-    if cell || tag == "table" || tag == "img" {
+    let cell = eq_bytes(tag, "td") || eq_bytes(tag, "th")
+    if cell || eq_bytes(tag, "table") || eq_bytes(tag, "img") {
         html_dimension(mut attrs, a, "width")
         html_dimension(mut attrs, a, "height")
     }
-    if cell || tag == "table" || tag == "p" || tag == "div" || heading_level(tag) != 0 {
+    if cell || eq_bytes(tag, "table") || eq_bytes(tag, "p") || eq_bytes(tag, "div") || heading_level(tag) != 0 {
         let v = a.str_or("align", "") ?? ""
-        if v == "left" || v == "center" || v == "right" { html_attr(mut attrs, "align", v) }
+        if eq_bytes(v, "left") || eq_bytes(v, "center") || eq_bytes(v, "right") { html_attr(mut attrs, "align", v) }
     }
-    if tag == "table" {
-        if (a.str_or("role", "") ?? "") == "presentation" { html_attr(mut attrs, "role", "presentation") }
+    if eq_bytes(tag, "table") {
+        if eq_bytes((a.str_or("role", "") ?? ""), "presentation") { html_attr(mut attrs, "role", "presentation") }
         html_int(mut attrs, a, "cellPadding", "cellpadding", 0, 65535)
         html_int(mut attrs, a, "cellSpacing", "cellspacing", 0, 65535)
         html_int(mut attrs, a, "border", "border", 0, 65535)
     }
     if cell {
         let v = a.str_or("vAlign", "") ?? ""
-        if v == "top" || v == "middle" || v == "bottom" || v == "baseline" { html_attr(mut attrs, "valign", v) }
+        if eq_bytes(v, "top") || eq_bytes(v, "middle") || eq_bytes(v, "bottom") || eq_bytes(v, "baseline") { html_attr(mut attrs, "valign", v) }
         html_int(mut attrs, a, "rowSpan", "rowspan", 0, 65534)
         html_int(mut attrs, a, "colSpan", "colspan", 1, 1000)
     }
-    if tag == "th" {
+    if eq_bytes(tag, "th") {
         let scope = a.str_or("scope", "") ?? ""
-        if scope == "row" || scope == "col" || scope == "rowgroup" || scope == "colgroup" {
+        if eq_bytes(scope, "row") || eq_bytes(scope, "col") || eq_bytes(scope, "rowgroup") || eq_bytes(scope, "colgroup") {
             html_attr(mut attrs, "scope", scope)
         }
     }
-    if tag == "ol" { html_int(mut attrs, a, "start", "start", -2147483648, 2147483647) }
+    if eq_bytes(tag, "ol") { html_int(mut attrs, a, "start", "start", -2147483648, 2147483647) }
 }
 
 priv fn render_href(a: std.json.Cursor) -> str {
     if (try a.field("href")) is .Ok(target) { return safe_link(target.as_str() ?? "") }
     let who = a.field("mention") ?? return ""
-    if (who.str_or("kind", "") ?? "") != "mailbox" { return "" }
+    if !eq_bytes((who.str_or("kind", "") ?? ""), "mailbox") { return "" }
     let address = who.str_or("address", "") ?? return ""
     let href = "mailto:${address}"
     let links = Links {}
@@ -85,8 +85,8 @@ priv fn render_image_alt(a: std.json.Cursor, src: str) -> str {
 
 priv fn html_element(tag: str, a: std.json.Cursor, content: str) -> str {
     let attrs = ""
-    if tag == "br" || tag == "hr" { return "<${tag}>" }
-    if tag == "img" {
+    if eq_bytes(tag, "br") || eq_bytes(tag, "hr") { return "<${tag}>" }
+    if eq_bytes(tag, "img") {
         let src = safe_image(a.str_or("src", "") ?? "")
         let alt = render_image_alt(a, src)
         if src.is_empty() { return html_escape(alt) }
@@ -95,16 +95,16 @@ priv fn html_element(tag: str, a: std.json.Cursor, content: str) -> str {
         render_attributes(tag, a, mut attrs)
         return "<img${attrs}>"
     }
-    if tag == "pre" && content.starts_with("\n") { return "<pre>\n${content}</pre>" }
-    if tag == "signature" {
+    if eq_bytes(tag, "pre") && starts_byte(content, '\n') { return "<pre>\n${content}</pre>" }
+    if eq_bytes(tag, "signature") {
         if render_kept(a) { return "<div>${content}</div>" }
         return "<div class=\"moz-signature\">${content}</div>"
     }
-    if tag == "blockquote" {
+    if eq_bytes(tag, "blockquote") {
         if a.bool_or("replyHistory", false) ?? false { html_attr(mut attrs, "type", "cite") }
         let cite = safe_quote_source(a.str_or("cite", "") ?? "")
         if !cite.is_empty() { html_attr(mut attrs, "cite", cite) }
-    } else if tag == "a" {
+    } else if eq_bytes(tag, "a") {
         let href = render_href(a)
         if href.is_empty() { return content.clone() }
         html_attr(mut attrs, "href", href)

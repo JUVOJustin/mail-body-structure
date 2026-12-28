@@ -40,47 +40,98 @@ export const wasm = (module, observeMemory) => {
   }
 
   let response;
-
-  const api = new WebAssembly.Instance(module, {
-    env: {
-      mail_result(pointer, size) {
-        response = decoder.decode(
-          new Uint8Array(api.memory.buffer, pointer, size)
-        );
-      },
-    },
-  }).exports;
-
-  api.__wasm_call_ctors?.();
-  observeMemory?.(api.memory);
   let pointer = 0;
   let capacity = 0;
   let bytes;
+  let generation = 0;
 
-  const call = (kind, source, options, snapshot = 0, countBytes = 0) => {
+  const instantiate = () => {
+    const { exports } = new WebAssembly.Instance(module, {
+      env: {
+        mail_result(offset, size) {
+          response = decoder.decode(
+            new Uint8Array(exports.memory.buffer, offset, size)
+          );
+        },
+      },
+    });
+
+    exports.__wasm_call_ctors?.();
+    observeMemory?.(exports.memory);
+
+    return exports;
+  };
+
+  let api = instantiate();
+
+  const markDead = () => {
+    api = undefined;
+    response = undefined;
+    pointer = 0;
+    capacity = 0;
+    bytes = undefined;
+    generation += 1;
+  };
+
+  const liveApi = () => {
+    api ??= instantiate();
+
+    return api;
+  };
+
+  const ensureScratch = (current, size) => {
+    if (size <= capacity && !(capacity > 262_144 && size <= 65_536)) {
+      return;
+    }
+
+    try {
+      if (pointer) {
+        current.blood_free(pointer, capacity);
+        pointer = 0;
+        capacity = 0;
+        bytes = undefined;
+      }
+
+      const nextCapacity = 2 ** Math.ceil(Math.log2(size));
+      const nextPointer = current.blood_alloc(nextCapacity, 16);
+
+      if (!nextPointer) {
+        throw new Error("Blood scratch allocation failed");
+      }
+
+      capacity = nextCapacity;
+      pointer = nextPointer;
+      bytes = undefined;
+    } catch (error) {
+      if (error.message !== "Blood scratch allocation failed") {
+        markDead();
+      }
+
+      throw error;
+    }
+  };
+
+  const call = (
+    kind,
+    source,
+    options,
+    snapshot = 0,
+    countBytes = 0,
+    expectedGen = null
+  ) => {
+    if (expectedGen !== null && expectedGen !== generation) {
+      throw new Error("Blood thread context invalidated by Wasm reset");
+    }
+
+    const current = liveApi();
     const length = source.length + options.length;
     const required = Math.max(256, Math.floor(length * 1.25));
 
     for (let pass = 0; pass < 2; pass += 1) {
-      const size = pass ? 3 * length : required;
+      ensureScratch(current, pass ? 3 * length : required);
 
-      if (size > capacity || (capacity > 262_144 && size <= 65_536)) {
-        if (pointer) {
-          api.blood_free(pointer, capacity);
-        }
-
-        capacity = 2 ** Math.ceil(Math.log2(size));
-        pointer = api.blood_alloc(capacity, 16);
-        bytes = undefined;
-
-        if (!pointer) {
-          capacity = 0;
-          throw new Error("Blood scratch allocation failed");
-        }
-      }
-
-      if (bytes?.buffer !== api.memory.buffer) {
-        bytes = new Uint8Array(api.memory.buffer, pointer, capacity);
+      if (bytes?.buffer !== current.memory.buffer) {
+        bytes = new Uint8Array(current.memory.buffer, pointer, capacity);
       }
 
       const { read, written: a } = encoder.encodeInto(source, bytes);
@@ -98,15 +149,22 @@ export const wasm = (module, observeMemory) => {
         continue;
       }
 
-      const count = api.mail_parse(
-        kind,
-        pointer,
-        a,
-        snapshot || pointer + a,
-        countBytes || b,
-        0,
-        0
-      );
+      let count;
+
+      try {
+        count = current.mail_parse(
+          kind,
+          pointer,
+          a,
+          snapshot || pointer + a,
+          countBytes || b,
+          0,
+          0
+        );
+      } catch (error) {
+        markDead();
+        throw error;
+      }
 
       if (!count || response === undefined) {
         throw new Error("Blood rejected the call");
@@ -124,19 +182,39 @@ export const wasm = (module, observeMemory) => {
   return withContexts(
     (kind, source, options) => call(kind, source, options),
     (input, allocated) => {
-      const ptr = api.blood_alloc(allocated, 16);
+      const current = liveApi();
+      const handleGen = generation;
+      let ptr = 0;
+
+      try {
+        ptr = current.blood_alloc(allocated, 16);
+      } catch (error) {
+        markDead();
+        throw error;
+      }
 
       if (!ptr) {
         throw new Error("Blood thread allocation failed");
       }
 
-      const free = () => api.blood_free(ptr, allocated);
+      const free = () => {
+        if (handleGen !== generation || !api) {
+          return;
+        }
+
+        try {
+          api.blood_free(ptr, allocated);
+        } catch (error) {
+          markDead();
+          throw error;
+        }
+      };
 
       try {
-        new Uint8Array(api.memory.buffer, ptr, allocated).set(input);
+        new Uint8Array(current.memory.buffer, ptr, allocated).set(input);
         const { length } = input;
 
-        const size = api.mail_parse(
+        const size = current.mail_parse(
           PREPARE,
           0,
           0,
@@ -149,10 +227,11 @@ export const wasm = (module, observeMemory) => {
         return {
           size,
           free,
-          parse: (source) => call(PREPARED, source, "", ptr, length + size),
+          parse: (source) =>
+            call(PREPARED, source, "", ptr, length + size, handleGen),
         };
       } catch (error) {
-        free();
+        markDead();
         throw error;
       }
     }
@@ -176,10 +255,11 @@ export const withContexts = (invoke, allocate) => {
 
     const dispose = () => {
       if (block) {
-        block.free();
+        const current = block;
         block = undefined;
         bytes -= capacity;
         live -= 1;
+        current.free();
       }
     };
 

@@ -79,9 +79,9 @@ test "counterexample two isolated header-like fields leave a later banner intact
 // A message can own at most one pasted introduction. If its first candidate
 // is an incomplete block, the splitter does not jump to a later banner.
 priv fn pasted_label(value: str) -> bool {
-    let at = value.find(":") ?? return false
-    if at == 0 || at > 100 || value[at+1..value.len()].trim_view().is_empty() { return false }
-    let label = value[0..at].trim_view()
+    let at = find_byte(value, ':') ?? return false
+    if at == 0 || at > 100 || trim_s(from_str(value, at+1)).is_empty() { return false }
+    let label = trim_s(sub_str(value, 0, at))
     let count: u64 = 0
     let words: u64 = 1
     for ch in label.chars() {
@@ -104,7 +104,7 @@ priv fn earlier_envelope(source: str, rows: [Row], first: u64, banner: u64) -> b
         let start = rows[i]
         if start.opaque || start.blank || start.stop-start.content > 1600 { continue }
         let raw = line(source, start)
-        if !raw.contains(":") && !raw.contains("：") { continue }
+        if !has_byte(raw, ':') && !has_bytes(raw, "：") { continue }
         let label = header_field(raw)
         let from = public_header(label, true)
         if !from && !pasted_label(label) { continue }
@@ -117,16 +117,16 @@ priv fn earlier_envelope(source: str, rows: [Row], first: u64, banner: u64) -> b
         for j in i..rows.len()-1 {
             let row = rows[j]
             if count == 8 || row.opaque || row.stop-row.content > 1600 { break }
-            let v = line(source, row).trim_view()
+            let v = trim_s(line(source, row))
             if v.is_empty() { continue }
             let text = plain_line(v)
             if text.is_empty() { continue }
             block = block && pasted_label(text)
             if !from && !block { break }
             if public_header(text, false) { fields += 1 }
-            if !mailbox && text.contains("@") {
+            if !mailbox && has_byte(text, '@') {
                 for part in text.split(" ") {
-                    let at = part.find("@") ?? continue
+                    let at = find_byte(part, '@') ?? continue
                     let dot = part.rfind(".") ?? continue
                     if at > 0 && dot > at+1 && dot+1 < part.len() { mailbox = true; break }
                 }
@@ -135,8 +135,8 @@ priv fn earlier_envelope(source: str, rows: [Row], first: u64, banner: u64) -> b
             if !dated && digit(text) {
                 numbered = true
                 if block {
-                    let at = text.find(":") ?? 0
-                    dated = stamped_time(text) != 0 || numeric_date(text[at+1..text.len()].trim_view())
+                    let at = find_byte(text, ':') ?? 0
+                    dated = stamped_time(text) != 0 || numeric_date(trim_s(from_str(text, at+1)))
                 }
             }
             if mailbox && ((from && fields >= 3 && numbered) || (block && count >= 3 && dated)) { return true }

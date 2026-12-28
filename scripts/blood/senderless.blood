@@ -7,9 +7,9 @@ priv fn senderless_card(source: str, mut doc: Document) {
     let n = doc.rows.len()-1
     if n < 5 { return }
     let floor = n-std.num.min(n, 40)
-    let tail = source[doc.rows[floor].start..source.len()]
-    if tail.len() > 16384 || (!tail.contains("www.") && !tail.contains("@") && !tail.contains("://")) { return }
-    if tail.contains(" | ") && tail.contains("@") { protect_joined_address(source, mut doc, floor, n) }
+    let tail = from_str(source, doc.rows[floor].start)
+    if tail.len() > 16384 || (!has_bytes(tail, "www.") && !has_byte(tail, '@') && !has_bytes(tail, "://")) { return }
+    if has_bytes(tail, " | ") && has_byte(tail, '@') { protect_joined_address(source, mut doc, floor, n) }
     let phone = n
     let email = n
     let web_at = n
@@ -20,12 +20,12 @@ priv fn senderless_card(source: str, mut doc: Document) {
         let row = doc.rows[i]
         if row.opaque || row.intro != 0 || row.level != 0 || row.kind == 2 || row.boundary { return }
         if row.blank { continue }
-        let v = line(source, row).trim_view()
-        if v == "--" || v.contains("](") { return }
+        let v = trim_s(line(source, row))
+        if eq_bytes(v, "--") || has_bytes(v, "](") { return }
         if v.len() > 320 { continue }
         let call = telephone(v) && phone_label(v)
-        let mail = v.contains("@") && v.contains(".") && !v.contains(" ")
-        let site = (v.starts_with("www.") || web(v)) && !v.contains(" ")
+        let mail = has_byte(v, '@') && has_byte(v, '.') && !has_byte(v, ' ')
+        let site = (starts_bytes(v, "www.") || web(v)) && !has_byte(v, ' ')
         if !call && !mail && !site { continue }
         // A channel in the authored lead cannot identify the card.
         if i > after + 1 {
@@ -37,7 +37,7 @@ priv fn senderless_card(source: str, mut doc: Document) {
         }
         if call { phone = i }
         else if mail {
-            let at = v.find("@") ?? continue
+            let at = find_byte(v, '@') ?? continue
             who = v[0..at].clone()
             email = i
         } else { web_at = i }
@@ -53,7 +53,7 @@ priv fn senderless_card(source: str, mut doc: Document) {
     let street = n
     while start > floor+1 && first-start < 8 {
         let i = start-1
-        let v = line(source,doc.rows[i]).trim_view()
+        let v = trim_s(line(source,doc.rows[i]))
         if v.is_empty() && start == first && email < n && web_at < n { start = i; continue }
         if v.is_empty() && business < n && start == business && name == n && email < n && web_at < n &&
             i > floor+1 && personal_name(line(source,doc.rows[i-1])) && same_mailbox(line(source,doc.rows[i-1]),who) {
@@ -81,25 +81,25 @@ priv fn senderless_card(source: str, mut doc: Document) {
     let from = start
     while from > floor && doc.rows[from-1].blank { from -= 1 }
     if from == floor { return }
-    let above = line(source,doc.rows[from-1]).trim_view()
-    if word(CONTENTHEADING_WORDS, above) || has_term(REFERRAL_WORDS, std.text.lower(above)) { return }
+    let above = trim_s(line(source,doc.rows[from-1]))
+    if word(CONTENTHEADING_WORDS, above) || has_term(REFERRAL_WORDS, lower_s(above)) { return }
     let signed = closing_kind(above) == 1
     if !signed && name != n && !above.is_empty() {
-        let p = above.find(" ") ?? above.len()
-        if p+1 < above.len() && word(ABBREVIATION_WORDS, above[0..p]) &&
+        let p = find_byte(above, ' ') ?? above.len()
+        if p+1 < above.len() && word(ABBREVIATION_WORDS, sub_str(above, 0, p)) &&
             line(source,doc.rows[name]).starts_with("${above[p+1..above.len()]} ") { signed = true }
     }
     if !signed && company_rule(above) && name != n { signed = true }
     if standalone && signed { return }
-    let free_prose = !closing_list(above) && above.contains(" ") && !digit(above) && !above.contains("@") && !above.contains("://") &&
-        !personal_name(above) && !authored(above) && (above.find(" ") ?? 0) != (above.rfind(" ") ?? 0)
+    let free_prose = !closing_list(above) && has_byte(above, ' ') && !digit(above) && !has_byte(above, '@') && !has_bytes(above, "://") &&
+        !personal_name(above) && !authored(above) && (find_byte(above, ' ') ?? 0) != (above.rfind(" ") ?? 0)
     if !signed && (closing_kind(above) != 0 || doc.rows[from-1].kind == 3) { return }
     if signed { start = from-1 }
     let contiguous = start
     while contiguous > floor && doc.rows[contiguous-1].blank { contiguous -= 1 }
     if contiguous == floor { return }
-    let lead = line(source,doc.rows[contiguous-1]).trim_view()
-    if lead.contains("](") || lead == "--" || signoff(lead) { return }
+    let lead = trim_s(line(source,doc.rows[contiguous-1]))
+    if has_bytes(lead, "](") || eq_bytes(lead, "--") || signoff(lead) { return }
     // A quoted or parenthesized label still introduces the following
     // contact details. Its punctuation belongs to the surrounding prose.
     let stop = lead.len()
@@ -108,7 +108,7 @@ priv fn senderless_card(source: str, mut doc: Document) {
         if !"\"”»“’')]".contains(lead[c..stop]) { break }
         stop = c
     }
-    if lead[0..stop].ends_with(":") || lead[0..stop].ends_with("：") {
+    if ends_byte(sub_str(lead, 0, stop), ':') || ends_bytes(sub_str(lead, 0, stop), "：") {
         if !signed {
             for j in start..after {
                 if doc.rows[j].kind == 3 && doc.rows[j].proof == 1 { doc.rows[j].kind = 1; doc.rows[j].proof = 0 }
@@ -116,7 +116,7 @@ priv fn senderless_card(source: str, mut doc: Document) {
         }
         return
     }
-    if !signed && from < start && !free_prose && !digit(above) && !(above.starts_with("www.") && above.contains("/") && web_at < n) {
+    if !signed && from < start && !free_prose && !digit(above) && !(starts_bytes(above, "www.") && has_byte(above, '/') && web_at < n) {
         if line(source,doc.rows[start]).starts_with("${above} ") { return }
         if !authored(above) && !speech(above) && (above.len() > 4 || personal_name(above)) {
             return
@@ -124,8 +124,8 @@ priv fn senderless_card(source: str, mut doc: Document) {
     }
     let confirmed = free_prose || (signed && name != n && lead == line(source,doc.rows[name]))
     for i in floor..contiguous {
-        let v = line(source,doc.rows[i]).trim_view()
-        if authored(v) || speech(v) || notice_request(std.text.lower(v)) { confirmed = true; break }
+        let v = trim_s(line(source,doc.rows[i]))
+        if authored(v) || speech(v) || notice_request(lower_s(v)) { confirmed = true; break }
     }
     if !confirmed { return }
     for i in first..after {
@@ -135,8 +135,8 @@ priv fn senderless_card(source: str, mut doc: Document) {
     for i in after..n {
         let row = doc.rows[i]
         if row.blank { continue }
-        let v = line(source,row).trim_view()
-        if v.len() > 768 || v.contains("?") || v.contains("？") || v.contains("!") { return }
+        let v = trim_s(line(source,row))
+        if v.len() > 768 || has_byte(v, '?') || has_bytes(v, "？") || has_byte(v, '!') { return }
         if signoff(v) {
             if signed && email == n {
                 for j in start..n { doc.rows[j].kind = 1; doc.rows[j].proof = 0 }
@@ -144,7 +144,7 @@ priv fn senderless_card(source: str, mut doc: Document) {
             return
         }
         if email < n {
-            if i+1 == n && locality < n && street < n && disclaimer_tail(std.text.lower(v)) { continue }
+            if i+1 == n && locality < n && street < n && disclaimer_tail(lower_s(v)) { continue }
             return
         }
         if authored(v) && !notice(v) {
@@ -157,14 +157,14 @@ priv fn senderless_card(source: str, mut doc: Document) {
             }
             break
         }
-        if v.len() > 4 && v.contains(":") && !digit(v) && !officer_name(v, false) && !legal_row(v) { return }
+        if v.len() > 4 && has_byte(v, ':') && !digit(v) && !officer_name(v, false) && !legal_row(v) { return }
         if card_objection(v) && !legal_row(v) { return }
         if v.len() > 128 && !notice(v) && !legal_row(v) { return }
     }
     if !signed {
         if name != n && first-start <= 1 { return }
         let body = if name != n && (free_prose && from < start || (email < n && same_mailbox(line(source,doc.rows[name]),who))) { name }
-            else if name != n && business > name+1 && line(source,doc.rows[name]).contains(" ") { name }
+            else if name != n && business > name+1 && has_byte(line(source,doc.rows[name]), ' ') { name }
             else if name == n && street < locality && !free_prose { street }
             else { business }
         if !standalone && start > floor && digit(above) && above.len() <= 24 && !telephone(above) && !web(above) { body = start-1 }
@@ -188,19 +188,19 @@ priv fn protect_joined_address(source: str, mut doc: Document, first: u64, n: u6
     let row = at
     while row < n && doc.rows[row].blank { row += 1 }
     if row == n { return }
-    let v = line(source,doc.rows[row]).trim_view()
-    if !(authored(v) || speech(v) || notice_request(std.text.lower(v))) { return }
+    let v = trim_s(line(source,doc.rows[row]))
+    if !(authored(v) || speech(v) || notice_request(lower_s(v))) { return }
     let start = at
     let address = false
     let channels = false
     let phone = false
     while start > first && doc.rows[start-1].kind == 3 && doc.rows[start-1].proof == 1 {
         start -= 1
-        let text = line(source,doc.rows[start]).trim_view()
-        if text.contains(" | ") {
+        let text = trim_s(line(source,doc.rows[start]))
+        if has_bytes(text, " | ") {
             let at = text.rfind(" | ") ?? return
-            if postal_locality(text[at+3..text.len()]) { address = true }
-            if text.contains("@") && text.contains("www.") { channels = true }
+            if postal_locality(from_str(text, at+3)) { address = true }
+            if has_byte(text, '@') && has_bytes(text, "www.") { channels = true }
         }
         if telephone(text) && phone_label(text) { phone = true }
     }

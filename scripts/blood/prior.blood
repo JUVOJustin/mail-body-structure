@@ -8,12 +8,12 @@ priv fn confirmed_rows(source: str, mut doc: Document, first: u64, name: u64, en
     body: str, prior: [Row], old: u64, mailbox: str) -> bool {
     if old == 0 || !prior[old - 1].blank || end - name > 32 || end <= name + 1 ||
         mailbox.is_empty() || source.len() - doc.rows[name].start > 8192 { return false }
-    let separator = mailbox.find("@") ?? return false
+    let separator = find_byte(mailbox, '@') ?? return false
     let from = old
     while from > 0 && prior[from - 1].blank { from -= 1 }
     if from == 0 { return false }
-    let lead = line(body, prior[from - 1]).trim_view()
-    if lead == "--" || lead.ends_with(":") { return false }
+    let lead = trim_s(row_line(body, prior, from - 1))
+    if eq_bytes(lead, "--") || ends_byte(lead, ':') { return false }
     let signed = signoff(lead)
     if !signed && first == name { return false }
     let stop = old
@@ -29,26 +29,26 @@ priv fn confirmed_rows(source: str, mut doc: Document, first: u64, name: u64, en
         let row = prior[i]
         if row.opaque || row.level > 0 { break }
         if row.blank { continue }
-        let text = line(body, row).trim_view()
-        if text.len() > 320 || text.ends_with("?") { break }
-        if phone && site && ((text.contains("[") && !text.contains("](")) || text.starts_with("<") ||
-            inline_image(text) || (text.contains(":") && text.contains("](") && !text.starts_with("[")) ||
-            (text.contains(":") && digit(text) && !legal_row(text))) { break }
+        let text = trim_s(line(body, row))
+        if text.len() > 320 || ends_byte(text, '?') { break }
+        if phone && site && ((has_byte(text, '[') && !has_bytes(text, "](")) || starts_byte(text, '<') ||
+            inline_image(text) || (has_byte(text, ':') && has_bytes(text, "](") && !starts_byte(text, '[')) ||
+            (has_byte(text, ':') && digit(text) && !legal_row(text))) { break }
         if telephone(text) && phone_label(text) { phone = true }
         else if text == mailbox { email = true }
-        else if text.starts_with("www.") && !text.contains(" ") { site = true }
+        else if starts_bytes(text, "www.") && !has_byte(text, ' ') { site = true }
         else if postal_locality(text) { postal = true }
-        else if card_objection(text) && !registered_number(std.text.lower(text)) { break }
+        else if card_objection(text) && !registered_number(lower_s(text)) { break }
         else if authored(text) && !notice(text) && !company(text) { break }
         names += 1
-        let key = std.text.lower(text)
+        let key = lower_s(text)
         for j in name..end {
             if doc.rows[j].opaque || doc.rows[j].kind == 2 || doc.rows[j].level > 0 || doc.rows[j].intro != 0 { return false }
             if seen[j - name] != 1 || doc.rows[j].blank { continue }
-            let candidate = line(source, doc.rows[j]).trim_view()
-            if candidate.len() > 320 || candidate.ends_with("?") { continue }
+            let candidate = trim_s(row_line(source, doc.rows, j))
+            if candidate.len() > 320 || ends_byte(candidate, '?') { continue }
             let exact = candidate == text
-            if !exact && std.text.lower(candidate) != key { continue }
+            if !exact && lower_s(candidate) != key { continue }
             seen[j - name] = if exact { 0 } else { 3 }
             finish = std.num.max(finish, j + 1)
             matched += 1
@@ -57,18 +57,18 @@ priv fn confirmed_rows(source: str, mut doc: Document, first: u64, name: u64, en
         stop = i + 1
     }
     if stop == old || !postal || !(phone && site) || matched * 4 < names * 3 || matched < 3 { return false }
-    if !signed && !email && !authored(lead) && !lead.ends_with(",") { return false }
+    if !signed && !email && !authored(lead) && !ends_byte(lead, ',') { return false }
     let until = finish
     while until < end && doc.rows[until].blank { until += 1 }
     if until < end {
-        let next = line(source, doc.rows[until]).trim_view()
-        if next.contains(":") && digit(next) && !telephone(next) && !legal_row(next) && !next.contains("](") &&
-            !next.contains("://") && !next.starts_with("[") { return false }
-        if next.contains(": ") && !telephone(next) && !legal_row(next) && !next.contains("](") && !next.starts_with("[") { return false }
-        if card_objection(next) && !next.starts_with("https://") && !registered_number(std.text.lower(next)) {
-            if (next.contains(":") && digit(next)) || next.contains("](") { return false }
+        let next = trim_s(row_line(source, doc.rows, until))
+        if has_byte(next, ':') && digit(next) && !telephone(next) && !legal_row(next) && !has_bytes(next, "](") &&
+            !has_bytes(next, "://") && !next.starts_with("[") { return false }
+        if has_bytes(next, ": ") && !telephone(next) && !legal_row(next) && !has_bytes(next, "](") && !starts_byte(next, '[') { return false }
+        if card_objection(next) && !starts_bytes(next, "https://") && !registered_number(lower_s(next)) {
+            if (has_byte(next, ':') && digit(next)) || has_bytes(next, "](") { return false }
         }
-        if notice_request(std.text.lower(next)) && next.contains(" ") { return false }
+        if notice_request(lower_s(next)) && has_byte(next, ' ') { return false }
     }
     for j in first..until {
         if doc.rows[j].opaque || doc.rows[j].kind == 2 || doc.rows[j].intro != 0 { return false }
@@ -77,9 +77,9 @@ priv fn confirmed_rows(source: str, mut doc: Document, first: u64, name: u64, en
     for j in first..until {
         if j >= name && !doc.rows[j].blank {
             previous = seen[j - name]
-            if previous == 0 && until < end && postal_locality(line(source, doc.rows[j])) {
+            if previous == 0 && until < end && postal_locality(row_line(source, doc.rows, j)) {
                 for k in until..end {
-                    if line(source, doc.rows[k]) == line(source, doc.rows[j]) { previous = 1; break }
+                    if row_line(source, doc.rows, k) == row_line(source, doc.rows, j) { previous = 1; break }
                 }
             }
         }
@@ -87,21 +87,21 @@ priv fn confirmed_rows(source: str, mut doc: Document, first: u64, name: u64, en
         doc.rows[j].proof = previous
     }
     for j in until..end {
-        let value = line(source, doc.rows[j]).trim_view()
+        let value = trim_s(row_line(source, doc.rows, j))
         if doc.rows[j].opaque || doc.rows[j].level != 0 || doc.rows[j].kind == 2 || doc.rows[j].intro != 0 { break }
-        if value.len() > 320 || value.contains("?") || ((authored(value) || notice_request(std.text.lower(value))) && !notice(value)) ||
-            value.contains(" | ") || meeting_ahead(source, doc.rows, j) || (value.contains(": ") && value.contains("](") && !value.starts_with("[")) {
+        if value.len() > 320 || has_byte(value, '?') || ((authored(value) || notice_request(lower_s(value))) && !notice(value)) ||
+            has_bytes(value, " | ") || meeting_ahead(source, doc.rows, j) || (has_bytes(value, ": ") && has_bytes(value, "](") && !starts_byte(value, '[')) {
             doc.rows[j].kind = 1
             doc.rows[j].proof = 0
             break
         }
-        if value.starts_with("https://") && value.contains("/") && !value.contains(mailbox[separator + 1..mailbox.len()]) {
-            let path = value[8..value.len()]
-            if path.contains("/") && !path.ends_with("/") { doc.rows[j].kind = 1; doc.rows[j].proof = 0; break }
+        if starts_bytes(value, "https://") && has_byte(value, '/') && !value.contains(from_str(mailbox, separator + 1)) {
+            let path = from_str(value, 8)
+            if has_byte(path, '/') && !ends_byte(path, '/') { doc.rows[j].kind = 1; doc.rows[j].proof = 0; break }
         }
         doc.rows[j].kind = 3
-        doc.rows[j].proof = if inline_image(value) || profile_row(std.text.lower(value), false) || value.starts_with("<") ||
-            (value.starts_with("[") && (value.contains("]:") || value.contains(".") && value.ends_with("]"))) { 3 } else { 1 }
+        doc.rows[j].proof = if inline_image(value) || profile_row(lower_s(value), false) || starts_byte(value, '<') ||
+            (starts_byte(value, '[') && (has_bytes(value, "]:") || has_byte(value, '.') && ends_byte(value, ']'))) { 3 } else { 1 }
     }
     true
 }
@@ -134,13 +134,13 @@ test "counterexample only a person's name and role repeat" {
 // short line before it visible, independent of the contact block above.
 priv fn escaped_tail(source: str, mut doc: Document, first: u64, end: u64, n: u64) -> bool {
     if n - end > 8 { return false }
-    let rule = line(source, doc.rows[n - 1])
-    if !rule.starts_with("\\") || !company_rule(rule) { return false }
+    let rule = row_line(source, doc.rows, n - 1)
+    if !starts_byte(rule, '\\') || !company_rule(rule) { return false }
     let item = end
     while item < n && doc.rows[item].blank { item += 1 }
     if item + 1 >= n { return false }
-    let v = line(source, doc.rows[item])
-    if v.len() > 48 || v.contains("?") || v.contains(":") || !v.ends_with(".") { return false }
+    let v = row_line(source, doc.rows, item)
+    if v.len() > 48 || has_byte(v, '?') || has_byte(v, ':') || !ends_byte(v, '.') { return false }
     for j in item..n {
         if doc.rows[j].kind != 1 || doc.rows[j].opaque || doc.rows[j].intro != 0 || doc.rows[j].level > 0 { return false }
         if j != item && j < n - 1 && !doc.rows[j].blank { return false }
@@ -153,7 +153,7 @@ priv fn escaped_tail(source: str, mut doc: Document, first: u64, end: u64, n: u6
 
 priv fn small_graphic(value: str) -> bool {
     if !inline_image(value) || value.len() > 4096 { return false }
-    if (try value.find("size=")) is .Ok(at) {
+    if (try find_bytes(value, "size=")) is .Ok(at) {
         let i = at + 5
         let width: u64 = 0
         let height: u64 = 0
@@ -169,10 +169,10 @@ priv fn small_graphic(value: str) -> bool {
         }
         return height != 0 && height <= 300 && width * height <= 120000
     }
-    let close = value.find("](") ?? return false
+    let close = find_bytes(value, "](") ?? return false
     if close <= 2 { return false }
-    let alt = value[2..close].trim_view()
-    !alt.contains(".") && has_term(LOGOWORD_WORDS, std.text.lower(alt))
+    let alt = trim_s(sub_str(value, 2, close))
+    !has_byte(alt, '.') && has_term(LOGOWORD_WORDS, lower_s(alt))
 }
 
 priv fn separate_absence(source: str, mut doc: Document) {
@@ -183,8 +183,8 @@ priv fn separate_absence(source: str, mut doc: Document) {
         if row.kind != 3 || row.blank || row.opaque || row.proof != 0 ||
             doc.rows[i - 1].kind != 3 || i + 1 >= n || doc.rows[i + 1].kind != 3 { continue }
         let v = line(source, row)
-        if v.len() > 160 || !digit(v) || !v.contains(" ") || v.contains("@") || v.contains("://") { continue }
-        let lower = std.text.lower(v)
+        if v.len() > 160 || !digit(v) || !has_byte(v, ' ') || has_byte(v, '@') || has_bytes(v, "://") { continue }
+        let lower = lower_s(v)
         if notice_contains(lower, LEAVE, false) && notice_contains(lower, CALENDAR, false) {
             doc.rows[i].proof = 1
         }
@@ -240,13 +240,13 @@ test "counterexample large artwork and unknown images" {
 }
 
 priv fn site_in_card(source: str, rows: [Row], first: u64, end: u64, mailbox: str) -> bool {
-    let at = mailbox.find("@") ?? return false
-    let domain = mailbox[at + 1..mailbox.len()]
-    if !domain.contains(".") { return false }
+    let at = find_byte(mailbox, '@') ?? return false
+    let domain = from_str(mailbox, at + 1)
+    if !has_byte(domain, '.') { return false }
     let phone = false
     let postal = false
     for i in first + 1..std.num.min(end, first + 16) {
-        let v = line(source, rows[i])
+        let v = row_line(source, rows, i)
         if rows[i].opaque || rows[i].blank || rows[i].level > 0 || v.len() > 160 || authored(v) { return false }
         if postal_locality(v) { postal = true }
         if telephone(v) && phone_label(v) { phone = true }
@@ -258,7 +258,7 @@ priv fn site_in_card(source: str, rows: [Row], first: u64, end: u64, mailbox: st
 priv fn same_domain_card(source: str, mut doc: Document, first: u64, last: u64, old: str, rows: [Row], before: u64) -> bool {
     let span = last - first
     if span < 3 || before + span >= rows.len() - 1 || !rows[before - 1].blank || !doc.rows[first - 1].blank ||
-        source[0..doc.rows[first].start] == old[0..rows[before].start] { return false }
+        sub_str(source, 0, doc.rows[first].start) == sub_str(old, 0, rows[before].start) { return false }
     let supported = false
     for j in 0..span + 1 {
         let a = doc.rows[first + j]
@@ -266,15 +266,15 @@ priv fn same_domain_card(source: str, mut doc: Document, first: u64, last: u64, 
         if a.opaque || b.opaque || a.level != 0 || b.level != 0 || a.blank || b.blank { return false }
         let value = line(source, a)
         let prior = line(old, b)
-        if value.len() > 128 || authored(value) || value.contains("?") { return false }
+        if value.len() > 128 || authored(value) || has_byte(value, '?') { return false }
         if telephone(value) && telephone(prior) && phone_label(value) && phone_label(prior) { supported = true }
         else if value != prior { return false }
-        else if digit(value) && value.contains(":") && (value.contains("–") || value.contains("-")) { supported = true }
+        else if digit(value) && has_byte(value, ':') && (has_bytes(value, "–") || has_byte(value, '-')) { supported = true }
     }
     if !supported { return false }
     for j in 0..span + 1 {
         doc.rows[first + j].kind = 3
-        doc.rows[first + j].proof = if line(source, doc.rows[first + j]) == line(old, rows[before + j]) { 0 } else { 1 }
+        doc.rows[first + j].proof = if row_line(source, doc.rows, first + j) == row_line(old, rows, before + j) { 0 } else { 1 }
     }
     true
 }
@@ -285,7 +285,7 @@ priv fn partial_address(source: str, mut doc: Document, index: std.json.Cursor,
     at: u64, mailbox: str, author: str, end: u64) -> bool {
     if at == 0 || mailbox.is_empty() || end < 3 || source.len() > 32768 { return false }
     let lower = end - std.num.min(end, 12)
-    let last = line(source, doc.rows[end - 1])
+    let last = row_line(source, doc.rows, end - 1)
     if !postal_locality(last) && !telephone(last) && last != author { return false }
     let peers = index.field("messages") ?? return false
     for k in 0..at {
@@ -298,22 +298,22 @@ priv fn partial_address(source: str, mut doc: Document, index: std.json.Cursor,
         let n = rows.len() - 1
         let min = n - std.num.min(n, 32)
         for j in min..n {
-            if rows[j].opaque || rows[j].level > 0 || line(body, rows[j]) != author || j == min || !rows[j - 1].blank { continue }
+            if rows[j].opaque || rows[j].level > 0 || row_line(body, rows, j) != author || j == min || !rows[j - 1].blank { continue }
             let old = j
             while old > min && rows[old - 1].blank { old -= 1 }
             if old == min { continue }
-            let prior = line(body, rows[old - 1])
-            if word(CONTENTHEADING_WORDS, prior) || prior.ends_with(":") { continue }
+            let prior = row_line(body, rows, old - 1)
+            if word(CONTENTHEADING_WORDS, prior) || ends_byte(prior, ':') { continue }
             let locality = false
             let phone = false
             let site = false
             let finish = j + 1
             while finish < n && !rows[finish].blank && !rows[finish].opaque && rows[finish].level == 0 {
-                let v = line(body, rows[finish])
+                let v = row_line(body, rows, finish)
                 if v.len() > 200 || authored(v) { break }
                 if telephone(v) && phone_label(v) { phone = true }
                 else if postal_locality(v) { locality = true }
-                else if v.starts_with("www.") && site_match(v, mailbox[(mailbox.find("@") ?? return false) + 1..mailbox.len()]) { site = true }
+                else if starts_bytes(v, "www.") && site_match(v, mailbox[(find_byte(mailbox, '@') ?? return false) + 1..mailbox.len()]) { site = true }
                 finish += 1
             }
             if !locality || !site || !phone { continue }
@@ -326,19 +326,19 @@ priv fn partial_address(source: str, mut doc: Document, index: std.json.Cursor,
                 if row.opaque || row.level != 0 || row.intro != 0 || row.kind != 1 { break }
                 if row.blank { start -= 1; continue }
                 let v = line(source, row)
-                let matched = for p in j..finish { if v == line(body, rows[p]) { break true } } else { false }
+                let matched = for p in j..finish { if v == row_line(body, rows, p) { break true } } else { false }
                 if !matched { break }
                 if postal_locality(v) { address = true }
-                if telephone(v) || v.starts_with("www.") { channel = true }
+                if telephone(v) || starts_bytes(v, "www.") { channel = true }
                 count += 1
                 start -= 1
             }
             if count >= finish - j || start == lower || (address && count < 3) ||
                 (!address && !(last == author && count > 1 && channel)) { continue }
-            let heading = line(source, doc.rows[start - 1])
-            if heading.ends_with(":") || word(CONTENTHEADING_WORDS, heading) { continue }
+            let heading = row_line(source, doc.rows, start - 1)
+            if ends_byte(heading, ':') || word(CONTENTHEADING_WORDS, heading) { continue }
             while start < end && doc.rows[start].blank { start += 1 }
-            let known = heading == prior && heading.ends_with(",")
+            let known = heading == prior && ends_byte(heading, ',')
             let signed = signoff(heading)
             if (signed || (heading == prior && personal_name(heading))) && start > lower {
                 let lead = start

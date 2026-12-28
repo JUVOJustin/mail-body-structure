@@ -29,12 +29,12 @@ priv fn plain_link(s: str, i: u64) -> Option<LinkOffsets> {
 
 priv fn link_spelling(target: str) -> str {
     let v = std.text.lower(target)
-    let start: u64 = if v.starts_with("<") { 1 } else { 0 }
+    let start: u64 = if starts_byte(v, '<') { 1 } else { 0 }
     let end = v.len()
-    if v.ends_with(">") { end -= 1 }
+    if ends_byte(v, '>') { end -= 1 }
     if start >= end { return "" }
-    if v[start..end].starts_with("mailto:") { start += 7 }
-    else if (try v[start..end].find("://")) is .Ok(scheme) {
+    if starts_bytes(v[start..end], "mailto:") { start += 7 }
+    else if (try find_bytes(v[start..end], "://")) is .Ok(scheme) {
         if scheme > 0 && std.text.is_ascii_alpha(v.byte(start)) { start += scheme + 3 }
     }
     if start < end && v.byte(end - 1) == '/' { end -= 1 }
@@ -93,9 +93,9 @@ priv fn plain_line(s: str) -> str {
         at += 1
         if at < s.len() && s.byte(at) == ' ' { at += 1 }
     }
-    let input = s[at..s.len()]
-    let links = if input.contains("](") { link_labels(input) } else { "" }
-    let v = if input.contains("](") { links[0..links.len()] } else { input }
+    let input = from_str(s, at)
+    let links = if has_bytes(input, "](") { link_labels(input) } else { "" }
+    let v = if has_bytes(input, "](") { from_str(links, 0) } else { input }
     let out = std.bytes.Bytes.with_capacity(v.len())
     let slash = false
     let gap = false
@@ -117,15 +117,15 @@ priv fn plain_line(s: str) -> str {
 
 priv fn line_key(s: str) -> str {
     let row = plain_line(s)
-    let key = if row.contains("İ") { std.text.lower(row.replace("İ","İ")) } else { std.text.lower(row) }
-    if key.contains("@") && (key.starts_with("email") || key.starts_with("e-mail")) {
-        let at = key.find(":") ?? return key
-        let label = key[0..at].trim_view()
-        let mail = key[at+1..key.len()].trim_view()
-        let sep = mail.find("@") ?? mail.len()
-        if (label == "email" || label == "e-mail") && sep > 0 && sep + 1 < mail.len() &&
-            !mail.contains(" ") && !mail.contains("<") && !mail.contains(">") &&
-            !mail[sep + 1..mail.len()].contains("@") { return mail.to_owned() }
+    let key = if has_bytes(row, "İ") { lower_s(row.replace("İ","İ")) } else { lower_s(row) }
+    if has_byte(key, '@') && (starts_bytes(key, "email") || starts_bytes(key, "e-mail")) {
+        let at = find_byte(key, ':') ?? return key
+        let label = trim_s(sub_str(key, 0, at))
+        let mail = trim_s(from_str(key, at+1))
+        let sep = find_byte(mail, '@') ?? mail.len()
+        if (eq_bytes(label, "email") || eq_bytes(label, "e-mail")) && sep > 0 && sep + 1 < mail.len() &&
+            !has_byte(mail, ' ') && !has_byte(mail, '<') && !has_byte(mail, '>') &&
+            !has_byte(from_str(mail, sep + 1), '@') { return mail.to_owned() }
     }
     key
 }

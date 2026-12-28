@@ -1,15 +1,15 @@
 namespace mail
 
 priv fn html_field(mut out: std.bytes.Bytes, name: str, value: str, raw: bool) {
-    if out.len() > 0 { out.push_str(",") }
+    if out.len() > 0 { out.push_byte(',') }
     std.json.push_str(mut out, name)
-    out.push_str(":")
+    out.push_byte(':')
     if raw { out.push_str(value) } else { std.json.push_str(mut out, value) }
 }
 
 priv fn html_number(mut out: std.bytes.Bytes, name: str, value: str, min: u64, max: u64) {
-    let v = value.trim_view()
-    let negative = v.starts_with("-")
+    let v = trim_s(value)
+    let negative = starts_byte(v, '-')
     let at: u64 = if negative { 1 } else { 0 }
     if at == v.len() { return }
     let n: u64 = 0
@@ -17,9 +17,9 @@ priv fn html_number(mut out: std.bytes.Bytes, name: str, value: str, min: u64, m
         let c = v.byte(i)
         if !std.text.is_ascii_digit(c) { return }
         n = n*10 + (c-48).to_u64()
-        if n > max && !(negative && name == "start" && n == 2147483648) { return }
+        if n > max && !(negative && eq_bytes(name, "start") && n == 2147483648) { return }
     }
-    if n < min || (negative && n != 0 && name != "start") { return }
+    if n < min || (negative && n != 0 && !eq_bytes(name, "start")) { return }
     if negative && n != 0 { html_field(mut out, name, "-${n}", true) }
     else { html_field(mut out, name, "${n}", true) }
 }
@@ -34,8 +34,8 @@ priv fn html_size(attrs: str, css: str, name: str) -> str {
 
 priv fn presentation(nodes: [Imported], i: u64, attrs: str) -> bool {
     let role = std.text.ascii_lower_str(attr(attrs, "role").trim())
-    if !role.is_empty() { return role == "none" || role == "presentation" }
-    if attr(attrs, "border") != "0" || attr(attrs, "cellspacing") != "0" || attr(attrs, "width").is_empty() { return false }
+    if !role.is_empty() { return eq_bytes(role, "none") || eq_bytes(role, "presentation") }
+    if !eq_bytes(attr(attrs, "border"), "0") || !eq_bytes(attr(attrs, "cellspacing"), "0") || attr(attrs, "width").is_empty() { return false }
     let visual = false
     let multiple = false
     let columns: u64 = 0
@@ -60,27 +60,27 @@ priv fn presentation(nodes: [Imported], i: u64, attrs: str) -> bool {
 }
 
 priv fn html_prefix(tail: str) -> str {
-    if !tail.ends_with("@") && !tail.ends_with("+") { return "" }
-    let prefix = tail[0..tail.len()-1]
-    if prefix.is_empty() || whitespace(prefix.byte(prefix.len()-1)) || prefix.ends_with("(") ||
-        prefix.ends_with("[") || prefix.ends_with("{") || prefix.ends_with("“") ||
-        prefix.ends_with("‘") || prefix.ends_with("„") { return tail[tail.len()-1..tail.len()].clone() }
+    if !ends_byte(tail, '@') && !ends_byte(tail, '+') { return "" }
+    let prefix = sub_str(tail, 0, tail.len()-1)
+    if prefix.is_empty() || whitespace(prefix.byte(prefix.len()-1)) || ends_byte(prefix, '(') ||
+        ends_byte(prefix, '[') || ends_byte(prefix, '{') || ends_bytes(prefix, "“") ||
+        ends_bytes(prefix, "‘") || ends_bytes(prefix, "„") { return tail[tail.len()-1..tail.len()].clone() }
     ""
 }
 
 priv fn html_attributes(src: str, nodes: [Imported], i: u64, r: Rich) -> str {
     let node = nodes[i]
     if node.attrs == node.end && !node.history { return "" }
-    let attrs = src[node.attrs..node.end]
+    let attrs = sub_str(src, node.attrs, node.end)
     let tag = node.tag
-    if tag == "a" {
+    if eq_bytes(tag, "a") {
         let label = ""
         let opaque = node.literal || node.opaque
         for j in i+1..node.after {
             let item = nodes[j]
-            if item.tag == "img" {
+            if eq_bytes(item.tag, "img") {
                 opaque = true
-                let alt = attr(src[item.attrs..item.end],"alt")
+                let alt = attr(sub_str(src, item.attrs, item.end),"alt")
                 if !alt.is_empty() { label.push(" "); label.push(html.decode_entities(alt.to_owned())); label.push(" ") }
             } else if html_block(item.tag) { opaque = true; label.push(" ") }
             else { label.push(item.value) }
@@ -89,21 +89,21 @@ priv fn html_attributes(src: str, nodes: [Imported], i: u64, r: Rich) -> str {
         return rich_anchor(label, target, html_prefix(r.tail), opaque, r.remove, attr(attrs,"data-mention-user-id"))
     }
     let a = std.bytes.Bytes.new()
-    let cell = tag == "th" || tag == "td"
-    let css = if cell || tag == "img" || tag == "table" || tag == "p" || tag == "div" {
+    let cell = eq_bytes(tag, "th") || eq_bytes(tag, "td")
+    let css = if cell || eq_bytes(tag, "img") || eq_bytes(tag, "table") || eq_bytes(tag, "p") || eq_bytes(tag, "div") {
         std.text.ascii_lower_str(attr(attrs,"style").to_owned())
     } else { "" }
-    if cell || tag == "img" || tag == "table" {
+    if cell || eq_bytes(tag, "img") || eq_bytes(tag, "table") {
         let width = html_size(attrs,css,"width")
         let height = html_size(attrs,css,"height")
-        if !width.is_empty() { html_field(mut a, "width", width, !width.ends_with("%")) }
-        if !height.is_empty() { html_field(mut a, "height", height, !height.ends_with("%")) }
+        if !width.is_empty() { html_field(mut a, "width", width, !ends_byte(width, '%')) }
+        if !height.is_empty() { html_field(mut a, "height", height, !ends_byte(height, '%')) }
     }
-    if tag == "img" {
+    if eq_bytes(tag, "img") {
         let source = safe_image(html.decode_entities(attr(attrs,"src").to_owned()))
         if !source.is_empty() { html_field(mut a, "src", source, false) }
         if htmltokens.attribute(attrs,"alt") is .Some(alt) { html_field(mut a,"alt",html.decode_entities(alt.to_owned()),false) }
-    } else if tag == "table" {
+    } else if eq_bytes(tag, "table") {
         html_number(mut a, "cellPadding", attr(attrs, "cellpadding"), 0, 65535)
         html_number(mut a, "cellSpacing", attr(attrs, "cellspacing"), 0, 65535)
         html_number(mut a, "border", attr(attrs, "border"), 0, 65535)
@@ -112,24 +112,24 @@ priv fn html_attributes(src: str, nodes: [Imported], i: u64, r: Rich) -> str {
         html_number(mut a, "rowSpan", attr(attrs,"rowspan"),0,65534)
         html_number(mut a, "colSpan", attr(attrs,"colspan"),1,1000)
         let valign = std.text.ascii_lower_str(attr(attrs,"valign").trim())
-        if valign == "top" || valign == "middle" || valign == "bottom" || valign == "baseline" {
+        if eq_bytes(valign, "top") || eq_bytes(valign, "middle") || eq_bytes(valign, "bottom") || eq_bytes(valign, "baseline") {
             html_field(mut a,"vAlign",valign,false)
         }
-        if tag == "th" {
+        if eq_bytes(tag, "th") {
             let scope = std.text.ascii_lower_str(attr(attrs,"scope").to_owned())
-            if scope == "col" || scope == "row" || scope == "colgroup" || scope == "rowgroup" {
+            if eq_bytes(scope, "col") || eq_bytes(scope, "row") || eq_bytes(scope, "colgroup") || eq_bytes(scope, "rowgroup") {
                 html_field(mut a,"scope",scope,false)
             }
         }
-    } else if tag == "blockquote" {
+    } else if eq_bytes(tag, "blockquote") {
         let cite = safe_quote_source(html.decode_entities(attr(attrs,"cite").to_owned()))
         if !cite.is_empty() { html_field(mut a,"cite",cite,false) }
         if node.history { html_field(mut a,"replyHistory","true",true) }
-    } else if tag == "ol" { html_number(mut a, "start", attr(attrs,"start"),0,2147483647) }
-    if cell || tag == "table" || tag == "p" || tag == "div" {
+    } else if eq_bytes(tag, "ol") { html_number(mut a, "start", attr(attrs,"start"),0,2147483647) }
+    if cell || eq_bytes(tag, "table") || eq_bytes(tag, "p") || eq_bytes(tag, "div") {
         let align = css_value(css,"text-align")
         if align.is_empty() { align = std.text.ascii_lower_str(attr(attrs,"align").to_owned()) }
-        if align == "left" || align == "right" || align == "center" { html_field(mut a,"align",align,false) }
+        if eq_bytes(align, "left") || eq_bytes(align, "right") || eq_bytes(align, "center") { html_field(mut a,"align",align,false) }
     }
     a.to_str() ?? ""
 }

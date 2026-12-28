@@ -3,24 +3,24 @@ namespace mail
 // Form relays are an exception to sender matching only if both labelled
 // fields independently reproduce the identity and address in the card.
 priv fn relay_card(source: str, rows: [Row], first: u64, owner: str, name: str, email: str) -> bool {
-    let sep = owner.find("@") ?? return false
-    if !word(RELAYMAILBOX_WORDS, owner[0..sep]) { return false }
+    let sep = find_byte(owner, '@') ?? return false
+    if !word(RELAYMAILBOX_WORDS, sub_str(owner, 0, sep)) { return false }
     let named = false
     let addressed = false
     for i in 0..std.num.min(first, 12) {
         if rows[i].opaque || rows[i].level > 0 { break }
-        let value = line(source, rows[i])
+        let value = row_line(source, rows, i)
         if value.len() > 320 { continue }
-        let colon = value.find(":") ?? continue
-        let key = value[0..colon].trim().trim_matches("*").trim_matches("_")
-        let field = value[colon + 1..value.len()].trim().trim_matches("*").trim_matches("_").trim()
+        let colon = find_byte(value, ':') ?? continue
+        let key = sub_str(value, 0, colon).trim().trim_matches("*").trim_matches("_")
+        let field = from_str(value, colon + 1).trim().trim_matches("*").trim_matches("_").trim()
         if field == name && word(FORMNAMELABEL_WORDS, key) { named = true }
         if word(FORMMAILLABEL_WORDS, key) {
             if field == email { addressed = true }
-            else if field.starts_with("[") && field.ends_with(")") {
-                let split = field.find("](") ?? continue
-                if split > 1 && split + 3 < field.len() && field[1..split] == email &&
-                    std.text.eq_ignore_ascii_case(field[split + 2..field.len() - 1], "mailto:${email}") { addressed = true }
+            else if starts_byte(field, '[') && ends_byte(field, ')') {
+                let split = find_bytes(field, "](") ?? continue
+                if split > 1 && split + 3 < field.len() && sub_str(field, 1, split) == email &&
+                    std.text.eq_ignore_ascii_case(sub_str(field, split + 2, field.len() - 1), "mailto:${email}") { addressed = true }
             }
         }
     }
@@ -28,9 +28,9 @@ priv fn relay_card(source: str, rows: [Row], first: u64, owner: str, name: str, 
 }
 
 priv fn initials_suffix(value: str) -> bool {
-    if !value.ends_with(".") { return false }
+    if !ends_byte(value, '.') { return false }
     let at = value.rfind(" ") ?? return false
-    let last = value[at + 1..value.len()]
+    let last = from_str(value, at + 1)
     if last.len() < 4 || last.len() > 12 || last.len() % 2 != 0 { return false }
     let i: u64 = 0
     while i < last.len() {
@@ -41,19 +41,19 @@ priv fn initials_suffix(value: str) -> bool {
 }
 
 priv fn joined_contact(value: str, owner: str) -> bool {
-    if owner.is_empty() || value.len() > 512 || !value.contains("@") || !value.contains(" ") { return false }
-    if !value.contains(" // ") && !value.contains(" | ") && !value.contains(" · ") { return false }
-    let lower = std.text.lower(value)
+    if owner.is_empty() || value.len() > 512 || !has_byte(value, '@') || !has_byte(value, ' ') { return false }
+    if !has_bytes(value, " // ") && !value.contains(" | ") && !value.contains(" · ") { return false }
+    let lower = lower_s(value)
     if !lower.contains(owner) || notice_request(lower) { return false }
     for field in lower.replace(" // ", "|").replace(" · ", "|").split("|") {
-        if telephone(field.trim_view()) { return true }
+        if telephone(trim_s(field)) { return true }
     }
     false
 }
 
 priv fn hint_note(value: str) -> bool {
     if value.len() > 200 { return true }
-    notice_contains(std.text.lower(value), NOTES, false)
+    notice_contains(lower_s(value), NOTES, false)
 }
 
 test "original form labels support a different card mailbox" {
@@ -76,7 +76,7 @@ test "counterexample ordinary sender can cite another person's contact" {
 
 priv fn team_label(text: str) -> bool {
     if text.len() > 80 { return false }
-    if !text.contains(" ") { return false }
+    if !has_byte(text, ' ') { return false }
     for part in text.split(" ") {
         if word(TEAMNOUN_WORDS, part) || word(TEAMSIGNOFF_WORDS, part) { return true }
     }
@@ -93,22 +93,22 @@ priv fn phone_label(text: str) -> bool {
         i += 1
     }
     if i == 0 { return true }
-    let label = text[0..i].trim().trim_matches(":").trim().trim_matches(".").trim()
-    if label == "☎" || label == "☏" || label == "📞" || label == "📱" { return true }
+    let label = sub_str(text, 0, i).trim().trim_matches(":").trim().trim_matches(".").trim()
+    if eq_bytes(label, "☎") || eq_bytes(label, "☏") || eq_bytes(label, "📞") || eq_bytes(label, "📱") { return true }
     label.is_empty() || word(PHONELABEL_WORDS, label)
 }
 
 priv fn card_objection(value: str) -> bool {
     if value.len() > 512 || value.is_empty() { return false }
-    let lower = std.text.lower(value)
+    let lower = lower_s(value)
     if notice_request(lower) { return true }
-    if lower.contains("](mailto:") || lower.contains("](tel:") { return channel_mismatch(lower) }
-    if lower.starts_with("https://") || lower.starts_with("http://") || registered_number(lower) { return false }
-    let split = lower.find(" ") ?? lower.len()
-    if digit(lower) && word(BANK_WORDS, lower[0..split]) { return true }
-    if lower.contains(":") && has_term(DELIVERY_WORDS, lower) { return true }
-    if (digit(lower) || lower.contains("](")) && notice_contains(lower, REFLABELS, false) { return true }
-    (lower.contains(":") || lower.contains("](")) && notice_contains(lower, CREDENTIALS, false)
+    if has_bytes(lower, "](mailto:") || has_bytes(lower, "](tel:") { return channel_mismatch(lower) }
+    if starts_bytes(lower, "https://") || starts_bytes(lower, "http://") || registered_number(lower) { return false }
+    let split = find_byte(lower, ' ') ?? lower.len()
+    if digit(lower) && word(BANK_WORDS, sub_str(lower, 0, split)) { return true }
+    if has_byte(lower, ':') && has_term(DELIVERY_WORDS, lower) { return true }
+    if (digit(lower) || has_bytes(lower, "](")) && notice_contains(lower, REFLABELS, false) { return true }
+    (has_byte(lower, ':') || has_bytes(lower, "](")) && notice_contains(lower, CREDENTIALS, false)
 }
 
 test "original labelled phone alongside mailbox confirms a contact card" {
@@ -136,15 +136,15 @@ priv fn decimal_key(value: str) -> str {
 }
 
 priv fn channel_mismatch(text: str) -> bool {
-    let email = text.contains("](mailto:")
+    let email = has_bytes(text, "](mailto:")
     let split = text.find(if email { "](mailto:" } else { "](tel:" }) ?? return true
-    let label = (text[0..split].rfind("[") ?? return true) + 1
+    let label = (sub_str(text, 0, split).rfind("[") ?? return true) + 1
     let start = split + if email { 9 } else { 6 }
     let end = text.find_from(")", start) ?? return true
     let decoded = ""
-    std.url.decode_segment(text[start..end], mut decoded) ?? return true
-    let shown = text[label..split]
-    if email { return decoded.contains("@") && shown.contains("@") && shown != decoded }
+    std.url.decode_segment(sub_str(text, start, end), mut decoded) ?? return true
+    let shown = sub_str(text, label, split)
+    if email { return has_byte(decoded, '@') && has_byte(shown, '@') && shown != decoded }
     let key = decimal_key(shown)
     key.len() >= 6 && key != decimal_key(decoded)
 }

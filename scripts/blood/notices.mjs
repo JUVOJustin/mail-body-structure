@@ -122,12 +122,91 @@ const leadByte = (program) =>
     ? 0
     : Buffer.from(program)[0];
 
-export const programs = (name, patterns) => {
-  const codes = [...new Set(patterns.map(compile))].toSorted(
+export const programs = (name, patterns) => ({
+  codes: [...new Set(patterns.map(compile))].toSorted(
     (a, b) => leadByte(a) - leadByte(b)
-  );
+  ),
+  name: name.toUpperCase(),
+});
 
-  return `priv const ${name.toUpperCase()}: [str; ${codes.length}] = [${codes.map((code) => JSON.stringify(code).replaceAll("$", "$$$$")).join(", ")}]`;
+const bloodStr = (text) =>
+  `"${[...text]
+    .map((ch) => {
+      const code = ch.codePointAt(0);
+
+      if (ch === "\\") {
+        return "\\\\";
+      }
+
+      if (ch === '"') {
+        return '\\"';
+      }
+
+      if (ch === "$") {
+        return "$$";
+      }
+
+      if (code < 32 || code === 127) {
+        return `\\x${code.toString(16).padStart(2, "0")}`;
+      }
+
+      return ch;
+    })
+    .join("")}"`;
+
+export const emitProgramTables = (tables) => {
+  let data = "";
+  let offsets = "";
+  const bases = [];
+  const tabs = [0];
+  const ids = [];
+  let entryCount = 0;
+
+  const pushOff = (value) => {
+    if (value > 16_383) {
+      throw new Error(`Packed notice table local offset overflow: ${value}`);
+    }
+
+    offsets += String.fromCodePoint(value % 128, Math.floor(value / 128));
+  };
+
+  for (const [index, { name, codes }] of tables.entries()) {
+    ids.push(`priv const ${name}: u64 = ${index}`);
+    const base = Buffer.byteLength(data);
+
+    if (base > 65_535) {
+      throw new Error(`Packed notice table base overflow: ${base}`);
+    }
+
+    bases.push(base);
+    pushOff(0);
+
+    for (const code of codes) {
+      data += code;
+      const rel = Buffer.byteLength(data) - base;
+      pushOff(rel);
+      entryCount += 1;
+    }
+
+    entryCount += 1;
+    tabs.push(entryCount);
+  }
+
+  const total = Buffer.byteLength(data);
+
+  if (total > 65_535) {
+    throw new Error(`Packed notice table overflow: ${total}`);
+  }
+
+  bases.push(total);
+
+  return [
+    `priv const NOTICE_DATA: str = ${bloodStr(data)}`,
+    `priv const NOTICE_OFF: str = ${bloodStr(offsets)}`,
+    `priv const NOTICE_BASE: [u16; ${bases.length}] = [${bases.join(", ")}]`,
+    `priv const NOTICE_TAB: [u16; ${tabs.length}] = [${tabs.join(", ")}]`,
+    ...ids,
+  ];
 };
 
 const terms = (item) => Object.values(item.terms).filter(Array.isArray).flat();

@@ -3,7 +3,7 @@ namespace mail
 // A standing notice below a card must refer to the message, its restricted
 // readership and a remedy. A sentence addressed to the reader is insufficient.
 priv fn tagline_notice(text: str) -> bool {
-    if text.contains("?") || text.contains("？") || text.contains("@") || !text.ends_with(".") ||
+    if has_byte(text, '?') || has_bytes(text, "？") || has_byte(text, '@') || !ends_byte(text, '.') ||
         !notice_contains(text, PRINTEDMAIL, false) || !notice_contains(text, MISDELIVERYACTION, false) ||
         notice_contains(text, MARKETINGCORRECTION, false) { return false }
     if has_term(DISCLAIMERHEADING_WORDS, text) { return true }
@@ -14,23 +14,23 @@ priv fn tagline_history(source: str, rows: [Row], first: u64, image: u64, notice
     let at = thread.u64_or("at", 0) ?? return 0
     if at == 0 { return 0 }
     let index = thread.field("index") ?? return 0
-    let before = source[rows[first].start..rows[image].start]
-    let after = source[rows[notice].start..rows[end - 1].stop]
-    let logo = line(source, rows[image]).trim_view()
+    let before = sub_str(source, rows[first].start, rows[image].start)
+    let after = sub_str(source, rows[notice].start, rows[end - 1].stop)
+    let logo = trim_s(row_line(source, rows, image))
     let earlier = ""
     let level: u32 = 0
     for candidate in sender_peers(index,at,owner,true) {
         let records = candidate.records
         let peer = (records.next_elem() ?? .None) ?? continue
         let body = peer.str_or("body", "") ?? continue
-        if body.len() > 262144 || body.is_empty() || source.contains(body.trim_view()) { continue }
+        if body.len() > 262144 || body.is_empty() || source.contains(trim_s(body)) { continue }
         let start = body.find(before) ?? continue
         if start == 0 || body.byte(start - 1) != 10 { continue }
         let last = body.find_from(after, start + before.len()) ?? continue
-        let mark = body[start + before.len()..last].trim_view()
+        let mark = trim_s(sub_str(body, start + before.len(), last))
         if mark == logo { return 3 }
-        if mark.len() > 512 || mark.contains("\n") || !inline_image(mark) { continue }
-        let prefix = checksum(body[0..start].trim_view())
+        if mark.len() > 512 || has_byte(mark, '\n') || !inline_image(mark) { continue }
+        let prefix = checksum(trim_s(sub_str(body, 0, start)))
         if level > 0 && prefix != earlier { level = 2 }
         else if level == 0 { earlier = prefix; level = 1 }
     }
@@ -38,9 +38,9 @@ priv fn tagline_history(source: str, rows: [Row], first: u64, image: u64, notice
 }
 
 priv fn tagline_card(source: str, mut doc: Document, owner: str, options: [u8]) {
-    if !source.contains("<http") || !source.contains("**") || (!source.contains(" I ") && !source.contains(" | ")) { return }
+    if !has_bytes(source, "<http") || !has_bytes(source, "**") || (!has_bytes(source, " I ") && !has_bytes(source, " | ")) { return }
     let at = owner.rfind("@") ?? return
-    let host = owner[at + 1..owner.len()].trim().trim_matches(">")
+    let host = from_str(owner, at + 1).trim().trim_matches(">")
     let end = doc.rows.len() - 1
     while end > 0 && doc.rows[end - 1].kind == 2 { end -= 1 }
     let site = end
@@ -50,25 +50,25 @@ priv fn tagline_card(source: str, mut doc: Document, owner: str, options: [u8]) 
         if !notice_row(row) || row.blank { continue }
         let v = line(source, row).trim_view()
         if v.len() > 240 { continue }
-        if v.starts_with("**") && v.ends_with("**") && (v.contains(" I ") || v.contains(" | ")) { lead = i }
-        if lead >= i || !v.starts_with("<http") || !v.ends_with(">") { continue }
+        if starts_bytes(v, "**") && ends_bytes(v, "**") && (has_bytes(v, " I ") || has_bytes(v, " | ")) { lead = i }
+        if lead >= i || !starts_bytes(v, "<http") || !ends_byte(v, '>') { continue }
         let url = std.text.lower(v[1..v.len() - 1].clone().trim_matches("/"))
         if !web(url) { continue }
-        let offset = (url.find("://") ?? continue) + 3
-        if comparable(url[offset..url.len()]) == host { site = i; break }
+        let offset = (find_bytes(url, "://") ?? continue) + 3
+        if comparable(from_str(url, offset)) == host { site = i; break }
     }
     if site == end || lead < 3 || site - lead > 14 { return }
     let name = social_previous(doc.rows, lead)
     let date = lead
-    let top = line(source, doc.rows[name]).trim_view()
-    if top.starts_with("**") && top.ends_with("**") && digit(top) && top.len() < 140 &&
-        !top.contains("?") && !notice_request(std.text.lower(top)) {
+    let top = trim_s(row_line(source, doc.rows, name))
+    if starts_bytes(top, "**") && ends_bytes(top, "**") && digit(top) && top.len() < 140 &&
+        !has_byte(top, '?') && !notice_request(lower_s(top)) {
         date = name
         name = social_previous(doc.rows, date)
     }
     let signed = social_previous(doc.rows, name)
-    if signed == name || signed == 0 || !personal_name(line(source, doc.rows[name]).trim_view()) { return }
-    let sign = line(source, doc.rows[signed]).trim_view()
+    if signed == name || signed == 0 || !personal_name(trim_s(row_line(source, doc.rows, name))) { return }
+    let sign = trim_s(row_line(source, doc.rows, signed))
     let direct = signoff(sign)
     if !direct && closing_kind(sign) != 2 { return }
     let title = false
@@ -76,9 +76,9 @@ priv fn tagline_card(source: str, mut doc: Document, owner: str, options: [u8]) 
         let row = doc.rows[i]
         if !notice_row(row) { return }
         if i < lead || row.blank { continue }
-        let value = line(source, row).trim_view()
-        if value.len() > 120 || authored(value) || value.contains("?") || value.contains(":") ||
-            value.contains("@") || digit(value) || notice_request(std.text.lower(value)) { return }
+        let value = trim_s(line(source, row))
+        if value.len() > 120 || authored(value) || has_byte(value, '?') || has_byte(value, ':') ||
+            has_byte(value, '@') || digit(value) || notice_request(lower_s(value)) { return }
         if i > lead {
             if speech(value) || !title_word(value) { return }
             title = true
@@ -90,7 +90,7 @@ priv fn tagline_card(source: str, mut doc: Document, owner: str, options: [u8]) 
     let notice = image
     let limit = image
     if image < end {
-        if !inline_image(line(source, doc.rows[image]).trim_view()) { return }
+        if !inline_image(trim_s(row_line(source, doc.rows, image))) { return }
         notice += 1
         while notice < end && doc.rows[notice].blank { notice += 1 }
         limit = notice

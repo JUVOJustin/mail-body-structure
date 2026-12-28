@@ -9,50 +9,50 @@ priv fn site_match(host: str, domain: str) -> bool {
 
 priv fn social_site(s: str, owner: str) -> str {
     let split = owner.rfind("@") ?? return ""
-    let sender = owner[split + 1..owner.len()].trim().trim_matches(">")
+    let sender = from_str(owner, split + 1).trim().trim_matches(">")
     let site = ""
     let count: u64 = 0
     for raw in s.split("|") {
         count += 1
-        let text = raw.trim_view()
-        if count > 4 || !text.starts_with("[") || !text.ends_with(")") { return "" }
-        let cut = text.find("](") ?? return ""
+        let text = trim_s(raw)
+        if count > 4 || !starts_byte(text, '[') || !ends_byte(text, ')') { return "" }
+        let cut = find_bytes(text, "](") ?? return ""
         if cut <= 1 || cut > 65 || cut + 3 >= text.len() { return "" }
-        let label = text[1..cut]
-        let url = text[cut + 2..text.len() - 1]
-        if !web(url) || url.contains("?") || url.contains("#") || url.contains("@") { return "" }
-        let host = url[(url.find("://") ?? return "") + 3..url.len()].clone().trim_matches("/")
-        if host.contains("/") || host.contains(" ") { return "" }
+        let label = sub_str(text, 1, cut)
+        let url = sub_str(text, cut + 2, text.len() - 1)
+        if !web(url) || has_byte(url, '?') || has_byte(url, '#') || has_byte(url, '@') { return "" }
+        let host = url[(find_bytes(url, "://") ?? return "") + 3..url.len()].clone().trim_matches("/")
+        if has_byte(host, '/') || has_byte(host, ' ') { return "" }
         if host == label {
             let domain = comparable(host)
-            if !domain.contains(".") || !site_match(sender, domain) { return "" }
+            if !has_byte(domain, '.') || !site_match(sender, domain) { return "" }
             if site.is_empty() { site = domain.to_owned() }
             else if !site_match(host, site) { return "" }
-        } else if !host.starts_with("${label}.") || !site_match(sender, host[label.len() + 1..host.len()]) { return "" }
+        } else if !host.starts_with("${label}.") || !site_match(sender, from_str(host, label.len() + 1)) { return "" }
     }
     site
 }
 
 priv fn owned_icon(text: str, domain: str, suffix: str) -> str {
-    let dot = domain.find(".") ?? return ""
+    let dot = find_byte(domain, '.') ?? return ""
     let brand = domain[0..dot]
-    let label_end = text.find("](") ?? return ""
-    let middle = text.find(")](") ?? return ""
-    if !text.starts_with("[![") || label_end < 4 || label_end + 2 >= middle || !text.ends_with(")") { return "" }
+    let label_end = find_bytes(text, "](") ?? return ""
+    let middle = find_bytes(text, ")](") ?? return ""
+    if !starts_bytes(text, "[![") || label_end < 4 || label_end + 2 >= middle || !ends_byte(text, ')') { return "" }
     let label = text[3..label_end]
     let image = std.url.parse_view(text[label_end + 2..middle]) ?? return ""
     if !site_match(image.host, domain) || !image.userinfo.is_empty() { return "" }
     let target = text[middle + 3..text.len() - 1]
-    if target.contains("?") || target.contains("#") || target.contains("@") { return "" }
+    if has_byte(target, '?') || has_byte(target, '#') || has_byte(target, '@') { return "" }
     let profile = std.url.parse_view(target) ?? return ""
     let host = comparable(profile.host)
-    let split = host.find(".") ?? return ""
-    if host[split + 1..host.len()].contains(".") { return "" }
+    let split = find_byte(host, '.') ?? return ""
+    if has_byte(host[split + 1..host.len()], '.') { return "" }
     let network = host[0..split]
-    if !notice_exact(network, SOCIALNETWORK) || (label != network && !(label == "x" && network == "twitter")) { return "" }
+    if !notice_exact(network, SOCIALNETWORK) || (label != network && !(eq_bytes(label, "x") && eq_bytes(network, "twitter"))) { return "" }
     let path = profile.path.to_owned().trim_matches("/")
     if path == brand { return network.clone() }
-    if !suffix.is_empty() && path.starts_with("company/") {
+    if !suffix.is_empty() && starts_bytes(path, "company/") {
         let handle = path[8..path.len()].clone().trim_matches("-")
         if handle == "${brand}-${suffix}" || handle == brand { return network.clone() }
     }
@@ -61,22 +61,22 @@ priv fn owned_icon(text: str, domain: str, suffix: str) -> str {
 
 priv fn company_profiles(source: str, rows: [Row], first: u64, end: u64, domain: str, team: str, mark: str) -> bool {
     if domain.is_empty() { return false }
-    let dot = domain.find(".") ?? return false
+    let dot = find_byte(domain, '.') ?? return false
     let brand = domain[0..dot]
     let label = std.text.lower(team).replace("-", " ")
     let sep = label.rfind(" ") ?? return false
     let name = label[0..sep]
     if name != brand {
-        let space = name.find(" ") ?? return false
+        let space = find_byte(name, ' ') ?? return false
         if !notice_exact(name[0..space], DETERMINER) || name[space + 1..name.len()] != brand { return false }
     }
-    let symbol = mark.find("©") ?? return false
+    let symbol = find_bytes(mark, "©") ?? return false
     let after = mark[symbol + 2..mark.len()].clone().replace(" ", " ").trim()
-    let space = after.find(" ") ?? return false
+    let space = find_byte(after, ' ') ?? return false
     if space != 4 { return false }
     for i in 0..space { if !std.text.is_ascii_digit(after.byte(i)) { return false } }
     let company = std.text.lower(after[space + 1..after.len()].trim())
-    let split = company.find(" ") ?? company.len()
+    let split = find_byte(company, ' ') ?? company.len()
     if company[0..split].clone().trim_matches(",") != brand { return false }
     let form = ""
     if split < company.len() {
@@ -95,10 +95,10 @@ priv fn company_profiles(source: str, rows: [Row], first: u64, end: u64, domain:
 }
 
 priv fn profile_address(text: str) -> bool {
-    if text.len() < 12 || text.len() > 160 || !std.text.is_ascii_digit(text.byte(0)) || text.contains("?") { return false }
-    let city = text.find(",") ?? return false
+    if text.len() < 12 || text.len() > 160 || !std.text.is_ascii_digit(text.byte(0)) || has_byte(text, '?') { return false }
+    let city = find_byte(text, ',') ?? return false
     let area = text.find_from(",", city + 1) ?? return false
-    let zip = text[area + 1..text.len()].trim_view()
+    let zip = trim_s(from_str(text, area + 1))
     if zip.len() < 8 || zip.byte(2) != 32 || !std.text.is_ascii_upper(zip.byte(0)) || !std.text.is_ascii_upper(zip.byte(1)) { return false }
     for i in 3..zip.len() {
         if !std.text.is_ascii_digit(zip.byte(i)) && zip.byte(i) != '-' { return false }
@@ -121,19 +121,19 @@ priv fn fold_profiles(source: str, mut doc: Document, owner: str) {
     while end > 0 && doc.rows[end - 1].kind == 2 { end -= 1 }
     let last = social_previous(doc.rows, end)
     if last >= end { return }
-    let trailing = !line(source, doc.rows[last]).trim_view().starts_with("[![")
+    let trailing = !starts_bytes(trim_s(row_line(source, doc.rows, last)), "[![")
     if trailing {
         if owner.is_empty() { return }
         end = last
         last = social_previous(doc.rows, end)
     }
-    if last >= end || !line(source, doc.rows[last]).trim_view().starts_with("[![") { return }
+    if last >= end || !starts_bytes(trim_s(row_line(source, doc.rows, last)), "[![") { return }
     if trailing { end = last + 1 }
     let site = last
     let icons: u64 = 0
     while site > 0 && last - site < 64 {
         let row = doc.rows[site]
-        let v = line(source, row).trim_view()
+        let v = trim_s(line(source, row))
         if row.opaque || row.level != 0 || v.len() > 2048 || !profile_row(v, true) { break }
         icons += 1
         let next = social_previous(doc.rows, site)
@@ -141,26 +141,26 @@ priv fn fold_profiles(source: str, mut doc: Document, owner: str) {
         site = next
     }
     if icons < 2 || site == 0 || doc.rows[site].opaque { return }
-    let links = std.text.lower(line(source, doc.rows[site]).trim()).replace(" ", " ")
-    if !links.starts_with("[") || !links.ends_with(")") || !links.contains("](http") ||
-        links.contains("?") || links.len() > 2048 { return }
+    let links = lower_s(row_line(source, doc.rows, site).trim()).replace(" ", " ")
+    if !starts_byte(links, '[') || !ends_byte(links, ')') || !has_bytes(links, "](http") ||
+        has_byte(links, '?') || links.len() > 2048 { return }
     let above = social_previous(doc.rows, site)
-    let address = profile_address(line(source, doc.rows[above]).trim_view())
+    let address = profile_address(trim_s(row_line(source, doc.rows, above)))
     let prior = social_previous(doc.rows, above)
-    let request = !address && !line(source, doc.rows[above]).contains("©") && line(source, doc.rows[prior]).contains("©")
+    let request = !address && !has_bytes(row_line(source, doc.rows, above), "©") && has_bytes(row_line(source, doc.rows, prior), "©")
     let mark = if address || request { prior } else { above }
     if mark == 0 { return }
     let team = social_previous(doc.rows, mark)
     let salutation = social_previous(doc.rows, team)
     let before = social_previous(doc.rows, salutation)
     if before == salutation { return }
-    let previous = line(source, doc.rows[before]).trim_view()
-    if previous.ends_with(":") || word(FORWARDED_WORDS, previous) || word(ORIGINAL_WORDS, previous) { return }
-    let signed = signoff(line(source, doc.rows[salutation]).trim_view())
-    let name = line(source, doc.rows[team]).trim()
-    let copyright = line(source, doc.rows[mark]).trim_view()
+    let previous = trim_s(row_line(source, doc.rows, before))
+    if ends_byte(previous, ':') || word(FORWARDED_WORDS, previous) || word(ORIGINAL_WORDS, previous) { return }
+    let signed = signoff(trim_s(row_line(source, doc.rows, salutation)))
+    let name = row_line(source, doc.rows, team).trim()
+    let copyright = trim_s(row_line(source, doc.rows, mark))
     if !signed || !team_label(name.replace("-", " ")) { return }
-    let recognized = copyright.contains("©") && digit(copyright) && !copyright.contains("?")
+    let recognized = has_bytes(copyright, "©") && digit(copyright) && !has_byte(copyright, '?')
     let available = !request && !doc.rows[team].opaque && !doc.rows[mark].opaque && !doc.rows[above].opaque
     let solid = available && recognized && !trailing && company_profiles(source, doc.rows, site + 1, end,
         social_site(links, owner), name, copyright)
@@ -170,22 +170,22 @@ priv fn fold_profiles(source: str, mut doc: Document, owner: str) {
     if !available || !recognized { start = if address && !doc.rows[above].opaque { above } else { site } }
     else if !solid && !trailing {
         start = salutation
-        let at = owner.find("@") ?? 0
-        separate = !word(ROLEMAILBOX_WORDS, owner[0..at])
+        let at = find_byte(owner, '@') ?? 0
+        separate = !word(ROLEMAILBOX_WORDS, sub_str(owner, 0, at))
         if owner.is_empty() {
             for item in links.split("|") {
-                let cut = item.find("](") ?? break
-                if item[0..cut].trim_view().contains(" ") { separate = false }
+                let cut = find_bytes(item, "](") ?? break
+                if has_byte(trim_s(sub_str(item, 0, cut)), ' ') { separate = false }
             }
             for i in site+1..end {
                 if doc.rows[i].blank { continue }
                 let v = line(source,doc.rows[i])
                 let middle = v.rfind("](") ?? break
-                let url = std.url.parse_view(v[middle+2..v.len()-1]) ?? break
+                let url = std.url.parse_view(sub_str(v, middle+2, v.len()-1)) ?? break
                 let host = comparable(url.host)
                 let network = false
                 for part in host.to_owned().split(".") {
-                    if notice_exact(std.text.lower(part),SOCIALNETWORK) { network = true; break }
+                    if notice_exact(lower_s(part),SOCIALNETWORK) { network = true; break }
                 }
                 if !network { separate = false }
             }

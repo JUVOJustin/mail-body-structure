@@ -36,7 +36,7 @@ priv fn place_feature(run: [LineFeatures], at: u64, lower: str, signs: bool, mut
             let prev = run[i]
             if prev.prose < 0.5 && (prev.postal || prev.street || target_count(prev) != 0) { near = true; break }
         }
-        let label = lower.trim_matches(":").trim_matches("：").trim_view()
+        let label = trim_s(lower.trim_matches(":").trim_matches("："))
         let heading = !near && (word(CONTENTHEADING_WORDS,label) ||
             (f.ends_colon && !notice_exact(label,OFFICER) && !(f.words <= 8 && notice_contains(label,SOCIALHEADING,false))))
         if heading || has_term(REFERRALPHRASE_WORDS,lower) || has_term(REFERRAL_WORDS,lower) || script_referral(lower) {
@@ -60,12 +60,12 @@ priv fn layout_image(raw: str, site: str) -> bool {
         let target = raw.find_from("](", image+2) ?? return false
         at = target+2
         if at < raw.len() && raw.byte(at) == '<' { at += 1 }
-        if raw[at..raw.len()].starts_with("https://") { at += 8 }
-        else if raw[at..raw.len()].starts_with("http://") { at += 7 }
+        if starts_bytes(from_str(raw, at), "https://") { at += 8 }
+        else if starts_bytes(from_str(raw, at), "http://") { at += 7 }
         else { continue }
         let end = at
         while end < raw.len() && raw.byte(end) != '/' && raw.byte(end) != ')' && raw.byte(end) != '>' && raw.byte(end) != 32 { end += 1 }
-        if on_domain(raw[at..end],site) { return true }
+        if on_domain(sub_str(raw, at, end),site) { return true }
     }
     false
 }
@@ -137,7 +137,7 @@ priv fn score_feature(f: LineFeatures, sender: SenderIdentity, lower: str, intro
     if card == 0.0 && !line.repeated { card = -1.0; footer = -1.0 }
     if !content && !f.question {
         let legal = !f.image && !script && (template_notice(lower) ||
-            (if f.raw.contains("](") { layout_footer(f.raw) } else { layout_legal(f.text,lower) }))
+            (if has_bytes(f.raw, "](") { layout_footer(f.raw) } else { layout_legal(f.text,lower) }))
         if legal {
             footer = if footer > 0.0 { footer+4.0 } else { 4.0 }
             if card < 1.0 { card = 1.0 }
@@ -158,10 +158,10 @@ priv fn score_anchor(run: [LineFeatures], mut lines: [LayoutScore]) {
     if anchor == 0 || anchor == run.len() { return }
     let start = anchor
     if anchor >= 4 && run[anchor-1].rule && run[anchor-2].link_only && !run[anchor-2].large_image &&
-        run[anchor-2].raw.contains("![") && run[anchor-3].link_only && run[anchor-3].hosts.len() == 1 &&
+        has_bytes(run[anchor-2].raw, "![") && run[anchor-3].link_only && run[anchor-3].hosts.len() == 1 &&
         (lines[anchor-3].tags & OWNER_DOMAIN) != 0 {
         for j in anchor+1..run.len() {
-            if row_registry(std.text.lower(run[j].text)) { start = anchor-3; break }
+            if row_registry(lower_s(run[j].text)) { start = anchor-3; break }
         }
     }
     for i in 0..start {
@@ -204,7 +204,7 @@ priv fn split_signature(run: [LineFeatures], sender: SenderIdentity, above_forwa
     let placement = LayoutPlacement {}
     for i in 0..run.len() {
         let f = run[i]
-        let lower = std.text.lower(f.text)
+        let lower = lower_s(f.text)
         let signs = is_sign_off(f.text)
         let introduced = place_feature(run,i,lower,signs,mut placement)
         if i < offset { continue }
