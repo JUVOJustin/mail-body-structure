@@ -27,7 +27,7 @@ priv fn mail_event(mut walker: htmlwalk.Walker, mut pending: Option<htmlwalk.Eve
     .Some(e)
 }
 
-// Optional htmlwalk build. All offsets index the original UTF-8 input.
+// All walker offsets index the original UTF-8 input.
 // Only the mail projection converts its resulting text to UTF-16 offsets.
 priv fn walk_text(event: htmlwalk.Event, newline_at: u64) -> view str from { event } {
     let v = event.value
@@ -85,7 +85,8 @@ priv fn import_html(src: str) -> Vec<Imported> {
     let pending: Option<htmlwalk.Event> = .None
     while mail_event(mut walker,mut pending) is .Some(e) {
         if e.kind == "text" {
-            html_append(mut nodes,walk_text(e,newline_at).to_owned(),frames[frames.len()-1],false)
+            let value = if e.start_byte == newline_at { walk_text(e,newline_at).to_owned() } else { std.mem.replace(mut e.value,"") }
+            html_append(mut nodes,move value,frames[frames.len()-1],false)
         } else if e.kind == "close" {
             if e.implicit {
                 if e.start_byte != boundary {
@@ -103,7 +104,7 @@ priv fn import_html(src: str) -> Vec<Imported> {
         } else if e.kind == "open" {
             if e.tag == "pre" { newline_at = e.end_byte }
             let end = if e.implicit { e.name_end } else { e.end_byte-1 }
-            let parent = frames[frames.len()-1]
+            let parent = import_parent(mut frames,e.tag,src[e.name_end..end])
             if resume != 0 && e.start_byte == boundary { parent.marks = resume }
             frames.push(import_open(src,e.tag,e.name_start,e.name_end,end,parent,mut nodes))
         }
@@ -182,4 +183,76 @@ test "counterexample real markup still separates long text from a correction" {
     let nodes = import_html(src)
     assert nodes.len() == 5 && nodes[2].value == line
     assert nodes[3].tag == "s" && nodes[4].parent == 3 && nodes[4].value == "Correction"
+}
+
+test "original foreign CDATA is literal in sections and omitted from editable HTML" {
+    let source = "<svg><![CDATA[1 < 2 &amp;]]></svg><p>Keep.</p>"
+    assert project(source).text == "1 < 2 &amp;Keep."
+    assert token_project(source,"",true,false,[]).text == "1 < 2 &amp;Keep."
+    assert import_html(source)[2].value == "Keep." && token_import(source)[2].value == "Keep."
+}
+
+test "invariant MathML CDATA in a client container preserves the authored reply" {
+    let source = "<div class='gmail_quote'><math><![CDATA[A &amp; B]]></math></div><div>Now</div>"
+    let p = project(source)
+    assert p.text == "> A &amp; B\n\nNow"
+    assert token_project(source,"",true,false,[]).text == p.text
+    assert import_html(source)[3].value == "Now" && token_import(source)[3].value == "Now"
+}
+
+test "counterexample authored escaped CDATA syntax remains visible" {
+    let source = "<p>&lt;![CDATA[x]]&gt; &amp; y</p>"
+    assert project(source).text == "<![CDATA[x]]> & y"
+    assert import_html(source)[2].value == "<![CDATA[x]]> & y"
+}
+
+test "original two content cells protect a table in an ordinary quotation" {
+    let p = project("<blockquote><table><tr><td>Topic</td><td>Reply?</td></tr></table></blockquote>")
+    assert p.protected.len() == 1 && p.text == "> TopicReply?"
+}
+
+test "invariant implicit cell ends and caption retain table evidence" {
+    let p = project("<TABLE><caption>Draft</caption><TR><TD>When?<TD>Monday</TABLE>")
+    assert p.protected.len() == 1 && p.text.contains("When?Monday")
+}
+
+test "counterexample nested table cells do not protect the surrounding layout" {
+    let p = project("<table><tr><td><table role=presentation><tr><td>A</td><td>B</td></tr></table></td><td><img></td></tr></table>")
+    assert p.protected.is_empty() && p.text == "AB"
+}
+
+test "original two sibling images make the second cell more than a single logo" {
+    let p = project("<table><tr><td>Keep?</td><td><img><img></td></tr></table>")
+    assert p.protected.len() == 1 && p.text == "Keep?"
+}
+
+test "invariant separate linked logos still protect a row with authored text" {
+    let p = project("<TABLE><TR><TD><a><img></a> <a><img></a><TD>When?</TABLE>")
+    assert p.protected.len() == 1 && p.text == "When?"
+}
+
+test "counterexample a single linked logo and whitespace are layout" {
+    let p = project("<table><tr><td>Reply</td><td> <a><span><img></span></a> </td></tr></table>")
+    assert p.protected.is_empty() && p.text == "Reply"
+}
+
+test "original foreign breakout keeps a reply after an unclosed SVG" {
+    let source = "<svg><path/><p>Keep.</p><p>Correct?</p>"
+    let n = import_html(source)
+    assert n.len() == 5 && n[2].value == "Keep." && n[4].value == "Correct?"
+    assert project(source).text == "Keep.\nCorrect?"
+}
+
+test "invariant foreign breakout returns from MathML to the authored paragraph" {
+    let source = "<math><mi>A</mi><div>Now</div>Next"
+    let n = import_html(source)
+    assert n.len() == 4 && n[2].value == "Now" && n[3].value == "Next"
+    assert token_import(source)[2].value == "Now"
+}
+
+test "counterexample foreign integration points and hidden parents stay omitted" {
+    let source = "<svg><foreignObject><p>Drawing</p></foreignObject></svg><div hidden><svg><p>Hidden</p></div><p>Reply</p>"
+    let n = import_html(source)
+    assert n.len() == 3 && n[2].value == "Reply"
+    assert token_import(source)[2].value == "Reply"
 }

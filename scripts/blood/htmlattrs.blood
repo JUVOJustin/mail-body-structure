@@ -89,8 +89,10 @@ priv fn html_attributes(src: str, nodes: [Imported], i: u64, r: Rich) -> str {
         return rich_anchor(label, target, html_prefix(r.tail), opaque, r.remove, attr(attrs,"data-mention-user-id"))
     }
     let a = std.bytes.Bytes.new()
-    let css = std.text.ascii_lower_str(attr(attrs,"style").to_owned())
     let cell = tag == "th" || tag == "td"
+    let css = if cell || tag == "img" || tag == "table" || tag == "p" || tag == "div" {
+        std.text.ascii_lower_str(attr(attrs,"style").to_owned())
+    } else { "" }
     if cell || tag == "img" || tag == "table" {
         let width = html_size(attrs,css,"width")
         let height = html_size(attrs,css,"height")

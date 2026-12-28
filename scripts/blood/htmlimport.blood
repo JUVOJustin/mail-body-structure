@@ -31,6 +31,7 @@ priv struct HtmlFrame {
     pre: bool = false
     literal: bool = false
     implied: bool = false
+    space: htmltokens.Space = .Html
 }
 
 priv fn html_tag(tag: str) -> str {
@@ -60,26 +61,76 @@ priv fn html_omit(tag: str) -> bool {
     }
 }
 
-priv fn css_value(css: str, key: str) -> str {
-    let result = ""
-    for entry in css.split(";") {
-        let sep = entry.find(":") ?? continue
-        if entry[0..sep].trim_view() != key { continue }
-        let value = entry[sep+1..entry.len()].trim_view()
-        if value.ends_with("!important") { result = value[0..value.len()-10].trim() }
-        else { result = value.to_owned() }
+// A later declaration replaces the previous value, including an empty
+// value. Keep the existing precedence of text-decoration-line over shorthand.
+@derive(Copy)
+priv struct InlineStyle {
+    invisible: bool = false
+    mso: bool = false
+    display: bool = false
+    none: bool = false
+    bold: bool = false
+    italic: bool = false
+    explicit_line: bool = false
+    line: u32 = 0
+    shorthand: u32 = 0
+}
+
+priv fn decoration_flags(value: str) -> u32 {
+    let flags: u32 = 0
+    if classed(value,"line-through") { flags = 1 }
+    if classed(value,"underline") { flags += 2 }
+    flags
+}
+
+priv fn declaration_value(part: str) -> view str from { part } {
+    let v = part.trim_view()
+    if v.ends_with("!important") {
+        let short: view str = v[0..v.len()-10]
+        return short.trim_view()
+    }
+    v
+}
+
+priv fn inline_style(css: str) -> InlineStyle {
+    let result = InlineStyle {}
+    let pos: u64 = 0
+    while pos < css.len() {
+        let end = css.find_from(";",pos) ?? css.len()
+        let part = css[pos..end]
+        pos = end+1
+        let sep = part.find(":") ?? continue
+        let value = declaration_value(part[sep+1..part.len()])
+        match part[0..sep].trim_view() {
+            "visibility" => result.invisible = value == "hidden" || value == "collapse"
+            "mso-hide" => result.mso = value == "all"
+            "display" => { result.display = !value.is_empty(); result.none = value == "none" }
+            "font-weight" => result.bold = value == "bold" || value == "bolder" || value == "600" || value == "700" || value == "800" || value == "900"
+            "font-style" => result.italic = value == "italic" || value == "oblique"
+            "text-decoration-line" => { result.explicit_line = !value.is_empty(); result.line = decoration_flags(value) }
+            "text-decoration" => result.shorthand = decoration_flags(value)
+            _ => {}
+        }
     }
     result
 }
 
-priv fn html_hidden(attrs: str, css: str) -> bool {
-    if std.text.eq_ignore_ascii_case(attr(attrs, "aria-hidden"), "true") { return true }
-    if !css.is_empty() {
-        let visibility = css_value(css, "visibility")
-        if visibility == "hidden" || visibility == "collapse" || css_value(css, "mso-hide") == "all" { return true }
-        let display = css_value(css, "display")
-        if !display.is_empty() { return display == "none" }
+priv fn css_value(css: str, key: str) -> str {
+    let result = ""
+    let pos: u64 = 0
+    while pos < css.len() {
+        let end = css.find_from(";",pos) ?? css.len()
+        let part = css[pos..end]
+        pos = end+1
+        let sep = part.find(":") ?? continue
+        if part[0..sep].trim_view() == key { result = declaration_value(part[sep+1..part.len()]).to_owned() }
     }
+    result
+}
+
+priv fn html_hidden(attrs: str, css: InlineStyle) -> bool {
+    if css.invisible || css.mso || std.text.eq_ignore_ascii_case(attr(attrs, "aria-hidden"), "true") { return true }
+    if css.display { return css.none }
     if htmltokens.attribute(attrs,"hidden") is .Some(value) {
         return !std.text.eq_ignore_ascii_case(value,"until-found")
     }
@@ -95,8 +146,7 @@ priv fn html_mark(mark: u32) -> str {
     match mark { 1 => "strong", 2 => "em", 3 => "s", 4 => "u", _ => "" }
 }
 
-priv fn html_styles(css: str, tag: str, inherited: u32) -> u32 {
-    if css.is_empty() && inherited == 0 { return 0 }
+priv fn html_styles(css: InlineStyle, tag: str, inherited: u32) -> u32 {
     let marks: u32 = 0
     let shift: u32 = 0
     let bits = inherited
@@ -105,19 +155,16 @@ priv fn html_styles(css: str, tag: str, inherited: u32) -> u32 {
         bits = bits >> 4
         if html_mark(mark) != tag { marks = marks | (mark << shift); shift += 4 }
     }
-    if css.is_empty() { return marks }
-    let weight = css_value(css, "font-weight")
-    let style = css_value(css, "font-style")
-    let deco = css_value(css, "text-decoration-line")
-    if deco.is_empty() { deco = css_value(css, "text-decoration") }
+    let deco = if css.explicit_line { css.line } else { css.shorthand }
+    if !css.bold && !css.italic && deco == 0 { return marks }
     for i in 1..5 {
         let m = i.to_u32()
         if html_mark(m) == tag { continue }
         let active = match m {
-            1 => weight == "bold" || weight == "bolder" || weight == "600" || weight == "700" || weight == "800" || weight == "900"
-            2 => style == "italic" || style == "oblique"
-            3 => classed(deco, "line-through")
-            _ => classed(deco, "underline")
+            1 => css.bold
+            2 => css.italic
+            3 => (deco & 1) != 0
+            _ => (deco & 2) != 0
         }
         if !active { continue }
         bits = marks
@@ -158,13 +205,31 @@ priv fn auto_end(src: str, frames: [HtmlFrame], tag: str) -> u64 {
     frames.len()
 }
 
-priv fn html_append(mut nodes: Vec<Imported>, raw: str, frame: HtmlFrame, decode: bool) {
-    if frame.hidden || raw.is_empty() { return }
-    let value = if decode && raw.contains("&") { html.decode_entities(raw) } else { raw.clone() }
+priv fn html_append(mut nodes: Vec<Imported>, move value: str, frame: HtmlFrame, decode: bool) {
+    if frame.hidden || value.is_empty() { return }
+    if decode && value.contains("&") { value = html.decode_entities(value) }
     if frame.pre {
         if value.contains("\r") { value = value.replace("\r\n","\n").replace("\r","\n") }
-    } else { value = rich_collapse(value) }
+    } else if collapsed_spaces(value) is .Some(folded) { value = folded }
     nodes.push(Imported { value, parent: frame.node, after: nodes.len() + 1, marks: frame.marks, literal: frame.literal })
+}
+
+// A foreign breakout is a sibling of the omitted graphic. Keep one
+// frame per walker event so future closes still match their original depth.
+// Hidden HTML ancestors and integration points never grant visibility.
+priv fn import_parent(mut frames: Vec<HtmlFrame>, tag: str, attrs: str) -> HtmlFrame {
+    let i = frames.len()-1
+    if !htmltokens.in_foreign(frames[i].space) { return frames[i] }
+    let styled = tag == "font" && (htmltokens.attribute(attrs,"color").is_some() ||
+        htmltokens.attribute(attrs,"face").is_some() || htmltokens.attribute(attrs,"size").is_some())
+    if htmltokens.exits_foreign(tag,styled) {
+        while i > 0 && htmltokens.in_foreign(frames[i].space) {
+            frames[i].space = .Html
+            frames[i].hidden = false
+            i -= 1
+        }
+    }
+    frames[frames.len()-1]
 }
 
 // The traversal supplies element boundaries. Mail owns visibility,
@@ -176,8 +241,17 @@ priv fn import_open(src: str, raw: str, first: u64, pos: u64, end: u64,
     frame.first = first
     frame.attrs = pos
     let attrs = src[pos..end]
-    let css = std.text.ascii_lower_str(attr(attrs, "style").to_owned())
-    frame.hidden = frame.hidden || html_omit(raw) || (!attrs.is_empty() && html_hidden(attrs,css))
+    if htmltokens.in_foreign(parent.space) || (!parent.hidden && (raw == "svg" || raw == "math")) {
+        let encoded = raw == "annotation-xml" && htmltokens.html_encoding(attr(attrs,"encoding"))
+        frame.space = htmltokens.child_space(parent.space,raw,encoded)
+    }
+    frame.hidden = frame.hidden || html_omit(raw)
+    let css = InlineStyle {}
+    if !frame.hidden && !attrs.is_empty() {
+        let style = attr(attrs,"style")
+        if !style.is_empty() { css = inline_style(std.text.ascii_lower_str(style.to_owned())) }
+        frame.hidden = html_hidden(attrs,css)
+    }
     if !frame.hidden {
         let tag = html_tag(raw)
         if !attrs.is_empty() && signature_marker(attrs, attr(attrs,"class"), attr(attrs,"id")) {
@@ -206,11 +280,10 @@ priv fn token_import(src: str) -> Vec<Imported> {
     let frames: Vec<HtmlFrame> = [HtmlFrame {}]
     let nodes: Vec<Imported> = [Imported { tag: "document" }]
     let cursor = htmltokens.Cursor {}
-    let scanned: u64 = 0
     while cursor.at < src.len() {
-        let t = mail_token(mut cursor,src,mut scanned) ?? break
-        if t.kind == htmltokens.TEXT {
-            html_append(mut nodes,src[t.start..t.end].clone(),frames[frames.len()-1],cursor.raw.is_empty())
+        let t = cursor.next(src) ?? break
+        if t.kind == htmltokens.TEXT || t.kind == htmltokens.CDATA {
+            html_append(mut nodes,src[t.start..t.end].clone(),frames[frames.len()-1],t.kind == htmltokens.TEXT && cursor.raw.is_empty())
             continue
         }
         if t.kind == htmltokens.INCOMPLETE { break }
@@ -244,7 +317,7 @@ priv fn token_import(src: str) -> Vec<Imported> {
             }
             html_pop(mut nodes, mut frames, keep)
         }
-        let frame = frames[frames.len()-1]
+        let frame = import_parent(mut frames,raw,src[pos..end])
         if resume != 0 { frame.marks = resume }
         if raw == "tr" && !frame.hidden && nodes[frame.node].tag == "table" {
             let rowgroup = nodes.len()
@@ -255,10 +328,25 @@ priv fn token_import(src: str) -> Vec<Imported> {
         }
         frame = import_open(src,raw,first,pos,end,frame,mut nodes)
         if raw == "pre" && !frame.hidden { skip_first_newline(mut cursor,src) }
-        if !html_void(raw) { frames.push(frame) }
+        if !html_void(raw) && !(t.kind == htmltokens.EMPTY && frame.space != .Html) { frames.push(frame) }
     }
     html_pop(mut nodes, mut frames, 1)
     let stop = nodes.len()
     nodes[0].after = stop
     nodes
+}
+
+test "original repeated display and font declarations use the final value" {
+    let n = import_html("<span style='display:none;display:inline;font-weight:400;font-weight:bold'>Keep</span>")
+    assert n.len() == 2 && n[1].value == "Keep" && n[1].marks == 1
+}
+
+test "invariant explicit decoration line overrides shorthand through inline wrappers" {
+    let n = import_html("<span STYLE='text-decoration-line: LINE-THROUGH !important; text-decoration: underline'><span>Change</span></span>")
+    assert n.len() == 2 && n[1].value == "Change" && n[1].marks == 3
+}
+
+test "counterexample explicit normal text and a hidden neighbour carry no strike" {
+    let n = import_html("<span style='text-decoration:line-through;text-decoration-line:none'>New</span><span style='display:inline;display:none'>Old</span>")
+    assert n.len() == 2 && n[1].value == "New" && n[1].marks == 0
 }

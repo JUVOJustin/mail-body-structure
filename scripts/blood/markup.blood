@@ -116,42 +116,6 @@ priv fn desktop_header(css: str) -> bool {
     if !s.contains("border-top:solid#e1e1e11pt;padding:3pt") && !s.contains("border-top:solid#b5c4df1pt;padding:3pt") { return false }
     s.contains("padding:3pt000")
 }
-// Read ranges from the sibling tokenizer. Mail follows HTML document
-// semantics for datalist, plaintext, and nonvoid elements with a final slash.
-priv fn mail_token(mut cursor: htmltokens.Cursor, src: str, mut scanned: u64) -> Option<htmltokens.Token> {
-    if cursor.at >= src.len() { return .None }
-    if cursor.raw == "plaintext" {
-        let start = cursor.at
-        cursor.at = src.len()
-        return .Some(htmltokens.Token { kind: htmltokens.TEXT, start, end: src.len(), after: src.len() })
-    }
-    // A previous declaration scan has already established the next normal
-    // comment end. Reuse it for repeated malformed closures in this span.
-    if cursor.at < scanned && cursor.raw.is_empty() && src[cursor.at..scanned].starts_with("<!--") {
-        let start = cursor.at
-        let end = if (try src[start..scanned].find("--!>")) is .Ok(i) { start+i+4 } else { scanned }
-        cursor.at = end
-        return .Some(htmltokens.Token { kind: htmltokens.DECL, start, end, after: end })
-    }
-    let t = cursor.next(src) ?? return .None
-    if t.kind == htmltokens.DECL && src[t.start..t.end].starts_with("<!--") {
-        // HTML also permits the incorrectly closed comment delimiter.
-        if (try src[t.start..t.end].find("--!>")) is .Ok(offset) {
-            scanned = t.end
-            cursor.at = t.start+offset+4
-            t.end = cursor.at
-            t.after = cursor.at
-        }
-    } else if t.kind == htmltokens.EMPTY {
-        let tag = src[t.start..t.end]
-        if std.text.eq_ignore_ascii_case(tag,"script") || std.text.eq_ignore_ascii_case(tag,"style") ||
-            std.text.eq_ignore_ascii_case(tag,"title") || std.text.eq_ignore_ascii_case(tag,"textarea") {
-            cursor.raw = std.text.ascii_lower_str(tag.clone())
-        }
-    } else if cursor.raw == "datalist" { cursor.raw = "" }
-    .Some(t)
-}
-
 priv fn skip_first_newline(mut cursor: htmltokens.Cursor, src: str) {
     if cursor.at < src.len() && src.byte(cursor.at) == 13 { cursor.at += 1 }
     if cursor.at < src.len() && src.byte(cursor.at) == 10 { cursor.at += 1 }
@@ -265,7 +229,7 @@ priv fn preview(src: str, at: u64) -> Preview {
     let has_label = false
     for _ in 0..512 {
         let t = cursor.next(s) ?? break
-        if t.kind == htmltokens.TEXT {
+        if t.kind == htmltokens.TEXT || t.kind == htmltokens.CDATA {
             let text = s[t.start..t.end].trim_view()
             if text.is_empty() || !cursor.raw.is_empty() { continue }
             if first {
@@ -311,48 +275,64 @@ priv fn preview(src: str, at: u64) -> Preview {
     result
 }
 
-// Layout tables often have one text cell and a logo. Count non-graphic
-// cells only in the same row, ignoring inner tables and presentational roles.
-priv fn data_table(src: str, at: u64, role: str) -> bool {
-    if std.text.eq_ignore_ascii_case(role, "presentation") || std.text.eq_ignore_ascii_case(role, "none") { return false }
-    let stop = src.floor_char_boundary(std.num.min(at + 8192, src.len()))
-    let s = src[at..stop]
-    let cursor = htmltokens.Cursor {}
-    let level: u64 = 0
-    let cells: u64 = 0
-    let cell = false
-    let graphic = false
-    let text = false
-    for _ in 0..512 {
-        let t = cursor.next(s) ?? break
-        if t.kind == htmltokens.TEXT {
-            if cell && !s[t.start..t.end].trim_view().is_empty() { text = true }
-            continue
+// A layout logo may be wrapped in links and inline containers. At each
+// level exactly one visible child may remain, matching the editable tree.
+priv fn graphic_cell(source: str) -> bool {
+    let tree = htmlparser.parse_tree(source) ?? return false
+    let i: u64 = 0
+    let end = tree.len()
+    while i < end {
+        let tag = tree.tag(i)
+        if tag.is_empty() && tree.text(i).trim_view().is_empty() { i += 1; continue }
+        let limit = tree.end(i)
+        for sibling in limit..end {
+            if !tree.tag(sibling).is_empty() || !tree.text(sibling).trim_view().is_empty() { return false }
         }
-        if t.kind == htmltokens.INCOMPLETE { break }
-        if t.kind == htmltokens.DECL { continue }
-        let closing = t.kind == htmltokens.CLOSE
-        let tag = s[t.start..t.end]
-        if std.text.eq_ignore_ascii_case(tag, "table") {
-            if !closing { level += 1 }
-            else if level == 0 { break }
-            else { level -= 1 }
-            continue
-        }
-        if level != 0 { continue }
-        if std.text.eq_ignore_ascii_case(tag, "thead") || std.text.eq_ignore_ascii_case(tag, "th") ||
-            std.text.eq_ignore_ascii_case(tag, "caption") { return true }
-        let row = std.text.eq_ignore_ascii_case(tag, "tr")
-        if row || std.text.eq_ignore_ascii_case(tag, "td") {
-            if cell && (text || !graphic) { cells += 1 }
-            if cells > 1 { return true }
-            if row { cells = 0 }
-            cell = !row && !closing
-            text = false
-            graphic = false
-        } else if cell && std.text.eq_ignore_ascii_case(tag, "img") { graphic = true }
+        if tag == "img" { return true }
+        if tag != "a" && tag != "span" && tag != "p" && tag != "div" { return false }
+        i += 1
+        end = limit
     }
     false
+}
+
+// Bound the lookahead to this table. Only ambiguous image cells need a
+// semantic tree. Ordinary rows can stop after two content cells.
+priv fn data_table(src: str, at: u64, role: str) -> bool {
+    if std.text.eq_ignore_ascii_case(role,"presentation") || std.text.eq_ignore_ascii_case(role,"none") { return false }
+    let stop = src.floor_char_boundary(std.num.min(at+8192,src.len()))
+    let s = src[at..stop]
+    let cursor = htmltokens.Cursor {}
+    let depth: u64 = 0
+    let cells: u64 = 0
+    let first: u64 = 0
+    let image = false
+    for _ in 0..512 {
+        let before = cursor.at
+        let t = cursor.next(s) ?? break
+        if t.kind == htmltokens.INCOMPLETE { break }
+        if t.kind != htmltokens.OPEN && t.kind != htmltokens.EMPTY && t.kind != htmltokens.CLOSE { continue }
+        let tag = s[t.start..t.end]
+        let opening = t.kind != htmltokens.CLOSE
+        if std.text.eq_ignore_ascii_case(tag,"table") {
+            if opening { depth += 1 }
+            else if depth > 0 { depth -= 1 }
+            else { break }
+            continue
+        }
+        if depth != 0 { continue }
+        if opening && (std.text.eq_ignore_ascii_case(tag,"thead") || std.text.eq_ignore_ascii_case(tag,"caption") ||
+            std.text.eq_ignore_ascii_case(tag,"th")) { return true }
+        let row = std.text.eq_ignore_ascii_case(tag,"tr")
+        if row || std.text.eq_ignore_ascii_case(tag,"td") {
+            if first != 0 && (!image || !graphic_cell(s[first..before])) { cells += 1 }
+            if cells > 1 { return true }
+            if row { cells = 0 }
+            first = if !row && opening { t.after } else { 0 }
+            image = false
+        } else if opening && std.text.eq_ignore_ascii_case(tag,"img") { image = true }
+    }
+    cells == 1 && first != 0 && (!image || !graphic_cell(s[first..cursor.at]))
 }
 
 priv fn signature_marker(attrs: str, classes: str, id: str) -> bool {
@@ -380,7 +360,7 @@ priv fn style_of(tag: str, attrs: str, parent: Style, src: str, at: u64, stack: 
         s.opaque = true
         s.literal = true
     }
-    if tag == "table" && !s.opaque { s.opaque = data_table(src, at, attr(attrs, "role")) }
+    if tag == "table" && !s.hidden && s.origin == 0 && !s.opaque { s.opaque = data_table(src, at, attr(attrs, "role")) }
     if s.hidden || s.segment != 0 || s.card || (attrs.is_empty() && tag != "blockquote") { return s }
     let classes = attr(attrs, "class")
     let id = attr(attrs, "id")
@@ -601,11 +581,10 @@ priv fn token_project(src: str, options: [u8], read_links: bool, bare: bool, ign
     // shared budget so a deep valid close survives without quadratic rescans.
     let budget = src.len()
     let cursor = htmltokens.Cursor {}
-    let scanned: u64 = 0
     while cursor.at < src.len() {
-        let t = mail_token(mut cursor,src,mut scanned) ?? break
-        if t.kind == htmltokens.TEXT {
-            append(mut p,style,src[t.start..t.end],cursor.raw.is_empty() || cursor.raw == "textarea")
+        let t = cursor.next(src) ?? break
+        if t.kind == htmltokens.TEXT || t.kind == htmltokens.CDATA {
+            append(mut p,style,src[t.start..t.end],t.kind == htmltokens.TEXT && (cursor.raw.is_empty() || cursor.raw == "textarea"))
             continue
         }
         if t.kind == htmltokens.INCOMPLETE { break }

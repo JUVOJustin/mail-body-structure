@@ -182,23 +182,32 @@ priv fn rich_anchor(label: str, href: str, prefix: str, image: bool, remove: boo
 }
 
 priv fn rich_collapse(text: str) -> str {
+    if collapsed_spaces(text) is .Some(value) { return value }
+    text.clone()
+}
+
+// Ordinary words separated by single spaces already have the desired form.
+// Allocate only if a run actually needs to change.
+priv fn collapsed_spaces(text: str) -> Option<str> {
     let result = ""
     let pos: u64 = 0
     let at: u64 = 0
     while at < text.len() {
+        let start = at
         let b = text.byte(at)
-        if b != 9 && b != 10 && b != 12 && b != 13 && b != 32 { at += 1; continue }
-        result.push(text[pos..at])
-        result.push(" ")
         at += 1
+        if b != 9 && b != 10 && b != 12 && b != 13 && b != 32 { continue }
         while at < text.len() {
             let c = text.byte(at)
             if c != 9 && c != 10 && c != 12 && c != 13 && c != 32 { break }
             at += 1
         }
+        if b == 32 && at == start+1 { continue }
+        result.push(text[pos..start])
+        result.push(" ")
         pos = at
     }
-    if pos == 0 { return text.clone() }
+    if pos == 0 { return .None }
     result.push(text[pos..text.len()])
-    result
+    .Some(result)
 }

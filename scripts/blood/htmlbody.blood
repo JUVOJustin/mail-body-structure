@@ -32,43 +32,67 @@ priv fn html_following(src: str, nodes: [Imported], i: u64) -> bool {
     true
 }
 
-// Inspect only the leading lines of the client container. An Outlook
-// subject prefix or an Apple forward introduction outranks a reply marker.
+// Keep only the line under construction. Stop at the first decisive
+// boundary rather than concatenating an entire chain of nested replies.
+@derive(Copy)
+priv struct ForwardScan {
+    count: u64 = 0
+    fields: u64 = 0
+    address: bool = false
+}
+
+priv fn forward_line(mut scan: ForwardScan, line: str, outlook: bool) -> Option<bool> {
+    if line.is_empty() { return .None }
+    scan.count += 1
+    if !outlook && scan.count == 1 {
+        if line.starts_with("--") && line.ends_with("--") {
+            return .Some(word(FORWARDED_WORDS,line.trim_matches("-").trim_view()))
+        }
+        if !line.ends_with(":") { return .Some(false) }
+        if word(FORWARDED_WORDS,line[0..line.len()-1].trim_view()) { return .Some(true) }
+        return .None
+    }
+    if scan.count > 12 || (!outlook && scan.count > 7) { return .Some(false) }
+    let sep = line.find(":") ?? return .None
+    if sep == 0 || sep > 80 { return .None }
+    let value = line[sep+1..line.len()].trim_view()
+    if value.is_empty() { return .None }
+    if outlook {
+        if word(SUBJECT_WORDS,line[0..sep].trim_view()) && subject_kind(value) == 1 { return .Some(true) }
+    } else {
+        scan.fields += 1
+        if value.contains("@") { scan.address = true }
+        if scan.fields >= 3 && scan.address { return .Some(true) }
+    }
+    .None
+}
+
 priv fn html_forward(nodes: [Imported], i: u64, outlook: bool) -> bool {
     let end = std.num.min(nodes[i].after,i+513)
-    let text = ""
+    let scan = ForwardScan {}
+    let line = ""
+    let bytes: u64 = 0
     for j in i+1..end {
         let n = nodes[j]
         if n.tag.is_empty() {
-            if n.value.len()+text.len() > 8192 { break }
-            text.push(n.value)
-        } else if html_block(n.tag) { text.push("\n") }
-    }
-    let count: u64 = 0
-    let fields: u64 = 0
-    let address = false
-    for part in text.split("\n") {
-        let line = part.trim_view()
-        if line.is_empty() { continue }
-        count += 1
-        if !outlook && count == 1 {
-            if line.starts_with("--") && line.ends_with("--") {
-                return word(FORWARDED_WORDS,line.to_owned().trim_matches("-").trim_view())
+            if n.value.len()+bytes > 8192 { break }
+            bytes += n.value.len()
+            let pos: u64 = 0
+            while (try n.value.find_from("\n",pos)) is .Ok(stop) {
+                line.push(n.value[pos..stop])
+                if forward_line(mut scan,line.trim_view(),outlook) is .Some(yes) { return yes }
+                line.clear()
+                pos = stop+1
             }
-            if !line.ends_with(":") { return false }
-            if word(FORWARDED_WORDS,line[0..line.len()-1].trim_view()) { return true }
-            continue
+            line.push(n.value[pos..n.value.len()])
+        } else if html_block(n.tag) {
+            bytes += 1
+            if forward_line(mut scan,line.trim_view(),outlook) is .Some(yes) { return yes }
+            line.clear()
         }
-        if count > 12 || (!outlook && count > 7) { break }
-        let sep = line.find(":") ?? continue
-        if sep == 0 || sep > 80 { continue }
-        let value = line[sep+1..line.len()].trim_view()
-        if value.is_empty() { continue }
-        if outlook && word(SUBJECT_WORDS,line[0..sep].trim_view()) && subject_kind(value) == 1 { return true }
-        fields += 1
-        if value.contains("@") { address = true }
     }
-    !outlook && address && fields >= 3
+    if forward_line(mut scan,line.trim_view(),outlook) is .Some(yes) { return yes }
+    false
 }
 
 priv fn html_quote(src: str, mut nodes: Vec<Imported>, i: u64, previous: u64) {
@@ -229,4 +253,19 @@ priv fn import_mail_html(source: str, options: [u8], mut r: Rich, mut out: std.b
     html_sections(source,mut nodes)
     html_footer(source,mut nodes,options)
     html_emit(source,nodes,mut r,mut out)
+}
+
+test "original an inline subject split across emphasis still identifies a forward" {
+    let n = import_html("<div><p>From: Ada</p><p>Sub<em>ject:</em> Fwd: Schedule</p></div>")
+    assert html_forward(n,1,true)
+}
+
+test "invariant an Apple introduction ends before deeply nested history" {
+    let n = import_html("<blockquote><div>Begin forwarded message:</div><blockquote>Past</blockquote></blockquote>")
+    assert html_forward(n,1,false)
+}
+
+test "counterexample a leading question keeps a later address block from deciding the boundary" {
+    let n = import_html("<blockquote><p>Any corrections?</p><p>From: ada@dock.example<br>To: Leo<br>Subject: Fwd: Schedule</p></blockquote>")
+    assert !html_forward(n,1,false)
 }

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 
 import { transport, wasm } from "./bridge.mjs";
 import { corpus } from "./cases.mjs";
@@ -16,11 +16,25 @@ const long = [
 
 const largeResult = full(...long);
 
-for (const [variant, moduleName] of [
-  ["O3", "full-O3"],
-  ["compact", "full-compact"],
-  ["balanced", "balanced-compact"],
-]) {
+const variants = process.argv.includes("--release")
+  ? [
+      ["balanced", "balanced-compact"],
+      ["ranges", "ranges-compact"],
+    ]
+  : [
+      ["O3", "full-O3"],
+      ["compact", "full-compact"],
+      ["balanced", "balanced-compact"],
+    ];
+
+if (
+  process.argv.includes("--release") &&
+  existsSync("dist/previous-compact.wasm")
+) {
+  variants.push(["previous", "previous-compact"]);
+}
+
+for (const [variant, moduleName] of variants) {
   const binary = readFileSync(`dist/${moduleName}.wasm`);
   let memory;
 

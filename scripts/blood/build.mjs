@@ -1,21 +1,20 @@
 import { execFileSync } from "node:child_process";
 import {
-  cpSync,
   unlinkSync,
   mkdirSync,
   readFileSync,
   readdirSync,
-  rmSync,
   writeFileSync,
 } from "node:fs";
 import pathUtils from "node:path";
 
 import "./catalog.mjs";
+import { prepareRelease } from "./release/wasm.mjs";
 
 mkdirSync("dist", { recursive: true });
 
 const root = pathUtils.resolve(
-  "../../node_modules/.cache/mail-body-structure/blood"
+  "../../node_modules/.cache/mail-body-structure/blood-25"
 );
 
 mkdirSync(root, { recursive: true });
@@ -29,26 +28,6 @@ const workerOutput = readFileSync("destination.wasm.blood.in", "utf-8");
 const stage = (name) => {
   const dir = pathUtils.join(root, name);
   mkdirSync(dir, { recursive: true });
-
-  const walker = name === "walker" || name === "ranges";
-
-  if (walker && !process.argv[3]) {
-    throw new Error(
-      "Usage: node build.mjs walker|ranges /path/to/html-parser/bench"
-    );
-  }
-
-  const bench = walker ? pathUtils.resolve(process.argv[3]) : ".";
-
-  for (const dep of walker ? ["htmltokens", "htmlwalk"] : ["htmltokens"]) {
-    const to = pathUtils.join(dir, dep);
-
-    if (walker) {
-      rmSync(to, { recursive: true, force: true });
-    }
-
-    cpSync(pathUtils.join(bench, dep), to, { recursive: true });
-  }
 
   for (const file of readdirSync(dir)) {
     if (file.endsWith(".blood") && !sources.some(([path]) => file === path)) {
@@ -65,46 +44,12 @@ const stage = (name) => {
           )
         : source;
 
-    writeFileSync(pathUtils.join(dir, file), code);
-  }
-
-  if (walker) {
-    const consumer = readFileSync("walker.blood.in", "utf-8");
-
-    const mode = "RANGE_MODE: bool = true";
-
-    if (!consumer.includes(mode)) {
-      throw new Error("Missing walker profile selector");
-    }
-
     writeFileSync(
-      pathUtils.join(dir, "token-walk.blood"),
-      name === "ranges"
-        ? consumer
-        : consumer.replace(mode, "RANGE_MODE: bool = false")
+      pathUtils.join(dir, file),
+      name === "walker" && file === "walker.blood"
+        ? code.replace("RANGE_MODE: bool = true", "RANGE_MODE: bool = false")
+        : code
     );
-
-    const workspace = pathUtils.join(dir, "workspace.blood");
-    const manifest = pathUtils.join(dir, "package.blood");
-    writeFileSync(
-      workspace,
-      readFileSync(workspace, "utf-8").replace(
-        "members: [",
-        'members: ["htmlwalk",'
-      )
-    );
-    writeFileSync(
-      manifest,
-      readFileSync(manifest, "utf-8").replace(
-        "deps: [",
-        'deps: [Dep { name: "htmlwalk" },'
-      )
-    );
-    execFileSync("blood", ["test"], {
-      cwd: dir,
-      stdio: "inherit",
-      env: { ...process.env, BLOOD_DB: undefined },
-    });
   }
 
   if (name !== "all") {
@@ -140,12 +85,13 @@ const build = (output, target, cwd, opt = "3") => {
     [
       "build",
       "mail.parse",
+      "--frozen",
       "--release",
       "--emit",
       "cdylib",
       "--opt",
       opt,
-      ...(opt === "z" ? ["--lto", "full"] : []),
+      ...(opt === "z" ? ["--lto", "full", "--symbols"] : []),
       ...(target ? ["--target", target] : []),
       "-o",
       pathUtils.resolve("dist", output),
@@ -200,7 +146,13 @@ if (!process.argv[2]) {
 
 const compact = (name, cwd) => {
   build(`${name}-z.wasm`, "wasm32", cwd, "z");
-  optimize(`${name}-z`, `${name}-compact`, [
+
+  const verify = prepareRelease(
+    `dist/${name}-z.wasm`,
+    `dist/${name}-release.wasm`
+  );
+
+  optimize(`${name}-release`, `${name}-compact`, [
     "--merge-similar-functions",
     "-Oz",
     "--strip-producers",
@@ -208,6 +160,7 @@ const compact = (name, cwd) => {
     "--strip-target-features",
     "--converge",
   ]);
+  verify(new WebAssembly.Module(readFileSync(`dist/${name}-compact.wasm`)));
 };
 
 const wasmWorker = (name, binary, kind) => {
@@ -221,7 +174,18 @@ ${kind ? `export default worker(transport(wasm(binary), ${kind}));` : 'import {r
 };
 
 for (const [name, kind, file, api] of entries) {
-  if (process.argv[2] && process.argv[2] !== name) {
+  const selected = !process.argv[2] || process.argv[2] === name;
+
+  if (selected || (name === "full" && process.argv[2] === "ranges")) {
+    writeFileSync(
+      `dist/${name}-js.mjs`,
+      `import { ${api} as parse } from "${!kind || name === "convert" ? `../${file}.mjs` : `../../../dist/${file}.js`}";
+import { worker } from "../worker.mjs";
+export default worker((body, args) => JSON.stringify(parse(body, args)));`
+    );
+  }
+
+  if (!selected) {
     continue;
   }
 
@@ -242,13 +206,6 @@ for (const [name, kind, file, api] of entries) {
   }
 
   compact(name, cwd);
-
-  writeFileSync(
-    `dist/${name}-js.mjs`,
-    `import { ${api} as parse } from "${!kind || name === "convert" ? `../${file}.mjs` : `../../../dist/${file}.js`}";
-import { worker } from "../worker.mjs";
-export default worker((body, args) => JSON.stringify(parse(body, args)));`
-  );
 
   wasmWorker(`${name}-blood`, `${name}-O3`, kind);
   wasmWorker(`${name}-compact`, `${name}-compact`, kind);

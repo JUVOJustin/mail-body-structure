@@ -2,7 +2,48 @@
 
 This is an experimental implementation of the 0.15.0 public APIs. The npm entry points and production source are unchanged. The experiment measures output parity on named inputs. Keep the release in production until real workloads and edge resource limits have also been evaluated.
 
-## Which implementation to use
+## Blood 0.0.25 with html-parser v0.10.0
+
+**Use balanced for the next Worker trial.** On the mixed workload its median warm latency fell by 58.8% versus JS and by 6.3% versus the prior Blood ranges build. It beat JS in all eight warm rounds and the previous build in six. Active startup fell by 68.4% versus JS. Mixed process RSS was 31.56 MiB below the previous build and 4.29 MiB above JS. Compact had the lowest mixed active startup and smallest Wasm upload but used 29.87 MiB more process RSS than balanced.
+
+For HTML, balanced cut median warm latency by 49.0% against JS and by 17.2% against the previous Blood build. It beat both in all eight warm rounds. On 120 nested quotes the median for sections plus Markdown fell from 4.03 to 3.03 ms versus the previous build. Balanced saved 33.64 MiB of process RSS in this workload but added 1.05 ms of active startup. The warm comparison between the two new profiles split four rounds each. A small difference in medians is inconclusive.
+
+The compact upload saved 11.91 KiB compared with the previous ranges build. Balanced saved only 0.50 KiB. Its gzip upload was 3.93× the size of JS.
+
+| Mixed · full Worker | Active ms | Ready ms | First ms | Warm µs/call | RSS MiB | gzip KiB |
+| --- | --: | --: | --: | --: | --: | --: |
+| JS 0.15.0 · parse5 | 89.60 | 1391.46 | 112.22 | 297.01 | 182.77 | 193.28 |
+| Blood 0.0.23 · previous ranges | 31.00 | 1242.94 | 58.48 | 130.65 | 218.62 | 759.76 |
+| Blood 0.0.25 · balanced | 28.30 | 1236.74 | 51.25 | 122.47 | 187.06 | 759.26 |
+| Blood 0.0.25 · compact ranges | 21.40 | 1253.54 | 63.55 | 125.53 | 216.93 | 747.85 |
+
+| HTML · full Worker | Active ms | Ready ms | First ms | Warm µs/call | RSS MiB | gzip KiB |
+| --- | --: | --: | --: | --: | --: | --: |
+| JS 0.15.0 · parse5 | 47.45 | 934.26 | 66.59 | 592.78 | 187.96 | 193.28 |
+| Blood 0.0.23 · previous ranges | 12.85 | 791.75 | 34.91 | 365.31 | 216.81 | 759.76 |
+| Blood 0.0.25 · balanced | 13.90 | 785.92 | 31.98 | 302.54 | 183.17 | 759.26 |
+| Blood 0.0.25 · compact ranges | 13.20 | 793.33 | 36.24 | 310.66 | 214.96 | 747.85 |
+
+| 120 items · ms per section and Markdown pair | Nested quotes | Styled spans | Tables in history | Authored tables |
+| --- | --: | --: | --: | --: |
+| JS 0.15.0 · parse5 | 4.17 | 1.91 | 2.47 | 2.02 |
+| Blood 0.0.23 · previous ranges | 4.03 | 1.76 | 2.29 | 2.27 |
+| Blood 0.0.25 · balanced | 3.03 | 1.39 | 2.04 | 2.02 |
+| Blood 0.0.25 · compact ranges | 2.96 | 1.47 | 2.16 | 2.21 |
+
+[Individual samples](release-samples.csv) come from two [isolated Boat runs](boat.sh), each on four AMD EPYC vCPUs with Node 24.21.0 and Wrangler 4.177.0. The [runner](run.mjs) rotated four full builds over eight rounds with fresh local processes. Mixed covers 12 text parses, 6 HTML parses, 12 stored reads and 18 Markdown conversions. The HTML workload covers sections and Markdown for seven messages including a 120-level conversation. Each round verified every output against the JS release, then used one warmup and the median of five POSTs, each repeating all 48 or 14 calls ten times. The stress tests ran separately after the HTML memory reading with ten pairs per POST and the same five-sample median. Each row reports medians across rounds. RSS includes workerd. Active startup uses `wrangler check startup`, ready includes local launch and bundling, first measures a single POST and size comes from a dry run. These figures do not predict edge RAM or cold starts. Compare builds within each workload. The comparison combines compiler, parser, source and build changes.
+
+[Wasm linear memory](release-memory.csv) in a separate [Node probe](memory.mjs) started at 1.3125 MiB and held at 1.4375 MiB through 100 mixed batches in all three modules. After a single large line and another 100 batches, the new builds retained 2.6875 MiB versus 2.625 MiB previously. Lower process RSS does not imply a smaller Wasm heap.
+
+Both new profiles matched 544/544 [local Worker outputs](walker-worker.mjs) and 136/136 editable documents per build. Each passed the HTML (341), public (8,357), rich (7,416) and parity (325) suites. The Blood workspace passed 1,013 tests. The three 6,000-message fragment sets matched for objects, JSON and compact text in both profiles. These are case-by-case regression checks. They do not establish accuracy on unseen email.
+
+The published walker now handles complete messages. We removed duplicate cursor repairs, handled CDATA as literal text, avoided repeated style scans and skipped copying unchanged text where possible. Table evidence stops at the current table. Only cells with a possible graphic need a tree. A lone wrapped logo can be decorative, while additional visible siblings count as content. The separate authored-table probe guards against rebuilding a tree across subsequent tables. See [the hooks](#how-mail-detection-hooks-into-the-parser) and [reproduction steps](#reproduce).
+
+The [release pass](release/wasm.mjs) adapts the [upstream Wasm optimizer](https://github.com/Citation-Media/html-parser/blob/v0.10.0/scripts/wasm-release.mjs) under its [MIT license](release/LICENSE). It omits compiler source coordinates from traps and keeps checks and trap kinds. Retain the intermediate `-z.wasm` with symbols for debugging. Compressible static tables are delta encoded and restored at startup. The build checks the trap signature and compares all initialized memory byte for byte with the original after optimization.
+
+## Historical mixed benchmark at 02a00f4
+
+The following mixed, Node, memory and generated-mail results describe the earlier build. Compare the current builds in the tables above.
 
 For a Worker that needs every operation, I would test the **balanced** build first. Compared with the previous compact build, its gzip upload was 5.1% smaller and its median warm call was 11.1% shorter. The trade-off was 10.86 MiB more process RSS and 1.90 ms more active startup. Against JS, balanced delivered 2.28× warm throughput with a 3.95× gzip upload. The released package has no new dependency.
 
@@ -141,7 +182,7 @@ The changes address the following evidence from independent reviews.
 
 Release 0.15.0 uses parse5 8.1.1. [Section parsing](../../src/html.ts) and [text projection](../../src/html-text.ts) read fragments. The [rich importer](../../src/body-html.ts) handles documents and fragments. [Marked](../../src/body-markdown.ts) 18.4.1 handles Markdown input.
 
-The [shared tokenizer](htmltokens/README.md) comes from the experimental Blood workspace in [Citation Media's HTML parser](https://github.com/Citation-Media/html-parser). That workspace had no published revision with the tokenizer. This checkout includes the standalone MIT-licensed source and its tests as a [workspace member](workspace.blood), so the build needs no sibling checkout or second Wasm instance. The SHA-256 of the upstream token source is `067f3d10852167a3a96d7af740cd86e7a6ec951a397baae3181eaacca37d25bb`. Prefer a locked package dependency when a revision is available.
+The Blood workspace uses [three native packages](https://github.com/Citation-Media/html-parser/blob/v0.10.0/docs/BLOOD.md) pinned by [package.lock](package.lock) to `fe80c8014e4bf38e9e1d2cc3116bc416870e28db`. All three ship in the same Wasm module. `htmlwalk.ranges` drives both mail projections and rich imports. `htmltokens.Cursor` provides bounded lookahead (8,192 bytes and 512 tokens for tables) and supports the depth-limit retry. `htmlparser.parse_tree` checks the structure of ambiguous graphic cells. Building the entire document tree for each mail rule would duplicate work. No sibling checkout or vendored tokenizer is required.
 
 1. The cursor lends the mail parser raw tag, attribute and text ranges. The [projection](markup.blood) uses original client containers, protected text, attribution and nearby history to decide which rows can fold. The [rich importer](htmlimport.blood) keeps structure and formatting. Both use the same tokenizer. Detection happens before converting to Markdown, while client metadata is available.
 2. [Plain text](rich_text.blood) enters through source lines. A [controlled comparison](wrap-comparison.mjs) escaped literal markup and wrapped each input in a div with br line breaks. Only 4,538 of 6,593 projected texts remained identical, and only 4,517 retained the section types and offsets. A pre wrapper retained the same 4,538 texts and only 1,309 section shapes. The line adapter preserves original line endings, literal HTML and UTF-16 offsets without manufacturing markup.
@@ -156,17 +197,19 @@ The [controlled comparison](html-ast-comparison.mjs) changes just the tree suppl
 
 With the sibling's default AST, 124/124 matched for stored text, structure, direct sections with warnings and mentions, rendered text and mail Markdown. The rich documents and rendered HTML matched in 121/124. All three differences came from the same structural distinction. Given `<table><tr><td>A</td></tr></table>`, parse5 supplies a `tbody` parent for the row. The default sibling AST makes the row a direct child. Both forms render the same cell text. The common walker emits the implied element with an empty source span and an implicit close. This preserves the editable hierarchy without manufacturing input bytes.
 
-The sibling parser now offers `implicitTbody: true` for the tree API. Enabling it in the diagnostic matched 124/124 across all seven comparisons. The flag leaves the default web AST unchanged. The diagnostic prints the web Wasm SHA-256, which was `dadeed0d3439ac841be2ab94739913936f5bbfdd4c441c462afd9a44560f3687` for this run. This check covers the client corpus, not every malformed HTML fragment.
+The sibling parser now offers `implicitTbody: true` for the tree API. Enabling it in the diagnostic matched 124/124 across all seven comparisons. The flag leaves the default web AST unchanged. The diagnostic prints the web Wasm SHA-256, which was `a2a8f7a4db5a7865d5374d8391ddcfd12d4290b872ae14fa06b4b2c06ab5faa5` for this run. This check covers the client corpus, not every malformed HTML fragment.
 
 **Which package owns a rule.** Generic tokenization, entity decoding, nesting, void tags, implied elements and malformed tag recovery belong in the HTML library. It accepts a fragment without a base URL or web content selection. Mail-specific rules operate on that structure before rendering. An attribution can support folding a following client quotation. A quotation following an authored table cannot retroactively make the table history. Client classes, inline replies, signatures, sender evidence, warnings and stored offsets stay here.
 
-### Trying the shared Blood walker
+### Shared Blood walker
 
-The optional [consumer](walker.blood.in) implements two hooks into the same Blood event API. Section requests use a stack of mail styles. Editable documents and conversion use a stack of import frames. Each operation runs its own walk. Both consume events inside one Wasm instance.
+The default [consumer](walker.blood) implements two hooks into the same Blood event API. Section requests use a stack of mail styles. Editable documents and conversion use a stack of import frames. Each operation runs its own walk. Both consume events inside one Wasm instance.
 
 1. For an open event, inherit the parent's state, inspect the tag and original attribute slice, then save the state needed on close. A synthetic open has no attribute slice. Voids also have a matching close.
 2. For text, consume `value` once. The Walker already decoded character references. Keep raw UTF-8 byte ranges for client evidence and original links. Compute public UTF-16 offsets on the resulting mail text.
 3. For a close event, finalize the corresponding frame, including an implied end. An unmatched end cannot pop the active quotation. Discard partial state if the walker reports failure and retry from the original source with the existing Blood traversal. The default depth limit is 1,024 elements.
+
+For malformed foreign content, the walker can keep a following HTML paragraph under an unclosed SVG or MathML element. The importer uses the package's `child_space`, `in_foreign` and `exits_foreign` rules to restore the parent visibility when HTML resumes. A paragraph inside SVG `foreignObject` stays in the omitted graphic. A previously hidden HTML ancestor also stays hidden. The consumer keeps one frame per event so later close depths remain valid.
 
 The rich consumer also handles an implied paragraph end inside a formatting element. For example, in `<p><s><div>Correction</div></s>`, the walker implicitly closes both the strike and paragraph at the start of the div. The consumer restores the innermost active mark at that boundary. An explicit `</s>` before the div ends the mark. A struck correction must stay visible even when the text matches a recurring signature.
 
@@ -176,30 +219,9 @@ The `walker` profile builds complete events with raw values and decoded attribut
 
 The streaming walker emits text in pieces of up to 64 KiB. Splitting a run used to produce two editable text nodes and could split a CRLF pair. The HTML package keeps CRLF together. The streaming consumer joins adjacent text events before normalizing whitespace and retains the next non-text event. The range profile now yields complete text runs directly. A real tag still separates the text from a correction.
 
-The integration used `bench/htmlwalk` and `bench/htmltokens` together from local html-parser commit `8120a0bc24f1afda0023dc166957991a1cc53521`. This commit contains the Blood packages. The optional AST comparison uses a separate experimental web build with the new tree option. The default build still uses the [existing traversal](token-walk.blood) and requires no sibling repository. The optional target stages `htmlwalk` and `htmltokens` together in the build cache. The upstream commit was local at test time. Pin both to the same revision once published. Use the same toolchain as below and build the sibling Wasm package for the AST comparison.
+### Historical HTML traversal benchmark at 4085503
 
-```sh
-cd scripts/blood
-bench=/path/to/html-parser/bench
-node html-ast-comparison.mjs "$bench/dist/index.js"
-node html-ast-comparison.mjs "$bench/dist/index.js" --implicit-tbody
-node build.mjs full
-for mode in walker ranges; do
-  node build.mjs "$mode" "$bench"
-  node walker-worker.mjs "$mode"
-done
-bash boat.sh --walker
-cd ../..
-for mode in walker ranges; do
-  for suite in html public rich vitest; do
-    BLOOD_TARGET=stand BLOOD_STAND=$mode-compact pnpm exec vitest run --testTimeout=180000 --maxWorkers=2 --config scripts/blood/$suite.config.mjs
-  done
-done
-```
-
-The [Wrangler check](walker-worker.mjs) asserts that the module imports only the result callback. Each profile matched 508/508 Worker outputs across 124 client messages and three long text cases. The check compares direct sections and HTML, Markdown and text conversions. It separately compares 127/127 editable documents in Wasm against the release. Each profile passed 1,010 Blood tests.
-
-### HTML traversal benchmark
+This earlier comparison used `bench/htmlwalk` and `bench/htmltokens` at local html-parser revision `8120a0bc24f1afda0023dc166957991a1cc53521`. The current integration uses the published packages above.
 
 The [isolated Boat run](boat.sh) used a fresh four-vCPU AMD EPYC 9255 VM, Node 24.21.0 and Wrangler 4.177.0. The [runner](run.mjs) rotates four full Workers over eight rounds. It compares all 14 results to JS before timing warm batches. Each of the six HTML examples and a 120-level reply chain goes through both section detection and direct Markdown conversion. The first request contains a single short message. Each warm sample is the median of five POSTs after warmup, with ten repeats per POST. Active startup is measured separately. RSS includes workerd.
 
@@ -212,7 +234,7 @@ The table reports the median of eight fresh processes per build. [All 32 samples
 | Blood compact · walker | 13.70 | 43.50 | 498.57 | 216.46 | 760.19 |
 | Blood compact · ranges | 15.00 | 41.02 | 471.54 | 215.71 | 759.76 |
 
-For complete messages, the ranges profile is the best candidate for moving HTML traversal out of the mail package. Its median warm call was 34.8% shorter than JS and 0.8% longer than the existing Blood tokenizer. It added 8.32 KiB gzip and 0.78 MiB process RSS to that tokenizer. Compared with JS it used 27.84 MiB more RSS and 566.48 KiB more gzip. The three Wasm timing ranges overlap, so the small differences between them do not establish a speed advantage. Keep the existing default while the sibling packages are unpublished and the local recovery path is still required.
+For complete messages, the ranges profile is the best candidate for moving HTML traversal out of the mail package. Its median warm call was 34.8% shorter than JS and 0.8% longer than the existing Blood tokenizer. It added 8.32 KiB gzip and 0.78 MiB process RSS to that tokenizer. Compared with JS it used 27.84 MiB more RSS and 566.48 KiB more gzip. The three Wasm timing ranges overlap, so the small differences between them do not establish a speed advantage.
 
 ### Mail boundary decisions
 
@@ -270,7 +292,7 @@ try {
 
 The [build](build.mjs) also compiles and inspects `wasm32-wasi`. That artifact imports `wasi_snapshot_preview1.proc_exit` and omits the allocator exports required by this binding. No parser operation requires operating-system services. All three measured Wasm builds use freestanding `wasm32`, SIMD and Binaryen with a cap of 128 on one-caller inlining to limit large functions and compiler memory. The speed build uses Blood release level 3 and Binaryen -O3. Compact uses Blood z with full link-time optimization (LTO), merges similar functions, optimizes for size to convergence and strips nonessential sections. Balanced uses the same full LTO pipeline. In the staged Blood source it adds `@inline(never)` to the private functions that mutate a mail document. Full LTO can combine these passes before Binaryen runs, so a Binaryen limit alone leaves a 108,382-byte function in the compact module. Keeping the passes separate reduced the largest function body to 43,041 bytes. This setting affects the full balanced build only. Neither compiler option alters the detection rules. The [optimization probe](optimize.mjs) checks five variants and rotates 15 measured batches per API. The [separate Node tuning run](optimization.csv) on the same VM took 60.62 µs per mixed call with Binaryen -O3, 61.47 µs with -Oz and 82.07 µs with the compact build. The fastest variant varied by operation. Native uses the full shared library through Koffi.
 
-## Measurement method
+## Historical mixed measurement method
 
 The [workload](cases.mjs) includes German Outlook history, Gmail markup, a fenced example, protected text, an inline reply, link warnings, mentions, a 12-level chain, 160 repeated lines and truncated HTML with 32 open quotes. The specialized Workers load only their target API. The timed Worker batches have no thread index. The Node stress table measures that case separately. Full loads all public JS module namespaces or the entire Blood dispatcher. Its mixed batch covers 12 text, 6 HTML, 12 stored reads and 18 direct conversions to Markdown. The other APIs are present in the full bundle and tested separately. The [same handler](worker.mjs) receives identical inputs. The release stringifies its returned result and Blood produces the serialized response internally.
 
@@ -280,21 +302,45 @@ The [Wrangler harness](run.mjs) measures Linux VmRSS and VmHWM on the workerd ch
 
 ## Reproduce
 
-Use Linux x86-64, Node 24.21.0, pnpm 12.16.1, [Blood 0.0.23](https://github.com/anomalyco/blood/releases/tag/v0.0.23), Clang and LLD 21.1.8, Binaryen 120, Wrangler 4.177.0 and compatibility date 2026-12-01. The [Blood skill](https://github.com/anomalyco/blood/blob/040de872fa75d8a6e53ceda49de0089a7ca01bb4/skills/blood/SKILL.md) covers installation. Use the locked Blood packages with a populated cache or allow the compiler to fetch them. Start from the repository root.
+Use Linux x86-64, Node 24.21.0, pnpm 12.16.1, [Blood 0.0.25](https://github.com/anomalyco/blood/releases/tag/v0.0.25), Clang and LLD 21.1.8, Binaryen 120, Wrangler 4.177.0 and compatibility date 2026-12-01. The [Blood skill](https://github.com/anomalyco/blood/blob/v0.0.25/skills/blood/SKILL.md) covers installation. Use the locked Blood packages with a populated cache or allow the compiler to fetch them. Start from the repository root.
 
 ```sh
 pnpm install --frozen-lockfile
 pnpm run build
 tools=$(mktemp -d)
-npm install --prefix "$tools" wrangler@4.177.0 koffi@2.15.1
-export PATH="$tools/node_modules/.bin:$PATH"
+npm install --prefix "$tools" wrangler@4.177.0 koffi@2.15.1 binaryen@134.0.0 @citation-media/html-parser@0.10.0
+export PATH="$(dirname "$(command -v wasm-opt)"):$tools/node_modules/.bin:$PATH"
 export NODE_PATH="$tools/node_modules"
 export WRANGLER_SEND_METRICS=false WRANGLER_HIDE_BANNER=true
 cd scripts/blood
 node catalog.mjs
-blood check
-blood test
-blood lint
+blood --version
+blood pkg fetch
+blood check --frozen
+blood test --frozen
+blood lint --frozen
+for mode in ranges balanced; do
+  node build.mjs "$mode"
+  node walker-worker.mjs "$mode"
+done
+node html-ast-comparison.mjs "$tools/node_modules/@citation-media/html-parser/dist/index.js" --implicit-tbody
+node memory.mjs --release
+bash boat.sh --release
+bash boat.sh --mixed
+cd ../..
+for mode in ranges balanced; do
+  for suite in html public rich vitest; do
+    BLOOD_TARGET=stand BLOOD_STAND=$mode-compact pnpm exec vitest run --testTimeout=180000 --maxWorkers=2 --config scripts/blood/$suite.config.mjs
+  done
+done
+```
+
+The workspace pins Blood 0.0.25. Keep the system Binaryen 120 CLI ahead of npm binaries. The release transform uses the Binaryen 134 JS API. To repeat the measurement locally without Boat, run `node run.mjs 8 release` and `node run.mjs 8 mixed` from this directory. The clean build compares JS and both 0.0.25 variants. To include the prior Worker on Boat, first place the saved `dist/ranges-compact.wasm` from 4085503 (Blood 0.0.23, local HTML revision above) at `dist/previous-compact.wasm`. The measured artifact has SHA-256 `407e08ee0710cc9a6ec557ab3700418ed7a7f92a8385436fb18007d98d5ba9a2`.
+
+For additional targets and the original suite of specialized Workers, continue from the repository root with the same environment.
+
+```sh
+cd scripts/blood
 node build.mjs
 node verify.mjs
 for binary in native full-O3 full-compact balanced-compact; do

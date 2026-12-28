@@ -1,9 +1,0 @@
-namespace mail
-
-priv fn project_mode(src: str, options: [u8], read_links: bool, bare: bool, ignored: Vec<u64>) -> Projection {
-    token_project(src,options,read_links,bare,ignored)
-}
-
-priv fn import_html(src: str) -> Vec<Imported> {
-    token_import(src)
-}

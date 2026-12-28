@@ -1,0 +1,16 @@
+suite,variant,phase,bytes
+linear,balanced,initial,1376256
+linear,balanced,one-batch,1507328
+linear,balanced,warm,1507328
+linear,balanced,large-line,2818048
+linear,balanced,after-reuse,2818048
+linear,ranges,initial,1376256
+linear,ranges,one-batch,1507328
+linear,ranges,warm,1507328
+linear,ranges,large-line,2818048
+linear,ranges,after-reuse,2818048
+linear,previous,initial,1376256
+linear,previous,one-batch,1507328
+linear,previous,warm,1507328
+linear,previous,large-line,2752512
+linear,previous,after-reuse,2752512

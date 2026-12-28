@@ -94,7 +94,33 @@ const post = async (cases, n) => {
   return { ms, value: JSON.parse(value) };
 };
 
-const local = async (entry, cases, n, expected) => {
+const timeProbes = async (probes) => {
+  const measurements = {};
+
+  for (const [label, { batch, reference }] of Object.entries(probes)) {
+    const check = await post(batch);
+    assert.deepEqual(check.value, reference, label);
+    const times = [];
+    const count = 10;
+
+    const total = reference.reduce(
+      (sum, item) => sum + JSON.stringify(item).length,
+      0
+    );
+
+    for (let i = 0; i < 5; i += 1) {
+      const result = await post(batch, count);
+      assert.equal(result.value, total * count);
+      times.push(result.ms / count);
+    }
+
+    measurements[label] = median(times);
+  }
+
+  return measurements;
+};
+
+const local = async (entry, cases, n, expected, probes) => {
   const start = performance.now();
 
   const child = spawn(
@@ -182,6 +208,7 @@ const local = async (entry, cases, n, expected) => {
       warm: median(times),
       rss: active.rss,
       peak: active.peak,
+      ...(await timeProbes(probes)),
     };
   } finally {
     if (child.exitCode === null && child.signalCode === null) {
@@ -196,9 +223,13 @@ const rounds = Number(process.argv[2] ?? 7);
 const selected = process.argv.at(3);
 const results = {};
 const inputs = await corpus();
-const walker = selected === "walker";
+const release = selected === "release" || selected === "mixed";
+const walker = selected === "walker" || release;
+const probes = {};
 
-if (walker) {
+if (selected === "mixed") {
+  inputs.mixed = inputs.full;
+} else if (walker) {
   const sources = [...inputs.html];
 
   const history = Array.from(
@@ -208,7 +239,7 @@ if (walker) {
 
   sources.push([`<p>Ready?</p>${history}${"</blockquote>".repeat(120)}`]);
 
-  inputs.walker = sources.flatMap(([body, args]) => [
+  inputs[selected] = sources.flatMap(([body, args]) => [
     [body, { id: 2, module: "html", method: "parseHtmlEmailBody", args }],
     [
       body,
@@ -219,6 +250,35 @@ if (walker) {
       },
     ],
   ]);
+
+  if (release) {
+    const full = await parser("full", "js");
+
+    const styled =
+      '<span style="display:inline;visibility:visible;font-weight:bold;font-style:italic;text-decoration:underline;color:#123">Update</span>';
+
+    const table = "<table><tr><td>Sent</td><td>Friday</td></tr></table>";
+
+    for (const [label, source] of [
+      ["nested", sources.at(-1)[0]],
+      ["authoredTables", table.repeat(120)],
+      ["styled", `<div>${styled.repeat(120)}</div>`],
+      [
+        "tables",
+        `<p>Ready?</p><blockquote type="cite">${table.repeat(120)}</blockquote>`,
+      ],
+    ]) {
+      const batch = inputs[selected]
+        .slice(-2)
+        .map(([, args]) => [source, args]);
+
+      const wire = JSON.stringify(
+        batch.map(([html, args]) => full(html, args))
+      );
+
+      probes[label] = { batch, reference: JSON.parse(wire) };
+    }
+  }
 }
 
 if (selected && !Object.hasOwn(inputs, selected)) {
@@ -243,11 +303,15 @@ for (const [scenario, cases] of Object.entries(inputs)) {
   const entries = walker
     ? [
         "dist/full-js.mjs",
-        "dist/full-compact.mjs",
-        "dist/full-walker.mjs",
+        ...(release ? [] : ["dist/full-compact.mjs"]),
+        release ? "dist/full-balanced.mjs" : "dist/full-walker.mjs",
         "dist/full-ranges.mjs",
       ]
     : ["js", "blood", "compact"].map((kind) => `dist/${scenario}-${kind}.mjs`);
+
+  if (release && existsSync("dist/full-previous.mjs")) {
+    entries.splice(1, 0, "dist/full-previous.mjs");
+  }
 
   if (scenario === "full") {
     entries.push("dist/full-balanced.mjs");
@@ -266,8 +330,9 @@ for (const [scenario, cases] of Object.entries(inputs)) {
       const sample = await local(
         entry,
         cases,
-        walker ? 10 : repeats[scenario],
-        expected
+        walker ? repeats.full : repeats[scenario],
+        expected,
+        probes
       );
 
       sample.active = startup(entry);

@@ -6,7 +6,14 @@ trap 'rm -rf -- "$d"' EXIT
 mkdir -p "$d/dist" "$d/scripts/blood/dist"
 cp -r dist/*.js dist/{lexicon,body} "$d/dist/"
 cp scripts/blood/{cases,stress,memory,optimize,convert-reference,full-reference,full-transport,bridge,native,run,node,report,worker,verify}.mjs "$d/scripts/blood/"
-if [[ "${1:-}" == --walker ]]; then
+if [[ "${1:-}" == --release || "${1:-}" == --mixed ]]; then
+  cp scripts/blood/dist/{full-balanced.mjs,full-ranges.mjs,ranges-compact.wasm,balanced-compact.wasm,full-js.mjs} "$d/scripts/blood/dist/"
+  if [[ -f scripts/blood/dist/previous-compact.wasm ]]; then
+    cp scripts/blood/dist/previous-compact.wasm "$d/scripts/blood/dist/"
+    sed 's|\./ranges-compact.wasm|./previous-compact.wasm|' scripts/blood/dist/full-ranges.mjs > "$d/scripts/blood/dist/full-previous.mjs"
+  fi
+  touch "$d/${1#--}"
+elif [[ "${1:-}" == --walker ]]; then
   cp scripts/blood/dist/{full-walker.mjs,full-ranges.mjs,ranges-compact.wasm,full-compact.mjs,full-js.mjs,full-compact.wasm,walker-compact.wasm} "$d/scripts/blood/dist/"
   touch "$d/walker"
 else
@@ -30,10 +37,13 @@ export PATH="$PWD/node_modules/.bin:$PATH"
 node -v
 wrangler --version
 cd scripts/blood
-if [[ -f ../../walker ]]; then
-  node run.mjs 8 walker 2>&1
+if [[ -f ../../walker || -f ../../release || -f ../../mixed ]]; then
+  mode=walker
+  if [[ -f ../../release ]]; then mode=release; fi
+  if [[ -f ../../mixed ]]; then mode=mixed; fi
+  node run.mjs 8 "$mode" 2>&1
   echo BEGINWALKER
-  cat dist/local-walker.json
+  cat "dist/local-$mode.json"
   echo
   echo ENDWALKER
   exit 0

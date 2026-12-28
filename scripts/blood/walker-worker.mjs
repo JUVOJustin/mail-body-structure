@@ -13,7 +13,7 @@ const { unstable_dev: startWorker } = createRequire(import.meta.url)(
 
 const name = process.argv[2] ?? "walker";
 
-assert.ok(name === "ranges" || name === "walker");
+assert.ok(["ranges", "walker", "balanced", "full"].includes(name));
 
 const binary = new WebAssembly.Module(
   readFileSync(`dist/${name}-compact.wasm`)
@@ -25,6 +25,33 @@ assert.deepEqual(WebAssembly.Module.imports(binary), [
 
 const messages = [
   ...cases,
+  { id: "svg-breakout", html: "<svg><path/><p>Keep.</p><p>Correct?</p>" },
+  { id: "math-breakout", html: "<math><mi>A</mi><div>Now</div>Next" },
+  {
+    id: "embedded-drawing",
+    html: "<svg><foreignObject><p>Drawing</p></foreignObject></svg><div hidden><svg><p>Hidden</p></div><p>Reply</p>",
+  },
+  {
+    id: "foreign-text",
+    html: "<svg><![CDATA[1 < 2 &amp;]]></svg><p>Keep.</p>",
+  },
+  {
+    id: "foreign-client",
+    html: "<div class='gmail_quote'><math><![CDATA[A &amp; B]]></math></div><div>Now</div>",
+  },
+  { id: "authored-escape", html: "<p>&lt;![CDATA[x]]&gt; &amp; y</p>" },
+  {
+    id: "two-images",
+    html: "<table><tr><td>Keep?</td><td><img><img></td></tr></table>",
+  },
+  {
+    id: "linked-images",
+    html: "<TABLE><TR><TD><a><img></a> <a><img></a><TD>When?</TABLE>",
+  },
+  {
+    id: "one-logo",
+    html: "<table><tr><td>Reply</td><td> <a><span><img></span></a> </td></tr></table>",
+  },
   { id: "pre-crlf", html: `<pre>\r\n${"a".repeat(65_533)}\r\n  b</pre>` },
   {
     id: "spaces-and-entities",
@@ -54,13 +81,16 @@ const inputs = messages.flatMap(({ html, subject }) => [
   ]),
 ]);
 
-const worker = await startWorker(`dist/full-${name}.mjs`, {
-  local: true,
-  ip: "127.0.0.1",
-  port: 0,
-  compatibilityDate: "2026-12-01",
-  experimental: { disableExperimentalWarning: true },
-});
+const worker = await startWorker(
+  `dist/full-${name === "full" ? "compact" : name}.mjs`,
+  {
+    local: true,
+    ip: "127.0.0.1",
+    port: 0,
+    compatibilityDate: "2026-12-01",
+    experimental: { disableExperimentalWarning: true },
+  }
+);
 
 try {
   const response = await worker.fetch("/", {
