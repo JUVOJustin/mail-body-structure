@@ -6,7 +6,7 @@ export default defineConfig({
   ignorePatterns: [
     ...ultracite.ignorePatterns,
     "dist/**",
-    "fixtures/**",
+    "test/fixtures/**",
     "pnpm-lock.yaml",
   ],
 });

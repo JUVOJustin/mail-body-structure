@@ -69,7 +69,7 @@
     "fix": "ultracite fix",
     "test": "pnpm run test:blood && pnpm run test:js",
     "test:blood": "blood test --frozen --engine native",
-    "test:js": "node --test test/*.test.ts"
+    "test:js": "node --test test/js/*.test.ts"
   },
   "devDependencies": {
     "@interfere/landmines": "0.1.1",

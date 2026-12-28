@@ -5,7 +5,11 @@ priv fn read_repo_file(rel: str) -> str needs { std.sys.Fs } {
         return std.sys.Fs.read_text(rel) ?? ""
     }
     let up = "../$rel"
-    std.sys.Fs.read_text(up) ?? ""
+    if (std.sys.Fs.exists(up) ?? false) {
+        return std.sys.Fs.read_text(up) ?? ""
+    }
+    let up2 = "../../$rel"
+    std.sys.Fs.read_text(up2) ?? ""
 }
 
 priv fn call_mail(kind: u32, source: str, options: str) -> str {

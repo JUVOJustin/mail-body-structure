@@ -295,7 +295,7 @@ priv fn build_nested_options(item: std.json.Cursor, body: str, override_hist: st
 
 test "nested quoted mails fixture suite (159 cases)" {
     provide { std.sys.Host } {
-        let json = read_repo_file("fixtures/nested.json")
+        let json = read_repo_file("test/fixtures/nested.json")
         assert !json.is_empty()
         let arr = std.json.Cursor.new(json)
         let seen = Set.new<str>()

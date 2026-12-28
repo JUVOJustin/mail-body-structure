@@ -1,4 +1,4 @@
-namespace transport
+namespace mail_wasm
 
 priv extern service ResultSink {
     fn emit(value: [u8]) = "mail_result"

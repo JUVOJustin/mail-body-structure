@@ -55,7 +55,7 @@ try {
     "blood",
     [
       "build",
-      "transport.parse",
+      "mail_wasm.parse",
       "--frozen",
       "--release",
       "--symbols",
@@ -86,7 +86,7 @@ try {
   mkdirSync("dist", { recursive: true });
   copyFileSync(optimized, path.resolve("dist/mail.wasm"));
   copyFileSync(
-    path.resolve("src/mail.wasm.d.ts"),
+    path.resolve("bindings/mail.wasm.d.ts"),
     path.resolve("dist/mail.wasm.d.ts")
   );
 } finally {

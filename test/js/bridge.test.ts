@@ -2,10 +2,10 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { describe, test } from "node:test";
 
-import { createWasmTransport } from "../dist/bridge.js";
+import { createWasmTransport } from "../../dist/bridge.js";
 
 const module = new WebAssembly.Module(
-  readFileSync(new URL("../dist/mail.wasm", import.meta.url))
+  readFileSync(new URL("../../dist/mail.wasm", import.meta.url))
 );
 
 const OriginalInstance = WebAssembly.Instance;

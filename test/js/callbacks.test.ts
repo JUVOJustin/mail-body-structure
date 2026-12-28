@@ -1,13 +1,13 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 
-import { parseHtmlMailBody, renderMailBody } from "../dist/body.js";
-import { isSignatureElement } from "../dist/html.js";
+import { parseHtmlMailBody, renderMailBody } from "../../dist/body.js";
+import { isSignatureElement } from "../../dist/html.js";
 import {
   comparable,
   createMailThreads,
   parseEmailBody,
-} from "../dist/index.js";
+} from "../../dist/index.js";
 
 describe("JS callback boundaries across Wasm", () => {
   test("renderElement supports replacement, renderChildren, and renderDefault fallback", () => {

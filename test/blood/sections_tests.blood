@@ -561,8 +561,8 @@ priv fn collect_quoted_kinds(sections_raw: [u8]) -> Vec<str> {
 }
 
 priv fn run_section_fixture(filename: str) -> u64 needs { std.sys.Fs } {
-    let json = read_repo_file("fixtures/$filename")
-    if !(!json.is_empty()) { dbg("Missing fixture fixtures/$filename"); assert false }
+    let json = read_repo_file("test/fixtures/$filename")
+    if !(!json.is_empty()) { dbg("Missing fixture test/fixtures/$filename"); assert false }
     let arr = std.json.Cursor.new(json)
     let count: u64 = 0
     while (arr.next_elem() ?? .None) is .Some(item) {
@@ -723,7 +723,7 @@ test "section fixtures are well formed and limits point to documented anchors" {
         let files = ["closings.json", "cards.json", "typed-text.json", "threads.json", "quotes.json"]
         let seen = Set.new<str>()
         for f in files {
-            let json = read_repo_file("fixtures/$f")
+            let json = read_repo_file("test/fixtures/$f")
             let arr = std.json.Cursor.new(json)
             while (arr.next_elem() ?? .None) is .Some(item) {
                 let meta = parse_case_meta(item)

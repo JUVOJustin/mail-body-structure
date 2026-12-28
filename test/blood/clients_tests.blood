@@ -131,7 +131,7 @@ priv fn rich_history_html(html: str) -> str {
 
 test "HTML client fixtures suite (124 cases)" {
     provide { std.sys.Host } {
-        let json = read_repo_file("fixtures/clients.json")
+        let json = read_repo_file("test/fixtures/clients.json")
         assert !json.is_empty()
         let arr = std.json.Cursor.new(json)
         let count: u64 = 0
@@ -312,7 +312,7 @@ test "HTML client fixtures suite (124 cases)" {
 
 test "render fixture suite (12 cases)" {
     provide { std.sys.Host } {
-        let json = read_repo_file("fixtures/render.json")
+        let json = read_repo_file("test/fixtures/render.json")
         assert !json.is_empty()
         let arr = std.json.Cursor.new(json)
         let count: u64 = 0

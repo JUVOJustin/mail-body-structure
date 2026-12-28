@@ -442,7 +442,7 @@ pnpm run build
 
 ### Patterns
 
-Patterns that hold words of the language catalogs are a `Pattern` from `src/pattern.ts`, written as `new Pattern(() => source, flags)`. The source is spelled and compiled on first use. V8 needs far longer to compile hundreds of words than to search a row for them, so `test` reads the alternation as parts and compiles and runs a part only when the row holds its letters. Every part together matches exactly what the whole matches; `test/pattern.test.ts` compares both. A pattern of up to 700 characters runs as a whole after 400 tests, once compiling it pays off.
+Words from the language catalogs in `lexicon/*.json` are compiled by `scripts/catalog.mjs` into packed lookup tables (`NOTICE_DATA`, closing indexes, and finite byte-slice matchers) in `pkg/mail/catalog.blood`. Matching runs directly in Blood without JavaScript `RegExp` compilation overhead, and `node scripts/catalog.mjs --check` ensures the generated tables remain in sync with the catalogs.
 
 A short pattern without catalog words stays a literal, which V8 compiles on first use by itself. A module must not have side effects: `package.json` says so, and bundlers then drop the parser from code that imports only `readMailDirectives`, `compactMailText`, `inspectMailLink` or `renderMailBody`.
 

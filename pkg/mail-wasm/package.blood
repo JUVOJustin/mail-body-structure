@@ -1,5 +1,5 @@
 Package {
-    name: "transport"
+    name: "mail_wasm"
     src: "."
     caps: []
     ffi: Ffi {

@@ -8,10 +8,10 @@ import {
   parseTextMailBody,
   quoteMailBody,
   renderMailBody,
-} from "../dist/body.js";
-import { parseHtmlMailBody as parseHtmlDirect } from "../dist/body/html.js";
-import { parseMarkdownMailBody as parseMarkdownDirect } from "../dist/body/markdown.js";
-import { parseTextMailBody as parseTextDirect } from "../dist/body/text.js";
+} from "../../dist/body.js";
+import { parseHtmlMailBody as parseHtmlDirect } from "../../dist/body/html.js";
+import { parseMarkdownMailBody as parseMarkdownDirect } from "../../dist/body/markdown.js";
+import { parseTextMailBody as parseTextDirect } from "../../dist/body/text.js";
 import {
   htmlMailBody,
   htmlMailStructure,
@@ -21,7 +21,7 @@ import {
   isTrailingSignature,
   parseHtmlEmailBody,
   plainMailText,
-} from "../dist/html.js";
+} from "../../dist/html.js";
 import {
   alignMailStructure,
   annotateMailBody,
@@ -49,8 +49,8 @@ import {
   stripMailAnnotations,
   withoutClosing,
   writeMailDirectives,
-} from "../dist/index.js";
-import { mentionFromLink, mentionsInText } from "../dist/mentions.js";
+} from "../../dist/index.js";
+import { mentionFromLink, mentionsInText } from "../../dist/mentions.js";
 
 describe("public npm entry points and JS ABI contracts", () => {
   test("all seven entry points return expected values and JS types", () => {
