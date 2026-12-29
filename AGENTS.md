@@ -13,7 +13,7 @@ The parser is a Blood-first library (`workspace.blood`) with a WebAssembly trans
 | `test/blood/` | Blood integration, fixture, lexicon, API & invariant tests (`mail_tests`) | Workspace test member (`caps: [.Fs, .Env]`) that reads `test/fixtures/*.json` and `lexicon/*.json` so `pkg/mail/` keeps `caps: []`. |
 | `test/fixtures/` | Declarative JSON test corpora (`*.json`) | Synthetic regression fixtures for sections, threads, nested quotes, HTML clients, rendering, and lexicon behaviour. |
 | `test/js/` | Thin `node --test` integration tests (`*.test.ts`) | Only JS/Wasm boundary checks: npm entry point, caller callbacks, bridge trap recovery, and `.d.ts` contracts. |
-| `scripts/` | Build, catalog generation, Wasm optimization & smoke scripts | `build.mjs` compiles `pkg/mail-wasm/` -> `dist/mail.wasm` via `wasm-release.mjs` (Binaryen) and compiles `bindings/` -> `dist/`. |
+| `scripts/` | Build, catalog generation, Wasm optimization & smoke scripts | `build.mjs` compiles `pkg/mail-wasm/` -> `dist/mail.wasm` via `wasm-release.mjs` (Binaryen) and compiles `bindings/` -> `dist/`. `hot.json` lists the functions compiled for speed; the rest is compiled for size. Refresh it with `node scripts/hot.mjs`. |
 
 Keep general detection in `pkg/mail/`. Share evidence and boundary decisions across plain text, HTML, Markdown and stored sections. Check existing rules for overlap or contradictions before adding another heuristic.
 

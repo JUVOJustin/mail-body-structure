@@ -9,11 +9,15 @@ import {
   rmSync,
 } from "node:fs";
 import path from "node:path";
+import { gzipSync } from "node:zlib";
 
+import { compileForRelease } from "./compile.mjs";
 import { prepareRelease } from "./wasm-release.mjs";
 
 const forbiddenMdRenderer =
   /\bmd\.(?:to_html(?:_with)?|to_ansi|HtmlStream|Renderer\.(?:html|ansi))\b/u;
+
+const largestModule = 800_000;
 
 const pkgDir = path.resolve("pkg/mail");
 
@@ -51,27 +55,7 @@ try {
     "Blood dependency lock changed"
   );
 
-  execFileSync(
-    "blood",
-    [
-      "build",
-      "mail_wasm.parse",
-      "--frozen",
-      "--release",
-      "--symbols",
-      "--opt",
-      "2",
-      "--lto",
-      "full",
-      "--emit",
-      "cdylib",
-      "--target",
-      "wasm32",
-      "-o",
-      raw,
-    ],
-    { stdio: "inherit" }
-  );
+  compileForRelease(raw);
 
   const verify = prepareRelease(raw, optimized);
   const compiled = new WebAssembly.Module(readFileSync(optimized));
@@ -81,6 +65,13 @@ try {
   ]);
 
   verify(compiled);
+
+  const packed = gzipSync(readFileSync(optimized), { level: 9 }).length;
+  process.stdout.write(`mail.wasm: ${Math.round(packed / 1000)} KB gzip\n`);
+  assert.ok(
+    packed <= largestModule,
+    "The module is too large for a Worker; run scripts/hot.mjs or remove code"
+  );
 
   rmSync("dist", { force: true, recursive: true });
   mkdirSync("dist", { recursive: true });

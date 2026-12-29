@@ -539,6 +539,12 @@ pnpm test
 
 `node scripts/benchmark-body.mjs <baseline dist> <candidate dist> [workload]` first runs every text of the fixtures through both builds and lists differing output, then compares parsing, quoting and rendering on generated mails. The builds take turns, so read the paired difference.
 
+### Module size
+
+The module is built for speed and for size at once. `scripts/hot.json` names the functions that take at least 0.1 % of the time in one of the benchmark workloads. They are compiled for speed and everything else for size, which keeps almost all of the speed at three quarters of the size. `scripts/clang.mjs` stands in for Clang during `pnpm run build` and marks the functions.
+
+Run `node scripts/hot.mjs` after a build to measure the list again when hot code was added, renamed or moved. A function that is missing from the list still works and is only slower. The build prints the size and fails above 800 KB (gzip), because Cloudflare Workers limits the size of a compressed Worker.
+
 ### Patterns
 
 Words from the language catalogs in `lexicon/*.json` are compiled by `scripts/catalog.mjs` into packed lookup tables (`NOTICE_DATA`, closing indexes, and finite byte-slice matchers) in `pkg/mail/catalog.blood`. Matching runs directly in Blood without JavaScript `RegExp` compilation overhead, and `node scripts/catalog.mjs --check` ensures the generated tables remain in sync with the catalogs.
