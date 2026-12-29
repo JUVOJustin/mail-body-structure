@@ -353,6 +353,27 @@ const data = {
   thanks,
 };
 
+const wordTable = (name, values) => {
+  let sizes = 0n;
+  const pairs = [0n, 0n, 0n, 0n];
+
+  for (const value of values) {
+    const bytes = Buffer.from(value);
+    sizes +=
+      BigInt.asUintN(64, 1n << BigInt(Math.min(bytes.length, 63))) & ~sizes;
+
+    if (bytes.length === 1) {
+      pairs.fill(2n ** 64n - 1n);
+      continue;
+    }
+
+    const pair = (bytes[0] * 7 + bytes[1]) % 256;
+    pairs[Math.floor(pair / 64)] |= 1n << BigInt(pair % 64);
+  }
+
+  return `priv const ${name}: Words = Words { text: "|${values.join("|").replaceAll('"', '\\"')}|", sizes: ${sizes}, pairs: [${pairs.join(", ")}] }`;
+};
+
 const clientTerms = new Set([
   ...Object.values(clients),
   data.mobileLead,
@@ -409,7 +430,7 @@ const tables = Object.entries(data).map(([name, item]) => {
     return `priv const ${key}_INDEX: [u16; ${offsets.length}] = [${offsets.join(", ")}]\npriv const ${key}_WORDS: str = "${entries}"`;
   }
 
-  return `priv const ${name.toUpperCase()}_WORDS: str = "|${values.join("|").replaceAll('"', '\\"')}|"`;
+  return wordTable(`${name.toUpperCase()}_WORDS`, values);
 });
 
 for (const item of [
@@ -583,12 +604,12 @@ tables.push(
   ...[looseClosing, farewell, determiner].map((item) =>
     programs(item.name, terms(item))
   ),
-  `priv const CLOSING_JOINERS: str = "|${grammar.closingJoiners.join("|")}|"`,
+  wordTable("CLOSING_JOINERS", grammar.closingJoiners),
   `priv const DEVICE_ENDINGS: [str; ${grammar.deviceEndings.length}] = ${JSON.stringify(grammar.deviceEndings)}`,
   `priv const DEVICE_INFLECTION: str = "${grammar.deviceInflection.join("")}"`,
   `priv const CLIENT_CASE: str = "${grammar.turkishClientCase}"`,
-  `priv const TITLECONNECTOR_WORDS: str = "|${grammar.titleConnectors.join("|")}|"`,
-  `priv const KOREAN_CLOSING: str = "|${grammar.koreanClosing.join("|")}|"`
+  wordTable("TITLECONNECTOR_WORDS", grammar.titleConnectors),
+  wordTable("KOREAN_CLOSING", grammar.koreanClosing)
 );
 
 const lines = tables.filter((entry) => !entry.codes);

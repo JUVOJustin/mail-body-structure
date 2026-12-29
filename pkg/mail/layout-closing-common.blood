@@ -177,7 +177,7 @@ priv fn is_team_signature(v: str) -> bool {
     let suffix = if start == brand.len() { brand } else { brand[start+1..brand.len()] }
     let team = word(TEAMNOUN_WORDS,suffix)
     if !team {
-        for stem in SUPPORTNOUN_WORDS.split("|") {
+        for stem in SUPPORTNOUN_WORDS.text.split("|") {
             if stem.is_empty() || suffix.len() <= stem.len() || suffix.floor_char_boundary(stem.len()) != stem.len() { continue }
             if !std.text.eq_fold(sub_str(suffix, 0, stem.len()),stem) { continue }
             let pos = stem.len()

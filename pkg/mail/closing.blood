@@ -73,7 +73,7 @@ priv fn single_closing(text: str) -> u32 {
     if indexed_lower(THANKS_WORDS, THANKS_INDEX, clean) { return 3 }
     if notice_exact(clean, FAREWELL) { return 4 }
     if !has_byte(label, ' ') { return 0 }
-    for prep in PLACE_WORDS.split("|") {
+    for prep in PLACE_WORDS.text.split("|") {
         if prep.is_empty() { continue }
         let at = label.find(" ${prep} ") ?? continue
         if at == 0 || !indexed_word(CLOSING_WORDS, CLOSING_INDEX, sub_str(label, 0, at)) { continue }

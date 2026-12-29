@@ -1,7 +1,7 @@
 {
   "name": "mail-body-structure",
   "version": "0.18.0",
-  "description": "Parse, quote and render email bodies as HTML, plain text and extensible Markdown, with source-addressable mail sections.",
+  "description": "Find what someone actually wrote in an email. Separates the new text from signatures, legal notices and reply history, recognizes meetings, invitations and reactions, and turns any mail body into a clean structure to display, quote or store as HTML, plain text or Markdown.",
   "license": "MIT",
   "repository": {
     "type": "git",

@@ -13,7 +13,7 @@ priv fn inspect_link(label: str, target: str) -> str {
     if !web(text) {
         let dot = text.rfind(".") ?? return ""
         let suffix = from_str(text, dot+1)
-        if word("|csv|doc|docx|gif|jpg|jpeg|pdf|png|ppt|pptx|svg|txt|webp|xls|xlsx|zip|",suffix) { return "" }
+        if !has_byte(suffix, '|') && catalog_has("|csv|doc|docx|gif|jpg|jpeg|pdf|png|ppt|pptx|svg|txt|webp|xls|xlsx|zip|",suffix) { return "" }
     }
     let input = if web(text) { text.clone() } else { "https://${text}" }
     let display = std.url.parse_view(input) ?? return ""

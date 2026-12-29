@@ -93,11 +93,17 @@ priv fn notice_probe_range(s: str, i: u64, base: u64, first: u64, stop: u64, exa
     false
 }
 
-priv fn notice_contains_range(s: str, base: u64, first: u64, stop: u64, anchored: bool) -> bool {
+// Most words start with a byte that no entry of the table starts with.
+priv fn notice_may_start(table: u64, b: u8) -> bool {
+    (NOTICE_FIRST[table * 4 + (b >> 6).to_u64()] >> (b & 63)) & 1 == 1
+}
+
+priv fn notice_contains_range(s: str, table: u64, first: u64, stop: u64, anchored: bool) -> bool {
+    let base = NOTICE_BASE[table].to_u64()
     let budget: u64 = 32768
     let i: u64 = 0
     while i < s.len() {
-        if notice_probe_range(s, i, base, first, stop, false, mut budget) { return true }
+        if notice_may_start(table, s.byte(i)) && notice_probe_range(s, i, base, first, stop, false, mut budget) { return true }
         if anchored || budget == 0 { break }
         while notice_letter(s, i) { i += std.text.scalar_len(s.byte(i)) }
         if i < s.len() { i += std.text.scalar_len(s.byte(i)) }
@@ -106,7 +112,7 @@ priv fn notice_contains_range(s: str, base: u64, first: u64, stop: u64, anchored
 }
 
 priv fn notice_contains(s: str, table: u64, anchored: bool) -> bool {
-    notice_contains_range(s, NOTICE_BASE[table].to_u64(), NOTICE_TAB[table].to_u64(), NOTICE_TAB[table + 1].to_u64() - 1, anchored)
+    notice_contains_range(s, table, NOTICE_TAB[table].to_u64(), NOTICE_TAB[table + 1].to_u64() - 1, anchored)
 }
 
 priv fn misdelivery(s: str) -> bool {
@@ -122,9 +128,8 @@ priv fn notice_request(lower: str) -> bool {
         if !notice_contains(s, NOTICEREQUESTS, true) { continue }
         if notice_contains(s, NOTICEFRAMING, true) ||
             (notice_contains(s, RISKNOUNS, false) && notice_contains(s, PRINTEDMAIL, false)) { continue }
-        let base = NOTICE_BASE[POLICYCONDITIONS].to_u64()
         for k in NOTICE_TAB[POLICYCONDITIONS].to_u64()..NOTICE_TAB[POLICYCONDITIONS + 1].to_u64() - 1 {
-            if !notice_contains_range(s, base, k, k + 1, false) { return true }
+            if !notice_contains_range(s, POLICYCONDITIONS, k, k + 1, false) { return true }
         }
     }
     false
@@ -204,7 +209,7 @@ priv fn notice_paragraph(rows: [Row], end: u64) -> u64 {
 
 priv fn notice_exact(text: str, table: u64) -> bool {
     let budget: u64 = 32768
-    !text.is_empty() && notice_probe_range(text, 0, NOTICE_BASE[table].to_u64(), NOTICE_TAB[table].to_u64(), NOTICE_TAB[table + 1].to_u64() - 1, true, mut budget)
+    !text.is_empty() && notice_may_start(table, text.byte(0)) && notice_probe_range(text, 0, NOTICE_BASE[table].to_u64(), NOTICE_TAB[table].to_u64(), NOTICE_TAB[table + 1].to_u64() - 1, true, mut budget)
 }
 
 // A statement of terms may be followed by a numbered clause that repeats

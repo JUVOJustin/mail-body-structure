@@ -2,13 +2,13 @@ namespace mail
 
 // Match a complete catalog phrase at the start, longest first. All candidates
 // are short, with bounds taken from the client-line grammar.
-priv fn lead_size(table: str, text: str, exact: bool) -> u64 {
+priv fn lead_size(table: Words, text: str, exact: bool) -> u64 {
     let count: u64 = 0
     let best: u64 = 0
     for i in 0..text.len() {
         if text.byte(i) != 32 { continue }
         let phrase = sub_str(text, 0, i)
-        let accepted = if exact { !has_byte(phrase, '|') && catalog_has(table,phrase) } else { word(table,phrase) }
+        let accepted = if exact { !has_byte(phrase, '|') && listed(table,phrase) } else { word(table,phrase) }
         if accepted { best = i + 1 }
         count += 1
         if count == 5 { break }
@@ -130,7 +130,7 @@ priv fn client_format(raw: str, initial: bool) -> bool {
             let target = sub_str(platform, 0, space)
             if target.is_empty() || has_byte(target, '|') { return false }
             let allowed = if space < platform.len() { VERSIONEDPLATFORM_WORDS } else { PLATFORM_WORDS }
-            return catalog_has(allowed,target)
+            return listed(allowed,target)
         }
     }
     false
