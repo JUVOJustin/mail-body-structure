@@ -43,6 +43,23 @@ describe("JS callback boundaries across Wasm", () => {
     );
   });
 
+  test("a component receives the facts of a recognized meeting", () => {
+    const doc = parseMailBody(
+      "Join Zoom Meeting\nhttps://example.zoom.us/j/80000000001\nMeeting ID: 800 0000 0001",
+      { format: "text" }
+    );
+
+    assert.equal(
+      renderMailBody(doc, {
+        renderElement: ({ attributes, tag }) =>
+          tag === "meeting"
+            ? `<a href="${attributes?.url}">${attributes?.meetingId}</a>`
+            : undefined,
+      }),
+      '<a href="https://example.zoom.us/j/80000000001">80000000001</a>'
+    );
+  });
+
   test("renderDefault takes other attributes and checks them like its own", () => {
     const doc = parseMailBody(
       '<p><img src="https://files.example/a.png" alt="Plan" width="100"></p>',

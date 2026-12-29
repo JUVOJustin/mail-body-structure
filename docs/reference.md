@@ -379,6 +379,7 @@ The writer uses Markdown's own notation where it reads back exactly: paragraphs,
 | `br` | A line break, written `:br{}` where `\` cannot stand |  |
 | `lines` | Consecutive one-line `div` elements, one per row |  |
 | `text` | Text beside blocks that belongs to no paragraph |  |
+| `meeting`, `invitation`, `rsvp`, `reaction` | [Invitations, meetings and reactions](#invitations-meetings-and-reactions) | See there. The values are strings |
 | any other name | A block of your application | Any. The values are strings |
 
 - **Attributes** are written as `{name="value"}`. A quotation mark is `&quot;` and an ampersand `&amp;`. A known element keeps only the attributes of this table, checked like those of HTML.
@@ -390,6 +391,37 @@ The writer uses Markdown's own notation where it reads back exactly: paragraphs,
 `annotateMailBody` is a different tool: it marks sections in the unchanged source text and does not build a tree. [Annotated text](#annotated-text)
 
 Text in a foreign syntax has no hook in the parser. Change it to directives before you parse it, or change the tree afterwards.
+
+### Invitations, meetings and reactions
+
+`parseMailBody` puts the generated part of these mails into an element of its own. The original rows, links and tables stay inside it, so output without a component still shows every row. Text that a person wrote above or below stays outside.
+
+| Element | Recognized | Attributes |
+| --- | --- | --- |
+| `meeting` | Join details of Microsoft Teams, Google Meet, Zoom, Webex, GoTo, Amazon Chime and RingCentral | `provider` (`microsoft-teams`, `google-meet`, `zoom`, `webex`, `goto`, `chime`, `ringcentral`), `url`, `meetingId`, `passcode`, `phone`, `phonePin`. Zoom also `title` and `when` |
+| `invitation` | Invitations, updates and cancellations of Google Calendar, invitations of iCloud and Nextcloud, bookings of Calendly, the time banner of Exchange | `provider` (`google`, `icloud`, `nextcloud`, `calendly`, `outlook`), `status` (`new`, `updated`, `cancelled`), `title`, `startDate`, `endDate`, `when`, `location`, `url`, `accept`, `decline`, `tentative`, `cancel`, `reschedule`, `meetingUrl` |
+| `rsvp` | Answers to a Google Calendar invitation | `provider`, `response` (`accepted`, `declined`, `tentative`), `attendee`, `proposed`, and the event as in `invitation` |
+| `reaction` | Reactions of Gmail and Outlook | `provider` (`gmail`, `outlook`), `emoji`, `by` |
+
+An attribute is missing if the mail does not contain the fact. `startDate` and `endDate` are ISO 8601, such as `2027-03-03T09:00:00Z` or `2027-03-03` for a whole day, where the end is the day after. They exist only in Google's HTML. `when` is the time as the mail words it.
+
+**Answer addresses act for the recipient.** Whoever opens `accept`, `decline`, `tentative`, `cancel` or `reschedule` can answer or change the event, often without a login. Do not fetch, prefetch or log them, and do not pass them on. The element says which template a mail uses, not that the mail is genuine: anyone can send an invitation with any description.
+
+What decides:
+
+- **A meeting** needs a join address, recognized by host and path, and a second fact of the same service beside it: the number of the address repeated in a row, an identification row followed by a password row, digits to dial such as `,,800000#`, a help or dial-in page of the service, or the frame Google writes around its section. Microsoft Safe Links and Google's redirect are unwrapped. Permanent rooms, booking pages and help pages alone are links. A question or a sentence with a join address stays a sentence.
+- **An invitation** needs the answer addresses of one event, or Google's description of the event in the markup, or its footer together with an event address. `status` comes from that description, otherwise from the sentence above the event.
+- **The Exchange banner** needs a row with a label and a date above the line `*~*~*~*~*~*~*~*~*~*`.
+- **An answer** needs Google's template and the sentence that announces it. The same sentence typed by a person changes nothing.
+- **A reaction** is a mail that has only an emoji or a reaction picture and the generated sentence before the history.
+- Quoted mails are searched as well. Their elements stay inside the quotation. A table or list is never divided: if a meeting shares it with other text, no element is made.
+
+Known limits:
+
+- Outlook and Exchange put time, attendees, status and answers only into the calendar part (`text/calendar`), not into the body. If your application has that part, use it first. The body then adds the join details.
+- Without Google's HTML, an update or cancellation in a language without a [known sentence](../lexicon/calendar.json) is reported as `new`. Answers in such a language stay an `invitation`.
+- Gmail also sends a reaction as a part of type `text/vnd.google.email-reaction+json`. It is the safer source if your application has it.
+- Apple's and Outlook's own calendar answers, Cal.com, Zoho and Proton are not recognized.
 
 ## Email client features
 

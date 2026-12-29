@@ -185,10 +185,14 @@ export type BodyTag =
   | "history"
   | "hr"
   | "img"
+  | "invitation"
   | "li"
+  | "meeting"
   | "ol"
   | "p"
   | "pre"
+  | "reaction"
+  | "rsvp"
   | "s"
   | "signature"
   | "strong"
@@ -234,6 +238,37 @@ export interface BodyAttributes {
   colSpan?: number;
   start?: number;
   mention?: MentionTarget;
+  /** The service of a `meeting`, `invitation`, `rsvp` or `reaction`, such as `zoom` or `google`. */
+  provider?: string;
+  /** Join address of a `meeting`, or the page of an event. */
+  url?: string;
+  meetingId?: string;
+  passcode?: string;
+  phone?: string;
+  phonePin?: string;
+  /** Time as the mail words it. */
+  when?: string;
+  /** Time in ISO 8601. */
+  startDate?: string;
+  endDate?: string;
+  location?: string;
+  /** Join address inside an `invitation` or `rsvp`. */
+  meetingUrl?: string;
+  /** `new`, `updated` or `cancelled`. */
+  status?: string;
+  /** Opening one of these addresses answers for the recipient. */
+  accept?: string;
+  decline?: string;
+  tentative?: string;
+  cancel?: string;
+  reschedule?: string;
+  /** `accepted`, `declined` or `tentative`. */
+  response?: string;
+  attendee?: string;
+  /** Another time that the attendee proposed. */
+  proposed?: string;
+  emoji?: string;
+  by?: string;
   /** Attributes of an own element from `mail-markdown` are strings. */
   [name: string]: BodyAttributeValue | undefined;
 }

@@ -1,0 +1,254 @@
+namespace mail
+
+// The position of a catalog phrase that ends its sentence or introduces the
+// next row. A person who goes on writing reports something instead.
+// ASCII folding keeps every offset.
+priv fn phrase_at(table: str, text: str) -> Option<u64> {
+    if text.len() > 512 { return .None }
+    let lower = std.text.ascii_lower_str(text)
+    let i: u64 = 1
+    while i < table.len() {
+        let end = table.find_from("|", i) ?? table.len()
+        if end > i && (try lower.find(sub_str(table, i, end))) is .Ok(at) {
+            let rest = trim_s(from_str(text, at+end-i))
+            if rest.is_empty() || eq_bytes(rest, ".") || ends_byte(rest, ':') { return .Some(at) }
+        }
+        i = end+1
+    }
+    .None
+}
+
+priv struct EventNews {
+    status: str = ""
+    response: str = ""
+    attendee: str = ""
+    row: u64 = 0
+}
+
+// The template puts its news above the event. "Tentatively accepted" also
+// contains the plain acceptance, so it is read first.
+priv fn event_news(page: EventPage, first: u64, last: u64) -> EventNews {
+    let news = EventNews {}
+    for i in first..std.num.min(last+1, first+3) {
+        let text = page.rows[i].text
+        news.row = i
+        for n in 0..6 {
+            let table = match n {
+                0 => INVITATIONTENTATIVE_WORDS
+                1 => INVITATIONDECLINED_WORDS
+                2 => INVITATIONACCEPTED_WORDS
+                3 => INVITATIONCANCELLED_WORDS
+                4 => INVITATIONUPDATED_WORDS
+                _ => INVITATIONRECEIVED_WORDS
+            }
+            let at = phrase_at(table, text) ?? continue
+            if n == 3 { news.status = "cancelled"; return news }
+            if n == 4 { news.status = "updated"; return news }
+            if n == 5 { news.status = "new"; return news }
+            news.attendee = trim_s(sub_str(text, 0, at)).to_owned()
+            if news.attendee.is_empty() || news.attendee.len() > 160 { continue }
+            news.response = match n { 0 => "tentative", 1 => "declined", _ => "accepted" }
+            return news
+        }
+    }
+    news
+}
+
+priv fn outer_table(nodes: [RenderNode], page: EventPage, at: u64, zone: u64) -> u64 {
+    let table: u64 = 0
+    let i = page.parents[at]
+    while i > zone { if eq_bytes(nodes[i].tag, "table") { table = i }; i = page.parents[i] }
+    table
+}
+
+// The generated text begins below the header of a forwarded message.
+priv fn event_start(page: EventPage, at: u64, floor: u64) -> u64 {
+    let first = at
+    while first > floor && at-first < 240 && page.rows[first-1].zone == page.rows[at].zone && !page.rows[first-1].literal { first -= 1 }
+    let fields: u64 = 0
+    for i in first..std.num.min(at, first+24) {
+        let text = page.rows[i].text
+        let colon = find_byte(text, ':') ?? text.len()
+        let label = trim_s(sub_str(text, 0, colon))
+        if colon < text.len() && colon <= 40 && (word(FROM_WORDS, label) || word(SUBJECT_WORDS, label) || word(RECIPIENT_WORDS, label) || word(DATE_WORDS, label)) {
+            fields += 1
+            if fields >= 2 { first = i+1 }
+        } else if fields >= 2 { break }
+        else { fields = 0 }
+    }
+    first
+}
+
+priv fn agenda_row(text: str) -> bool { has_bytes(text, "⋅") && digit(text) }
+
+priv struct EventGroup {
+    provider: str = ""
+    key: str = ""
+    last: u64 = 0
+    answers: u64 = 0
+    views: u64 = 0
+    home: bool = false
+    fenced: bool = false
+}
+
+// All links of one invitation. Another event or another quotation ends it.
+priv fn event_group(page: EventPage, from: u64) -> EventGroup {
+    let zone = page.rows[page.links[from].row].zone
+    let g = EventGroup { provider: page.links[from].provider.clone(), last: from }
+    let seen = "|"
+    for i in from..page.links.len() {
+        let link = page.links[i]
+        if link.kind == JOINS || link.kind == HELPS { if page.rows[link.row].zone != zone { break }; continue }
+        if page.rows[link.row].zone != zone || !eq_bytes(link.provider, g.provider) { break }
+        if !link.key.is_empty() {
+            if g.key.is_empty() && !g.home { g.key = link.key.clone() }
+            else if !eq_bytes(g.key, link.key) { break }
+        }
+        if link.kind == ANSWERS && !has_bytes(seen, "|${link.act}|") { seen.push(link.act); seen.push("|"); g.answers += 1 }
+        if link.kind == SHOWS { g.views += 1 }
+        if link.kind == CALENDAR_HOME {
+            g.home = true
+            if link.row > 0 && eq_bytes(page.rows[link.row-1].text, "~~//~~") { g.fenced = true }
+        }
+        g.last = i
+    }
+    g
+}
+
+priv fn row_after(page: EventPage, node: u64) -> u64 {
+    let i: u64 = 0
+    let end = page.rows.len()
+    while i < end { let mid = i+(end-i)/2; if page.rows[mid].first < node { i = mid+1 } else { end = mid } }
+    i
+}
+
+// Booking mails of a scheduling service list labelled rows above the links.
+priv fn booking_start(page: EventPage, at: u64, floor: u64) -> u64 {
+    let first = at
+    while first > floor && at-first < 12 {
+        let row = page.rows[first-1].text
+        if page.rows[first-1].zone != page.rows[at].zone || page.rows[first-1].rule || page.rows[first-1].literal { break }
+        if labelled(row) is .None && !ends_byte(row, ':') && !ends_byte(row, '?') { break }
+        first -= 1
+    }
+    first
+}
+
+priv fn invitation_at(nodes: [RenderNode], page: EventPage, facts: [EventFacts], g: EventGroup, from: u64, floor: u64) -> Option<EventSpan> {
+    let first_row = page.links[from].row
+    let zone = page.rows[first_row].zone
+    let span = EventSpan { tag: "invitation", first: first_row, last: page.links[g.last].row }
+    let google = eq_bytes(g.provider, "google")
+    let known = facts.len()
+    for i in 0..facts.len() {
+        if (!g.key.is_empty() && eq_bytes(facts[i].key, g.key)) || (facts.len() == 1 && google && g.key.is_empty()) { known = i; break }
+    }
+    if g.answers < 2 && known == facts.len() && !g.home { return .None }
+    let table = outer_table(nodes, page, page.links[from].node, zone)
+    if table != 0 && page.links[g.last].node < nodes[table].end {
+        span.first = std.num.max(floor, row_after(page, table))
+        span.last = row_after(page, nodes[table].end)-1
+    } else if eq_bytes(g.provider, "calendly") { span.first = booking_start(page, first_row, floor) }
+    else { span.first = event_start(page, first_row, floor) }
+    let news = event_news(page, span.first, span.last)
+    let told = !news.status.is_empty() || !news.response.is_empty()
+    if google {
+        if g.answers < 2 && known == facts.len() && !g.fenced && !(g.home && (g.views >= 2 || (told && g.views >= 1))) { return .None }
+    } else if g.answers < 2 { return .None }
+    if table == 0 && g.home {
+        // A short legal remark may follow the last address of the footer.
+        let end = span.last+1
+        while end < page.rows.len() && end-span.last <= 4 && page.rows[end].zone == zone && !page.rows[end].rule { end += 1 }
+        if end-span.last <= 4 && (end == page.rows.len() || page.rows[end].zone != zone) { span.last = end-1 }
+    } else if table == 0 && eq_bytes(g.provider, "icloud") {
+        while span.last+1 < page.rows.len() && page.rows[span.last+1].zone == zone && !page.rows[span.last+1].rule && span.last-first_row < 60 { span.last += 1 }
+    }
+    let a = std.bytes.Bytes.new()
+    html_field(mut a, "provider", g.provider, false)
+    if !news.response.is_empty() { span.tag = "rsvp" }
+    let status = if told { news.status.clone() } else if known < facts.len() { facts[known].status.clone() } else if !eq_bytes(g.provider, "calendly") { "new" } else { "" }
+    news_fields(page, news, status, span.last, mut a)
+    let title = ""
+    let when = ""
+    if known < facts.len() { title = facts[known].title.clone() }
+    for i in span.first..std.num.min(span.last+1, span.first+40) {
+        let text = page.rows[i].text
+        if google && agenda_row(text) {
+            when = text.clone()
+            // In plain text the title is the line above the date.
+            if title.is_empty() && table == 0 && i > span.first && labelled(text) is .None { title = page.rows[i-1].text.clone() }
+            break
+        }
+        if eq_bytes(g.provider, "icloud") && text.len() <= 2 && digit(text) && i+2 <= span.last && digit(page.rows[i+2].text) {
+            title = page.rows[i+1].text.clone()
+            when = page.rows[i+2].text.clone()
+            if i+3 <= span.last && has_byte(page.rows[i+3].text, ':') && page.rows[i+3].links == page.rows[i+3].links_end { when.push(" "); when.push(page.rows[i+3].text) }
+            break
+        }
+    }
+    prop(mut a, "title", title)
+    if known < facts.len() {
+        prop(mut a, "startDate", facts[known].start)
+        prop(mut a, "endDate", facts[known].stop)
+    }
+    prop(mut a, "when", when)
+    if known < facts.len() { prop(mut a, "location", facts[known].location) }
+    let view = ""
+    for i in from..g.last+1 { if page.links[i].kind == SHOWS && eq_bytes(page.links[i].provider, g.provider) { view = page.links[i].href.clone(); break } }
+    prop(mut a, "url", safe_link(view))
+    for act in ["accept", "decline", "tentative", "cancel", "reschedule"] {
+        for i in from..g.last+1 {
+            if page.links[i].kind == ANSWERS && eq_bytes(page.links[i].act, act) { prop(mut a, act, safe_link(page.links[i].href)); break }
+        }
+    }
+    prop(mut a, "meetingUrl", safe_link(join_address(page, span.first, span.last, "")))
+    span.attributes = a.to_str() ?? ""
+    .Some(span)
+}
+
+// Without any visible address the invisible description still names a reply.
+priv fn described_at(page: EventPage, facts: [EventFacts]) -> Option<EventSpan> {
+    if facts.len() != 1 || page.rows.is_empty() || page.rows[0].zone != 0 { return .None }
+    for link in page.links { if eq_bytes(link.provider, "google") { return .None } }
+    let last: u64 = 0
+    while last+1 < page.rows.len() && page.rows[last+1].zone == 0 { last += 1; if last > 80 { return .None } }
+    let news = event_news(page, 0, last)
+    if news.response.is_empty() && news.status.is_empty() { return .None }
+    .Some(google_span(page, facts, news, 0, last))
+}
+
+priv fn google_span(page: EventPage, facts: [EventFacts], news: EventNews, first: u64, last: u64) -> EventSpan {
+    let a = std.bytes.Bytes.new()
+    html_field(mut a, "provider", "google", false)
+    news_fields(page, news, news.status, last, mut a)
+    prop(mut a, "title", facts[0].title)
+    prop(mut a, "startDate", facts[0].start)
+    prop(mut a, "endDate", facts[0].stop)
+    prop(mut a, "location", facts[0].location)
+    EventSpan { tag: if news.response.is_empty() { "invitation" } else { "rsvp" }, first, last, attributes: a.to_str() ?? "" }
+}
+
+priv fn news_fields(page: EventPage, news: EventNews, status: str, last: u64, mut a: std.bytes.Bytes) {
+    if news.response.is_empty() { prop(mut a, "status", status); return }
+    prop(mut a, "response", news.response)
+    prop(mut a, "attendee", news.attendee)
+    let next = news.row+1
+    if next > last || !ends_byte(page.rows[news.row].text, ':') || eq_bytes(news.response, "accepted") { return }
+    let text = page.rows[next].text
+    if !text.is_empty() && std.text.is_ascii_alnum(text.byte(0)) && digit(text) { prop(mut a, "proposed", text) }
+}
+
+// Exchange writes the time and place above this line when the receiving
+// client may not show an appointment.
+priv fn banner_at(page: EventPage, at: u64, floor: u64) -> Option<EventSpan> {
+    if !starts_bytes(page.rows[at].text, "*~*~*~*~*~") { return .None }
+    let first = at
+    let count: u64 = 0
+    while first > floor && at-first < 6 && page.rows[first-1].zone == page.rows[at].zone && labelled(page.rows[first-1].text) is .Some(_) { first -= 1; count += 1 }
+    if count == 0 || !digit(row_value(page.rows[first].text)) { return .None }
+    let a = std.bytes.Bytes.new()
+    html_field(mut a, "provider", "outlook", false)
+    prop(mut a, "when", row_value(page.rows[first].text))
+    if count >= 2 { prop(mut a, "location", row_value(page.rows[first+1].text)) }
+    .Some(EventSpan { tag: "invitation", first, last: at, attributes: a.to_str() ?? "" })
+}

@@ -27,6 +27,7 @@ priv struct Rich {
     marks: Vec<Mark> = []
     dirs: Vec<Dir> = []
     flat: Vec<u8> = []
+    events: Vec<EventFacts> = []
 }
 
 priv fn rich_text(mut r: Rich, value: str) {

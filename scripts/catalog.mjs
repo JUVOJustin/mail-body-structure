@@ -10,6 +10,7 @@ import path from "node:path";
 import { grammar, loadLexicon } from "./lexicon.mjs";
 import { emitProgramTables, noticeTables, programs } from "./notices.mjs";
 
+const calendar = loadLexicon("calendar");
 const clients = loadLexicon("clients");
 
 const {
@@ -175,6 +176,7 @@ const layoutTables = Object.fromEntries(
 );
 
 const data = {
+  ...calendar,
   ...layoutTables,
   referralJa: words([grammar.referralJa]),
   referralZh: words([grammar.referralZh]),
@@ -407,7 +409,7 @@ const tables = Object.entries(data).map(([name, item]) => {
     return `priv const ${key}_INDEX: [u16; ${offsets.length}] = [${offsets.join(", ")}]\npriv const ${key}_WORDS: str = "${entries}"`;
   }
 
-  return `priv const ${name.toUpperCase()}_WORDS: str = "|${values.join("|")}|"`;
+  return `priv const ${name.toUpperCase()}_WORDS: str = "|${values.join("|").replaceAll('"', '\\"')}|"`;
 });
 
 for (const item of [

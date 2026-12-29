@@ -253,6 +253,39 @@ renderMailBody(parseMailBody(body, { format: "mail-markdown" }), {
 
 `renderDefault(attributes)` writes the element with other attributes and checks them like its own, so an unsafe address is still left out. A block of your own, such as `:::invoice`, becomes an element with that name. Without a component its content is shown. Everything a component returns is written as is: escape values that come from a mail.
 
+## Invitations, meetings and reactions
+
+Join details, calendar invitations, answers to them and reactions become elements with their facts as attributes. Without a component every row of the mail stays visible.
+
+```ts
+const body = parseMailBody(
+  `See you then.
+
+Join Zoom Meeting
+https://example.zoom.us/j/80000000001
+Meeting ID: 800 0000 0001
+Passcode: 123456`,
+  { format: "text" }
+);
+
+renderMailBody(body, {
+  renderElement: ({ attributes, tag }) =>
+    tag === "meeting"
+      ? `<a class="button" href="${escapeHtml(attributes?.url)}">Join</a>`
+      : undefined,
+});
+// <p>See you then.</p><a class="button" href="https://example.zoom.us/j/80000000001">Join</a>
+```
+
+| Element | From |
+| --- | --- |
+| `meeting` | Microsoft Teams, Google Meet, Zoom, Webex, GoTo, Amazon Chime, RingCentral |
+| `invitation` | Google Calendar, iCloud, Nextcloud, Calendly, the time banner of Exchange |
+| `rsvp` | Answers to Google Calendar invitations |
+| `reaction` | Gmail and Outlook |
+
+The addresses in `accept`, `decline` and `tentative` can answer for the recipient as soon as someone opens them. Do not prefetch or log them. [All attributes, evidence and limits](docs/reference.md#invitations-meetings-and-reactions)
+
 ## Email client features
 
 The parser reads the markers left by the app that wrote the message. Client markup identifies history in any language, and forwarded messages stay visible.

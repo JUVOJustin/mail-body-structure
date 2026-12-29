@@ -1,0 +1,198 @@
+namespace mail
+
+// The visible lines of a document with the nodes they come from. A row keeps
+// the quotation or history around it, because no invitation crosses one.
+priv struct EventRow {
+    text: str = ""
+    first: u64 = 0
+    last: u64 = 0
+    zone: u64 = 0
+    links: u64 = 0
+    links_end: u64 = 0
+    image: u64 = 0
+    rule: bool = false
+    literal: bool = false
+}
+
+priv struct EventPage {
+    rows: Vec<EventRow> = []
+    links: Vec<EventLink> = []
+    parents: Vec<u64> = []
+}
+
+priv fn underscores(text: str) -> u64 {
+    for i in 0..text.len() { if text.byte(i) != '_' { return 0 } }
+    text.len()
+}
+
+priv fn row_flush(mut page: EventPage, mut row: EventRow, zone: u64, literal: bool) {
+    let text = trim_s(rich_collapse(if has_bytes(row.text, "\u{a0}") { row.text.replace("\u{a0}", " ") } else { row.text.clone() })).to_owned()
+    let used = row.last > 0 && (!text.is_empty() || row.image != 0)
+    if used {
+        let rule = row.rule || underscores(text) >= 20
+        page.rows.push(EventRow { text, first: row.first, last: row.last, zone, links: row.links, links_end: page.links.len(), image: row.image, rule, literal })
+    } else { page.links.truncate(row.links) }
+    row = EventRow { links: page.links.len() }
+}
+
+priv fn row_uses(mut row: EventRow, i: u64, end: u64) {
+    if row.last == 0 { row.first = i }
+    row.last = end
+}
+
+priv fn event_page(nodes: [RenderNode]) -> EventPage {
+    let page = EventPage {}
+    let row = EventRow {}
+    let open: Vec<u64> = [0]
+    let zones: Vec<u64> = [0]
+    let literal: u64 = 0
+    page.parents.push(0)
+    for i in 1..nodes.len() {
+        while open.len() > 1 && nodes[open[open.len()-1]].end <= i {
+            let at = open.pop() ?? break
+            let zone = zones.pop() ?? 0
+            if block_level(nodes[at].tag) { row_flush(mut page, mut row, zone, at < literal) }
+        }
+        let parent = open[open.len()-1]
+        let zone = zones[zones.len()-1]
+        page.parents.push(parent)
+        if nodes[i].text {
+            row.text.push(nodes[i].value)
+            if !trim_s(nodes[i].value).is_empty() { row_uses(mut row, i, i+1) }
+            continue
+        }
+        let tag = nodes[i].tag
+        if eq_bytes(tag, "br") { row_flush(mut page, mut row, zone, i < literal); continue }
+        if eq_bytes(tag, "img") { row.image = i; row_uses(mut row, i, i+1); continue }
+        if block_level(tag) { row_flush(mut page, mut row, zone, i < literal) }
+        if eq_bytes(tag, "hr") {
+            row.rule = true
+            row.text = "_"
+            row_uses(mut row, i, i+1)
+            row_flush(mut page, mut row, zone, false)
+            continue
+        }
+        if eq_bytes(tag, "a") && event_link(nodes[i].attributes) is .Some(link) {
+            link.node = i
+            link.row = page.rows.len()
+            page.links.push(link)
+        }
+        if eq_bytes(tag, "pre") { literal = std.num.max(literal, nodes[i].end) }
+        open.push(i)
+        zones.push(if eq_bytes(tag, "blockquote") || eq_bytes(tag, "history") { i } else { zone })
+    }
+    row_flush(mut page, mut row, zones[zones.len()-1], false)
+    page
+}
+
+// `Label: value` with a short label. An address or a time has no label.
+priv fn labelled(text: str) -> Option<u64> {
+    let at = find_byte(text, ':') ?? return .None
+    if at == 0 || at > 60 || at+1 >= text.len() || !whitespace(text.byte(at+1)) || digit(sub_str(text, 0, at)) { return .None }
+    .Some(at)
+}
+
+priv fn row_value(text: str) -> str {
+    let at = labelled(text) ?? return ""
+    trim_s(from_str(text, at+1)).to_owned()
+}
+
+// The number of an identification row such as `Meeting ID: 800 0000 0001`.
+priv fn row_number(text: str) -> str {
+    let at = labelled(text) ?? return ""
+    if word(PHONELABEL_WORDS, trim_s(sub_str(text, 0, at))) { return "" }
+    let value = trim_s(from_str(text, at+1))
+    let result = ""
+    let dashes: u64 = 0
+    let end: u64 = 0
+    while end < value.len() {
+        let c = value.byte(end)
+        if std.text.is_ascii_digit(c) { result.push_byte(c & 127) }
+        else if c == '-' { dashes += 1; if end == 4 && dashes == 1 && value.len() == 10 { return "" } }
+        else if c != ' ' { break }
+        end += 1
+    }
+    if result.len() < 6 || result.len() > 18 || starts_byte(result, '0') { return "" }
+    // A number that a telephone dials ends with `#` and is no meeting number.
+    if end < value.len() && value.byte(end) != '(' { return "" }
+    result
+}
+
+// Whether the digits of `id` stand in the text, grouped or not. Addresses
+// do not count, since the join address contains its own number.
+priv fn holds_number(text: str, id: str) -> bool {
+    if id.len() < 6 { return false }
+    let run = ""
+    let at: u64 = 0
+    while at < text.len() {
+        let end = text.find_from(" ", at) ?? text.len()
+        let token = sub_str(text, at, end)
+        at = end+1
+        if has_byte(token, '/') || starts_byte(token, '+') { run.clear(); continue }
+        let from = 0
+        if (try token.rfind(":")) is .Ok(colon) { from = colon+1; run.clear() }
+        let i = from
+        while i < token.len() && (std.text.is_ascii_digit(token.byte(i)) || token.byte(i) == '-') {
+            if token.byte(i) != '-' { run.push_byte(token.byte(i) & 127) }
+            i += 1
+        }
+        if eq_bytes(run, id) { return true }
+        if i == from || i < token.len() { run.clear() }
+    }
+    false
+}
+
+// `+49 30 …,,800000#` or `PIN: 800000#`: digits a telephone dials.
+priv fn dial_pin(text: str) -> str {
+    let at: u64 = 0
+    while (try text.find_from("#", at)) is .Ok(end) {
+        let start = end
+        let digits = ""
+        while start > 0 && (std.text.is_ascii_digit(text.byte(start-1)) || text.byte(start-1) == ' ') { start -= 1 }
+        for i in start..end { if text.byte(i) != ' ' { digits.push_byte(text.byte(i) & 127) } }
+        if digits.len() >= 6 && digits.len() <= 18 && start > 0 { return digits }
+        at = end+1
+    }
+    ""
+}
+
+// The first telephone number written with its country code.
+priv fn dial_number(text: str) -> str {
+    let at: u64 = 0
+    while (try text.find_from("+", at)) is .Ok(start) {
+        let end = start+1
+        let digits: u64 = 0
+        while end < text.len() {
+            let c = text.byte(end)
+            if std.text.is_ascii_digit(c) { digits += 1 }
+            else if c != ' ' && c != '-' && c != '(' && c != ')' && c != '.' { break }
+            end += 1
+        }
+        if digits >= 7 && digits <= 15 {
+            let value = trim_s(sub_str(text, start, end))
+            while ends_byte(value, '(') || ends_byte(value, '-') || ends_byte(value, ' ') { value = sub_str(value, 0, value.len()-1) }
+            return value.to_owned()
+        }
+        at = start+1
+    }
+    ""
+}
+
+priv fn meet_fence(text: str) -> bool { starts_bytes(text, "-::~:~::") && ends_bytes(text, "::-") }
+
+test "original numbers of an identification row" {
+    assert row_number("Meeting ID: 800 0000 0001") == "80000000001" && row_number("Phone conference ID: 100 200 300#") == ""
+    assert holds_number("Access Code: 100-200-301", "100200301") && holds_number("Dial 23000000001@firma.webex.com", "23000000001")
+    assert dial_pin("+1 555-010-0100,,100200300# Springfield") == "100200300" && dial_number("(US) +1 555-010-0101 PIN: 100200300#") == "+1 555-010-0101"
+}
+
+test "invariant numbers with other labels and groups" {
+    assert row_number("Besprechungs-ID: 200 000 000 000 01") == "20000000000001" && row_number("Meeting number (access code): 2300 000 0001") == "23000000001"
+    assert holds_number("Kennung:80000000001", "80000000001") && dial_pin("PIN: 100 200 300#") == "100200300"
+}
+
+test "counterexample dates, telephone numbers and addresses are no meeting number" {
+    assert row_number("Meeting ID: 2027-03-03 10:00") == "" && row_number("Meeting ID: 2027-03-03") == "" && row_number("Tel: 211 5550147") == ""
+    assert !holds_number("https://zoom.us/j/80000000001", "80000000001") && !holds_number("Order 80000000002", "80000000001")
+    assert dial_pin("Ticket #100200300") == "" && dial_number("1 + 1") == ""
+}

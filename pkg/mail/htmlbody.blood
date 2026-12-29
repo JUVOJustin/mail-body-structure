@@ -263,6 +263,7 @@ priv fn import_mail_html(source: str, options: Options, mut r: Rich, mut out: st
     let nodes = import_html(source)
     html_sections(source,mut nodes,subject_kind(opts.str_or("subject","") ?? ""))
     html_footer(source,mut nodes,options)
+    r.events = event_facts(source)
     html_emit(source,nodes,mut r,mut out)
 }
 

@@ -8,6 +8,7 @@ priv fn finish_body(mut r: Rich, trim: bool, link: bool, mut out: std.bytes.Byte
     r.tree.nodes[0].end = r.tree.nodes.len()
     let nodes = canonical(r.tree.nodes, trim)
     if link { nodes = link_addresses(move nodes, r.remove) }
+    if !r.exact { nodes = mark_invites(move nodes, r.events, trim) }
     if r.tree.format.is_empty() { write_nodes(nodes, mut out); return }
     r.tree.nodes = move nodes
     render_nodes(mut r.tree, 0, false, mut out)
