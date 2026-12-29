@@ -14,7 +14,7 @@ priv fn append_block(mut result: str, part: str, sep: str) {
     result.push(part)
 }
 
-priv fn rendered_children(nodes: [RenderNode], i: u64, sep: str, html: bool, lines: bool = false) -> str {
+priv fn rendered_children(nodes: [RenderNode], i: u64, sep: str, lines: bool = false) -> str {
     let end = nodes[i].end
     let at = i + 1
     let result = ""
@@ -22,8 +22,7 @@ priv fn rendered_children(nodes: [RenderNode], i: u64, sep: str, html: bool, lin
     let block = false
     while at < end {
         let n = nodes[at]
-        if html { result.push(n.rendered) }
-        else if !n.text && (block_tag(n.tag) || !body_tag(n.tag)) {
+        if !n.text && (block_tag(n.tag) || !body_tag(n.tag)) {
             if !trim_s(pending).is_empty() { append_block(mut result, if lines { md_lines(std.text.trim_end_view(pending)) } else { std.text.trim_end_view(pending).to_owned() }, sep) }
             pending = ""
             block = true
@@ -31,7 +30,6 @@ priv fn rendered_children(nodes: [RenderNode], i: u64, sep: str, html: bool, lin
         } else { pending.push(n.rendered) }
         at = n.end
     }
-    if html { return result }
     if !block { return if lines { md_lines(pending) } else { pending } }
     if !trim_s(pending).is_empty() { append_block(mut result, if lines { md_lines(std.text.trim_start_view(pending)) } else { std.text.trim_start_view(pending).to_owned() }, sep) }
     result
@@ -76,7 +74,7 @@ priv fn render_list(nodes: [RenderNode], i: u64, a: std.json.Cursor, md: bool) -
     while at < nodes[i].end {
         if eq_bytes(nodes[at].tag, "li") {
             let prefix = if eq_bytes(nodes[i].tag, "ol") { "${next}. " } else { "- " }
-            let body = rendered_children(nodes, at, "\n", false, md)
+            let body = rendered_children(nodes, at, "\n", md)
             if md { body = body.trim() }
             if !result.is_empty() { result.push("\n") }
             result.push(prefix)
@@ -100,19 +98,15 @@ priv fn render_plain_link(a: std.json.Cursor, content: str) -> str {
 
 priv fn render_one(nodes: [RenderNode], i: u64, format: str) -> str {
     let node = nodes[i]
-    let html = eq_bytes(format, "html")
     let markdown = eq_bytes(format, "markdown")
     if node.text {
-        if html { return html_escape(node.value) }
         if markdown { return md_escape(node.value) }
         return node.value.clone()
     }
     let tag = node.tag
-    if i == 0 { return rendered_children(nodes, i, "\n\n", html, markdown) }
+    if i == 0 { return rendered_children(nodes, i, "\n\n", markdown) }
     if html_omit(tag) { return "" }
-    if html && eq_bytes(tag, "history") { return html_history(nodes, i) }
     let attrs = std.json.Cursor.new(node.attributes)
-    if html { return html_element(tag, attrs, rendered_children(nodes, i, "", true)) }
     if eq_bytes(tag, "ol") || eq_bytes(tag, "ul") { return render_list(nodes, i, attrs, markdown) }
     if eq_bytes(tag, "table") { return render_table(nodes, i, attrs, markdown) }
     if eq_bytes(tag, "img") {
@@ -123,7 +117,7 @@ priv fn render_one(nodes: [RenderNode], i: u64, format: str) -> str {
     if eq_bytes(tag, "br") { return if markdown { "  \n" } else { "\n" } }
     if eq_bytes(tag, "hr") { return "---" }
     let level = heading_level(tag)
-    let content = rendered_children(nodes, i, if markdown && level > 0 { " " } else { "\n\n" }, false, markdown && level == 0 && block_level(tag))
+    let content = rendered_children(nodes, i, if markdown && level > 0 { " " } else { "\n\n" }, markdown && level == 0 && block_level(tag))
     if eq_bytes(tag, "signature") { return render_signature(content, attrs) }
     if eq_bytes(tag, "blockquote") { return render_lines(content, "", true) }
     if markdown { return md_render_inline(nodes, i, attrs, content, level) }

@@ -54,7 +54,7 @@ priv fn render_row(nodes: [RenderNode], i: u64, mut table: TableState) {
         let cell = at
         at = nodes[at].end
         if !eq_bytes(nodes[cell].tag, "th") && !eq_bytes(nodes[cell].tag, "td") { continue }
-        let content = rendered_children(nodes, cell, "\n\n", false)
+        let content = rendered_children(nodes, cell, "\n\n")
         if table.layout {
             append_block(mut table.result, trim_s(content), "\n\n")
             continue

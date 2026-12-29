@@ -30,6 +30,18 @@ priv fn consume(data: [u8], mut tree: RenderTree, token: u8) -> bool {
     true
 }
 
+// A number or a word has no end of its own, so the reader gets only its bytes.
+priv fn field_end(data: [u8], from: u64) -> u64 {
+    let at = from
+    while at < data.len() && whitespace(data[at]) { at += 1 }
+    if at < data.len() && (data[at] == '"' || data[at] == '{' || data[at] == '[') { return data.len() }
+    while at < data.len() && data[at] != ',' && data[at] != '}' && data[at] != ']' { at += 1 }
+    at
+}
+
+priv const TEXT_NODE: str = "\"type\":\"text\",\"value\":"
+priv const ELEMENT_NODE: str = "\"type\":\"element\",\"tag\":"
+
 priv fn read_node(data: [u8], mut tree: RenderTree, depth: u64) fails { Problem, std.json.Bad } {
     let bad = if depth == 0 { "Expected a mail body document with children" } else { "Expected a mail body element with children" }
     if depth > 257 { fail Problem { reason: "Mail body nesting limit exceeded" } }
@@ -40,7 +52,31 @@ priv fn read_node(data: [u8], mut tree: RenderTree, depth: u64) fails { Problem,
     let kind = ""
     let children = false
     let has_text = false
+    let open = true
+    // `JSON.stringify` writes a parsed node in this order. Any other order,
+    // spelling or type takes the general way below.
+    let rest = data[tree.pos..data.len()]
+    if starts_bytes(rest, TEXT_NODE) {
+        let pull = std.json.Pull.new(rest[TEXT_NODE.len()..rest.len()])
+        if (try pull.read_str()) is .Ok(value) {
+            kind = "text"
+            node.value = value
+            has_text = true
+            tree.pos += TEXT_NODE.len()+pull.offset()
+            open = false
+        }
+    } else if starts_bytes(rest, ELEMENT_NODE) {
+        let pull = std.json.Pull.new(rest[ELEMENT_NODE.len()..rest.len()])
+        if (try pull.read_str()) is .Ok(value) {
+            kind = "element"
+            node.tag = value
+            tree.pos += ELEMENT_NODE.len()+pull.offset()
+            open = false
+        }
+    }
     while !consume(data, mut tree, '}') {
+        // What the shortcut read is followed by a comma, as between all fields.
+        if !open { open = true; if !consume(data, mut tree, ',') { fail Problem { reason: bad } } }
         let field = std.json.Pull.new(data[tree.pos..data.len()])
         let key = field.read_str()?
         tree.pos += field.offset()
@@ -56,7 +92,7 @@ priv fn read_node(data: [u8], mut tree: RenderTree, depth: u64) fails { Problem,
                 }
             }
         } else {
-            let item = std.json.Pull.new(data[tree.pos..data.len()])
+            let item = std.json.Pull.new(data[tree.pos..field_end(data, tree.pos)])
             let raw = item.read_raw()?
             let v = std.json.Cursor.new(raw)
             match key {
@@ -182,17 +218,23 @@ priv fn render_nodes(mut tree: RenderTree, root: u64, children: bool, mut out: s
         std.json.push_str(mut out, mail_markdown(std.mem.replace(mut tree.nodes, []), root, children))
         return
     }
+    if eq_bytes(tree.format, "html") {
+        let result = ""
+        if children { write_html_children(tree.nodes, root, false, mut result) } else { write_html(tree.nodes, root, false, mut result) }
+        std.json.push_str(mut out, result)
+        return
+    }
     let at = tree.nodes[root].end
     while at > root {
         at -= 1
         if tree.nodes[at].replaced { continue }
-        let result = if children && at == root { rendered_children(tree.nodes, at, "\n\n", eq_bytes(tree.format, "html")) }
+        let result = if children && at == root { rendered_children(tree.nodes, at, "\n\n") }
             else { render_one(tree.nodes, at, tree.format) }
         tree.nodes[at].rendered = result
         // Text lists and tables consume their own item/cell children. All
         // other nodes can release their direct children's temporary strings.
         let tag = tree.nodes[at].tag
-        if !eq_bytes(tree.format, "html") && (eq_bytes(tag, "li") || eq_bytes(tag, "td") || eq_bytes(tag, "th")) { continue }
+        if eq_bytes(tag, "li") || eq_bytes(tag, "td") || eq_bytes(tag, "th") { continue }
         let j = at + 1
         while j < tree.nodes[at].end {
             tree.nodes[j].rendered = ""
@@ -216,4 +258,28 @@ priv fn render_tree(source: str, options: [u8], op: u32, mut out: std.bytes.Byte
         std.json.push_str(mut out, problem)
         out.push_byte('}')
     }
+}
+
+priv fn rendered_json(source: str) -> str {
+    let out = std.bytes.Bytes.new()
+    render_tree(source, "{\"format\":\"html\"}", 12, mut out)
+    out.to_str() ?? ""
+}
+
+test "original a serialized document renders its nodes" {
+    assert rendered_json("{\"type\":\"document\",\"children\":[{\"type\":\"element\",\"tag\":\"p\",\"attributes\":{\"align\":\"left\"},\"children\":[{\"type\":\"text\",\"value\":\"a<b\"}]}]}") ==
+        "\"<p align=\\\"left\\\">a&lt;b</p>\""
+}
+
+test "invariant the order of the fields, spaces and unknown fields do not matter" {
+    assert rendered_json("{ \"children\" : [ {\"children\":[{\"value\":\"a<b\",\"type\":\"text\"}],\"attributes\":{\"align\":\"left\"},\"x\":[1],\"tag\":\"p\",\"type\":\"element\"} ], \"type\":\"document\" }") ==
+        "\"<p align=\\\"left\\\">a&lt;b</p>\""
+    assert rendered_json("{\"type\":\"document\",\"children\":[{\"type\":\"text\",\"value\":\"a\",\"id\":1}, {\"done\":true,\"type\":\"text\",\"value\":\"b\",\"n\": -1.5e3 }]}") == "\"ab\""
+}
+
+test "counterexample a node without its content is refused" {
+    let refused = "{\"error\":\"Expected a text node with a string value\"}"
+    assert rendered_json("{\"type\":\"document\",\"children\":[{\"type\":\"text\",\"value\":1}]}") == refused
+    assert rendered_json("{\"type\":\"document\",\"children\":[{\"type\":\"text\"}]}") == refused
+    assert rendered_json("{\"type\":\"document\",\"children\":[{\"type\":\"element\",\"tag\":\"p\"}]}") == "{\"error\":\"Expected a mail body element with children\"}"
 }

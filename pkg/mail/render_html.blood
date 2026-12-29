@@ -1,15 +1,27 @@
 namespace mail
 
-priv fn html_escape(v: str) -> str {
-    if !has_byte(v, '&') && !has_byte(v, '<') && !has_byte(v, '>') { return v.clone() }
-    v.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+priv fn push_escaped(mut out: str, v: str, quotes: bool) {
+    let from: u64 = 0
+    for i in 0..v.len() {
+        let entity = match v.byte(i) {
+            '&' => "&amp;"
+            '<' => "&lt;"
+            '>' => "&gt;"
+            '"' => if quotes { "&quot;" } else { continue }
+            _ => continue
+        }
+        out.push(sub_str(v, from, i))
+        out.push(entity)
+        from = i+1
+    }
+    out.push(from_str(v, from))
 }
 
 priv fn html_attr(mut attrs: str, name: str, value: str) {
     attrs.push(" ")
     attrs.push(name)
     attrs.push("=\"")
-    attrs.push(html_escape(value).replace("\"", "&quot;"))
+    push_escaped(mut attrs, value, true)
     attrs.push("\"")
 }
 
@@ -88,52 +100,84 @@ priv fn render_title(a: std.json.Cursor, mut attrs: str) {
     if !title.is_empty() { html_attr(mut attrs, "title", title) }
 }
 
-// A history that only quotes is the quotation of every mail client. Any other
-// one, such as an introduction with a quotation, keeps its own wrapper.
-priv fn html_history(nodes: [RenderNode], i: u64) -> str {
-    let first = i+1
-    if first < nodes[i].end && nodes[first].end == nodes[i].end && eq_bytes(nodes[first].tag, "blockquote") { return html_cited(nodes[first]) }
-    let content = ""
-    let j = first
+priv fn write_html_children(nodes: [RenderNode], i: u64, cite: bool, mut out: str) {
+    let j = i+1
     while j < nodes[i].end {
-        content.push(if eq_bytes(nodes[j].tag, "blockquote") { html_cited(nodes[j]) } else { nodes[j].rendered.clone() })
+        write_html(nodes, j, cite && eq_bytes(nodes[j].tag, "blockquote"), mut out)
         j = nodes[j].end
     }
-    "<div data-mail-history>${content}</div>"
 }
 
-priv fn html_cited(node: RenderNode) -> str {
-    if node.replaced || !starts_bytes(node.rendered, "<blockquote") { return node.rendered.clone() }
-    "<blockquote type=\"cite\"${from_str(node.rendered, 11)}"
+priv fn write_html_within(nodes: [RenderNode], i: u64, open: str, close: str, mut out: str) {
+    out.push(open)
+    write_html_children(nodes, i, false, mut out)
+    out.push(close)
 }
 
-priv fn html_element(tag: str, a: std.json.Cursor, content: str) -> str {
-    let attrs = ""
-    if eq_bytes(tag, "br") || eq_bytes(tag, "hr") { return "<${tag}>" }
+// A history that only quotes is the quotation of every mail client. Any other
+// one, such as an introduction with a quotation, keeps its own wrapper.
+priv fn write_html_history(nodes: [RenderNode], i: u64, mut out: str) {
+    let first = i+1
+    if first < nodes[i].end && nodes[first].end == nodes[i].end && eq_bytes(nodes[first].tag, "blockquote") {
+        write_html_children(nodes, i, true, mut out)
+        return
+    }
+    out.push("<div data-mail-history>")
+    write_html_children(nodes, i, true, mut out)
+    out.push("</div>")
+}
+
+priv fn write_html(nodes: [RenderNode], i: u64, cited: bool, mut out: str) {
+    if nodes[i].replaced { out.push(nodes[i].rendered); return }
+    if nodes[i].text { push_escaped(mut out, nodes[i].value, false); return }
+    let tag = nodes[i].tag
+    if i == 0 { write_html_children(nodes, 0, false, mut out); return }
+    if html_omit(tag) { return }
+    if eq_bytes(tag, "history") { write_html_history(nodes, i, mut out); return }
+    if eq_bytes(tag, "br") { out.push("<br>"); return }
+    if eq_bytes(tag, "hr") { out.push("<hr>"); return }
+    let a = std.json.Cursor.new(nodes[i].attributes)
     if eq_bytes(tag, "img") {
         let src = app_image(a.str_or("src", "") ?? "")
         let alt = render_image_alt(a, src)
-        if src.is_empty() { return html_escape(alt) }
-        html_attr(mut attrs, "src", src)
-        html_attr(mut attrs, "alt", alt)
-        render_title(a, mut attrs)
-        render_attributes(tag, a, mut attrs)
-        return "<img${attrs}>"
+        if src.is_empty() { push_escaped(mut out, alt, false); return }
+        out.push("<img")
+        html_attr(mut out, "src", src)
+        html_attr(mut out, "alt", alt)
+        render_title(a, mut out)
+        render_attributes(tag, a, mut out)
+        out.push(">")
+        return
     }
-    if eq_bytes(tag, "pre") && starts_byte(content, '\n') { return "<pre>\n${content}</pre>" }
     if eq_bytes(tag, "signature") {
-        if render_kept(a) { return "<div>${content}</div>" }
-        return "<div class=\"moz-signature\">${content}</div>"
+        write_html_within(nodes, i, if render_kept(a) { "<div>" } else { "<div class=\"moz-signature\">" }, "</div>", mut out)
+        return
     }
-    if !body_tag(tag) { return "<div>${content}</div>" }
+    if !body_tag(tag) { write_html_within(nodes, i, "<div>", "</div>", mut out); return }
+    if eq_bytes(tag, "pre") {
+        // A parser drops the first line break of `pre`, so a real one is doubled.
+        let content = ""
+        write_html_children(nodes, i, false, mut content)
+        out.push(if starts_byte(content, '\n') { "<pre>\n" } else { "<pre>" })
+        out.push(content)
+        out.push("</pre>")
+        return
+    }
+    let href = if eq_bytes(tag, "a") { render_href(a) } else { "" }
+    if eq_bytes(tag, "a") && href.is_empty() { write_html_children(nodes, i, false, mut out); return }
+    out.push("<")
+    out.push(tag)
+    if cited { out.push(" type=\"cite\"") }
     if eq_bytes(tag, "blockquote") {
         let cite = safe_quote_source(a.str_or("cite", "") ?? "")
-        if !cite.is_empty() { html_attr(mut attrs, "cite", cite) }
-    } else if eq_bytes(tag, "a") {
-        let href = render_href(a)
-        if href.is_empty() { return content.clone() }
-        html_attr(mut attrs, "href", href)
-        render_title(a, mut attrs)
-    } else { render_attributes(tag, a, mut attrs) }
-    "<${tag}${attrs}>${content}</${tag}>"
+        if !cite.is_empty() { html_attr(mut out, "cite", cite) }
+    } else if !href.is_empty() {
+        html_attr(mut out, "href", href)
+        render_title(a, mut out)
+    } else { render_attributes(tag, a, mut out) }
+    out.push(">")
+    write_html_children(nodes, i, false, mut out)
+    out.push("</")
+    out.push(tag)
+    out.push(">")
 }
