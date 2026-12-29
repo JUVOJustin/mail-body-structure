@@ -94,7 +94,7 @@ priv fn card_identity(raw: str, plain: str) -> bool {
 }
 
 // Read one row into the scan. Return false where the card ends.
-priv fn scan_row(raw: str, owner: str, mut scan: CardScan) -> bool {
+priv fn scan_row(raw: str, plain: str, owner: str, mut scan: CardScan) -> bool {
     if raw.len() > 400 || has_byte(raw, '|') || misleading_channel(raw) { return false }
     if inline_image(raw) { scan.images += 1; return scan.images <= 4 }
     if site_row(raw) {
@@ -102,7 +102,6 @@ priv fn scan_row(raw: str, owner: str, mut scan: CardScan) -> bool {
         if !owner.is_empty() && !has_bytes(lower_s(raw), from_str(owner, (find_byte(owner, '@') ?? 0)+1)) { scan.elsewhere = true }
         return true
     }
-    let plain = plain_line(raw)
     let address = mail_row(plain)
     if !address.is_empty() {
         scan.mail = true
@@ -257,8 +256,9 @@ priv fn signed_card(source: str, mut doc: Document, owner_raw: str) {
         if row.blank || row.stop-row.start > 400 { continue }
         if signature_delimiter(sub_str(source,row.start,row.stop)) { return }
         let raw = trim_s(line(source,row))
-        if closing_kind(plain_line(raw)) != 0 { closing_card(source,mut doc,i,limit,owner); return }
-        if !owner.is_empty() && mail_row(plain_line(raw)) == owner && owned_card(source,mut doc,i,limit,owner) { return }
+        let plain = plain_line(raw)
+        if closing_kind(plain) != 0 { closing_card(source,mut doc,i,limit,owner); return }
+        if !owner.is_empty() && mail_row(plain) == owner && owned_card(source,mut doc,i,limit,owner) { return }
     }
 }
 
@@ -298,13 +298,15 @@ priv fn closing_card(source: str, mut doc: Document, first: u64, limit: u64, own
         if row.blank { gap += 1; at += 1; if gap > 2 { break }; continue }
         let raw = trim_s(line(source,row))
         let seen = scan
-        if post_script(lower_s(raw)) || !scan_row(raw,owner,mut scan) { break }
+        if post_script(lower_s(raw)) { break }
+        let plain = plain_line(raw)
+        if !scan_row(raw,plain,owner,mut scan) { break }
         // A second number below a gap needs its own reading. It can be a
         // reference that somebody typed under the finished card.
-        if gap > 0 && seen.phone && labelled_phone(plain_line(raw)) { break }
+        if gap > 0 && seen.phone && labelled_phone(plain) { break }
         gap = 0
         at += 1
-        if (scan.phone && !seen.phone) || (scan.site && !seen.site) || (scan.mail && !seen.mail) || labelled_phone(plain_line(raw)) { scan.end = at }
+        if (scan.phone && !seen.phone) || (scan.site && !seen.site) || (scan.mail && !seen.mail) || labelled_phone(plain) { scan.end = at }
     }
     if scan.foreign || !scan.phone || !(scan.site || scan.mail) { return }
     if !owner.is_empty() && !scan.own {
@@ -347,7 +349,7 @@ priv fn owned_card(source: str, mut doc: Document, mail: u64, limit: u64, owner:
         let words = lower_s(plain)
         if i > mail && scan.phone && (layout_footer(raw) || (ends_byte(plain, '.') && short_field(plain,4) &&
             has_term(CONFIDENTIALITY_WORDS,words) && !notice_request(words) && !notice_contains(words,FIRSTPERSON,false))) { continue }
-        if !scan_row(raw,owner,mut scan) { return false }
+        if !scan_row(raw,plain,owner,mut scan) { return false }
         if i < mail && (personal_name(plain) || team_label(plain) || company(plain)) { named = true }
     }
     if !named || !scan.phone || scan.foreign { return false }

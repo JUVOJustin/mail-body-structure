@@ -50,9 +50,9 @@ priv fn same_mailbox(name: str, user: str) -> bool {
     let normalized = ""
     // Latin mailbox local parts commonly drop combining accents.
     for ch in lower.chars() {
+        if ch < 128 { normalized.push_char(ch); continue }
         let token = ""
         token.push_char(ch)
-        if token.len() == 1 { normalized.push_char(ch); continue }
         for group in ["aàáâãäå", "cç", "eèéêë", "iìíîï", "nñ", "oòóôõö", "uùúûü", "yýÿ"] {
             if group.contains(token) {
                 token = sub_str(group, 0, 1).trim()
