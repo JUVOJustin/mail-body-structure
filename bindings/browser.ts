@@ -4,6 +4,12 @@ if (!response.ok) {
   throw new Error(`Failed to load mail.wasm (HTTP ${response.status})`);
 }
 
-const compiled = await WebAssembly.compile(await response.arrayBuffer());
+const streams = response.headers
+  .get("content-type")
+  ?.startsWith("application/wasm");
+
+const compiled = await (streams
+  ? WebAssembly.compileStreaming(response)
+  : WebAssembly.compile(await response.arrayBuffer()));
 
 export const mailModule = () => compiled;

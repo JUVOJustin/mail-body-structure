@@ -459,8 +459,8 @@ const reorderBySimilarity = (binary, hotCount = 64, windowBytes = 30_000) => {
 
 export const prepareRelease = (input, output) => {
   const original = readFileSync(input);
-  binaryen.setOptimizeLevel(2);
-  binaryen.setShrinkLevel(2);
+  binaryen.setOptimizeLevel(3);
+  binaryen.setShrinkLevel(0);
   binaryen.setLowMemoryUnused(true);
   binaryen.setOneCallerInlineMaxSize(128);
   binaryen.clearPassesToSkip();

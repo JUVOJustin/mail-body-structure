@@ -40,7 +40,7 @@ execFileSync(
 );
 
 const staging = mkdtempSync(path.resolve(".build-"));
-const raw = path.join(staging, "mail-z.wasm");
+const raw = path.join(staging, "linked.wasm");
 const optimized = path.join(staging, "mail.wasm");
 
 try {
@@ -60,7 +60,7 @@ try {
       "--release",
       "--symbols",
       "--opt",
-      "z",
+      "2",
       "--lto",
       "full",
       "--emit",
