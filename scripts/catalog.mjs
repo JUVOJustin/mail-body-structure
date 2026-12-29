@@ -362,12 +362,11 @@ const wordTable = (name, values) => {
   const unique = [...new Set(values)].toSorted((a, b) =>
     Buffer.compare(Buffer.from(a), Buffer.from(b))
   );
+
   const encoded = unique.map((value) => Buffer.from(value));
   const sizes = encoded.map(({ length }) => Math.min(length, 63));
-
-  const pairs = encoded
-    .filter(({ length }) => length > 1)
-    .map(([first, second]) => (first * 29 + second) % 256);
+  const longer = encoded.filter(({ length }) => length > 1);
+  const pairs = longer.map(([first, second]) => (first * 29 + second) % 256);
 
   return `priv const ${name}: Words = Words { text: "|${unique.join("|").replaceAll('"', '\\"')}|", sizes: ${bitMask(sizes, 1)}, pairs: [${bitMask(pairs, 4).join(", ")}], sorted: true }`;
 };

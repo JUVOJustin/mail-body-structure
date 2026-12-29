@@ -2,7 +2,7 @@ namespace mail
 
 // Compact binary wire format for MailBodyDocument between Wasm and JS bindings.
 // Layout for Wasm -> JS:
-//   byte 0: status (0 = document, 1 = null, 2 = error message UTF-8)
+//   byte 0: status (0 = document, 1 = unsupported input format)
 //   for status 0:
 //     u32_le ops_len
 //     ops[ops_len]
@@ -20,7 +20,6 @@ namespace mail
 
 priv const WIRE_STATUS_DOC: u8 = 0
 priv const WIRE_STATUS_NULL: u8 = 1
-priv const WIRE_STATUS_ERR: u8 = 2
 
 priv const WIRE_END: u8 = 0
 priv const WIRE_TEXT: u8 = 1

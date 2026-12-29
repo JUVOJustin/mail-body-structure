@@ -547,6 +547,8 @@ Run `node scripts/hot.mjs` after a build to measure the list again when hot code
 
 ### Patterns
 
+`parseMailBody` receives its tree as a compact list of operations and one text pool instead of JSON. `pkg/mail/body_wire.blood` writes it and `bindings/body/wire.ts` reads it, so a change to one needs the same change in the other. `test/js/wire.test.ts` compares both with the JSON output. Section values are cut from the source text by their offsets.
+
 Words from the language catalogs in `lexicon/*.json` are compiled by `scripts/catalog.mjs` into packed lookup tables (`NOTICE_DATA`, closing indexes, and finite byte-slice matchers) in `pkg/mail/catalog.blood`. Matching runs directly in Blood without JavaScript `RegExp` compilation overhead, and `node scripts/catalog.mjs --check` ensures the generated tables remain in sync with the catalogs.
 
 A module must not have side effects: `package.json` says so, and bundlers then drop the parser from code that imports only `readMailDirectives`, `compactMailText`, `inspectMailLink` or `renderMailBody`.

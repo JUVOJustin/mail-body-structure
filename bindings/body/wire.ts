@@ -5,9 +5,9 @@ import type {
   SignatureEvidence,
 } from "../types.ts";
 
-const decoder = new TextDecoder();
+const decoder = new TextDecoder("utf-8", { ignoreBOM: true });
 
-export const BODY_TAGS = [
+const BODY_TAGS = [
   "",
   "p",
   "div",
@@ -60,7 +60,6 @@ const EVIDENCES: readonly SignatureEvidence[] = [
 
 const WIRE_STATUS_DOC = 0;
 const WIRE_STATUS_NULL = 1;
-const WIRE_STATUS_ERR = 2;
 
 const WIRE_END = 0;
 const WIRE_TEXT = 1;
@@ -70,11 +69,6 @@ const WIRE_ELEM_HREF = 4;
 const WIRE_ELEM_HREF_AUTO = 5;
 const WIRE_ELEM_ALIGN = 6;
 const WIRE_ELEM_SIG_EV = 7;
-
-export type BodyWireResult =
-  | { kind: "doc"; value: MailBodyDocument }
-  | { kind: "null" }
-  | { kind: "error"; message: string };
 
 const readVarint = (ops: Uint8Array, state: { pos: number }) => {
   let { pos } = state;
@@ -196,22 +190,12 @@ const readBodyDoc = (ops: Uint8Array, pool: Uint8Array) => {
   } satisfies MailBodyDocument;
 };
 
+/** Decode the compact body format; an unsupported input format yields nothing. */
 export const decodeBodyWire = (view: Uint8Array) => {
-  if (view.length === 0) {
-    throw new Error("Blood returned an empty body payload");
-  }
-
   const [status] = view;
 
   if (status === WIRE_STATUS_NULL) {
-    return { kind: "null" } satisfies BodyWireResult;
-  }
-
-  if (status === WIRE_STATUS_ERR) {
-    return {
-      kind: "error",
-      message: decoder.decode(view.subarray(1)),
-    } satisfies BodyWireResult;
+    return;
   }
 
   if (status !== WIRE_STATUS_DOC || view.length < 5) {
@@ -224,8 +208,5 @@ export const decodeBodyWire = (view: Uint8Array) => {
   const ops = view.subarray(5, 5 + opsLen);
   const pool = view.subarray(5 + opsLen);
 
-  return {
-    kind: "doc",
-    value: readBodyDoc(ops, pool),
-  } satisfies BodyWireResult;
+  return readBodyDoc(ops, pool);
 };

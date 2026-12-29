@@ -8,9 +8,9 @@ export { quoteMailBody, renderMailBody } from "./body/render.ts";
 export const parseMailBody = (value: string, options: MailBodyOptions) => {
   const output = callBinary(OP_PARSE_BODY_BIN, value, decodeBodyWire, options);
 
-  if (output.kind !== "doc") {
+  if (!output) {
     throw new TypeError("Unsupported mail body input format");
   }
 
-  return output.value;
+  return output;
 };
