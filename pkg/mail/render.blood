@@ -21,6 +21,7 @@ priv struct RenderTree {
     nodes: Vec<RenderNode> = []
     pos: u64 = 0
     format: str = ""
+    binary: bool = false
 }
 
 priv fn consume(data: [u8], mut tree: RenderTree, token: u8) -> bool {

@@ -1,0 +1,201 @@
+namespace mail
+
+// Compact binary wire format for MailBodyDocument between Wasm and JS bindings.
+// Layout for Wasm -> JS:
+//   byte 0: status (0 = document, 1 = null, 2 = error message UTF-8)
+//   for status 0:
+//     u32_le ops_len
+//     ops[ops_len]
+//     pool[...] (concatenated UTF-8 strings; lengths in ops are UTF-16 code units)
+//
+// Opcodes in ops:
+//   0 = END_ELEMENT
+//   1 = TEXT (varint u16_len)
+//   2 = ELEM_PLAIN (tag_id, [varint tag_u16_len if tag_id == 0])
+//   3 = ELEM_ATTR_JSON (tag_id, [custom tag], varint attr_json_u16_len)
+//   4 = ELEM_ATTR_HREF (tag_id, [custom tag], varint href_u16_len)
+//   5 = ELEM_ATTR_HREF_AUTO (tag_id, [custom tag], varint href_u16_len)
+//   6 = ELEM_ATTR_ALIGN (tag_id, [custom tag], align_id: 0=left, 1=center, 2=right)
+//   7 = ELEM_ATTR_SIG_EV (tag_id, [custom tag], ev_id: 0=layout, 1=position, 2=recurring, 3=sender)
+
+priv const WIRE_STATUS_DOC: u8 = 0
+priv const WIRE_STATUS_NULL: u8 = 1
+priv const WIRE_STATUS_ERR: u8 = 2
+
+priv const WIRE_END: u8 = 0
+priv const WIRE_TEXT: u8 = 1
+priv const WIRE_ELEM_PLAIN: u8 = 2
+priv const WIRE_ELEM_JSON: u8 = 3
+priv const WIRE_ELEM_HREF: u8 = 4
+priv const WIRE_ELEM_HREF_AUTO: u8 = 5
+priv const WIRE_ELEM_ALIGN: u8 = 6
+priv const WIRE_ELEM_SIG_EV: u8 = 7
+
+priv fn wire_tag_id(tag: str) -> u8 {
+    match tag {
+        "p" => 1
+        "div" => 2
+        "br" => 3
+        "hr" => 4
+        "blockquote" => 5
+        "signature" => 6
+        "history" => 7
+        "h1" => 8
+        "h2" => 9
+        "h3" => 10
+        "h4" => 11
+        "h5" => 12
+        "h6" => 13
+        "strong" => 14
+        "em" => 15
+        "s" => 16
+        "u" => 17
+        "ul" => 18
+        "ol" => 19
+        "li" => 20
+        "pre" => 21
+        "code" => 22
+        "a" => 23
+        "img" => 24
+        "table" => 25
+        "caption" => 26
+        "thead" => 27
+        "tbody" => 28
+        "tfoot" => 29
+        "tr" => 30
+        "th" => 31
+        "td" => 32
+        "sub" => 33
+        "sup" => 34
+        "meeting" => 35
+        "invitation" => 36
+        "rsvp" => 37
+        "reaction" => 38
+        _ => 0
+    }
+}
+
+priv fn wire_push_varint(mut buf: std.bytes.Bytes, value: u64) {
+    let n = value
+    while n >= 128 {
+        buf.push_byte(((n & 127) | 128).to_u8())
+        n = n >> 7
+    }
+    buf.push_byte(n.to_u8())
+}
+
+priv fn wire_utf16_len(s: str) -> u64 {
+    let n = s.len()
+    let units: u64 = 0
+    let i: u64 = 0
+    while i < n {
+        let b = s.byte(i)
+        if b < 128 {
+            units += 1
+            i += 1
+        } else if b < 224 {
+            units += 1
+            i += 2
+        } else if b < 240 {
+            units += 1
+            i += 3
+        } else {
+            units += 2
+            i += 4
+        }
+    }
+    units
+}
+
+priv fn wire_push_str(mut ops: std.bytes.Bytes, mut pool: std.bytes.Bytes, s: str) {
+    pool.push_str(s)
+    wire_push_varint(mut ops, wire_utf16_len(s))
+}
+
+priv fn wire_push_tag(mut ops: std.bytes.Bytes, mut pool: std.bytes.Bytes, tag: str) {
+    let id = wire_tag_id(tag)
+    ops.push_byte(id)
+    if id == 0 { wire_push_str(mut ops, mut pool, tag) }
+}
+
+priv fn wire_emit_element(mut ops: std.bytes.Bytes, mut pool: std.bytes.Bytes, tag: str, a: str) {
+    if a.is_empty() {
+        ops.push_byte(WIRE_ELEM_PLAIN)
+        wire_push_tag(mut ops, mut pool, tag)
+        return
+    }
+    if a.len() >= 11 && starts_bytes(a, "{\"href\":\"") {
+        let j: u64 = 9
+        let plain = true
+        while j < a.len() {
+            let c = a.byte(j)
+            if c == 92 { plain = false; break }
+            if c == 34 { break }
+            j += 1
+        }
+        if plain && j < a.len() {
+            if j + 2 == a.len() && a.byte(j + 1) == '}' {
+                ops.push_byte(WIRE_ELEM_HREF)
+                wire_push_tag(mut ops, mut pool, tag)
+                wire_push_str(mut ops, mut pool, sub_str(a, 9, j))
+                return
+            }
+            if j + 18 == a.len() && eq_bytes(a[j + 1..a.len()], ",\"autoLink\":true}") {
+                ops.push_byte(WIRE_ELEM_HREF_AUTO)
+                wire_push_tag(mut ops, mut pool, tag)
+                wire_push_str(mut ops, mut pool, sub_str(a, 9, j))
+                return
+            }
+        }
+    }
+    if a.len() >= 16 && a.len() <= 18 && starts_bytes(a, "{\"align\":\"") {
+        let align_id: u8 = if eq_bytes(a, "{\"align\":\"left\"}") { 0 }
+            else if eq_bytes(a, "{\"align\":\"center\"}") { 1 }
+            else if eq_bytes(a, "{\"align\":\"right\"}") { 2 }
+            else { 255 }
+        if align_id != 255 {
+            ops.push_byte(WIRE_ELEM_ALIGN)
+            wire_push_tag(mut ops, mut pool, tag)
+            ops.push_byte(align_id)
+            return
+        }
+    }
+    if a.len() >= 30 && a.len() <= 33 && starts_bytes(a, "{\"signatureEvidence\":\"") {
+        let ev_id: u8 = if eq_bytes(a, "{\"signatureEvidence\":\"layout\"}") { 0 }
+            else if eq_bytes(a, "{\"signatureEvidence\":\"position\"}") { 1 }
+            else if eq_bytes(a, "{\"signatureEvidence\":\"recurring\"}") { 2 }
+            else if eq_bytes(a, "{\"signatureEvidence\":\"sender\"}") { 3 }
+            else { 255 }
+        if ev_id != 255 {
+            ops.push_byte(WIRE_ELEM_SIG_EV)
+            wire_push_tag(mut ops, mut pool, tag)
+            ops.push_byte(ev_id)
+            return
+        }
+    }
+    ops.push_byte(WIRE_ELEM_JSON)
+    wire_push_tag(mut ops, mut pool, tag)
+    wire_push_str(mut ops, mut pool, a)
+}
+
+priv fn write_nodes_bin(nodes: [RenderNode], mut out: std.bytes.Bytes) {
+    let ops = std.bytes.Bytes.with_capacity(nodes.len() * 4)
+    let pool = std.bytes.Bytes.with_capacity(nodes.len() * 16)
+    let level: u64 = 1
+    for i in 1..nodes.len() {
+        let n = nodes[i]
+        while level > n.depth { ops.push_byte(WIRE_END); level -= 1 }
+        if n.text {
+            ops.push_byte(WIRE_TEXT)
+            wire_push_str(mut ops, mut pool, n.value)
+            continue
+        }
+        wire_emit_element(mut ops, mut pool, n.tag, n.attributes)
+        level += 1
+    }
+    while level > 1 { ops.push_byte(WIRE_END); level -= 1 }
+    out.push_byte(WIRE_STATUS_DOC)
+    out.push_u32_le(ops.len().to_u32())
+    out.push_bytes(ops.view_of())
+    out.push_bytes(pool.view_of())
+}

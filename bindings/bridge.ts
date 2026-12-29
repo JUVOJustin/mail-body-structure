@@ -36,6 +36,14 @@ export interface MailWasmTransport {
   (kind: number, source: string, options: string, index?: PackedIndex): string;
   /** Decode a serialized thread once, for any number of later calls. */
   pack: (thread: string) => PackedIndex;
+  /** Invoke Wasm and decode the response bytes directly from linear memory. */
+  decode: <T>(
+    kind: number,
+    source: string,
+    options: string,
+    read: (view: Uint8Array) => T,
+    index?: PackedIndex
+  ) => T;
 }
 
 const encoder = new TextEncoder();
@@ -46,6 +54,7 @@ const OP_THREAD_INDEX = 65_537;
 const OP_OBJECT_DOCUMENT = 65_539;
 const OP_OBJECT_DOCUMENT_LEAN = 65_540;
 export const OP_HTML_PARSE_LEAN = 65_541;
+export const OP_PARSE_BODY_BIN = 65_542;
 
 const extractExports = (exports: WebAssembly.Exports) =>
   // SAFETY: Blood's Wasm cdylib always exports memory, blood_alloc, blood_free, and mail_parse.
@@ -65,8 +74,7 @@ export const createWasmTransport = (
     throw new Error("Unexpected Blood module imports");
   }
 
-  let packing = false;
-  let packed: Uint8Array | undefined;
+  let receiver: ((view: Uint8Array) => void) | undefined;
   let response: string | undefined;
   let pointer = 0;
   let capacity = 0;
@@ -83,8 +91,8 @@ export const createWasmTransport = (
 
           const view = new Uint8Array(exports.memory.buffer, offset, size);
 
-          if (packing) {
-            packed = Uint8Array.from(view);
+          if (receiver) {
+            receiver(view);
           } else {
             response = decoder.decode(view);
           }
@@ -104,7 +112,7 @@ export const createWasmTransport = (
   const markDead = () => {
     api = undefined;
     response = undefined;
-    packed = undefined;
+    receiver = undefined;
     pointer = 0;
     capacity = 0;
     bytes = undefined;
@@ -294,17 +302,47 @@ export const createWasmTransport = (
     return result;
   };
 
+  const decode = <T>(
+    kind: number,
+    source: string,
+    options: string,
+    read: (view: Uint8Array) => T,
+    index?: PackedIndex
+  ) => {
+    let received = false;
+    let result: T | undefined;
+    const previous = receiver;
+    receiver = (view) => {
+      result = read(view);
+      received = true;
+    };
+
+    try {
+      run(kind, source, options, index);
+    } finally {
+      receiver = previous;
+    }
+
+    if (!received) {
+      throw new Error("Blood rejected the call");
+    }
+
+    // SAFETY: received guarantees result was assigned by read(view).
+    return result as T;
+  };
+
   const pack = (thread: string) => {
-    packing = true;
+    let result: Uint8Array | undefined;
+    const previous = receiver;
+    receiver = (view) => {
+      result = Uint8Array.from(view);
+    };
 
     try {
       run(OP_THREAD_INDEX, "", thread);
     } finally {
-      packing = false;
+      receiver = previous;
     }
-
-    const result = packed;
-    packed = undefined;
 
     if (!result) {
       throw new Error("Blood rejected the thread");
@@ -316,7 +354,7 @@ export const createWasmTransport = (
     } satisfies PackedIndex;
   };
 
-  return Object.assign(invoke, { pack }) satisfies MailWasmTransport;
+  return Object.assign(invoke, { decode, pack }) satisfies MailWasmTransport;
 };
 
 let shared: MailWasmTransport | undefined;
@@ -508,11 +546,7 @@ const serializeThread = ({
 export const callRaw = (kind: number, source: string, rawOptions: string) =>
   sharedTransport()(kind, source, rawOptions);
 
-export const callJson = <T, O = object>(
-  kind: number,
-  source: string,
-  options?: O
-) => {
+const prepareOptions = <O = object>(options?: O) => {
   let json = "{}";
   let index: PackedIndex | undefined;
 
@@ -525,6 +559,26 @@ export const callJson = <T, O = object>(
     json = JSON.stringify(options);
   }
 
+  return { index, json };
+};
+
+export const callBinary = <T, O = object>(
+  kind: number,
+  source: string,
+  read: (view: Uint8Array) => T,
+  options?: O
+) => {
+  const { index, json } = prepareOptions(options);
+
+  return sharedTransport().decode(kind, source, json, read, index);
+};
+
+export const callJson = <T, O = object>(
+  kind: number,
+  source: string,
+  options?: O
+) => {
+  const { index, json } = prepareOptions(options);
   const raw = sharedTransport()(kind, source, json, index);
 
   // SAFETY: Blood's Wasm dispatcher returns JSON matching the operation's schema.

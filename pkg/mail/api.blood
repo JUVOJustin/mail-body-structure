@@ -5,6 +5,7 @@ pub const OP_THREAD_INDEX: u32 = 65537
 pub const OP_OBJECT_DOCUMENT: u32 = 65539
 pub const OP_OBJECT_DOCUMENT_LEAN: u32 = 65540
 pub const OP_HTML_PARSE_LEAN: u32 = 65541
+pub const OP_PARSE_BODY_BIN: u32 = 65542
 
 priv fn render_html(source: str, options: Options, mut out: std.bytes.Bytes, values: bool = true) {
     let p = project_html(source, options.json)
@@ -45,7 +46,7 @@ pub fn dispatch(kind: u32, source: str, options: [u8], index: [u8], mut out: std
     else if kind == 9 { rich_body(source, input, mut out) }
     else if kind == 10 { rich_html(source, input, mut out) }
     else if kind == 5 { markdown_body(source, input, mut out) }
-    else if kind == 14 { rich_input(source, input, mut out) }
+    else if kind == 14 || kind == OP_PARSE_BODY_BIN { rich_input(source, input, mut out, kind == OP_PARSE_BODY_BIN) }
     else if kind == 15 { html_helper(source, input, mut out) }
     else if kind == 16 { mention_api(source, options, mut out) }
     else if kind == 18 { convert_mail(source, input, mut out) }

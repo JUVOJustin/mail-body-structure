@@ -2,16 +2,28 @@ namespace mail
 
 // `options.format` selects the parser. The host raises the public TypeError
 // when the format is unknown.
-priv fn rich_input(source: str, options: Options, mut out: std.bytes.Bytes) {
-    match std.json.Cursor.new(options.json).str_or("format", "") ?? "" {
-        "text" => rich_body(source, options, mut out)
-        "html" => rich_html(source, options, mut out)
-        "markdown" => markdown_body(source, options, mut out)
-        "mail-markdown" => {
-            let r = Rich {}
-            mail_markdown_body(source, options, mut r, mut out)
+priv fn rich_input(source: str, options: Options, mut out: std.bytes.Bytes, binary: bool = false) {
+    let format = std.json.Cursor.new(options.json).str_or("format", "") ?? ""
+    if !binary {
+        match format {
+            "text" => rich_body(source, options, mut out)
+            "html" => rich_html(source, options, mut out)
+            "markdown" => markdown_body(source, options, mut out)
+            "mail-markdown" => {
+                let r = Rich {}
+                mail_markdown_body(source, options, mut r, mut out)
+            }
+            _ => out.push_bytes("null")
         }
-        _ => out.push_bytes("null")
+        return
+    }
+    let r = Rich { tree: RenderTree { binary: true } }
+    match format {
+        "text" => import_mail_text(source, options, mut r, mut out)
+        "html" => import_mail_html(source, options, mut r, mut out)
+        "markdown" => markdown_events(source, options, mut r, mut out)
+        "mail-markdown" => mail_markdown_body(source, options, mut r, mut out)
+        _ => out.push_byte(WIRE_STATUS_NULL)
     }
 }
 

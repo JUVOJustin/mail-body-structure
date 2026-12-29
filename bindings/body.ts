@@ -1,15 +1,16 @@
-import { callJson } from "./bridge.ts";
-import type { MailBodyDocument, MailBodyOptions } from "./types.ts";
+import { decodeBodyWire } from "./body/wire.ts";
+import { callBinary, OP_PARSE_BODY_BIN } from "./bridge.ts";
+import type { MailBodyOptions } from "./types.ts";
 
 export { quoteMailBody, renderMailBody } from "./body/render.ts";
 
 /** Parse a body of the given format; content nested deeper than the renderer allows continues at that level. */
 export const parseMailBody = (value: string, options: MailBodyOptions) => {
-  const output = callJson<MailBodyDocument | null>(14, value, options);
+  const output = callBinary(OP_PARSE_BODY_BIN, value, decodeBodyWire, options);
 
-  if (output === null) {
+  if (output.kind !== "doc") {
     throw new TypeError("Unsupported mail body input format");
   }
 
-  return output;
+  return output.value;
 };
