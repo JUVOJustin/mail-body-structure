@@ -73,6 +73,27 @@ priv fn passcode_row(text: str) -> str {
     code.to_owned()
 }
 
+// Some clients put a label and its value in rows of their own.
+priv fn joined_row(page: EventPage, i: u64) -> Option<str> {
+    if i+1 >= page.rows.len() || page.rows[i+1].zone != page.rows[i].zone || page.rows[i+1].rule { return .None }
+    let next = page.rows[i+1].text
+    if !ends_byte(page.rows[i].text, ':') || page.rows[i].text.len() > 60 || next.len() > 64 || labelled(next) is .Some(_) || ends_byte(next, ':') { return .None }
+    .Some("${page.rows[i].text} $next")
+}
+
+// The service's own frame: a long rule, its name, the join row, a long rule.
+priv fn framed_meeting(page: EventPage, anchor: u64, provider: str) -> bool {
+    let named = false
+    let i = anchor
+    while i > 0 && anchor-i < 4 {
+        i -= 1
+        if page.rows[i].zone != page.rows[anchor].zone { return false }
+        if page.rows[i].rule { return named && page.rows[i].text.len() >= 60 }
+        if provider_name(provider, lower_s(page.rows[i].text)) { named = true }
+    }
+    false
+}
+
 priv fn meeting_down(page: EventPage, anchor: u64, mut facts: MeetingFacts, mut span: EventSpan) -> bool {
     let zone = page.rows[anchor].zone
     let provider = facts.provider.clone()
@@ -82,21 +103,36 @@ priv fn meeting_down(page: EventPage, anchor: u64, mut facts: MeetingFacts, mut 
     let weak: u64 = 0
     span.first = anchor
     span.last = anchor
+    let skip: u64 = 0
     for i in anchor..std.num.min(page.rows.len(), anchor+80) {
-        let text = page.rows[i].text
+        if i < skip { continue }
+        let text = page.rows[i].text.clone()
         if page.rows[i].zone != zone || page.rows[i].literal || row_foreign(page, i, provider) || row_other(page, i, key) || wordy_row(text) { break }
         let joins = row_links(page, i, JOINS, provider)
         if page.rows[i].rule {
             if text.len() < 60 { continue }
-            if !proof { return false }
+            if !proof && !framed_meeting(page, span.first, provider) { return false }
+            proof = true
             span.last = i
             break
+        }
+        let next = i+1
+        let last = i
+        if joined_row(page, i) is .Some(both) {
+            let number_row = row_number(both)
+            if (number > 0 && number == i && !passcode_row(both).is_empty()) ||
+                (!number_row.is_empty() && (facts.id.is_empty() || eq_bytes(number_row, facts.id))) {
+                text = both
+                last = i+1
+                next = i+2
+                skip = next
+            }
         }
         let strong = row_links(page, i, HELPS, provider) || meet_fence(text) || dial_row(text) ||
             holds_number(text, facts.id)
         let found = row_number(text)
-        if facts.id.is_empty() && !found.is_empty() { facts.id = found; number = i+1; span.last = i; weak = 0; continue }
-        if !found.is_empty() && eq_bytes(found, facts.id) { number = i+1 }
+        if facts.id.is_empty() && !found.is_empty() { facts.id = found; number = next; span.last = last; weak = 0; continue }
+        if !found.is_empty() && eq_bytes(found, facts.id) { number = next }
         else if number > 0 && number == i {
             let code = passcode_row(text)
             if !code.is_empty() { if facts.passcode.is_empty() { facts.passcode = code }; strong = true }
@@ -106,11 +142,11 @@ priv fn meeting_down(page: EventPage, anchor: u64, mut facts: MeetingFacts, mut 
             strong = true
             if facts.pin.is_empty() && !eq_bytes(pin, facts.id) { facts.pin = pin }
         }
-        if strong { proof = true; span.last = i; weak = 0; continue }
+        if strong { proof = true; span.last = last; weak = 0; continue }
         if joins {
             // The generated block may repeat an address that the author sent above.
             if !proof && number == 0 { span.first = i }
-            span.last = i
+            span.last = last
             weak = 0
             continue
         }
@@ -152,7 +188,7 @@ priv fn meeting_up(page: EventPage, floor: u64, mut facts: MeetingFacts, mut spa
         }
         if labelled(text) is .Some(_) { continue }
         weak += 1
-        if closed || ends_byte(text, '.') || weak > 3 || text.len() > 100 { break }
+        if closed || ends_byte(text, '.') || weak > 3 || text.len() > 160 { break }
     }
     if !intro || !eq_bytes(facts.provider, "zoom") { return }
     // The generated text names the topic first and the time second.

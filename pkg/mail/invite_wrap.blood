@@ -34,14 +34,26 @@ priv fn event_parent(tag: str) -> bool {
     match tag { "" | "div" | "td" | "th" | "li" | "blockquote" | "history" => true, _ => false }
 }
 
+// Short rows above the region in the same table, such as its heading.
+priv fn heading_rows(page: EventPage, span: EventSpan, table: u64) -> u64 {
+    let i = span.first
+    while i > 0 && page.rows[i-1].last > table {
+        i -= 1
+        if span.first-i > 3 || page.rows[i].text.len() > 100 || page.rows[i].links < page.rows[i].links_end || page.rows[i].first < table { return span.first }
+    }
+    i
+}
+
 // Widen one edge to a table or list that has nothing else to show.
 priv fn span_edge(nodes: [RenderNode], page: EventPage, mut span: EventSpan, at: u64) -> bool {
     let i = at
     while i > span.base {
         if whole_tag(nodes[i].tag) {
+            let tag = nodes[i].tag
+            if eq_bytes(tag, "table") || eq_bytes(tag, "tbody") || eq_bytes(tag, "tr") { span.first = heading_rows(page, span, i) }
             if span.first > 0 && page.rows[span.first-1].last > i { return false }
             if span.last+1 < page.rows.len() && page.rows[span.last+1].first < nodes[i].end { return false }
-            span.from = std.num.min(span.from, i+1)
+            span.from = std.num.min(span.from, std.num.min(page.rows[span.first].first, i+1))
             span.until = std.num.max(span.until, nodes[i].end)
         }
         i = page.parents[i]

@@ -750,5 +750,102 @@
   "source": "[like] Tom reacted to your message: he likes the plan.",
   "elements": [],
   "outside": "[like] Tom reacted to your message: he likes the plan."
+ },
+ {
+  "name": "original: the nested tables of a Webex invitation",
+  "format": "html",
+  "source": "<p>See the attached agenda.</p><table><tr><td><table><tr><td><b>Mara Beispiel is inviting you to a scheduled Webex meeting.</b></td></tr></table><table><tr><td>Occurs every day effective Wednesday, March 3, 2027 until Friday, March 5, 2027 from 10:00 AM to 11:00 AM, (UTC+01:00) Berlin</td></tr><tr><td>10:00 AM | (UTC+01:00) Berlin | 1 hr</td></tr></table><table><tr><td><a href=\"https://firma.webex.com/firma/j.php?MTID=m01\">Join meeting</a></td></tr></table><table><tr><td><b>More ways to join:</b></td></tr><tr><td><table><tr><td><b>Join from the meeting link</b></td></tr><tr><td><a href=\"https://firma.webex.com/firma/j.php?MTID=m01\">https://firma.webex.com/firma/j.php?MTID=m01</a></td></tr></table><table><tr><td><b>Join by meeting number</b></td></tr><tr><td>Meeting number (access code): 2300 000 0001</td></tr><tr><td>Meeting password: Synth3tic</td></tr></table><table><tr><td><b>Join by phone</b></td></tr><tr><td>+1-555-010-0104 United States Toll</td></tr><tr><td><a href=\"https://firma.webex.com/firma/globalcallin.php?MTID=m02\">Global call-in numbers</a></td></tr></table><table><tr><td>Need help? Go to <a href=\"https://help.webex.com\">https://help.webex.com</a></td></tr></table></td></tr></table></td></tr></table>",
+  "elements": [
+   {
+    "tag": "meeting",
+    "provider": "webex",
+    "url": "https://firma.webex.com/firma/j.php?MTID=m01",
+    "meetingId": "23000000001",
+    "passcode": "Synth3tic",
+    "phone": "+1-555-010-0104"
+   }
+  ],
+  "outside": "See the attached agenda. ¦"
+ },
+ {
+  "name": "invariant: a table keeps the short heading above the Webex address",
+  "format": "html",
+  "source": "<table><tr><td>Reach us online</td></tr><tr><td><a href=\"https://firma.webex.com/firma/j.php?MTID=m01\">Join</a></td></tr><tr><td>Meeting number: 2300 000 0001</td></tr><tr><td>Password: Synth3tic</td></tr></table>",
+  "elements": [
+   {
+    "tag": "meeting",
+    "provider": "webex",
+    "url": "https://firma.webex.com/firma/j.php?MTID=m01",
+    "meetingId": "23000000001",
+    "passcode": "Synth3tic"
+   }
+  ],
+  "outside": "¦"
+ },
+ {
+  "name": "counterexample: a table with a long authored row above the address is not divided",
+  "format": "html",
+  "source": "<table><tr><td>Please read the notes of the last review before we meet, since we will decide about the new pumps and their delivery dates.</td></tr><tr><td><a href=\"https://firma.webex.com/firma/j.php?MTID=m01\">Join</a></td></tr><tr><td>Meeting number: 2300 000 0001</td></tr><tr><td>Password: Synth3tic</td></tr></table>",
+  "elements": [],
+  "outside": "Please read the notes of the last review before we meet, since we will decide about the new pumps and their delivery dates. Join Meeting number: 2300 000 0001 Password: Synth3tic"
+ },
+ {
+  "name": "original: Teams rows with label and value on lines of their own",
+  "format": "text",
+  "source": "Dear all,\n\n________________________________________________________________________________\n\nMicrosoft Teams meeting\n\nJoin:\nhttps://teams.microsoft.com/meet/20000000000001?p=SyntheticToken01\n\nMeeting ID:\n200 000 000 000 01\n\nPasscode:\nAb1Cd2Ef\n\nNeed\nhelp? |\nSystem reference\n\nDial in by phone\n+1 555-010-0100,,,,100200300#\nUnited States, Springfield\nPhone conference ID:\n100 200 300#\n\n________________________________________________________________________________\n\nBring the figures.",
+  "elements": [
+   {
+    "tag": "meeting",
+    "provider": "microsoft-teams",
+    "url": "https://teams.microsoft.com/meet/20000000000001?p=SyntheticToken01",
+    "meetingId": "20000000000001",
+    "passcode": "Ab1Cd2Ef",
+    "phone": "+1 555-010-0100",
+    "phonePin": "100200300"
+   }
+  ],
+  "outside": "Dear all, ¦Bring the figures."
+ },
+ {
+  "name": "invariant: label and value in separate cells",
+  "format": "html",
+  "source": "<table><tr><td>Join:</td><td><a href=\"https://teams.microsoft.com/meet/20000000000001?p=SyntheticToken01\">Teams</a></td></tr><tr><td>Besprechungs-ID:</td><td>200 000 000 000 01</td></tr><tr><td>Kennung:</td><td>Ab1Cd2Ef</td></tr></table>",
+  "elements": [
+   {
+    "tag": "meeting",
+    "provider": "microsoft-teams",
+    "url": "https://teams.microsoft.com/meet/20000000000001?p=SyntheticToken01",
+    "meetingId": "20000000000001",
+    "passcode": "Ab1Cd2Ef"
+   }
+  ],
+  "outside": "¦"
+ },
+ {
+  "name": "counterexample: another number below the label is not the meeting",
+  "format": "text",
+  "source": "Join:\nhttps://teams.microsoft.com/meet/20000000000001?p=SyntheticToken01\nOrder number:\n4711 0815",
+  "elements": [],
+  "outside": "Join: https://teams.microsoft.com/meet/20000000000001?p=SyntheticToken01 Order number: 4711 0815"
+ },
+ {
+  "name": "original: a framed Teams block with nothing but its address",
+  "format": "html",
+  "source": "<p>Passt euch 12 Uhr?</p><div>________________________________________________________________________________</div><div><div>Microsoft Teams-Besprechung</div><div>Nehmen Sie an der Besprechung teil</div><a href=\"https://teams.microsoft.com/l/meetup-join/19%3ameeting_U1lOVEhFVElD%40thread.v2/0?context=%7b%7d\">Klicken Sie hier, um an der Besprechung teilzunehmen</a></div><div>________________________________________________________________________________</div><p>Mara</p>",
+  "elements": [
+   {
+    "tag": "meeting",
+    "provider": "microsoft-teams",
+    "url": "https://teams.microsoft.com/l/meetup-join/19%3ameeting_U1lOVEhFVElD%40thread.v2/0?context=%7b%7d"
+   }
+  ],
+  "outside": "Passt euch 12 Uhr? ¦Mara"
+ },
+ {
+  "name": "counterexample: rules around an author's link name no service",
+  "format": "html",
+  "source": "<div>________________________________________________________________________________</div><p>Der Link von gestern: <a href=\"https://teams.microsoft.com/l/meetup-join/19%3ameeting_U1lOVEhFVElD%40thread.v2/0?context=%7b%7d\">hier</a></p><div>________________________________________________________________________________</div>",
+  "elements": [],
+  "outside": "________________________________________________________________________________ Der Link von gestern: hier ________________________________________________________________________________"
  }
 ]

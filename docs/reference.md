@@ -409,12 +409,12 @@ An attribute is missing if the mail does not contain the fact. `startDate` and `
 
 What decides:
 
-- **A meeting** needs a join address, recognized by host and path, and a second fact of the same service beside it: the number of the address repeated in a row, an identification row followed by a password row, digits to dial such as `,,800000#`, a help or dial-in page of the service, or the frame Google writes around its section. Microsoft Safe Links and Google's redirect are unwrapped. Permanent rooms, booking pages and help pages alone are links. A question or a sentence with a join address stays a sentence.
+- **A meeting** needs a join address, recognized by host and path, and a second fact of the same service beside it: the number of the address repeated in a row, an identification row followed by a password row, digits to dial such as `,,800000#`, a help or dial-in page of the service, the frame Google writes around its section, or the two long rules and the name around a Teams block. Microsoft Safe Links and Google's redirect are unwrapped. Permanent rooms, booking pages and help pages alone are links. A question or a sentence with a join address stays a sentence.
 - **An invitation** needs the answer addresses of one event, or Google's description of the event in the markup, or its footer together with an event address. `status` comes from that description, otherwise from the sentence above the event.
 - **The Exchange banner** needs a row with a label and a date above the line `*~*~*~*~*~*~*~*~*~*`.
 - **An answer** needs Google's template and the sentence that announces it. The same sentence typed by a person changes nothing.
 - **A reaction** is a mail that has only an emoji or a reaction picture and the generated sentence before the history.
-- Quoted mails are searched as well. Their elements stay inside the quotation. A table or list is never divided: if a meeting shares it with other text, no element is made.
+- Quoted mails are searched as well. Their elements stay inside the quotation. A table or list is never divided: up to three short rows above the address, such as a heading, join the element. If the meeting shares the table with other text, no element is made.
 
 Known limits:
 
