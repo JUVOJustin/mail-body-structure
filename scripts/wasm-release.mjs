@@ -14,11 +14,8 @@ const features =
   binaryen.Features.NontrappingFPToInt +
   binaryen.Features.SignExt;
 
-const deadMdCtor =
-  /^blood\$md_md\.(?:Renderer\.(?:ansi|html)|HtmlStream\.|to_ansi|to_html)/u;
-
-const deadMdRenderer =
-  /^(?:blood\$ansi_|blood\$md_md\.(?:ans_|feed_ansi_line|replay_ansi_|emit_top_para_ansi|htm_|html_raw|html_url|html_title|html_auto|rh_|code_language|emit_alt_token|emit_plain_bytes))/u;
+const mdRenderer =
+  /^(?:blood\$ansi_|blood\$md_md\.(?:Renderer\.|HtmlStream\.|to_ansi|to_html|ans_|htm_|rh_))/u;
 
 const compactTraps = (module) => {
   const recorder = module.getFunction(".L__blood_wasm_record_trap_id");
@@ -41,46 +38,12 @@ const compactTraps = (module) => {
   }
 };
 
-const pruneUnreachableMdRenderers = (module) => {
+const refuseMdRenderers = (module) => {
   const count = module.getNumFunctions();
-  let hasDrainBlocks = false;
-  const targets = [];
 
   for (let i = 0; i < count; i += 1) {
-    const fn = module.getFunctionByIndex(i);
-    const { name } = binaryen.getFunctionInfo(fn);
-
-    if (name.startsWith("blood$md_md.drain_blocks$")) {
-      hasDrainBlocks = true;
-    }
-
-    assert.ok(
-      !deadMdCtor.test(name),
-      `Unexpected md HTML/ANSI constructor reachable: ${name}`
-    );
-
-    if (deadMdRenderer.test(name)) {
-      targets.push({ fn, name });
-    }
-  }
-
-  if (!hasDrainBlocks) {
-    assert.equal(
-      targets.length,
-      0,
-      "Found md renderer functions without md.drain_blocks"
-    );
-
-    return;
-  }
-
-  assert.ok(
-    targets.length > 0,
-    "Expected unreachable md ANSI/HTML renderer functions when md is linked"
-  );
-
-  for (const { fn } of targets) {
-    binaryen.Function.setBody(fn, module.unreachable());
+    const { name } = binaryen.getFunctionInfo(module.getFunctionByIndex(i));
+    assert.ok(!mdRenderer.test(name), `Unused md renderer linked: ${name}`);
   }
 };
 
@@ -510,7 +473,7 @@ export const prepareRelease = (input, output) => {
 
   try {
     compactTraps(module);
-    pruneUnreachableMdRenderers(module);
+    refuseMdRenderers(module);
     module.runPasses([
       "simplify-locals",
       "dae",
