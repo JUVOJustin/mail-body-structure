@@ -537,6 +537,8 @@ pnpm test
 
 `node scripts/benchmark-startup.mjs <dist> [<other dist>] [rounds]` measures loading, the first and second analysis, 120 more mails, HTML mail and reading stored directives. Every sample runs in a fresh process and the builds take turns, so compare a build of the base commit with your own.
 
+`node scripts/benchmark-body.mjs <baseline dist> <candidate dist> [workload]` first runs every text of the fixtures through both builds and lists differing output, then compares parsing, quoting and rendering on generated mails. The builds take turns, so read the paired difference.
+
 ### Patterns
 
 Words from the language catalogs in `lexicon/*.json` are compiled by `scripts/catalog.mjs` into packed lookup tables (`NOTICE_DATA`, closing indexes, and finite byte-slice matchers) in `pkg/mail/catalog.blood`. Matching runs directly in Blood without JavaScript `RegExp` compilation overhead, and `node scripts/catalog.mjs --check` ensures the generated tables remain in sync with the catalogs.
