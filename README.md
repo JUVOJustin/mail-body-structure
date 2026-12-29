@@ -8,7 +8,8 @@ Find what someone wrote in an email. Quote it in a reply, with the old signature
 - **Keep formatting** such as bold, italic, lists, links, inline images and tables.
 - **Flag misleading links** when a visible web address points to another host. Keep the link by default or remove its target.
 - **Find @mentions** in Gmail, Outlook and Zammad messages.
-- **Convert a body** from plain text, HTML or Markdown into a JSON-compatible AST, then render to HTML, plain text or extensible Markdown.
+- **Convert a body** from plain text, HTML or Markdown into a JSON-compatible AST, then render it to HTML, plain text or Markdown.
+- **Store a body as readable text** with `mail-markdown`, which marks signatures, history and every other element and reads back without loss.
 - **Mark the sections in the text** for a display or a model prompt, and strip the marks again.
 
 ```sh
@@ -24,12 +25,9 @@ import { parseMailBody } from "mail-body-structure/body";
 inspectMailLink("shop.example", "https://other.example/");
 // { reason: "host-mismatch", displayedHost: "shop.example", targetHost: "other.example" }
 
-const input = {
-  format: "html",
-  value: '<a href="https://other.example/">shop.example</a>',
-} as const;
-parseMailBody(input); // The link keeps href and gains attributes.linkWarning.
-parseMailBody(input, { suspiciousLinks: "remove" }); // Keep the label without href.
+const html = '<a href="https://other.example/">shop.example</a>';
+parseMailBody(html, { format: "html" }); // The link keeps href and gains attributes.linkWarning.
+parseMailBody(html, { format: "html", suspiciousLinks: "remove" }); // Keep the label without href.
 ```
 
 Link warnings work offline. A different host can also mean legitimate tracking or mail protection.
@@ -53,7 +51,13 @@ const newText = children
 
 ## Quote a message
 
-Use the `/body` entry point to parse a message, select the text to quote and render a reply. The parser runs in a single zero-dependency WebAssembly module compiled from Blood (`mail-body-structure/mail.wasm`), loaded automatically for Cloudflare Workers (`workerd`), Node.js, and browsers. Focused subpaths (`mail-body-structure/body/text`, `mail-body-structure/body/html`, `mail-body-structure/body/markdown`) remain available and export `quoteMailBody` and `renderMailBody`.
+Use the `/body` entry point to parse a message, select the text to quote and render a reply. The parser runs in a single zero-dependency WebAssembly module compiled from Blood (`mail-body-structure/mail.wasm`), loaded automatically for Cloudflare Workers (`workerd`), Node.js, and browsers.
+
+| Function | Purpose |
+| --- | --- |
+| `parseMailBody(value, { format })` | Read `html`, `text`, `markdown` or `mail-markdown` into a tree of elements. |
+| `quoteMailBody(document)` | Put the tree into a quotation for a reply. |
+| `renderMailBody(document, { format })` | Write the tree in any of the four formats, `html` by default. |
 
 ```ts
 import {
@@ -62,10 +66,7 @@ import {
   renderMailBody,
 } from "mail-body-structure/body";
 
-const mail = parseMailBody({
-  format: "text",
-  value: "Approved.\n-- \nHarbor desk",
-});
+const mail = parseMailBody("Approved.\n-- \nHarbor desk", { format: "text" });
 const quote = quoteMailBody(mail);
 
 renderMailBody(quote); // <blockquote type="cite"><p>Approved.</p></blockquote>
@@ -73,14 +74,20 @@ renderMailBody(quote, { format: "text" }); // "> Approved."
 renderMailBody(quote, { format: "markdown" }); // "> Approved."
 ```
 
-`renderMailBody` also accepts `renderElement(element, { format, renderChildren, renderDefault })` to customize how any AST element (such as sized images, mentions, links or signatures) renders into HTML, plain text or custom Markdown.
+A reply omits recognized signatures; `includeSignatures: true` keeps them. `includeHistory: false` leaves out the earlier mails. A passage that the author quoted always stays.
 
-Both parsers accept an optional context as their second argument:
+The options of `parseMailBody` also hold what you know about the message:
 
 ```ts
-const context = { from: "robin@example.org", thread: threads.get(messageId) };
-const document = parseMailBody({ format: "html", value: html }, context);
+const document = parseMailBody(html, {
+  format: "html",
+  from: "robin@example.org",
+  subject: "FW: Plan",
+  thread: threads.get(messageId),
+});
 ```
+
+`subject` tells a forward from a reply in Outlook mail, where both have the same markup.
 
 Use `from` on its own for a single message. For a conversation, build `threads` once with `createMailThreads(messages)` and use its entries for all messages, in chronological order and with the `from` mailbox of each message. If you pass a `structure` when you parse a message, also pass it on that message to `createMailThreads`. Otherwise a row that client markup hid in an earlier message can count as shown, and the layout pass hides it. Without a thread, the layout pass hides nothing. A card matched only by mailbox carries `signatureEvidence: "sender"` and stays in the default reply quote.
 
@@ -191,36 +198,60 @@ parseEmailBody(plainAlternative, { structure: stored });
 
 The structure is a small JSON value with line ranges and the client marker behind each one. It applies only to the exact text it was made for. See [client markup evidence](docs/reference.md#client-markup-evidence).
 
-## Render received mail as extensible Markdown
+## Two kinds of Markdown
 
-Parse incoming HTML or plain text into a `MailBodyDocument` AST with `parseHtmlMailBody` or `parseTextMailBody` and render it directly to Markdown (or any custom format) via `renderMailBody`:
+|  | `markdown` | `mail-markdown` |
+| --- | --- | --- |
+| Use it to | show a mail in any Markdown display | store a mail, edit it as text or pass it to your own components |
+| Syntax | GitHub Flavored Markdown | GitHub Flavored Markdown and directives such as `:::signature` |
+| Signature, history, sizes, underline | become ordinary text or are left out | are marked with their attributes |
+| Read back by `parseMailBody` | as an ordinary document. A signature is found by its `-- ` line | as exactly the tree that was written |
 
 ```ts
-import {
-  parseHtmlMailBody,
-  renderMailBody,
-} from "mail-body-structure/body/html";
-
-const doc = parseHtmlMailBody(
-  '<p><b>Kit Moss</b><br>kit_moss@dock.example</p><img src="cid:plan@example.test" alt="Plan" width="320">'
+const mail = parseMailBody(
+  '<p>H<sub>2</sub>O is ready.</p><div class="gmail_signature">Harbor desk</div>',
+  { format: "html" }
 );
 
-renderMailBody(doc, {
-  format: "markdown",
-  renderElement: (element) => {
-    if (element.tag === "img" && element.attributes?.src?.startsWith("cid:")) {
-      const id = element.attributes.src.slice(4);
-      const url = attachmentUrls.get(id);
-      const size = element.attributes.width
-        ? ` "size=${element.attributes.width}x${element.attributes.height ?? "auto"}"`
-        : "";
-      return url ? `![${element.attributes.alt ?? ""}](${url}${size})` : "";
-    }
-  },
+renderMailBody(mail, { format: "markdown" });
+// H2O is ready.
+//
+// --
+// Harbor desk
+
+const stored = renderMailBody(mail, { format: "mail-markdown" });
+// H:sub[2]O is ready.
+//
+// ::signature[Harbor desk]
+
+parseMailBody(stored, { format: "mail-markdown" }); // deeply equal to `mail`
+```
+
+Text that only looks like a directive is escaped when it is written, and directives inside code are never read. [All elements and attributes](docs/reference.md#mail-markdown)
+
+## Use your own components
+
+`renderElement` is asked about every element in every output format. Return your own text, or `undefined` for the normal output.
+
+```ts
+const components = {
+  img: ({ attributes }, { renderDefault }) =>
+    renderDefault({ ...attributes, src: attachmentUrl(attributes?.src) }),
+  invoice: ({ attributes }, { renderChildren }) =>
+    `<section data-invoice="${escapeHtml(attributes?.id)}">${renderChildren()}</section>`,
+  signature: (_element, { renderChildren }) =>
+    `<details><summary>Signature</summary>${renderChildren()}</details>`,
+};
+
+const body = 'Due on Friday.\n\n:::invoice{id="4"}\nPump, 2 pieces\n:::';
+
+renderMailBody(parseMailBody(body, { format: "mail-markdown" }), {
+  renderElement: (element, context) =>
+    components[element.tag]?.(element, context),
 });
 ```
 
-Presentation tables flatten into paragraphs, data tables stay GFM pipe tables, unsafe link/image schemes are stripped, and custom AST tags can be rendered through `renderElement`. All entry points run identically in Cloudflare Workers, Node.js, and browsers.
+`renderDefault(attributes)` writes the element with other attributes and checks them like its own, so an unsafe address is still left out. A block of your own, such as `:::invoice`, becomes an element with that name. Without a component its content is shown. Everything a component returns is written as is: escape values that come from a mail.
 
 ## Email client features
 
@@ -240,7 +271,7 @@ One reply body serves all recipients. Choose HTML or plain text when rendering.
 
 | Feature | HTML output | Plain-text output |
 | --- | --- | --- |
-| Earlier email | `<blockquote type="cite">` | Lines prefixed with `>` |
+| Earlier email | `<blockquote type="cite">`, inside a `<div data-mail-history>` if it has an introduction | The introduction, then lines prefixed with `>` |
 | Authored quotation | `<blockquote>` | Lines prefixed with `>` |
 | Signature | `<div class="moz-signature">` | Two hyphens and a space on their own line |
 | Mailbox mention | A linked name | Name and email address |

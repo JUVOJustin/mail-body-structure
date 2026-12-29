@@ -1,0 +1,109 @@
+namespace mail
+
+// Attributes of a directive. A known element keeps only values that an
+// imported message could carry; a block of the application keeps plain text.
+// `lines` and `text` only group content, so they have no attributes.
+priv fn typed_attributes(tag: str, a: DirectiveAttributes) -> str {
+    if eq_bytes(tag, "lines") || eq_bytes(tag, "text") { return "" }
+    let out = std.bytes.Bytes.new()
+    for i in 0..a.keys.len() {
+        if !body_tag(tag) { html_field(mut out, a.keys[i], a.values[i], false); continue }
+        let key = if eq_bytes(tag, "signature") && eq_bytes(a.keys[i], "evidence") { "signatureEvidence" } else { a.keys[i].clone() }
+        let value = known_attribute(tag, key, a.values[i])
+        if !value.is_empty() { html_field(mut out, key, value, true) }
+    }
+    out.to_str() ?? ""
+}
+
+priv fn json_string(value: str) -> str {
+    let out = std.bytes.Bytes.new()
+    std.json.push_str(mut out, value)
+    out.to_str() ?? ""
+}
+
+priv fn json_choice(value: str, choices: [str]) -> str {
+    for choice in choices { if eq_bytes(value, choice) { return json_string(value) } }
+    ""
+}
+
+priv fn json_number(value: str, min: i64, max: i64) -> str {
+    let n = std.num.parse_i64(value) ?? return ""
+    if n < min || n > max { "" } else { "${n}" }
+}
+
+priv fn json_dimension(value: str) -> str {
+    let size = safe_dimension(value)
+    if size.is_empty() || !ends_byte(size, '%') { size } else { json_string(size) }
+}
+
+// The warning and the mention are objects of plain strings.
+priv fn json_record(value: str, keys: [str]) -> str {
+    let c = std.json.Cursor.new(value)
+    let out = std.bytes.Bytes.new()
+    for key in keys {
+        let field = c.field(key) ?? continue
+        if (field.kind() ?? .Null) is .Null { html_field(mut out, key, "null", true); continue }
+        html_field(mut out, key, field.as_str() ?? continue, false)
+    }
+    let fields = out.to_str() ?? ""
+    if fields.is_empty() { "" } else { "{${fields}}" }
+}
+
+/// A root-relative path addresses a file of the application that renders the
+/// body. Only the application writes one; imported messages lose it.
+priv fn app_image(value: str) -> str {
+    if value.len() > 1 && value.byte(0) == '/' && value.byte(1) != '/' {
+        for ch in value.chars() { if ch <= 32 || ch == 92 || ch == 127 || ch == '"' || ch == '<' || ch == '>' { return "" } }
+        return value.clone()
+    }
+    safe_image(value)
+}
+
+priv fn known_attribute(tag: str, key: str, value: str) -> str {
+    let cell = eq_bytes(tag, "td") || eq_bytes(tag, "th")
+    let table = eq_bytes(tag, "table")
+    let image = eq_bytes(tag, "img")
+    let link = eq_bytes(tag, "a")
+    match key {
+        "width" | "height" => if cell || table || image { return json_dimension(value) }
+        "align" => if cell || table || eq_bytes(tag, "p") || eq_bytes(tag, "div") || heading_level(tag) != 0 {
+            return json_choice(value, ["left", "center", "right"])
+        }
+        "vAlign" => if cell { return json_choice(value, ["top", "middle", "bottom", "baseline"]) }
+        "scope" => if eq_bytes(tag, "th") { return json_choice(value, ["row", "col", "rowgroup", "colgroup"]) }
+        "rowSpan" => if cell { return json_number(value, 0, 65534) }
+        "colSpan" => if cell { return json_number(value, 1, 1000) }
+        "role" => if table { return json_choice(value, ["presentation"]) }
+        "cellPadding" | "cellSpacing" | "border" => if table { return json_number(value, 0, 65535) }
+        "start" => if eq_bytes(tag, "ol") { return json_number(value, -2147483648, 2147483647) }
+        "cite" => if eq_bytes(tag, "blockquote") && !safe_quote_source(value).is_empty() { return json_string(value) }
+        "signatureEvidence" => if eq_bytes(tag, "signature") { return json_choice(value, ["layout", "position", "recurring", "sender"]) }
+        "src" => if image && !app_image(value).is_empty() { return json_string(value) }
+        "alt" => if image { return json_string(value) }
+        "title" => if (image || link) && !value.is_empty() { return json_string(value) }
+        "href" => if link && !safe_link(value).is_empty() { return json_string(value) }
+        "autoLink" => if link && eq_bytes(value, "true") { return "true" }
+        "linkWarning" => if link { return json_record(value, ["reason", "displayedHost", "targetHost", "redirectHost"]) }
+        "mention" => if link { return json_record(value, ["kind", "address", "userId", "origin"]) }
+        _ => {}
+    }
+    ""
+}
+
+test "original directive attributes keep the types of the document" {
+    let a = directive_attributes("{width=\"320\" height=\"50%\" alt=\"5\"}", 0, 36) ?? DirectiveAttributes {}
+    assert typed_attributes("img", a) == "\"width\":320,\"height\":\"50%\",\"alt\":\"5\""
+}
+
+test "invariant references, quotes and order in directive attributes" {
+    let s = "{ title='a &quot;b&quot;&#10;c'  href=https://dock.example/ }"
+    let a = directive_attributes(s, 0, s.len()) ?? DirectiveAttributes {}
+    assert a.end == s.len() && typed_attributes("a", a) == "\"title\":\"a \\\"b\\\"\\nc\",\"href\":\"https://dock.example/\""
+}
+
+test "counterexample unsafe, misplaced and broken attributes are dropped" {
+    let s = "{src=\"javascript:x\" href=\"https://dock.example/\" onclick=\"x\"}"
+    assert typed_attributes("img", directive_attributes(s, 0, s.len()) ?? DirectiveAttributes {}) == ""
+    assert app_image("//other.test/a.png") == "" && app_image("/a.png") == "/a.png"
+    for broken in ["{a=\"b}", "{a b", "{=1}", "{a=1 a=2}"] { assert directive_attributes(broken, 0, broken.len()) is .None }
+}

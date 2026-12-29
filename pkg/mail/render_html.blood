@@ -83,15 +83,40 @@ priv fn render_image_alt(a: std.json.Cursor, src: str) -> str {
     a.str_or("alt", fallback) ?? fallback
 }
 
+priv fn render_title(a: std.json.Cursor, mut attrs: str) {
+    let title = a.str_or("title", "") ?? ""
+    if !title.is_empty() { html_attr(mut attrs, "title", title) }
+}
+
+// A history that only quotes is the quotation of every mail client. Any other
+// one, such as an introduction with a quotation, keeps its own wrapper.
+priv fn html_history(nodes: [RenderNode], i: u64) -> str {
+    let first = i+1
+    if first < nodes[i].end && nodes[first].end == nodes[i].end && eq_bytes(nodes[first].tag, "blockquote") { return html_cited(nodes[first]) }
+    let content = ""
+    let j = first
+    while j < nodes[i].end {
+        content.push(if eq_bytes(nodes[j].tag, "blockquote") { html_cited(nodes[j]) } else { nodes[j].rendered.clone() })
+        j = nodes[j].end
+    }
+    "<div data-mail-history>${content}</div>"
+}
+
+priv fn html_cited(node: RenderNode) -> str {
+    if node.replaced || !starts_bytes(node.rendered, "<blockquote") { return node.rendered.clone() }
+    "<blockquote type=\"cite\"${from_str(node.rendered, 11)}"
+}
+
 priv fn html_element(tag: str, a: std.json.Cursor, content: str) -> str {
     let attrs = ""
     if eq_bytes(tag, "br") || eq_bytes(tag, "hr") { return "<${tag}>" }
     if eq_bytes(tag, "img") {
-        let src = safe_image(a.str_or("src", "") ?? "")
+        let src = app_image(a.str_or("src", "") ?? "")
         let alt = render_image_alt(a, src)
         if src.is_empty() { return html_escape(alt) }
         html_attr(mut attrs, "src", src)
         html_attr(mut attrs, "alt", alt)
+        render_title(a, mut attrs)
         render_attributes(tag, a, mut attrs)
         return "<img${attrs}>"
     }
@@ -100,14 +125,15 @@ priv fn html_element(tag: str, a: std.json.Cursor, content: str) -> str {
         if render_kept(a) { return "<div>${content}</div>" }
         return "<div class=\"moz-signature\">${content}</div>"
     }
+    if !body_tag(tag) { return "<div>${content}</div>" }
     if eq_bytes(tag, "blockquote") {
-        if a.bool_or("replyHistory", false) ?? false { html_attr(mut attrs, "type", "cite") }
         let cite = safe_quote_source(a.str_or("cite", "") ?? "")
         if !cite.is_empty() { html_attr(mut attrs, "cite", cite) }
     } else if eq_bytes(tag, "a") {
         let href = render_href(a)
         if href.is_empty() { return content.clone() }
         html_attr(mut attrs, "href", href)
+        render_title(a, mut attrs)
     } else { render_attributes(tag, a, mut attrs) }
     "<${tag}${attrs}>${content}</${tag}>"
 }

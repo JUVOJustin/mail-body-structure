@@ -167,6 +167,7 @@ export interface HtmlStructureOptions {
   subject?: string | null;
 }
 
+/** The elements that the parsers produce themselves. */
 export type BodyTag =
   | "a"
   | "blockquote"
@@ -181,6 +182,7 @@ export type BodyTag =
   | "h4"
   | "h5"
   | "h6"
+  | "history"
   | "hr"
   | "img"
   | "li"
@@ -202,8 +204,17 @@ export type BodyTag =
   | "u"
   | "ul";
 
+export type BodyAttributeValue =
+  | MailLinkWarning
+  | MentionTarget
+  | boolean
+  | number
+  | string;
+
 export interface BodyAttributes {
-  replyHistory?: true;
+  title?: string;
+  /** The source has a bare address, which the parser made a link. */
+  autoLink?: true;
   signatureEvidence?: SignatureEvidence;
   cite?: string;
   href?: string;
@@ -223,11 +234,14 @@ export interface BodyAttributes {
   colSpan?: number;
   start?: number;
   mention?: MentionTarget;
+  /** Attributes of an own element from `mail-markdown` are strings. */
+  [name: string]: BodyAttributeValue | undefined;
 }
 
 export interface BodyElement {
   type: "element";
-  tag: BodyTag;
+  /** A known tag or the name of an own block, such as `invoice` for `:::invoice`. */
+  tag: BodyTag | (string & Record<never, never>);
   attributes?: BodyAttributes;
   children: BodyNode[];
 }
@@ -239,19 +253,24 @@ export interface MailBodyDocument {
   children: BodyNode[];
 }
 
+/**
+ * `markdown` is ordinary GitHub-flavoured Markdown for display anywhere. `mail-markdown` adds
+ * directives such as `:::signature`, so that a rendered document parses back unchanged.
+ */
+export type MailBodyFormat = "html" | "mail-markdown" | "markdown" | "text";
+
 export type MailBodyOptions = MailParseContext & {
+  format: MailBodyFormat;
+  /** Tells a reply from a forward where HTML has only a header block, as in Outlook. */
+  subject?: string;
   suspiciousLinks?: "mark" | "remove";
 };
 
-export interface MailBodyInput {
-  format: "html" | "markdown" | "text";
-  value: string;
-}
-
 export interface RenderElementContext {
-  readonly format: "html" | "markdown" | "text";
+  readonly format: MailBodyFormat;
   readonly renderChildren: () => string;
-  readonly renderDefault: () => string;
+  /** Render the element itself, optionally with other attributes in place of its own. */
+  readonly renderDefault: (attributes?: BodyAttributes) => string;
 }
 
 export type ElementRenderer = (
@@ -260,11 +279,12 @@ export type ElementRenderer = (
 ) => string | undefined;
 
 export interface RenderMailOptions {
-  format?: "html" | "markdown" | "text";
+  format?: MailBodyFormat;
   renderElement?: ElementRenderer;
 }
 
 export interface QuoteOptions {
   includeSignatures?: boolean;
-  includeQuotes?: boolean;
+  /** Quoted earlier mails, included by default. Passages the author quoted always stay. */
+  includeHistory?: boolean;
 }

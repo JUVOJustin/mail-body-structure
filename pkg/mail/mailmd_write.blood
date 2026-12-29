@@ -1,0 +1,422 @@
+namespace mail
+
+priv const AS_INLINE: u32 = 0
+priv const AS_RAW: u32 = 1
+priv const AS_PARAGRAPH: u32 = 2
+priv const AS_HEADING: u32 = 3
+priv const AS_RULE: u32 = 4
+priv const AS_CODE: u32 = 5
+priv const AS_QUOTE: u32 = 6
+priv const AS_LIST: u32 = 7
+priv const AS_LOOSE: u32 = 8
+priv const AS_TABLE: u32 = 9
+priv const AS_LEAF: u32 = 10
+priv const AS_FENCE: u32 = 11
+priv const AS_NOTHING: u32 = 12
+
+// How each block is written, decided from the innermost blocks outwards.
+// `height` counts the fences below, since an outer fence must be longer.
+priv struct MailWriter {
+    nodes: Vec<RenderNode>
+    marks: Vec<bool>
+    kinds: Vec<u32> = []
+    heights: Vec<u64> = []
+    nested: Vec<u64> = []
+    out: str = ""
+    prefix: str = ""
+    lead: str = ""
+}
+
+priv fn holds_break(nodes: [RenderNode], from: u64, to: u64) -> bool {
+    for i in from..to { if eq_bytes(nodes[i].tag, "br") && !nodes[i].replaced { return true } }
+    holds_rows(nodes, from, to)
+}
+
+// Text of a hook may span lines, which only a fence can hold.
+priv fn holds_rows(nodes: [RenderNode], from: u64, to: u64) -> bool {
+    for i in from..to { if nodes[i].replaced && has_byte(nodes[i].rendered, '\n') { return true } }
+    false
+}
+
+// Fences around the text of a hook must be longer than those inside it.
+priv fn raw_height(value: str) -> u64 {
+    let longest: u64 = 0
+    let run: u64 = 0
+    for i in 0..value.len() {
+        run = if value.byte(i) == ':' { run+1 } else { 0 }
+        longest = std.num.max(longest, run)
+    }
+    if longest < 3 { 0 } else { longest-2 }
+}
+
+priv fn holds_raw(nodes: [RenderNode], from: u64, to: u64) -> bool {
+    for i in from..to { if nodes[i].replaced { return true } }
+    false
+}
+
+// A `div` that fits on one line of `:::lines`.
+priv fn line_block(w: MailWriter, i: u64) -> bool {
+    let n = w.nodes[i]
+    if !eq_bytes(n.tag, "div") || !n.attributes.is_empty() || w.kinds[i] != AS_LEAF || n.end == i+1 || holds_raw(w.nodes, i, n.end) { return false }
+    (n.end == i+2 && eq_bytes(w.nodes[i+1].tag, "br")) || !holds_break(w.nodes, i, n.end)
+}
+
+priv fn code_block(nodes: [RenderNode], i: u64) -> bool {
+    let n = nodes[i]
+    if !n.attributes.is_empty() || holds_raw(nodes, i, n.end) { return false }
+    if n.end == i+2 && nodes[i+1].text { return !has_byte(nodes[i+1].value, '\r') }
+    n.end == i+3 && eq_bytes(nodes[i+1].tag, "code") && nodes[i+1].attributes.is_empty() && nodes[i+2].text &&
+        ends_byte(nodes[i+2].value, '\n') && !has_byte(nodes[i+2].value, '\r')
+}
+
+priv fn list_start(node: RenderNode) -> Option<i64> {
+    if eq_bytes(node.tag, "ul") { return if node.attributes.is_empty() { .Some(0) } else { .None } }
+    if node.attributes.is_empty() { return .Some(1) }
+    let start = std.json.Cursor.new(node.attributes).i64_or("start", 1) ?? return .None
+    if start < 0 || start == 1 || start > 999999 || node.attributes != "{\"start\":${start}}" { return .None }
+    .Some(start)
+}
+
+priv fn list_kind(w: MailWriter, i: u64) -> u32 {
+    let n = w.nodes[i]
+    if list_start(n) is .None || n.end == i+1 { return AS_FENCE }
+    let tight = true
+    let loose = true
+    let items: u64 = 0
+    let j = i+1
+    while j < n.end {
+        let item = w.nodes[j]
+        if !eq_bytes(item.tag, "li") || !item.attributes.is_empty() || item.end == j+1 || holds_raw(w.nodes, j, j+1) { return AS_FENCE }
+        items += 1
+        if w.kinds[j+1] != AS_PARAGRAPH || w.nodes[j+1].end != item.end { loose = false }
+        if w.marks[j+1] { tight = false }
+        let k = j+1
+        let blocks = false
+        while k < item.end {
+            if !w.marks[k] { if blocks { tight = false } }
+            else {
+                if w.kinds[k] != AS_LIST || w.nested[k] > 6 { tight = false }
+                if !blocks && eq_bytes(w.nodes[k].tag, "ol") && !w.nodes[k].attributes.is_empty() { tight = false }
+                blocks = true
+            }
+            k = w.nodes[k].end
+        }
+        j = item.end
+    }
+    if tight { AS_LIST } else if loose && items > 1 { AS_LOOSE } else { AS_FENCE }
+}
+
+priv fn cell_alignment(node: RenderNode, head: bool) -> Option<str> {
+    let align = std.json.Cursor.new(if node.attributes.is_empty() { "{}" } else { node.attributes }).str_or("align", "") ?? return .None
+    let expected = if head { "{\"scope\":\"col\"" } else { "" }
+    if !align.is_empty() {
+        expected.push(if head { "," } else { "{" })
+        expected.push("\"align\":\"${align}\"")
+    }
+    if !expected.is_empty() { expected.push("}") }
+    if expected != node.attributes { return .None }
+    .Some(align)
+}
+
+// GitHub tables have one head row, equal rows and no attributes but alignment.
+priv fn table_kind(w: MailWriter, i: u64) -> u32 {
+    let nodes = w.nodes.view_of()
+    let head = i+1
+    if !nodes[i].attributes.is_empty() || head >= nodes[i].end || !eq_bytes(nodes[head].tag, "thead") || holds_raw(nodes, i, nodes[i].end) { return AS_FENCE }
+    let row = head+1
+    if row >= nodes[head].end || nodes[row].end != nodes[head].end { return AS_FENCE }
+    let body = nodes[head].end
+    if body < nodes[i].end && (!eq_bytes(nodes[body].tag, "tbody") || nodes[body].end != nodes[i].end || nodes[body].end == body+1) { return AS_FENCE }
+    let aligned: Vec<str> = []
+    let j = head
+    while j < nodes[i].end {
+        let tag = nodes[j].tag
+        if eq_bytes(tag, "thead") || eq_bytes(tag, "tbody") { if !nodes[j].attributes.is_empty() { return AS_FENCE }; j += 1; continue }
+        if !eq_bytes(tag, "tr") || !nodes[j].attributes.is_empty() { return AS_FENCE }
+        let first = j == row
+        let cell = j+1
+        let column: u64 = 0
+        while cell < nodes[j].end {
+            if !eq_bytes(nodes[cell].tag, if first { "th" } else { "td" }) || w.kinds[cell] != AS_LEAF { return AS_FENCE }
+            let align = cell_alignment(nodes[cell], first) ?? return AS_FENCE
+            if first { aligned.push(align) } else if column >= aligned.len() || aligned[column] != align { return AS_FENCE }
+            column += 1
+            cell = nodes[cell].end
+        }
+        if column == 0 || column != aligned.len() { return AS_FENCE }
+        j = nodes[j].end
+    }
+    AS_TABLE
+}
+
+priv fn plan_block(w: MailWriter, i: u64) -> u32 {
+    let n = w.nodes[i]
+    if n.replaced { return if n.rendered.is_empty() { AS_NOTHING } else { AS_RAW } }
+    if html_omit(n.tag) { return AS_NOTHING }
+    let mixed = false
+    let j = i+1
+    while j < n.end { if w.marks[j] { mixed = true }; j = w.nodes[j].end }
+    if n.attributes.is_empty() && n.end > i+1 {
+        if !mixed && eq_bytes(n.tag, "p") { return AS_PARAGRAPH }
+        if !mixed && heading_level(n.tag) != 0 { return AS_HEADING }
+        if eq_bytes(n.tag, "blockquote") && w.nested[i] <= 12 { return AS_QUOTE }
+    }
+    if eq_bytes(n.tag, "hr") { return AS_RULE }
+    if eq_bytes(n.tag, "pre") && !mixed && code_block(w.nodes, i) { return AS_CODE }
+    if eq_bytes(n.tag, "table") { return table_kind(w, i) }
+    if eq_bytes(n.tag, "ul") || eq_bytes(n.tag, "ol") { return list_kind(w, i) }
+    if mixed { return AS_FENCE }
+    AS_LEAF
+}
+
+// Text blocks with line breaks get a fence, so that each line stays one.
+priv fn roomy(w: MailWriter, i: u64) -> bool {
+    let n = w.nodes[i]
+    if holds_rows(w.nodes, i+1, n.end) { return true }
+    match n.tag { "td" | "th" | "caption" | "li" | "p" | "pre" | "a" => return false, _ => {} }
+    heading_level(n.tag) == 0 && n.end > i+2 && holds_break(w.nodes, i+1, n.end)
+}
+
+priv fn plan(mut w: MailWriter) {
+    for _ in w.nodes { w.kinds.push(AS_INLINE); w.heights.push(0); w.nested.push(0) }
+    let i = w.nodes.len()
+    while i > 0 {
+        i -= 1
+        if !w.marks[i] && i > 0 { continue }
+        if w.nodes[i].replaced { w.kinds[i] = plan_block(w, i); w.heights[i] = raw_height(w.nodes[i].rendered); continue }
+        let below: u64 = 0
+        let levels: u64 = 0
+        let j = i+1
+        let mixed = false
+        while j < w.nodes[i].end { if w.marks[j] { mixed = true }; j = w.nodes[j].end }
+        j = i+1
+        while j < w.nodes[i].end {
+            if w.marks[j] {
+                below = std.num.max(below, w.heights[j])
+                levels = std.num.max(levels, w.nested[j])
+                let next = w.nodes[j].end
+                if next < w.nodes[i].end && line_block(w, j) && line_block(w, next) { below = std.num.max(below, 1) }
+                j = next
+                continue
+            }
+            let stop = j
+            while stop < w.nodes[i].end && !w.marks[stop] { stop = w.nodes[stop].end }
+            if (mixed || i == 0) && holds_break(w.nodes, j, stop) { below = std.num.max(below, 1) }
+            j = stop
+        }
+        let tag = w.nodes[i].tag
+        w.nested[i] = levels + if eq_bytes(tag, "blockquote") || eq_bytes(tag, "ul") || eq_bytes(tag, "ol") { 1 } else { 0 }
+        let kind = plan_block(w, i)
+        w.kinds[i] = kind
+        w.heights[i] = if kind == AS_FENCE { below+1 } else if kind == AS_LEAF && roomy(w, i) { 2 } else { below }
+    }
+}
+
+priv fn write_line(mut w: MailWriter, text: str) {
+    if !w.lead.is_empty() { w.out.push(w.lead); w.lead.clear() }
+    else if text.is_empty() { w.out.push(std.text.trim_end_view(w.prefix)) }
+    else { w.out.push(w.prefix) }
+    w.out.push(text)
+    w.out.push("\n")
+}
+
+priv fn write_text(mut w: MailWriter, text: str) {
+    let at: u64 = 0
+    while at <= text.len() {
+        let end = text.find_from("\n", at) ?? text.len()
+        write_line(mut w, sub_str(text, at, end))
+        at = end+1
+    }
+}
+
+priv fn write_fence(mut w: MailWriter, width: u64, label: str) {
+    write_line(mut w, std.text.repeat(":", width).concat(label))
+}
+
+priv fn run_text(nodes: [RenderNode], parent: u64, from: u64, to: u64, flat: bool) -> str {
+    let k = Ink { flat, inner: if flat { 1 } else { 0 }, limit: to }
+    let j = from
+    while j < to {
+        ink_node(nodes, j, parent, mut k)
+        j = nodes[j].end
+    }
+    k.out
+}
+
+priv fn directive_tag(tag: str) -> str {
+    if directive_name(tag, 0, tag.len()) == tag.len() && !tag.is_empty() { tag.clone() } else { "div" }
+}
+
+priv fn write_run(mut w: MailWriter, parent: u64, from: u64, to: u64) {
+    if holds_break(w.nodes, from, to) {
+        let text = run_text(w.nodes, parent, from, to, false)
+        write_fence(mut w, 3, "text")
+        write_text(mut w, text)
+        write_fence(mut w, 3, "")
+        return
+    }
+    let text = run_text(w.nodes, parent, from, to, true)
+    write_text(mut w, "::text[${text}]")
+}
+
+priv fn write_row(mut w: MailWriter, i: u64) {
+    let n = w.nodes[i]
+    if n.end == i+2 && eq_bytes(w.nodes[i+1].tag, "br") { write_line(mut w, ""); return }
+    let k = Ink { flat: true, inner: 1 }
+    ink_children(w.nodes, i, mut k)
+    write_line(mut w, k.out)
+}
+
+priv fn write_blocks(mut w: MailWriter, parent: u64) {
+    let end = w.nodes[parent].end
+    let j = parent+1
+    let first = true
+    let marker = false
+    let previous = ""
+    while j < end {
+        if w.kinds[j] == AS_NOTHING { j = w.nodes[j].end; continue }
+        if !first { write_line(mut w, "") }
+        first = false
+        if !w.marks[j] {
+            let stop = j
+            while stop < end && !w.marks[stop] { stop = w.nodes[stop].end }
+            write_run(mut w, parent, j, stop)
+            previous = ""
+            j = stop
+            continue
+        }
+        let next = w.nodes[j].end
+        if next < end && line_block(w, j) && line_block(w, next) {
+            write_fence(mut w, 3, "lines")
+            while j < end && line_block(w, j) { write_row(mut w, j); j = w.nodes[j].end }
+            write_fence(mut w, 3, "")
+            previous = ""
+            continue
+        }
+        let list = w.kinds[j] == AS_LIST || w.kinds[j] == AS_LOOSE
+        marker = list && previous == w.nodes[j].tag && !marker
+        previous = if list { w.nodes[j].tag.clone() } else { "" }
+        write_block(mut w, j, marker)
+        j = next
+    }
+}
+
+priv fn write_list(mut w: MailWriter, i: u64, other: bool) {
+    let number = list_start(w.nodes[i]) ?? 1
+    let ordered = eq_bytes(w.nodes[i].tag, "ol")
+    let loose = w.kinds[i] == AS_LOOSE
+    let outer = w.prefix.clone()
+    let j = i+1
+    while j < w.nodes[i].end {
+        if loose && j > i+1 { write_line(mut w, "") }
+        let label = if ordered { "${number}${if other { ")" } else { "." }} " } else if other { "* " } else { "- " }
+        w.lead = "${outer}${label}"
+        w.prefix = outer.concat(std.text.repeat(" ", label.len()))
+        let k = j+1
+        if loose { write_block(mut w, k, false) }
+        else {
+            let stop = k
+            while stop < w.nodes[j].end && !w.marks[stop] { stop = w.nodes[stop].end }
+            let text = run_text(w.nodes, j, k, stop, false)
+            write_text(mut w, text)
+            let marker = false
+            let previous = ""
+            k = stop
+            while k < w.nodes[j].end {
+                marker = previous == w.nodes[k].tag && !marker
+                previous = w.nodes[k].tag.clone()
+                write_list(mut w, k, marker)
+                k = w.nodes[k].end
+            }
+        }
+        w.prefix = outer.clone()
+        number += 1
+        j = w.nodes[j].end
+    }
+}
+
+priv fn write_table(mut w: MailWriter, i: u64) {
+    let j = i+1
+    let head = true
+    while j < w.nodes[i].end {
+        if !eq_bytes(w.nodes[j].tag, "tr") { j += 1; continue }
+        let row = "|"
+        let rule = "|"
+        let cell = j+1
+        while cell < w.nodes[j].end {
+            let k = Ink { flat: true, cell: true }
+            ink_children(w.nodes, cell, mut k)
+            row.push(" ${k.out} |")
+            let align = cell_alignment(w.nodes[cell], head) ?? ""
+            rule.push(match align { "left" => " :--- |", "right" => " ---: |", "center" => " :---: |", _ => " --- |" })
+            cell = w.nodes[cell].end
+        }
+        write_line(mut w, row)
+        if head { write_line(mut w, rule) }
+        head = false
+        j = w.nodes[j].end
+    }
+}
+
+priv fn write_block(mut w: MailWriter, i: u64, other: bool) {
+    let tag = directive_tag(w.nodes[i].tag)
+    let kind = w.kinds[i]
+    if kind == AS_RAW { let text = w.nodes[i].rendered.clone(); write_text(mut w, text); return }
+    if kind == AS_RULE { write_line(mut w, "---"); return }
+    if kind == AS_LIST || kind == AS_LOOSE { write_list(mut w, i, other); return }
+    if kind == AS_TABLE { write_table(mut w, i); return }
+    if kind == AS_CODE {
+        let plain = w.nodes[i+1].text
+        let body = md_code(w.nodes[if plain { i+1 } else { i+2 }].value, true, plain)
+        write_text(mut w, body)
+        return
+    }
+    if kind == AS_QUOTE {
+        let outer = w.prefix.clone()
+        if !w.lead.is_empty() { w.lead.push("> ") }
+        w.prefix.push("> ")
+        write_blocks(mut w, i)
+        w.prefix = outer
+        return
+    }
+    if kind == AS_PARAGRAPH || kind == AS_HEADING {
+        let level = heading_level(tag)
+        let k = Ink { flat: level != 0, heading: level != 0 }
+        ink_children(w.nodes, i, mut k)
+        write_text(mut w, if level != 0 { std.text.repeat("#", level).concat(" ").concat(k.out) } else { k.out })
+        return
+    }
+    let attributes = ink_attributes(tag, w.nodes[i].attributes)
+    if kind == AS_LEAF && !roomy(w, i) {
+        let k = Ink { flat: true, inner: 1 }
+        ink_children(w.nodes, i, mut k)
+        write_text(mut w, "::${tag}[${k.out}]${attributes}")
+        return
+    }
+    let width = w.heights[i]+2
+    write_fence(mut w, width, "${tag}${attributes}")
+    write_blocks(mut w, i)
+    write_fence(mut w, width, "")
+}
+
+// A hook asks for one element: `root` is that element, 0 the whole body.
+priv fn mail_markdown(nodes: [RenderNode], root: u64, children: bool) -> str {
+    let own = canonical(nodes, false)
+    let marks = block_marks(own)
+    if root != 0 && own.len() < 2 { return "" }
+    let w = MailWriter { nodes: move own, marks: move marks }
+    plan(mut w)
+    if root != 0 && (!w.marks[1] || children) {
+        let mixed = false
+        for i in 2..w.nodes[1].end { if w.marks[i] { mixed = true } }
+        if !mixed {
+            let k = Ink {}
+            if children { ink_children(w.nodes, 1, mut k) } else { ink_node(w.nodes, 1, 0, mut k) }
+            return k.out
+        }
+        write_blocks(mut w, 1)
+    } else { write_blocks(mut w, 0) }
+    let end = w.out.len()
+    while end > 0 && w.out.byte(end-1) == '\n' { end -= 1 }
+    sub_str(w.out, 0, end).to_owned()
+}

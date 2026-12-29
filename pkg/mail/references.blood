@@ -2,7 +2,7 @@ namespace mail
 
 priv fn body_tag(tag: str) -> bool {
     match tag {
-        "p" | "div" | "br" | "hr" | "blockquote" | "signature" |
+        "p" | "div" | "br" | "hr" | "blockquote" | "signature" | "history" |
         "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "strong" | "em" | "s" | "u" |
         "ul" | "ol" | "li" | "pre" | "code" | "a" | "img" | "table" | "caption" |
         "thead" | "tbody" | "tfoot" | "tr" | "th" | "td" | "sub" | "sup" => true

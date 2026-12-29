@@ -1,0 +1,216 @@
+namespace mail
+
+// One spelling per document. Every parser ends here, so that a stored body
+// can be compared with a parsed one: neighbouring text is one node, spaces
+// that no client shows are gone and a grouping `div` without attributes does
+// not wrap blocks. Authored spaces of plain text stay with `trim` off.
+priv struct Canon {
+    out: Vec<RenderNode> = []
+    open: Vec<u64> = []
+    waiting: Vec<u64> = []
+    trim: bool = true
+    gap: bool = false
+    fresh: bool = true
+}
+
+priv fn block_level(tag: str) -> bool {
+    match tag {
+        "td" | "th" | "tr" | "thead" | "tbody" | "tfoot" => true
+        _ => block_tag(tag) || !body_tag(tag)
+    }
+}
+
+// An inline element around a block, such as a linked table, acts as a block.
+priv fn block_marks(nodes: [RenderNode]) -> Vec<bool> {
+    let marks: Vec<bool> = []
+    for n in nodes { marks.push(!n.text && block_level(n.tag)) }
+    let last: Vec<u64> = []
+    for i in 0..nodes.len() {
+        while !last.is_empty() && nodes[last[last.len()-1]].end <= i { last.truncate(last.len()-1) }
+        if marks[i] && !nodes[i].replaced {
+            let k = last.len()
+            while k > 0 && !marks[last[k-1]] { k -= 1; marks[last[k]] = true }
+        }
+        last.push(i)
+    }
+    marks
+}
+
+priv fn bare_attributes(attributes: str) -> bool { attributes.is_empty() || eq_bytes(attributes, "{}") }
+
+priv fn canon_open(mut c: Canon, tag: str, attributes: str) {
+    let at = c.out.len()
+    c.out.push(RenderNode { tag: tag.clone(), depth: c.open.len(), attributes: if bare_attributes(attributes) { "" } else { attributes.clone() } })
+    c.open.push(at)
+}
+
+priv fn canon_close(mut c: Canon) {
+    let at = c.open.pop() ?? return
+    c.out[at].end = c.out.len()
+}
+
+priv fn canon_push(mut c: Canon, value: str) {
+    if value.is_empty() { return }
+    let depth = c.open.len()
+    if !c.out.is_empty() {
+        let last = c.out.len()-1
+        if c.out[last].text && c.out[last].depth == depth { c.out[last].value.push(value); return }
+    }
+    let owned = std.text.with_capacity(value.len())
+    owned.push(value)
+    c.out.push(RenderNode { text: true, value: owned, depth, end: c.out.len()+1 })
+}
+
+priv fn canon_flush(nodes: [RenderNode], mut c: Canon) {
+    if c.gap { canon_push(mut c, " ") }
+    c.gap = false
+    c.fresh = false
+    for i in 0..c.waiting.len() {
+        let at = c.waiting[i]
+        canon_open(mut c, nodes[at].tag, nodes[at].attributes)
+    }
+    c.waiting.clear()
+}
+
+priv fn canon_text(nodes: [RenderNode], i: u64, literal: bool, mut c: Canon) {
+    let value = nodes[i].value
+    if literal || !c.trim { canon_flush(nodes, mut c); canon_push(mut c, value); return }
+    let start: u64 = 0
+    while start < value.len() && whitespace(value.byte(start)) { start += 1 }
+    if start > 0 && !c.fresh { c.gap = true }
+    if start == value.len() { return }
+    let end = value.len()
+    while whitespace(value.byte(end-1)) { end -= 1 }
+    canon_flush(nodes, mut c)
+    canon_push(mut c, sub_str(value, start, end))
+    c.gap = end < value.len()
+}
+
+// Spaces at the end of a line are gone, except in the delimiter `-- `.
+priv fn canon_line_end(mut c: Canon) {
+    if c.gap && c.out.len() > 1 && eq_bytes(c.out[c.out.len()-1].value, "--") { canon_push(mut c, " ") }
+    c.gap = false
+}
+
+priv fn canon_inline(nodes: [RenderNode], i: u64, literal: bool, mut c: Canon) {
+    if nodes[i].text { canon_text(nodes, i, literal, mut c); return }
+    let tag = nodes[i].tag
+    if nodes[i].replaced || eq_bytes(tag, "img") {
+        canon_flush(nodes, mut c)
+        canon_atom(nodes, i, mut c)
+        return
+    }
+    if eq_bytes(tag, "br") {
+        canon_line_end(mut c)
+        canon_flush(nodes, mut c)
+        canon_atom(nodes, i, mut c)
+        c.fresh = c.trim && !literal
+        return
+    }
+    let inner = literal || eq_bytes(tag, "code") || eq_bytes(tag, "pre")
+    let queued = c.waiting.len()
+    let level = c.open.len()
+    if c.trim && !inner { c.waiting.push(i) }
+    else { canon_flush(nodes, mut c); canon_open(mut c, tag, nodes[i].attributes) }
+    let j = i+1
+    while j < nodes[i].end { canon_inline(nodes, j, inner, mut c); j = nodes[j].end }
+    if c.open.len() == level { c.waiting.truncate(queued) }
+    else { canon_close(mut c) }
+}
+
+priv fn canon_atom(nodes: [RenderNode], i: u64, mut c: Canon) {
+    let n = nodes[i]
+    c.out.push(RenderNode {
+        tag: n.tag.clone(), depth: c.open.len(), end: c.out.len()+1, replaced: n.replaced, rendered: n.rendered.clone(),
+        attributes: if bare_attributes(n.attributes) { "" } else { n.attributes.clone() },
+    })
+}
+
+priv fn canon_children(nodes: [RenderNode], marks: [bool], i: u64, lines: bool, mut c: Canon) {
+    let end = nodes[i].end
+    let mixed = false
+    let j = i+1
+    while j < end { if marks[j] { mixed = true }; j = nodes[j].end }
+    let literal = eq_bytes(nodes[i].tag, "pre")
+    j = i+1
+    while j < end {
+        if marks[j] { canon_block(nodes, marks, j, mut c); j = nodes[j].end; continue }
+        let stop = j
+        let empty = mixed
+        while stop < end && !marks[stop] {
+            if !nodes[stop].text || !trim_s(nodes[stop].value).is_empty() { empty = false }
+            stop = nodes[stop].end
+        }
+        if empty { j = stop; continue }
+        c.gap = false
+        c.fresh = c.trim
+        let first = c.out.len()
+        let wrapped = lines && mixed
+        if wrapped { canon_open(mut c, "div", "") }
+        while j < stop { canon_inline(nodes, j, literal, mut c); j = nodes[j].end }
+        canon_line_end(mut c)
+        if wrapped {
+            canon_close(mut c)
+            if c.out.len() == first+1 { c.out.truncate(first) }
+        }
+    }
+}
+
+priv fn canon_block(nodes: [RenderNode], marks: [bool], i: u64, mut c: Canon) {
+    if nodes[i].replaced { canon_atom(nodes, i, mut c); return }
+    let tag = nodes[i].tag
+    let plain = c.trim && bare_attributes(nodes[i].attributes)
+    let group = eq_bytes(tag, "div")
+    if plain && group {
+        let j = i+1
+        while j < nodes[i].end {
+            if marks[j] { canon_children(nodes, marks, i, true, mut c); return }
+            j = nodes[j].end
+        }
+    }
+    let first = c.out.len()
+    canon_open(mut c, tag, nodes[i].attributes)
+    canon_children(nodes, marks, i, false, mut c)
+    canon_close(mut c)
+    if plain && (group || eq_bytes(tag, "p")) && c.out.len() == first+1 { c.out.truncate(first) }
+}
+
+priv fn canonical(nodes: [RenderNode], trim: bool) -> Vec<RenderNode> {
+    let c = Canon { trim }
+    let marks = block_marks(nodes)
+    c.out.push(RenderNode {})
+    c.open.push(0)
+    canon_children(nodes, marks, 0, false, mut c)
+    canon_close(mut c)
+    let result: Vec<RenderNode> = []
+    std.mem.swap(mut result, mut c.out)
+    result
+}
+
+priv fn write_nodes(nodes: [RenderNode], mut out: std.bytes.Bytes) {
+    out.push_bytes("{\"type\":\"document\",\"children\":[")
+    let level: u64 = 1
+    let comma = false
+    for i in 1..nodes.len() {
+        let n = nodes[i]
+        while level > n.depth { out.push_bytes("]}"); level -= 1; comma = true }
+        if comma { out.push_byte(',') }
+        if n.text {
+            out.push_bytes("{\"type\":\"text\",\"value\":")
+            std.json.push_str(mut out, n.value)
+            out.push_byte('}')
+            comma = true
+            continue
+        }
+        out.push_bytes("{\"type\":\"element\",\"tag\":")
+        std.json.push_str(mut out, n.tag)
+        if !n.attributes.is_empty() {
+            out.push_bytes(",\"attributes\":")
+            out.push_str(n.attributes)
+        }
+        out.push_bytes(",\"children\":[")
+        level += 1
+        comma = false
+    }
+    while level > 0 { out.push_bytes("]}"); level -= 1 }
+}

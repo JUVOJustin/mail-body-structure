@@ -173,7 +173,7 @@ test "body parsing, quoting, rendering, and direct conversion preserve safety an
     assert (std.json.Cursor.new(call_mail(12, bad_img, "{\"format\":\"markdown\"}")).as_str() ?? "") == "Pic"
 
     // Unsupported input format returns null
-    assert call_mail(14, "{\"format\":\"rtf\",\"value\":\"hi\"}", "{}") == "null"
+    assert call_mail(14, "hi", "{\"format\":\"rtf\"}") == "null" && call_mail(14, "hi", "{}") == "null"
 
     // Direct conversion (op 18) matches parse + render
     let html = "<p>Booked.</p><blockquote type=\"cite\">Friday?</blockquote>"

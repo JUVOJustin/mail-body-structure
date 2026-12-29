@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 
-import { parseHtmlMailBody, renderMailBody } from "../../dist/body.js";
+import { parseMailBody, renderMailBody } from "../../dist/body.js";
 import { createMailThreads, parseEmailBody } from "../../dist/index.js";
 
 const copied = [
@@ -118,8 +118,9 @@ describe("a hook of renderMailBody", () => {
   test("is asked once per element in document order and cannot edit the body", () => {
     const asked: string[] = [];
 
-    const document = parseHtmlMailBody(
-      "<div><p>One <b>two</b></p><p>Three</p></div>"
+    const document = parseMailBody(
+      "<blockquote><p>One <b>two</b></p><p>Three</p></blockquote>",
+      { format: "html" }
     );
 
     const text = renderMailBody(document, {
@@ -128,7 +129,7 @@ describe("a hook of renderMailBody", () => {
         asked.push(element.tag);
         element.children.length = 0;
 
-        if (element.tag === "div") {
+        if (element.tag === "blockquote") {
           return `${renderChildren()}|${renderDefault()}`;
         }
 
@@ -136,7 +137,7 @@ describe("a hook of renderMailBody", () => {
       },
     });
 
-    assert.deepEqual(asked, ["div", "p", "strong", "p"]);
-    assert.equal(text, "One 2\n\nThree|One 2\n\nThree");
+    assert.deepEqual(asked, ["blockquote", "p", "strong", "p"]);
+    assert.equal(text, "One 2\n\nThree|> One 2\n>\n> Three");
   });
 });

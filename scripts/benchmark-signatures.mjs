@@ -23,7 +23,7 @@ const loadParser = async (directory) => {
       return parseHtmlEmailBody(input.value).document;
     }
 
-    return parseMailBody(input);
+    return parseMailBody(input.value, { format: input.format });
   };
 };
 

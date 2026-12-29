@@ -5,131 +5,101 @@ namespace mail
 priv struct Rich {
     tree: RenderTree = RenderTree {}
     open: Vec<u64> = []
-    first: bool = true
     depth: u64 = 0
     run: str = ""
     tail: str = ""
     href: str = ""
     prefix: str = ""
-    label: str = ""
+    title: str = ""
+    label_at: u64 = 0
     image: str = ""
+    caption: str = ""
     alt: str = ""
     in_image: bool = false
     has_image: bool = false
     remove: bool = false
     foot: u64 = 0
+    foot_end: u64 = 0
     proof: u32 = 0
     signing: bool = false
     explicit: bool = false
-    limited: bool = false
+    exact: bool = false
+    marks: Vec<Mark> = []
+    dirs: Vec<Dir> = []
     flat: Vec<u8> = []
 }
 
-priv fn rich_next(mut r: Rich, mut out: std.bytes.Bytes) {
-    if !r.first { out.push_byte(',') }
-    r.first = false
-}
-
-priv fn rich_text(mut r: Rich, mut out: std.bytes.Bytes, value: str) {
+priv fn rich_text(mut r: Rich, value: str) {
     if value.is_empty() { return }
-    if !r.tree.format.is_empty() {
-        let owned = std.text.with_capacity(value.len())
-        owned.push(value)
-        r.tree.nodes.push(RenderNode { text: true, value: owned, depth: r.depth+1, end: r.tree.nodes.len()+1 })
-        return
-    }
-    rich_next(mut r, mut out)
-    out.push_bytes("{\"type\":\"text\",\"value\":")
-    std.json.push_str(mut out, value)
-    out.push_byte('}')
+    let owned = std.text.with_capacity(value.len())
+    owned.push(value)
+    r.tree.nodes.push(RenderNode { text: true, value: owned, depth: r.depth+1, end: r.tree.nodes.len()+1 })
 }
 
-// Leave one level for a reply quote and reserve the intervening list
-// and table containers. Deep inline content stays readable after flattening.
-priv fn rich_flat_image(attr: str, mut r: Rich, mut out: std.bytes.Bytes) {
+// Leave two levels for a reply quote and one for a linked address, and
+// reserve the intervening list and table containers. Deep inline content stays readable after flattening.
+priv const RICH_DEPTH: u64 = 252
+
+priv fn rich_flat_image(attr: str, mut r: Rich) {
     let attributes = "{${attr}}"
     let alt = std.json.Cursor.new(attributes).str_or("alt", "") ?? return
     if !alt.is_empty() {
-        rich_text(mut r, mut out, " ")
-        rich_text(mut r, mut out, alt)
-        rich_text(mut r, mut out, " ")
+        rich_text(mut r, " ")
+        rich_text(mut r, alt)
+        rich_text(mut r, " ")
     }
 }
 
-priv fn rich_open_attrs(mut r: Rich, mut out: std.bytes.Bytes, tag: str, attr: str) {
+priv fn rich_open_attrs(mut r: Rich, tag: str, attr: str) {
     r.depth += 1
-    if r.depth >= 253 {
-        let needed = match tag {
+    if r.depth >= 250 {
+        let needed = if r.exact { 0 } else { match tag {
             "ul" | "ol" | "tr" => 1u64
             "thead" | "tbody" | "tfoot" => 2u64
             "table" => 3u64
             _ => 0u64
-        }
-        if !r.flat.is_empty() || r.depth+needed > 255 {
+        } }
+        // A stored quotation uses the reserve, so reading it back needs all levels.
+        if !r.flat.is_empty() || r.depth+needed > (if r.exact { 256 } else { RICH_DEPTH }) {
             let at = match tag {
-                "p" | "div" | "br" | "hr" | "blockquote" | "signature" |
+                "p" | "div" | "br" | "hr" | "blockquote" | "signature" | "history" |
                 "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "ul" | "ol" | "li" |
                 "pre" | "table" | "caption" | "tr" | "th" | "td" => 1u8
                 "img" => 2u8
                 _ => 0u8
             }
-            if at == 1 { rich_text(mut r, mut out, " ") }
-            if at == 2 && !attr.is_empty() { rich_flat_image(attr, mut r, mut out) }
+            if at == 1 { rich_text(mut r, " ") }
+            if at == 2 && !attr.is_empty() { rich_flat_image(attr, mut r) }
             r.flat.push(at)
             return
         }
     }
-    if !r.tree.format.is_empty() {
-        r.open.push(r.tree.nodes.len())
-        r.tree.nodes.push(RenderNode { tag: tag.clone(), depth: r.depth, attributes: if attr.is_empty() { "" } else { "{${attr}}" } })
-        return
-    }
-    rich_next(mut r, mut out)
-    out.push_bytes("{\"type\":\"element\",\"tag\":\"")
-    out.push_str(tag)
-    out.push_byte('"')
-    if !attr.is_empty() {
-        out.push_bytes(",\"attributes\":{")
-        out.push_str(attr)
-        out.push_byte('}')
-    }
-    out.push_bytes(",\"children\":[")
-    r.first = true
+    r.open.push(r.tree.nodes.len())
+    r.tree.nodes.push(RenderNode { tag: tag.clone(), depth: r.depth, attributes: if attr.is_empty() { "" } else { "{${attr}}" } })
 }
 
-priv fn rich_open(mut r: Rich, mut out: std.bytes.Bytes, tag: str) {
-    rich_open_attrs(mut r, mut out, tag, "")
+priv fn rich_open(mut r: Rich, tag: str) {
+    rich_open_attrs(mut r, tag, "")
 }
 
-priv fn rich_close(mut r: Rich, mut out: std.bytes.Bytes, attr: str) {
+priv fn rich_close(mut r: Rich, attr: str) {
     if r.depth == 0 { return }
     r.depth -= 1
     if !r.flat.is_empty() {
         let at = r.flat.pop() ?? return
-        if at == 1 { rich_text(mut r, mut out, " ") }
-        if at == 2 && !attr.is_empty() { rich_flat_image(attr, mut r, mut out) }
+        if at == 1 { rich_text(mut r, " ") }
+        if at == 2 && !attr.is_empty() { rich_flat_image(attr, mut r) }
         return
     }
-    if !r.tree.format.is_empty() {
-        let at = r.open.pop() ?? return
-        r.tree.nodes[at].end = r.tree.nodes.len()
-        if !attr.is_empty() { r.tree.nodes[at].attributes = "{${attr}}" }
-        return
-    }
-    out.push_byte(']')
-    if !attr.is_empty() {
-        out.push_bytes(",\"attributes\":{")
-        out.push_str(attr)
-        out.push_byte('}')
-    }
-    out.push_byte('}')
-    r.first = false
+    let at = r.open.pop() ?? return
+    r.tree.nodes[at].end = r.tree.nodes.len()
+    if !attr.is_empty() { r.tree.nodes[at].attributes = "{${attr}}" }
 }
 
 
-priv fn rich_void(mut r: Rich, mut out: std.bytes.Bytes, tag: str) {
-    rich_open(mut r, mut out, tag)
-    rich_close(mut r, mut out, "")
+priv fn rich_void(mut r: Rich, tag: str) {
+    rich_open(mut r, tag)
+    rich_close(mut r, "")
 }
 
 priv fn rich_proof(proof: u32) -> str {
@@ -142,18 +112,27 @@ priv fn rich_proof(proof: u32) -> str {
     }
 }
 
-priv fn rich_image(src: str, alt: str) -> str {
+priv fn rich_image(src: str, alt: str, title: str) -> str {
     let a = std.bytes.Bytes.new()
-    a.push_bytes("\"alt\":")
-    std.json.push_str(mut a, alt)
-    if !safe_image(src).is_empty() { prop(mut a, "src", src) }
+    if !src.is_empty() { html_field(mut a, "src", src, false) }
+    html_field(mut a, "alt", alt, false)
+    prop(mut a, "title", title)
+    a.to_str() ?? ""
+}
+
+// A title without a destination explains nothing.
+priv fn rich_titled(attributes: str, title: str) -> str {
+    if title.is_empty() || !starts_bytes(attributes, "\"href\":") { return attributes.clone() }
+    let a = std.bytes.Bytes.new()
+    a.push_str(attributes)
+    prop(mut a, "title", title)
     a.to_str() ?? ""
 }
 
 priv fn rich_anchor(label: str, href: str, prefix: str, image: bool, remove: bool, marked: str) -> str {
     let links = Links {}
     let safe = !safe_link(href).is_empty()
-    if safe { warning(mut links, label, href) }
+    if safe { warning(mut links, trim_s(label), href) }
     let a = std.bytes.Bytes.new()
     if safe && (!remove || links.warnings.is_empty()) {
         a.push_bytes("\"href\":")

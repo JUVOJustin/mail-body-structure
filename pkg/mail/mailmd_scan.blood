@@ -1,0 +1,516 @@
+namespace mail
+
+// mail-markdown is GitHub Flavored Markdown plus directives: `:::name` around
+// blocks, `::name[text]` for one block and `:name[text]` within a line. This
+// scan replaces each valid directive by a mark that the Markdown parser reads
+// as punctuation. Code, escapes, incomplete and foreign fences stay as text.
+priv const MARK_START: str = "\u{2E19}"
+priv const MARK_END: str = "\u{2E16}"
+
+priv const MARK_CONTAINER: u32 = 1
+priv const MARK_CONTAINER_END: u32 = 2
+priv const MARK_LEAF: u32 = 3
+priv const MARK_INLINE: u32 = 4
+priv const MARK_CLOSE: u32 = 5
+priv const MARK_VOID: u32 = 6
+priv const MARK_LITERAL: u32 = 7
+
+priv struct Mark {
+    kind: u32
+    source: str = ""
+    tag: str = ""
+    attributes: str = ""
+    pair: u64 = 0
+}
+
+@derive(Copy)
+priv struct MarkEdit {
+    start: u64
+    end: u64
+    mark: u64
+    owner: u64 = 0
+    live: bool = true
+    before: bool = false
+    after: bool = false
+}
+
+@derive(Copy)
+priv struct FenceOpen {
+    width: u64
+    level: u64
+    edit: u64
+    lines: bool = false
+}
+
+priv struct InlineOpen {
+    edit: u64 = 0
+    kind: u32 = 0
+    name: str = ""
+}
+
+priv struct MarkScan {
+    marks: Vec<Mark> = []
+    edits: Vec<MarkEdit> = []
+    fences: Vec<FenceOpen> = []
+    open: Vec<InlineOpen> = []
+    leaf: bool = false
+}
+
+@derive(Copy)
+priv struct LinePrefix {
+    body: u64 = 0
+    level: u64 = 0
+    indent: u64 = 0
+}
+
+priv fn line_prefix(source: str, start: u64, stop: u64) -> LinePrefix {
+    let at = start
+    let level: u64 = 0
+    while true {
+        let from = at
+        while at < stop && source.byte(at) == ' ' { at += 1 }
+        if at < stop && at-from < 4 && source.byte(at) == '>' {
+            level += 1
+            at += 1
+            if at < stop && source.byte(at) == ' ' { at += 1 }
+            continue
+        }
+        return LinePrefix { body: at, level, indent: at-from }
+    }
+    LinePrefix {}
+}
+
+priv fn directive_name(source: str, at: u64, stop: u64) -> u64 {
+    let end = at
+    while end < stop {
+        let c = source.byte(end)
+        let letter = c >= 'a' && c <= 'z'
+        if !letter && (end == at || (!std.text.is_ascii_digit(c) && c != '-')) { break }
+        end += 1
+    }
+    end
+}
+
+priv fn inline_directive(name: str) -> bool {
+    match name { "strong" | "em" | "s" | "u" | "sub" | "sup" | "code" | "a" => true, _ => false }
+}
+
+priv fn directive_reference(value: str) -> str {
+    if !has_byte(value, '&') { return value.clone() }
+    let result = ""
+    let from: u64 = 0
+    let at: u64 = 0
+    while at < value.len() {
+        let size = reference_size(value, at)
+        if size == 0 { at += 1; continue }
+        result.push(sub_str(value, from, at))
+        let raw = sub_str(value, at, at+size)
+        if character_reference(raw) is .Some(c) { result.push(c) }
+        else { result.push(html.decode_entities(raw.to_owned())) }
+        at += size
+        from = at
+    }
+    result.push(from_str(value, from))
+    result
+}
+
+// `&#32;` names exactly one character. HTML would replace some of them.
+priv fn character_reference(raw: str) -> Option<str> {
+    if raw.len() < 4 || raw.len() > 11 || raw.byte(1) != '#' { return .None }
+    let code: u32 = 0
+    for i in 2..raw.len()-1 {
+        let c = raw.byte(i)
+        if !std.text.is_ascii_digit(c) { return .None }
+        code = code*10 + (c-48).to_u32()
+        if code > 1114111 { return .None }
+    }
+    if code >= 55296 && code <= 57343 { return .None }
+    let out = ""
+    out.push_scalar(code)
+    .Some(out)
+}
+
+priv struct DirectiveAttributes {
+    keys: Vec<str> = []
+    values: Vec<str> = []
+    end: u64 = 0
+}
+
+// `{key="value" other=1 flag}` on one line.
+priv fn directive_attributes(source: str, start: u64, stop: u64) -> Option<DirectiveAttributes> {
+    let a = DirectiveAttributes { end: start }
+    if start >= stop || source.byte(start) != '{' { return .Some(a) }
+    let at = start+1
+    while true {
+        while at < stop && source.byte(at) == ' ' { at += 1 }
+        if at >= stop { return .None }
+        if source.byte(at) == '}' { a.end = at+1; return .Some(a) }
+        let first = at
+        while at < stop {
+            let c = source.byte(at)
+            if !std.text.is_ascii_alpha(c) && (at == first || (!std.text.is_ascii_digit(c) && c != '-' && c != '_')) { break }
+            at += 1
+        }
+        if at == first || at >= stop { return .None }
+        let key = source[first..at].clone()
+        let value = ""
+        if source.byte(at) == '=' {
+            at += 1
+            if at >= stop { return .None }
+            let quote = source.byte(at)
+            let from = at
+            if quote == '"' || quote == 39 {
+                from += 1
+                at = from
+                while at < stop && source.byte(at) != quote { at += 1 }
+                if at >= stop { return .None }
+                value = source[from..at].clone()
+                at += 1
+            } else {
+                while at < stop {
+                    let c = source.byte(at)
+                    if c == ' ' || c == '}' { break }
+                    if c == '"' || c == 39 || c == '=' || c == '<' || c == '>' || c == '`' { return .None }
+                    at += 1
+                }
+                if at >= stop || at == from { return .None }
+                value = source[from..at].clone()
+            }
+        }
+        if at < stop && source.byte(at) != ' ' && source.byte(at) != '}' { return .None }
+        for known in a.keys { if known == key { return .None } }
+        a.keys.push(key)
+        a.values.push(directive_reference(value))
+    }
+    .None
+}
+
+priv fn mark_token(index: u64) -> str { "${MARK_START}${index}${MARK_END}" }
+
+priv fn add_mark(mut scan: MarkScan, move mark: Mark, start: u64, end: u64) -> u64 {
+    scan.edits.push(MarkEdit { start, end, mark: scan.marks.len() })
+    scan.marks.push(mark)
+    scan.edits.len()-1
+}
+
+// Give up unfinished inline directives at the end of their paragraph.
+priv fn end_paragraph(mut scan: MarkScan) {
+    for open in scan.open { if open.kind != 0 { scan.edits[open.edit].live = false } }
+    scan.open.clear()
+    scan.leaf = false
+}
+
+priv fn rest_blank(source: str, at: u64, stop: u64) -> bool { trim_s(sub_str(source, at, stop)).is_empty() }
+
+priv fn same_run(source: str, at: u64, limit: u64, size: u64) -> u64 {
+    let i = at
+    while i < limit {
+        if source.byte(i) != 96 { i += 1; continue }
+        let from = i
+        while i < limit && source.byte(i) == 96 { i += 1 }
+        if i-from == size { return i }
+    }
+    0
+}
+
+// One line of running text.
+priv fn scan_inline(source: str, from: u64, stop: u64, mut scan: MarkScan) -> u64 {
+    let at = from
+    let colon = false
+    while at < stop {
+        let c = source.byte(at)
+        let doubled = colon
+        colon = false
+        if c == 92 { at += 2; continue }
+        if c == 96 {
+            let end = at
+            while end < stop && source.byte(end) == 96 { end += 1 }
+            let close = same_run(source, end, stop, end-at)
+            at = if close != 0 { close } else { end }
+            continue
+        }
+        if c == '&' {
+            let size = reference_size(source, at)
+            if size == 0 { at += 1; continue }
+            if character_reference(sub_str(source, at, at+size)) is .Some(value) {
+                if value.byte(0) <= 32 || value.byte(0) == 127 || value.byte(0) == '@' || eq_bytes(value, MARK_START) || eq_bytes(value, MARK_END) {
+                    let _ = add_mark(mut scan, Mark { kind: MARK_LITERAL, source: source[at..at+size].clone(), tag: value }, at, at+size)
+                }
+            }
+            at += size
+            continue
+        }
+        if c == '[' { scan.open.push(InlineOpen {}); at += 1; continue }
+        if c == ']' {
+            let open = scan.open.pop() ?? InlineOpen {}
+            at += 1
+            if open.kind == 0 { continue }
+            at = close_inline(source, at, stop, open, mut scan)
+            continue
+        }
+        if c != ':' || doubled { at += 1; continue }
+        let end = directive_name(source, at+1, stop)
+        if end == at+1 || end == stop { colon = end == at+1; at += 1; continue }
+        let name = sub_str(source, at+1, end)
+        if source.byte(end) == '[' && inline_directive(name) {
+            let edit = add_mark(mut scan, Mark { kind: MARK_INLINE, source: source[at..end+1].clone(), tag: name.to_owned() }, at, end+1)
+            scan.open.push(InlineOpen { edit, kind: MARK_INLINE, name: name.to_owned() })
+            at = end+1
+            continue
+        }
+        if source.byte(end) == '{' && (eq_bytes(name, "br") || eq_bytes(name, "img")) {
+            if directive_attributes(source, end, stop) is .Some(a) {
+                let attributes = typed_attributes(name, a)
+                let _ = add_mark(mut scan, Mark { kind: MARK_VOID, source: source[at..a.end].clone(), tag: name.to_owned(), attributes }, at, a.end)
+                at = a.end
+                continue
+            }
+        }
+        at += 1
+    }
+    at
+}
+
+priv fn close_inline(source: str, at: u64, stop: u64, open: InlineOpen, mut scan: MarkScan) -> u64 {
+    let leaf = open.kind == MARK_LEAF
+    if leaf { scan.leaf = false }
+    let a = directive_attributes(source, at, stop) ?? DirectiveAttributes { end: at }
+    if leaf && !rest_blank(source, a.end, stop) { scan.edits[open.edit].live = false; return at }
+    let mark = scan.edits[open.edit].mark
+    scan.marks[mark].attributes = typed_attributes(open.name, a)
+    let edit = add_mark(mut scan, Mark { kind: MARK_CLOSE, source: source[at-1..a.end].clone(), pair: mark }, at-1, if leaf { stop } else { a.end })
+    scan.edits[edit].after = leaf
+    a.end
+}
+
+priv fn block_directive(name: str) -> bool {
+    eq_bytes(name, "text") || (!html_omit(name) && !eq_bytes(name, "br") && !eq_bytes(name, "hr") && !eq_bytes(name, "img"))
+}
+
+priv fn scan_leaf(source: str, body: u64, stop: u64, mut scan: MarkScan) -> u64 {
+    if scan.leaf || body+3 > stop || source.byte(body) != ':' || source.byte(body+1) != ':' || source.byte(body+2) == ':' { return body }
+    let end = directive_name(source, body+2, stop)
+    if end == body+2 { return body }
+    let name = sub_str(source, body+2, end)
+    if !block_directive(name) { return body }
+    if end < stop && source.byte(end) == '[' {
+        end_paragraph(mut scan)
+        let edit = add_mark(mut scan, Mark { kind: MARK_LEAF, source: source[body..end+1].clone(), tag: name.to_owned() }, body, end+1)
+        scan.edits[edit].before = true
+        scan.open.push(InlineOpen { edit, kind: MARK_LEAF, name: name.to_owned() })
+        scan.leaf = true
+        return end+1
+    }
+    let a = directive_attributes(source, end, stop) ?? return body
+    if (a.end == end && !body_tag(name)) || !rest_blank(source, a.end, stop) { return body }
+    end_paragraph(mut scan)
+    let edit = add_mark(mut scan, Mark { kind: MARK_VOID, source: source[body..a.end].clone(), tag: name.to_owned(), attributes: typed_attributes(name, a) }, body, stop)
+    scan.edits[edit].before = true
+    scan.edits[edit].after = true
+    stop
+}
+
+// Returns whether the line is a fence that opens or closes a container.
+priv fn scan_fence(source: str, body: u64, stop: u64, level: u64, mut scan: MarkScan) -> bool {
+    let at = body
+    while at < stop && source.byte(at) == ':' { at += 1 }
+    let width = at-body
+    if width < 3 { return false }
+    if rest_blank(source, at, stop) {
+        let k = scan.fences.len()
+        while k > 0 && (scan.fences[k-1].width != width || scan.fences[k-1].level != level) { k -= 1 }
+        if k == 0 {
+            // A longer fence also ends the outermost shorter container.
+            let i: u64 = 0
+            while i < scan.fences.len() && (scan.fences[i].width >= width || scan.fences[i].level != level) { i += 1 }
+            if i == scan.fences.len() { return false }
+            k = i+1
+        }
+        end_paragraph(mut scan)
+        let opened = scan.fences[k-1].edit
+        scan.edits[opened].live = true
+        for i in opened+1..scan.edits.len() { if scan.edits[i].owner == opened+1 { scan.edits[i].live = true } }
+        let edit = add_mark(mut scan, Mark { kind: MARK_CONTAINER_END, source: source[body..at].clone(), pair: scan.edits[opened].mark }, body, stop)
+        scan.edits[edit].before = true
+        scan.edits[edit].after = true
+        scan.fences.truncate(k-1)
+        return true
+    }
+    let end = directive_name(source, at, stop)
+    if end == at { return false }
+    let name = sub_str(source, at, end)
+    let a = directive_attributes(source, end, stop) ?? return false
+    if !block_directive(name) || !rest_blank(source, a.end, stop) { return false }
+    end_paragraph(mut scan)
+    let edit = add_mark(mut scan, Mark { kind: MARK_CONTAINER, source: source[body..a.end].clone(), tag: name.to_owned(), attributes: typed_attributes(name, a) }, body, stop)
+    scan.edits[edit].before = true
+    scan.edits[edit].after = true
+    scan.edits[edit].live = false
+    scan.fences.push(FenceOpen { width, level, edit, lines: eq_bytes(name, "lines") })
+    true
+}
+
+priv fn code_fence(source: str, body: u64, stop: u64) -> u64 {
+    let at = body
+    let c = if at < stop { source.byte(at) } else { 0u8 }
+    if c == '-' || c == '*' || c == '+' || std.text.is_ascii_digit(c) {
+        while at < stop && std.text.is_ascii_digit(source.byte(at)) { at += 1 }
+        at += 1
+        while at < stop && source.byte(at) == ' ' { at += 1 }
+        if at >= stop { return 0 }
+        c = source.byte(at)
+    }
+    if c != 96 && c != '~' { return 0 }
+    let end = at
+    while end < stop && source.byte(end) == c { end += 1 }
+    if end-at < 3 || (c == 96 && has_byte(sub_str(source, end, stop), 96)) { return 0 }
+    (end-at)*2 + if c == '~' { 1 } else { 0 }
+}
+
+// Each line of `:::lines` is one `div`, an empty one a blank line.
+priv fn scan_md_row(source: str, body: u64, stop: u64, mut scan: MarkScan) {
+    let owner = scan.fences[scan.fences.len()-1].edit+1
+    end_paragraph(mut scan)
+    let blank = rest_blank(source, body, stop)
+    let kind = if blank { MARK_VOID } else { MARK_LEAF }
+    let edit = add_mark(mut scan, Mark { kind, tag: if blank { "lines" } else { "div" } }, body, if blank { stop } else { body })
+    let mark = scan.edits[edit].mark
+    scan.edits[edit].before = true
+    scan.edits[edit].after = blank
+    scan.edits[edit].owner = owner
+    scan.edits[edit].live = false
+    if blank { return }
+    let _ = scan_inline(source, body, stop, mut scan)
+    end_paragraph(mut scan)
+    let close = add_mark(mut scan, Mark { kind: MARK_CLOSE, pair: mark }, stop, stop)
+    scan.edits[close].after = true
+    scan.edits[close].owner = owner
+    scan.edits[close].live = false
+}
+
+priv struct Marked {
+    text: str
+    marks: Vec<Mark>
+}
+
+@derive(Copy)
+priv struct SourceLine {
+    start: u64
+    stop: u64
+    prefix: LinePrefix
+}
+
+priv fn source_lines(source: str) -> Vec<SourceLine> {
+    let lines: Vec<SourceLine> = []
+    let at: u64 = 0
+    while at < source.len() {
+        let start = at
+        while at < source.len() && source.byte(at) != 10 && source.byte(at) != 13 { at += 1 }
+        lines.push(SourceLine { start, stop: at, prefix: line_prefix(source, start, at) })
+        if at+1 < source.len() && source.byte(at) == 13 && source.byte(at+1) == 10 { at += 1 }
+        at += 1
+    }
+    lines
+}
+
+priv fn scan_marks(source: str) -> Marked {
+    let scan = MarkScan {}
+    let lines = source_lines(source)
+    let code: u64 = 0
+    let depth: u64 = 0
+    let previous: u64 = 0
+    for i in 0..lines.len() {
+        let stop = lines[i].stop
+        let p = lines[i].prefix
+        let inside = !scan.fences.is_empty() && scan.fences[scan.fences.len()-1].lines && scan.fences[scan.fences.len()-1].level <= p.level
+        if inside {
+            // Only the quotation that holds the fence belongs to its prefix.
+            let level = scan.fences[scan.fences.len()-1].level
+            let body = prefix_end(source, lines[i].start, stop, level)
+            if scan_fence_end(source, body, stop, level, mut scan) { continue }
+            scan_md_row(source, body, stop, mut scan)
+            continue
+        }
+        if code != 0 {
+            let same = code_fence(source, p.body, stop)
+            if p.level < depth { code = 0 }
+            else {
+                if same >= code && same%2 == code%2 && rest_blank(source, p.body+same/2, stop) { code = 0 }
+                continue
+            }
+        }
+        while !scan.fences.is_empty() && scan.fences[scan.fences.len()-1].level > p.level { let _ = scan.fences.pop() ?? break }
+        if p.level != previous || p.body == stop { end_paragraph(mut scan) }
+        previous = p.level
+        if p.body == stop { continue }
+        code = code_fence(source, p.body, stop)
+        if code != 0 { depth = p.level; end_paragraph(mut scan); continue }
+        let body = p.body
+        if p.indent < 4 {
+            if scan_fence(source, body, stop, p.level, mut scan) { continue }
+            body = scan_leaf(source, body, stop, mut scan)
+        }
+        let _ = scan_inline(source, body, stop, mut scan)
+    }
+    end_paragraph(mut scan)
+    apply_marks(source, move scan)
+}
+
+priv fn scan_fence_end(source: str, body: u64, stop: u64, level: u64, mut scan: MarkScan) -> bool {
+    let at = body
+    while at < stop && source.byte(at) == ':' { at += 1 }
+    at-body >= 3 && rest_blank(source, at, stop) && at-body >= scan.fences[scan.fences.len()-1].width && scan_fence(source, body, stop, level, mut scan)
+}
+
+priv fn prefix_end(source: str, start: u64, stop: u64, level: u64) -> u64 {
+    let at = start
+    for _ in 0..level {
+        while at < stop && source.byte(at) == ' ' { at += 1 }
+        at += 1
+        if at < stop && source.byte(at) == ' ' { at += 1 }
+    }
+    std.num.min(at, stop)
+}
+
+// A mail can contain the two characters of a mark. Everywhere, also in code,
+// they become a mark themselves, so that no mail can name another one.
+priv fn push_source(mut text: str, source: str, start: u64, end: u64, foreign: bool, mut marks: Vec<Mark>) {
+    let from = start
+    let at = start
+    while foreign && at+3 <= end {
+        if source.byte(at) != 226 { at += 1; continue }
+        let own = sub_str(source, at, at+3)
+        if !eq_bytes(own, MARK_START) && !eq_bytes(own, MARK_END) { at += 3; continue }
+        text.push(sub_str(source, from, at))
+        text.push(mark_token(marks.len()))
+        marks.push(Mark { kind: MARK_LITERAL, source: own.to_owned(), tag: own.to_owned() })
+        at += 3
+        from = at
+    }
+    text.push(sub_str(source, from, end))
+}
+
+priv fn apply_marks(source: str, move scan: MarkScan) -> Marked {
+    let MarkScan { marks, edits, .. } = move scan
+    let foreign = has_bytes(source, MARK_START) || has_bytes(source, MARK_END)
+    let text = std.text.with_capacity(source.len()+edits.len()*8)
+    let from: u64 = 0
+    for e in edits {
+        if !e.live || e.start < from { continue }
+        push_source(mut text, source, from, e.start, foreign, mut marks)
+        let line = e.start
+        while (e.before || e.after) && line > 0 && source.byte(line-1) != 10 && source.byte(line-1) != 13 { line -= 1 }
+        if e.before { text.push("\n"); push_prefix(mut text, sub_str(source, line, e.start)) }
+        text.push(mark_token(e.mark))
+        if e.after { text.push("\n"); push_prefix(mut text, sub_str(source, line, e.start)) }
+        from = e.end
+    }
+    push_source(mut text, source, from, source.len(), foreign, mut marks)
+    Marked { text, marks }
+}
+
+// Repeat quotation marks and indentation, never the text of the line.
+priv fn push_prefix(mut text: str, line: str) {
+    let p = line_prefix(line, 0, line.len())
+    text.push(sub_str(line, 0, p.body))
+}

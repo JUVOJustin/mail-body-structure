@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 
-import { parseHtmlMailBody, renderMailBody } from "../../dist/body.js";
+import { parseMailBody, renderMailBody } from "../../dist/body.js";
+import type { ElementRenderer } from "../../dist/body.js";
 import { isSignatureElement } from "../../dist/html.js";
 import {
   comparable,
@@ -14,8 +15,9 @@ const normalizeLine = (line: string) =>
 
 describe("JS callback boundaries across Wasm", () => {
   test("renderElement supports replacement, renderChildren, and renderDefault fallback", () => {
-    const doc = parseHtmlMailBody(
-      '<p><img src="https://files.example/a.png" alt="Logo" width="100"></p><div class="moz-signature"><p>Desk</p></div>'
+    const doc = parseMailBody(
+      '<p><img src="https://files.example/a.png" alt="Logo" width="100"></p><div class="moz-signature"><p>Desk</p></div>',
+      { format: "html" }
     );
 
     const out = renderMailBody(doc, {
@@ -38,6 +40,65 @@ describe("JS callback boundaries across Wasm", () => {
     assert.equal(
       out,
       '![Logo](https://files.example/a.png "w=100")\n\n[SIG:Desk]'
+    );
+  });
+
+  test("renderDefault takes other attributes and checks them like its own", () => {
+    const doc = parseMailBody(
+      '<p><img src="https://files.example/a.png" alt="Plan" width="100"></p>',
+      { format: "html" }
+    );
+
+    const withSource = (src: string, format: "html" | "mail-markdown") =>
+      renderMailBody(doc, {
+        format,
+        renderElement: ({ attributes, tag }, { renderDefault }) =>
+          tag === "img" ? renderDefault({ ...attributes, src }) : undefined,
+      });
+
+    assert.equal(
+      withSource("/files/7", "html"),
+      '<p><img src="/files/7" alt="Plan" width="100"></p>'
+    );
+    assert.equal(withSource("data:text/html,x", "html"), "<p>Plan</p>");
+
+    const stored = parseMailBody(withSource("/files/7", "mail-markdown"), {
+      format: "mail-markdown",
+    });
+
+    assert.match(renderMailBody(stored), /src="\/files\/7"/u);
+    assert.match(renderMailBody(doc), /files\.example/u);
+  });
+
+  test("own blocks of mail-markdown reach the hook with their attributes", () => {
+    const doc = parseMailBody(
+      '::status[open]{tone="warn"}\n\n:::invoice{id="4"}\nDue **Friday**.\n:::',
+      { format: "mail-markdown" }
+    );
+
+    const components = new Map<string, ElementRenderer>([
+      [
+        "invoice",
+        ({ attributes }, { renderChildren }) =>
+          `<section data-id="${attributes?.id}">${renderChildren()}</section>`,
+      ],
+      [
+        "status",
+        ({ attributes }, { renderChildren }) =>
+          `<p class="${attributes?.tone}">${renderChildren()}</p>`,
+      ],
+    ]);
+
+    assert.equal(
+      renderMailBody(doc, {
+        renderElement: (element, context) =>
+          components.get(element.tag)?.(element, context),
+      }),
+      '<p class="warn">open</p><section data-id="4"><p>Due <strong>Friday</strong>.</p></section>'
+    );
+    assert.equal(
+      renderMailBody(doc, { format: "text" }),
+      "open\n\nDue Friday."
     );
   });
 

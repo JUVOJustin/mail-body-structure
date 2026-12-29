@@ -95,14 +95,14 @@ priv fn render_kept(attrs: std.json.Cursor) -> bool {
 
 priv fn quote_tree(source: str, mut tree: RenderTree, options: std.json.Cursor, mut out: std.bytes.Bytes) fails { Problem } {
     let signatures = options.bool_or("includeSignatures", false) ?? false
-    let quotes = options.bool_or("includeQuotes", true) ?? true
+    let history = options.bool_or("includeHistory", true) ?? true
     let any = false
     let i = tree.nodes.len()
     while i > 1 {
         i -= 1
         let n = tree.nodes[i]
         if eq_bytes(n.tag, "signature") && !signatures && !render_kept(std.json.Cursor.new(n.attributes)) { continue }
-        if eq_bytes(n.tag, "blockquote") && !quotes { continue }
+        if eq_bytes(n.tag, "history") && !history { continue }
         let j = i + 1
         while j < n.end && !tree.nodes[j].selected { j = tree.nodes[j].end }
         if i + 1 < n.end && j == n.end { continue }
@@ -112,7 +112,7 @@ priv fn quote_tree(source: str, mut tree: RenderTree, options: std.json.Cursor, 
     let result = std.bytes.Bytes.new()
     result.push_bytes("{\"type\":\"document\",\"children\":[")
     if any {
-        result.push_bytes("{\"type\":\"element\",\"tag\":\"blockquote\",\"attributes\":{\"replyHistory\":true},\"children\":[")
+        result.push_bytes("{\"type\":\"element\",\"tag\":\"history\",\"children\":[{\"type\":\"element\",\"tag\":\"blockquote\",\"children\":[")
         let level: u64 = 1
         let comma = false
         while i < tree.nodes.len() {
@@ -124,7 +124,7 @@ priv fn quote_tree(source: str, mut tree: RenderTree, options: std.json.Cursor, 
                 result.push_str(sub_str(source, n.start, n.stop))
                 comma = true
             } else {
-                if n.depth >= 256 { fail Problem { reason: "Mail body nesting limit exceeded" } }
+                if n.depth >= 255 { fail Problem { reason: "Mail body nesting limit exceeded" } }
                 result.push_bytes("{\"type\":\"element\",\"tag\":")
                 std.json.push_str(mut result, n.tag)
                 if !n.attributes.is_empty() {
@@ -138,9 +138,14 @@ priv fn quote_tree(source: str, mut tree: RenderTree, options: std.json.Cursor, 
             i += 1
         }
         while level > 0 { result.push_bytes("]}"); level -= 1 }
+        result.push_bytes("]}")
     }
     result.push_bytes("]}")
     out.push_str(result.to_str() ?? "")
+}
+
+priv fn output_format(name: str) -> bool {
+    match name { "html" | "text" | "markdown" | "mail-markdown" => true, _ => false }
 }
 
 priv fn process_tree(source: str, options: [u8], op: u32, mut out: std.bytes.Bytes) fails { Problem, std.json.Bad } {
@@ -148,7 +153,7 @@ priv fn process_tree(source: str, options: [u8], op: u32, mut out: std.bytes.Byt
     let tree = RenderTree { format: opts.str_or("format", "html") ?? "html" }
     read_node(source, mut tree, 0)?
     if op == 13 { quote_tree(source, mut tree, opts, mut out)?; return }
-    if !eq_bytes(tree.format, "html") && !eq_bytes(tree.format, "text") && !eq_bytes(tree.format, "markdown") {
+    if !output_format(tree.format) {
         fail Problem { reason: "Unsupported mail body output format" }
     }
     if opts.bool_or("check", false) ?? false { out.push_bytes("true"); return }
@@ -173,6 +178,10 @@ priv fn process_tree(source: str, options: [u8], op: u32, mut out: std.bytes.Byt
 }
 
 priv fn render_nodes(mut tree: RenderTree, root: u64, children: bool, mut out: std.bytes.Bytes) {
+    if eq_bytes(tree.format, "mail-markdown") {
+        std.json.push_str(mut out, mail_markdown(tree.nodes, root, children))
+        return
+    }
     let at = tree.nodes[root].end
     while at > root {
         at -= 1

@@ -3,7 +3,7 @@
 `pnpm test` runs two layers:
 
 1. **Parser, fixture, lexicon, and invariant tests in Blood** (`pnpm run test:blood` / `blood test --frozen --engine native`): all unit tests inside `pkg/mail/` plus the fixture, lexicon, API, and invariant suites in `test/blood/`.
-2. **JS/Wasm ABI, callback, and trap-recovery tests in Node** (`pnpm run test:js` / `node --test test/js/*.test.ts`): thin integration tests covering all seven npm entry points, caller callbacks, Wasm bridge recovery, and TypeScript declarations (`tsc --noEmit`).
+2. **JS/Wasm ABI, callback, and trap-recovery tests in Node** (`pnpm run test:js` / `node --test test/js/*.test.ts`): thin integration tests covering all npm entry points, caller callbacks, Wasm bridge recovery, and TypeScript declarations (`tsc --noEmit`).
 
 ## Where a case goes
 

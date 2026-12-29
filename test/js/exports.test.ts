@@ -2,16 +2,10 @@ import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 
 import {
-  parseHtmlMailBody,
   parseMailBody,
-  parseMarkdownMailBody,
-  parseTextMailBody,
   quoteMailBody,
   renderMailBody,
 } from "../../dist/body.js";
-import { parseHtmlMailBody as parseHtmlDirect } from "../../dist/body/html.js";
-import { parseMarkdownMailBody as parseMarkdownDirect } from "../../dist/body/markdown.js";
-import { parseTextMailBody as parseTextDirect } from "../../dist/body/text.js";
 import {
   htmlMailBody,
   htmlMailStructure,
@@ -53,7 +47,7 @@ import {
 import { mentionFromLink, mentionsInText } from "../../dist/mentions.js";
 
 describe("public npm entry points and JS ABI contracts", () => {
-  test("all seven entry points return expected values and JS types", () => {
+  test("all entry points return expected values and JS types", () => {
     const doc = parseEmailBody("Ready.\n-- \nJuniper desk");
     assert.equal(doc.type, "document");
     assert.deepEqual(
@@ -157,17 +151,19 @@ describe("public npm entry points and JS ABI contracts", () => {
   });
 
   test("body entry points and error classes match contract", () => {
-    const textDoc = parseTextMailBody("Ready.\n-- \nDesk");
-    const htmlDoc = parseHtmlMailBody("<p><b>Ready</b></p>");
-    const mdDoc = parseMarkdownMailBody("**Ready**");
+    const textDoc = parseMailBody("Ready.\n-- \nDesk", { format: "text" });
+    const htmlDoc = parseMailBody("<p><b>Ready</b></p>", { format: "html" });
+    const mdDoc = parseMailBody("**Ready**", { format: "markdown" });
 
-    assert.deepEqual(textDoc, parseTextDirect("Ready.\n-- \nDesk"));
-    assert.deepEqual(htmlDoc, parseHtmlDirect("<p><b>Ready</b></p>"));
-    assert.deepEqual(mdDoc, parseMarkdownDirect("**Ready**"));
+    assert.deepEqual(htmlDoc, mdDoc);
+
+    const stored = renderMailBody(textDoc, { format: "mail-markdown" });
+    assert.match(stored, /^:::signature$/mu);
     assert.deepEqual(
-      parseMailBody({ format: "markdown", value: "**Ready**" }),
-      mdDoc
+      parseMailBody(stored, { format: "mail-markdown" }),
+      textDoc
     );
+
     assert.equal(renderMailBody(htmlDoc, { format: "markdown" }), "**Ready**");
     assert.match(
       renderMailBody(quoteMailBody(mdDoc), { format: "text" }),
@@ -177,8 +173,9 @@ describe("public npm entry points and JS ABI contracts", () => {
     assert.throws(
       () =>
         parseMailBody(
+          "hi",
           // SAFETY: exercising runtime rejection of an unsupported input format.
-          JSON.parse('{"format":"rtf","value":"hi"}')
+          JSON.parse('{"format":"rtf"}')
         ),
       TypeError
     );
