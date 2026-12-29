@@ -179,59 +179,84 @@ priv fn terminal_panel(source: str, mut doc: Document, owner: str, n: u64) {
 @inline(never)
 priv fn branch_office(source: str, mut doc: Document, owner: str, n: u64) {
     if n < 8 || !doc.layout { return }
-    if !owner.is_empty() && !has_bytes(source, " // ") && !source.contains(": www.") && !source.contains("**") { return }
     let low = n - std.num.min(n, 64)
+    let stop = n
+    for i in low..n {
+        let row = doc.rows[i]
+        if row.opaque || row.intro != 0 || row.level > 0 || row.kind == 2 { stop = i; break }
+    }
+    if stop <= low + 2 { return }
+    let tail = sub_str(source, doc.rows[low].start, doc.rows[stop].start)
+    if !has_byte(tail, '@') || (!has_bytes(tail, "www.") && !has_bytes(tail, "https://")) { return }
+    let has_slash = has_bytes(tail, " // ")
+    let has_colon_www = has_bytes(tail, ": www.")
+    let has_bold = has_bytes(tail, "**")
+    if !owner.is_empty() {
+        if !has_slash && !has_colon_www && !has_bold { return }
+    } else if stop == n && !has_slash && !has_colon_www { return }
     let first = n
     let email = n
     let site = n
     let phone = n
     let branch = n
-    let register = false
-    let company_name = false
-    let policy = false
-    let disclaimer = false
     let labelled = false
-    let stop = n
     let staff = n
     let label = false
+    let active: u64 = 0
     let domain = if has_byte(owner, '@') { owner[(find_byte(owner, '@') ?? 0) + 1..owner.len()].trim() } else { "" }
-    for i in low..n {
+    for i in low..stop {
         let row = doc.rows[i]
-        if row.opaque || row.intro != 0 || row.level > 0 || row.kind == 2 { stop = i; break }
         if row.blank { continue }
         let v = trim_s(line(source, row))
         if v.len() > 512 || has_byte(v, '?') { if first != n { return }; continue }
         if first == n && row.kind == 3 && closing_kind(v) != 0 { first = i }
-        if first == n && starts_bytes(v, "**") && ends_bytes(v, "**") && v.len() > 5 && personal_name(sub_str(v, 2, v.len() - 2)) { staff = i }
+        if first == n && has_bold && starts_bytes(v, "**") && ends_bytes(v, "**") && v.len() > 5 && personal_name(sub_str(v, 2, v.len() - 2)) { staff = i }
         if i <= std.num.min(first, staff) { continue }
-        if starts_bytes(v, "**") && ends_bytes(v, "**") && v.len() == 5 { label = true; continue }
-        let text = lower_s(v)
-        if has_byte(v, '@') && (owner.is_empty() || text.contains(owner)) {
+        if has_bold && starts_bytes(v, "**") && ends_bytes(v, "**") && v.len() == 5 { label = true; continue }
+        active |= 1u64 << (i - low)
+        if has_byte(v, '@') && (owner.is_empty() || lower_s(v).contains(owner)) {
             email = i
             if label { labelled = true }
         }
-        if telephone(v) || (has_bytes(v, " // ") && telephone(v[0..v.find(" // ") ?? v.len()])) { phone = i }
-        if (has_bytes(v, "www.") || has_bytes(v, "https://")) && (domain.is_empty() || v.contains(domain)) && site == n { site = i }
-        if company(v) || (has_bytes(v, " | ") && company(sub_str(v, 0, find_bytes(v, " | ") ?? v.len()))) { company_name = true }
-        if has_term(CONFIDENTIALITY_WORDS, text) { disclaimer = true }
-        if has_term(PRIVACYWORD_WORDS, text) { policy = true }
-        if notice_contains(text, MARKETINGCORRECTION, false) && digit(text) { return }
-        if digit(v) && (notice_contains(text, REGISTERWORD, false) || has_term(REGISTERCODE_WORDS, text)) { register = true }
+        if telephone(v) || (has_slash && has_bytes(v, " // ") && telephone(v[0..v.find(" // ") ?? v.len()])) { phone = i }
+        if site == n && (has_bytes(v, "www.") || has_bytes(v, "https://")) && (domain.is_empty() || v.contains(domain)) { site = i }
         if branch != n || site == n || site >= i { continue }
         if i > site + 1 && !doc.rows[i - 1].blank { continue }
         let p = i
         while p > site + 1 && doc.rows[p - 1].blank { p -= 1 }
         if p > site + 1 { continue }
-        if (starts_byte(v, '*') && ends_byte(v, '*') && !has_bytes(v, "](")) ||
-            (has_byte(v, ':') && notice_exact(sub_str(text, 0, find_byte(text, ':') ?? text.len()), SOCIALNETWORK)) ||
-            (has_byte(v, ':') && notice_contains(text, CORPORATESEAT, true)) { branch = i }
+        if starts_byte(v, '*') && ends_byte(v, '*') && !has_bytes(v, "](") { branch = i }
+        else if has_byte(v, ':') {
+            let text = lower_s(v)
+            if notice_exact(sub_str(text, 0, find_byte(text, ':') ?? text.len()), SOCIALNETWORK) ||
+                notice_contains(text, CORPORATESEAT, true) { branch = i }
+        }
     }
     if site == n || email == n || phone == n { return }
-    if staff < email && labelled && label && register && policy && disclaimer && staff > low && !owner.is_empty() {
+    let staff_ok = staff < email && labelled && label && staff > low && !owner.is_empty()
+    let branch_ok = first < phone && first != low && branch < stop
+    if !staff_ok && !branch_ok { return }
+    let register = false
+    let company_name = false
+    let policy = false
+    let disclaimer = false
+    let need_extra = staff_ok || has_slash
+    for i in low..stop {
+        if (active & (1u64 << (i - low))) == 0 { continue }
+        let v = trim_s(line(source, doc.rows[i]))
+        if !company_name && branch_ok && (company(v) || (has_bytes(v, " | ") && company(sub_str(v, 0, find_bytes(v, " | ") ?? v.len())))) { company_name = true }
+        let text = lower_s(v)
+        let has_digit = digit(v)
+        if has_digit && notice_contains(text, MARKETINGCORRECTION, false) { return }
+        if !disclaimer && has_term(CONFIDENTIALITY_WORDS, text) { disclaimer = true }
+        if need_extra && !policy && has_term(PRIVACYWORD_WORDS, text) { policy = true }
+        if need_extra && !register && has_digit && (notice_contains(text, REGISTERWORD, false) || has_term(REGISTERCODE_WORDS, text)) { register = true }
+    }
+    if staff_ok && register && policy && disclaimer {
         for j in staff..stop { doc.rows[j].kind = 3; doc.rows[j].proof = 1 }
         return
     }
-    if first >= phone || first == low || branch >= stop || !company_name { return }
+    if !branch_ok || !company_name { return }
     let v = row_line(source, doc.rows, branch)
     let social = disclaimer && notice_contains(lower_s(v), SOCIALNETWORK, true) && has_bytes(row_line(source, doc.rows, site), ": www.")
     let regional = register && policy && has_bytes(row_line(source, doc.rows, site), " // ") && v.starts_with("*")
