@@ -195,7 +195,7 @@ priv fn html_quote(src: str, mut nodes: Vec<Imported>, i: u64, previous: u64, su
         if cit_b - cit_a < 4 { return }
         let raw_cite = sub_str(attrs, cit_a, cit_b)
         if raw_cite.byte(3) != ':' || !std.text.eq_ignore_ascii_case(sub_str(raw_cite, 0, 4), "mid:") ||
-            safe_quote_source(raw_cite.to_owned()).is_empty() { return }
+            !is_safe_reference(raw_cite, 3) { return }
     }
     if !gmail && html_forward(nodes,i,false) { return }
     nodes[i].history = true

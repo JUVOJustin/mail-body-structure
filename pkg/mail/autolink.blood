@@ -31,43 +31,61 @@ priv fn reference_size(value: str, at: u64) -> u64 {
     0
 }
 
-priv fn starts_folded(value: str, at: u64, prefix: str) -> bool {
-    if at+prefix.len() > value.len() { return false }
-    for i in 0..prefix.len() { if std.text.ascii_lower(value.byte(at+i)) != prefix.byte(i) { return false } }
-    true
-}
-
 // 1 for a scheme, 2 for `www.`. The latter needs a boundary on its left.
 priv fn address_kind(value: str, at: u64) -> u64 {
     let c = value.byte(at)
-    if c == 'h' || c == 'H' || c == 'f' || c == 'F' {
-        return if starts_folded(value, at, "http://") || starts_folded(value, at, "https://") || starts_folded(value, at, "ftp://") { 1 } else { 0 }
+    let n = value.len()
+    if c == 'h' || c == 'H' {
+        if at + 7 <= n && (value.byte(at+1) | 32) == 't' && (value.byte(at+2) | 32) == 't' && (value.byte(at+3) | 32) == 'p' {
+            let b4 = value.byte(at+4)
+            if b4 == ':' && value.byte(at+5) == '/' && value.byte(at+6) == '/' { return 1 }
+            if at + 8 <= n && (b4 | 32) == 's' && value.byte(at+5) == ':' && value.byte(at+6) == '/' && value.byte(at+7) == '/' { return 1 }
+        }
+        return 0
     }
-    if (c != 'w' && c != 'W') || at+4 >= value.len() || value.byte(at+3) != '.' ||
-        !std.text.eq_ignore_ascii_case(value[at..value.floor_char_boundary(at+3)], "www") { return 0 }
+    if c == 'f' || c == 'F' {
+        if at + 6 <= n && (value.byte(at+1) | 32) == 't' && (value.byte(at+2) | 32) == 'p' &&
+            value.byte(at+3) == ':' && value.byte(at+4) == '/' && value.byte(at+5) == '/' { return 1 }
+        return 0
+    }
+    if (c != 'w' && c != 'W') || at + 4 >= n || value.byte(at+3) != '.' ||
+        (value.byte(at+1) | 32) != 'w' || (value.byte(at+2) | 32) != 'w' { return 0 }
     if at == 0 { return 2 }
+    let prev = value.byte(at-1)
+    if prev < 128 {
+        if prev == '.' || prev == '-' || (prev >= '0' && prev <= '9') ||
+            (prev >= 'a' && prev <= 'z') || (prev >= 'A' && prev <= 'Z') { return 0 }
+        return 2
+    }
     let left = value.floor_char_boundary(at-1)
     let before = std.text.decode_char(value, left).c
-    if before == '.' || before == '-' || (before >= '0' && before <= '9') || std.text.is_alphabetic(before) { return 0 }
+    if std.text.is_alphabetic(before) { return 0 }
     2
 }
 
 priv fn address_stop(value: str, start: u64) -> u64 {
     let at = start
-    while at < value.len() {
-        let d = std.text.decode_char(value, at)
-        if d.c == '[' {
-            // An IPv6 host keeps its brackets; an unmatched one ends the address.
-            let close = at+1
-            while close < value.len() {
-                let inner = std.text.decode_char(value, close)
-                if ends_address(inner.c) { break }
-                close += inner.len
+    let n = value.len()
+    while at < n {
+        let b = value.byte(at)
+        if b < 128 {
+            if b == '[' {
+                // An IPv6 host keeps its brackets; an unmatched one ends the address.
+                let close = at+1
+                while close < n {
+                    let inner = std.text.decode_char(value, close)
+                    if ends_address(inner.c) { break }
+                    close += inner.len
+                }
+                if close >= n || value.byte(close) != ']' { return at }
+                at = close+1
+                continue
             }
-            if close >= value.len() || value.byte(close) != ']' { return at }
-            at = close+1
+            if b <= 32 || b == 127 || b == '"' || b == '<' || b == '>' || b == ']' { return at }
+            at += 1
             continue
         }
+        let d = std.text.decode_char(value, at)
         if ends_address(d.c) { return at }
         at += d.len
     }
@@ -159,17 +177,45 @@ priv fn next_address(value: str, from: u64) -> Option<Address> {
     .None
 }
 
+priv fn has_www_ci(value: str) -> bool {
+    let n = value.len()
+    if n < 5 { return false }
+    let pos: u64 = 3
+    while pos < n - 1 {
+        let dot = std.bytes.find_byte(value, pos, n - 1, '.')
+        if dot >= n - 1 { return false }
+        if (value.byte(dot - 1) | 32) == 'w' && (value.byte(dot - 2) | 32) == 'w' && (value.byte(dot - 3) | 32) == 'w' {
+            return true
+        }
+        pos = dot + 1
+    }
+    false
+}
+
+priv fn has_address_hint(value: str) -> bool {
+    has_byte(value, '@') || has_bytes(value, "://") || has_www_ci(value)
+}
+
 priv fn may_link(nodes: [RenderNode]) -> bool {
-    for n in nodes {
-        if n.text && (has_byte(n.value, '@') || has_bytes(n.value, "://") || has_byte(n.value, '.')) { return true }
+    let quiet: u64 = 0
+    for i in 0..nodes.len() {
+        if i < quiet { continue }
+        let n = nodes[i]
+        if !n.text {
+            if eq_bytes(n.tag, "a") || eq_bytes(n.tag, "code") || eq_bytes(n.tag, "pre") {
+                quiet = std.num.max(quiet, n.end)
+            }
+            continue
+        }
+        if has_address_hint(n.value) { return true }
     }
     false
 }
 
 priv fn link_addresses(move nodes: Vec<RenderNode>, remove: bool) -> Vec<RenderNode> {
     if !may_link(nodes) { return nodes }
-    let out: Vec<RenderNode> = []
-    let open: Vec<u64> = []
+    let out = Vec.with_capacity<RenderNode>(nodes.len())
+    let open = Vec.with_capacity<u64>(16)
     let quiet: u64 = 0
     for i in 0..nodes.len() {
         while !open.is_empty() && nodes[open[open.len()-1]].end <= i {
@@ -191,13 +237,18 @@ priv fn link_addresses(move nodes: Vec<RenderNode>, remove: bool) -> Vec<RenderN
             continue
         }
         let value = std.mem.replace(mut nodes[i].value, "")
+        if !has_address_hint(value) {
+            if !value.is_empty() { out.push(RenderNode { text: true, value: move value, depth, end: out.len()+1 }) }
+            continue
+        }
         let from: u64 = 0
         let at: u64 = 0
         while next_address(value, at) is .Some(found) {
             at = found.end
             let label = sub_str(value, found.start, found.end)
-            let href = match found.kind { 2 => "http://${label}", 3 => "mailto:${label}", _ => label.to_owned() }
-            let attrs = rich_anchor(label, href, "", false, remove, "")
+            let attrs = if found.kind == 1 { rich_anchor(label, label, "", false, remove, "") }
+                else if found.kind == 2 { rich_anchor(label, "http://${label}", "", false, remove, "") }
+                else { rich_anchor(label, "mailto:${label}", "", false, remove, "") }
             if attrs.is_empty() { continue }
             link_text(mut out, sub_str(value, from, found.start), depth)
             out.push(RenderNode { tag: "a", attributes: "{${attrs},\"autoLink\":true}", depth, end: out.len()+2 })

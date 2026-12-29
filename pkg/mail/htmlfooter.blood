@@ -76,7 +76,7 @@ priv fn footer_chunk(src: str, nodes: [Imported], i: u64, mut f: HtmlFooter, exa
                     }
                     pos = at.after
                 }
-                if src_a < src_b && !safe_image(sub_str(attrs, src_a, src_b).to_owned()).is_empty() {
+                if src_a < src_b && is_safe_reference(sub_str(attrs, src_a, src_b), 2) {
                     f.image = f.text.len()+1
                     let style = sub_str(attrs, sty_a, sty_b)
                     let box = if style.is_empty() { CssBox {} } else { css_box(style, true, false) }

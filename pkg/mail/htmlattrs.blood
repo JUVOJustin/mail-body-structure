@@ -183,10 +183,13 @@ priv fn html_attributes(src: str, nodes: [Imported], i: u64, r: Rich) -> str {
     if kind == 7 {
         let raw_cite = attr(attrs, "cite")
         if raw_cite.is_empty() { return "" }
-        let cite = if has_byte(raw_cite, '&') { safe_quote_source(html.decode_entities(raw_cite.to_owned())) } else { safe_quote_source(raw_cite.to_owned()) }
-        if cite.is_empty() { return "" }
         let a = std.bytes.Bytes.new()
-        html_field(mut a, "cite", cite, false)
+        if has_byte(raw_cite, '&') {
+            let decoded = html.decode_entities(raw_cite.to_owned())
+            if is_safe_reference(decoded, 3) { html_field(mut a, "cite", decoded, false) }
+        } else if is_safe_reference(raw_cite, 3) {
+            html_field(mut a, "cite", raw_cite, false)
+        }
         return a.to_str() ?? ""
     }
     if kind == 8 {
@@ -257,8 +260,12 @@ priv fn html_attributes(src: str, nodes: [Imported], i: u64, r: Rich) -> str {
     if kind == 2 {
         let raw_src = sub_str(attrs, src_a, src_b)
         if !raw_src.is_empty() {
-            let source = if has_byte(raw_src, '&') { safe_image(html.decode_entities(raw_src.to_owned())) } else { safe_image(raw_src.to_owned()) }
-            if !source.is_empty() { html_field(mut a, "src", source, false) }
+            if has_byte(raw_src, '&') {
+                let decoded = html.decode_entities(raw_src.to_owned())
+                if is_safe_reference(decoded, 2) { html_field(mut a, "src", decoded, false) }
+            } else if is_safe_reference(raw_src, 2) {
+                html_field(mut a, "src", raw_src, false)
+            }
         }
         if (seen & 32) != 0 {
             let raw_alt = sub_str(attrs, alt_a, alt_b)
