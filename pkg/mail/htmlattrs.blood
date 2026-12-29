@@ -24,18 +24,22 @@ priv fn html_number(mut out: std.bytes.Bytes, name: str, value: str, min: u64, m
     else { html_field(mut out, name, "${n}", true) }
 }
 
-priv fn html_size(attrs: str, css: str, name: str) -> str {
-    if !css.is_empty() {
-        let size = safe_dimension(css_value(css, name))
+priv fn html_size_val(css_val: str, attr_val: str) -> str {
+    if !css_val.is_empty() {
+        let size = safe_dimension(css_val)
         if !size.is_empty() { return size }
     }
-    safe_dimension(attr(attrs, name))
+    if attr_val.is_empty() { return "" }
+    safe_dimension(attr_val)
 }
 
-priv fn presentation(nodes: [Imported], i: u64, attrs: str) -> bool {
-    let role = std.text.ascii_lower_str(attr(attrs, "role").trim())
-    if !role.is_empty() { return eq_bytes(role, "none") || eq_bytes(role, "presentation") }
-    if !eq_bytes(attr(attrs, "border"), "0") || !eq_bytes(attr(attrs, "cellspacing"), "0") || attr(attrs, "width").is_empty() { return false }
+priv fn presentation_attrs(nodes: [Imported], i: u64, role_raw: str, layout_hint: bool) -> bool {
+    let role = trim_s(role_raw)
+    if !role.is_empty() {
+        return (role.len() == 4 && std.text.eq_ignore_ascii_case(role, "none")) ||
+            (role.len() == 12 && std.text.eq_ignore_ascii_case(role, "presentation"))
+    }
+    if !layout_hint { return false }
     let visual = false
     let multiple = false
     let columns: u64 = 0
@@ -59,6 +63,32 @@ priv fn presentation(nodes: [Imported], i: u64, attrs: str) -> bool {
     visual && (rows == 1 || !multiple)
 }
 
+priv fn presentation(nodes: [Imported], i: u64, attrs: str) -> bool {
+    let seen: u32 = 0
+    let role_a: u64 = 0; let role_b: u64 = 0
+    let brd_a: u64 = 0; let brd_b: u64 = 0
+    let spc_a: u64 = 0; let spc_b: u64 = 0
+    let w_a: u64 = 0; let w_b: u64 = 0
+    let pos: u64 = 0
+    while pos < attrs.len() {
+        pos = htmltokens.skip_space(attrs, pos)
+        if pos == attrs.len() || attrs.byte(pos) == 62 { break }
+        if attrs.byte(pos) == 47 { pos += 1; continue }
+        let a = htmltokens.read_attr(attrs, pos)
+        let key = sub_str(attrs, a.key, a.end)
+        match key.len() {
+            4 => if (seen & 1) == 0 && std.text.eq_ignore_ascii_case(key, "role") { seen |= 1; role_a = a.first; role_b = a.last }
+            5 => if (seen & 8) == 0 && std.text.eq_ignore_ascii_case(key, "width") { seen |= 8; w_a = a.first; w_b = a.last }
+            6 => if (seen & 2) == 0 && std.text.eq_ignore_ascii_case(key, "border") { seen |= 2; brd_a = a.first; brd_b = a.last }
+            11 => if (seen & 4) == 0 && std.text.eq_ignore_ascii_case(key, "cellspacing") { seen |= 4; spc_a = a.first; spc_b = a.last }
+            _ => {}
+        }
+        pos = a.after
+    }
+    let hint = eq_bytes(sub_str(attrs, brd_a, brd_b), "0") && eq_bytes(sub_str(attrs, spc_a, spc_b), "0") && w_a < w_b
+    presentation_attrs(nodes, i, sub_str(attrs, role_a, role_b), hint)
+}
+
 priv fn html_prefix(tail: str) -> str {
     if !ends_byte(tail, '@') && !ends_byte(tail, '+') { return "" }
     let prefix = sub_str(tail, 0, tail.len()-1)
@@ -68,16 +98,61 @@ priv fn html_prefix(tail: str) -> str {
     ""
 }
 
-priv fn html_title(attrs: str) -> str {
-    trim_s(rich_collapse(html.decode_entities(attr(attrs, "title").to_owned()))).to_owned()
+priv fn html_title_val(raw: str) -> str {
+    if raw.is_empty() { return "" }
+    if has_byte(raw, '&') {
+        let decoded = html.decode_entities(raw)
+        return trim_s(rich_collapse(decoded)).to_owned()
+    }
+    if collapsed_spaces(raw) is .Some(folded) { return trim_s(folded).to_owned() }
+    trim_s(raw).to_owned()
+}
+
+priv fn push_align(mut a: std.bytes.Bytes, value: str) {
+    match value.len() {
+        4 => if std.text.eq_ignore_ascii_case(value, "left") { html_field(mut a, "align", "left", false) }
+        5 => if std.text.eq_ignore_ascii_case(value, "right") { html_field(mut a, "align", "right", false) }
+        6 => if std.text.eq_ignore_ascii_case(value, "center") { html_field(mut a, "align", "center", false) }
+        _ => {}
+    }
 }
 
 priv fn html_attributes(src: str, nodes: [Imported], i: u64, r: Rich) -> str {
     let node = nodes[i]
     if node.attrs == node.end { return "" }
-    let attrs = sub_str(src, node.attrs, node.end)
     let tag = node.tag
-    if eq_bytes(tag, "a") {
+    let kind: u32 = match tag {
+        "a" => 1
+        "img" => 2
+        "table" => 3
+        "td" => 4
+        "th" => 5
+        "p" | "div" => 6
+        "blockquote" => 7
+        "ol" => 8
+        _ => return ""
+    }
+    let attrs = sub_str(src, node.attrs, node.end)
+    if kind == 1 {
+        let seen: u32 = 0
+        let href_a: u64 = 0; let href_b: u64 = 0
+        let ttl_a: u64 = 0; let ttl_b: u64 = 0
+        let mnt_a: u64 = 0; let mnt_b: u64 = 0
+        let pos: u64 = 0
+        while pos < attrs.len() {
+            pos = htmltokens.skip_space(attrs, pos)
+            if pos == attrs.len() || attrs.byte(pos) == 62 { break }
+            if attrs.byte(pos) == 47 { pos += 1; continue }
+            let at = htmltokens.read_attr(attrs, pos)
+            let key = sub_str(attrs, at.key, at.end)
+            match key.len() {
+                4 => if (seen & 1) == 0 && std.text.eq_ignore_ascii_case(key, "href") { seen |= 1; href_a = at.first; href_b = at.last }
+                5 => if (seen & 2) == 0 && std.text.eq_ignore_ascii_case(key, "title") { seen |= 2; ttl_a = at.first; ttl_b = at.last }
+                20 => if (seen & 4) == 0 && std.text.eq_ignore_ascii_case(key, "data-mention-user-id") { seen |= 4; mnt_a = at.first; mnt_b = at.last }
+                _ => {}
+            }
+            pos = at.after
+        }
         let label = ""
         let opaque = node.literal || node.opaque
         for j in i+1..node.after {
@@ -85,57 +160,151 @@ priv fn html_attributes(src: str, nodes: [Imported], i: u64, r: Rich) -> str {
             if eq_bytes(item.tag, "img") {
                 opaque = true
                 let alt = attr(sub_str(src, item.attrs, item.end),"alt")
-                if !alt.is_empty() { label.push(" "); label.push(html.decode_entities(alt.to_owned())); label.push(" ") }
+                if !alt.is_empty() {
+                    label.push(" ")
+                    if has_byte(alt, '&') { label.push(html.decode_entities(alt.to_owned())) }
+                    else { label.push(alt) }
+                    label.push(" ")
+                }
             } else if html_block(item.tag) { opaque = true; label.push(" ") }
             else { label.push(item.value) }
         }
-        let target = html.decode_entities(attr(attrs,"href").to_owned())
-        let link = rich_anchor(label, target, html_prefix(r.tail), opaque, r.remove, attr(attrs,"data-mention-user-id"))
-        return rich_titled(link, html_title(attrs))
+        let raw_href = sub_str(attrs, href_a, href_b)
+        let prefix = html_prefix(r.tail)
+        let marked = sub_str(attrs, mnt_a, mnt_b)
+        let link = if has_byte(raw_href, '&') {
+            rich_anchor(label, html.decode_entities(raw_href.to_owned()), prefix, opaque, r.remove, marked)
+        } else {
+            rich_anchor(label, raw_href, prefix, opaque, r.remove, marked)
+        }
+        if ttl_a == ttl_b { return link }
+        return rich_titled(link, html_title_val(sub_str(attrs, ttl_a, ttl_b)))
+    }
+    if kind == 7 {
+        let raw_cite = attr(attrs, "cite")
+        if raw_cite.is_empty() { return "" }
+        let cite = if has_byte(raw_cite, '&') { safe_quote_source(html.decode_entities(raw_cite.to_owned())) } else { safe_quote_source(raw_cite.to_owned()) }
+        if cite.is_empty() { return "" }
+        let a = std.bytes.Bytes.new()
+        html_field(mut a, "cite", cite, false)
+        return a.to_str() ?? ""
+    }
+    if kind == 8 {
+        let raw_start = attr(attrs, "start")
+        if raw_start.is_empty() { return "" }
+        let a = std.bytes.Bytes.new()
+        html_number(mut a, "start", raw_start, 0, 2147483647)
+        return a.to_str() ?? ""
     }
     let a = std.bytes.Bytes.new()
-    let cell = eq_bytes(tag, "th") || eq_bytes(tag, "td")
-    let css = if cell || eq_bytes(tag, "img") || eq_bytes(tag, "table") || eq_bytes(tag, "p") || eq_bytes(tag, "div") {
-        std.text.ascii_lower_str(attr(attrs,"style").to_owned())
-    } else { "" }
-    if cell || eq_bytes(tag, "img") || eq_bytes(tag, "table") {
-        let width = html_size(attrs,css,"width")
-        let height = html_size(attrs,css,"height")
+    let seen: u32 = 0
+    let sty_a: u64 = 0; let sty_b: u64 = 0
+    let w_a: u64 = 0; let w_b: u64 = 0
+    let h_a: u64 = 0; let h_b: u64 = 0
+    let aln_a: u64 = 0; let aln_b: u64 = 0
+    let src_a: u64 = 0; let src_b: u64 = 0
+    let alt_a: u64 = 0; let alt_b: u64 = 0
+    let ttl_a: u64 = 0; let ttl_b: u64 = 0
+    let role_a: u64 = 0; let role_b: u64 = 0
+    let pad_a: u64 = 0; let pad_b: u64 = 0
+    let spc_a: u64 = 0; let spc_b: u64 = 0
+    let brd_a: u64 = 0; let brd_b: u64 = 0
+    let row_a: u64 = 0; let row_b: u64 = 0
+    let col_a: u64 = 0; let col_b: u64 = 0
+    let val_a: u64 = 0; let val_b: u64 = 0
+    let scp_a: u64 = 0; let scp_b: u64 = 0
+    let pos: u64 = 0
+    while pos < attrs.len() {
+        pos = htmltokens.skip_space(attrs, pos)
+        if pos == attrs.len() || attrs.byte(pos) == 62 { break }
+        if attrs.byte(pos) == 47 { pos += 1; continue }
+        let at = htmltokens.read_attr(attrs, pos)
+        let key = sub_str(attrs, at.key, at.end)
+        match key.len() {
+            3 => if kind == 2 {
+                if (seen & 16) == 0 && std.text.eq_ignore_ascii_case(key, "src") { seen |= 16; src_a = at.first; src_b = at.last }
+                else if (seen & 32) == 0 && std.text.eq_ignore_ascii_case(key, "alt") { seen |= 32; alt_a = at.first; alt_b = at.last }
+            }
+            4 => if kind == 3 && (seen & 128) == 0 && std.text.eq_ignore_ascii_case(key, "role") { seen |= 128; role_a = at.first; role_b = at.last }
+            5 => if (seen & 1) == 0 && std.text.eq_ignore_ascii_case(key, "style") { seen |= 1; sty_a = at.first; sty_b = at.last }
+                else if kind != 6 && (seen & 2) == 0 && std.text.eq_ignore_ascii_case(key, "width") { seen |= 2; w_a = at.first; w_b = at.last }
+                else if kind != 2 && (seen & 8) == 0 && std.text.eq_ignore_ascii_case(key, "align") { seen |= 8; aln_a = at.first; aln_b = at.last }
+                else if kind == 2 && (seen & 64) == 0 && std.text.eq_ignore_ascii_case(key, "title") { seen |= 64; ttl_a = at.first; ttl_b = at.last }
+                else if kind == 5 && (seen & 16384) == 0 && std.text.eq_ignore_ascii_case(key, "scope") { seen |= 16384; scp_a = at.first; scp_b = at.last }
+            6 => if kind != 6 && (seen & 4) == 0 && std.text.eq_ignore_ascii_case(key, "height") { seen |= 4; h_a = at.first; h_b = at.last }
+                else if kind == 3 && (seen & 1024) == 0 && std.text.eq_ignore_ascii_case(key, "border") { seen |= 1024; brd_a = at.first; brd_b = at.last }
+                else if (kind == 4 || kind == 5) && (seen & 8192) == 0 && std.text.eq_ignore_ascii_case(key, "valign") { seen |= 8192; val_a = at.first; val_b = at.last }
+            7 => if kind == 4 || kind == 5 {
+                if (seen & 2048) == 0 && std.text.eq_ignore_ascii_case(key, "rowspan") { seen |= 2048; row_a = at.first; row_b = at.last }
+                else if (seen & 4096) == 0 && std.text.eq_ignore_ascii_case(key, "colspan") { seen |= 4096; col_a = at.first; col_b = at.last }
+            }
+            11 => if kind == 3 {
+                if (seen & 256) == 0 && std.text.eq_ignore_ascii_case(key, "cellpadding") { seen |= 256; pad_a = at.first; pad_b = at.last }
+                else if (seen & 512) == 0 && std.text.eq_ignore_ascii_case(key, "cellspacing") { seen |= 512; spc_a = at.first; spc_b = at.last }
+            }
+            _ => {}
+        }
+        pos = at.after
+    }
+    let style = sub_str(attrs, sty_a, sty_b)
+    let box = if style.is_empty() { CssBox {} } else { css_box(style, kind != 6, kind != 2) }
+    if kind != 6 {
+        let width = html_size_val(sub_str(style, box.w_start, box.w_end), sub_str(attrs, w_a, w_b))
+        let height = html_size_val(sub_str(style, box.h_start, box.h_end), sub_str(attrs, h_a, h_b))
         if !width.is_empty() { html_field(mut a, "width", width, !ends_byte(width, '%')) }
         if !height.is_empty() { html_field(mut a, "height", height, !ends_byte(height, '%')) }
     }
-    if eq_bytes(tag, "img") {
-        let source = safe_image(html.decode_entities(attr(attrs,"src").to_owned()))
-        if !source.is_empty() { html_field(mut a, "src", source, false) }
-        if htmltokens.attribute(attrs,"alt") is .Some(alt) { html_field(mut a,"alt",html.decode_entities(alt.to_owned()),false) }
-        let title = html_title(attrs)
-        if !title.is_empty() { html_field(mut a, "title", title, false) }
-    } else if eq_bytes(tag, "table") {
-        html_number(mut a, "cellPadding", attr(attrs, "cellpadding"), 0, 65535)
-        html_number(mut a, "cellSpacing", attr(attrs, "cellspacing"), 0, 65535)
-        html_number(mut a, "border", attr(attrs, "border"), 0, 65535)
-        if presentation(nodes,i,attrs) { html_field(mut a,"role","presentation",false) }
-    } else if cell {
-        html_number(mut a, "rowSpan", attr(attrs,"rowspan"),0,65534)
-        html_number(mut a, "colSpan", attr(attrs,"colspan"),1,1000)
-        let valign = std.text.ascii_lower_str(attr(attrs,"valign").trim())
-        if eq_bytes(valign, "top") || eq_bytes(valign, "middle") || eq_bytes(valign, "bottom") || eq_bytes(valign, "baseline") {
-            html_field(mut a,"vAlign",valign,false)
+    if kind == 2 {
+        let raw_src = sub_str(attrs, src_a, src_b)
+        if !raw_src.is_empty() {
+            let source = if has_byte(raw_src, '&') { safe_image(html.decode_entities(raw_src.to_owned())) } else { safe_image(raw_src.to_owned()) }
+            if !source.is_empty() { html_field(mut a, "src", source, false) }
         }
-        if eq_bytes(tag, "th") {
-            let scope = std.text.ascii_lower_str(attr(attrs,"scope").to_owned())
-            if eq_bytes(scope, "col") || eq_bytes(scope, "row") || eq_bytes(scope, "colgroup") || eq_bytes(scope, "rowgroup") {
-                html_field(mut a,"scope",scope,false)
+        if (seen & 32) != 0 {
+            let raw_alt = sub_str(attrs, alt_a, alt_b)
+            if has_byte(raw_alt, '&') { html_field(mut a, "alt", html.decode_entities(raw_alt.to_owned()), false) }
+            else { html_field(mut a, "alt", raw_alt, false) }
+        }
+        if ttl_a < ttl_b {
+            let title = html_title_val(sub_str(attrs, ttl_a, ttl_b))
+            if !title.is_empty() { html_field(mut a, "title", title, false) }
+        }
+    } else if kind == 3 {
+        if pad_a < pad_b { html_number(mut a, "cellPadding", sub_str(attrs, pad_a, pad_b), 0, 65535) }
+        if spc_a < spc_b { html_number(mut a, "cellSpacing", sub_str(attrs, spc_a, spc_b), 0, 65535) }
+        if brd_a < brd_b { html_number(mut a, "border", sub_str(attrs, brd_a, brd_b), 0, 65535) }
+        let hint = eq_bytes(sub_str(attrs, brd_a, brd_b), "0") && eq_bytes(sub_str(attrs, spc_a, spc_b), "0") && w_a < w_b
+        if presentation_attrs(nodes, i, sub_str(attrs, role_a, role_b), hint) {
+            html_field(mut a, "role", "presentation", false)
+        }
+    } else if kind == 4 || kind == 5 {
+        if row_a < row_b { html_number(mut a, "rowSpan", sub_str(attrs, row_a, row_b), 0, 65534) }
+        if col_a < col_b { html_number(mut a, "colSpan", sub_str(attrs, col_a, col_b), 1, 1000) }
+        if val_a < val_b {
+            let valign = trim_s(sub_str(attrs, val_a, val_b))
+            match valign.len() {
+                3 => if std.text.eq_ignore_ascii_case(valign, "top") { html_field(mut a, "vAlign", "top", false) }
+                6 => if std.text.eq_ignore_ascii_case(valign, "middle") { html_field(mut a, "vAlign", "middle", false) }
+                    else if std.text.eq_ignore_ascii_case(valign, "bottom") { html_field(mut a, "vAlign", "bottom", false) }
+                8 => if std.text.eq_ignore_ascii_case(valign, "baseline") { html_field(mut a, "vAlign", "baseline", false) }
+                _ => {}
             }
         }
-    } else if eq_bytes(tag, "blockquote") {
-        let cite = safe_quote_source(html.decode_entities(attr(attrs,"cite").to_owned()))
-        if !cite.is_empty() { html_field(mut a,"cite",cite,false) }
-    } else if eq_bytes(tag, "ol") { html_number(mut a, "start", attr(attrs,"start"),0,2147483647) }
-    if cell || eq_bytes(tag, "table") || eq_bytes(tag, "p") || eq_bytes(tag, "div") {
-        let align = css_value(css,"text-align")
-        if align.is_empty() { align = std.text.ascii_lower_str(attr(attrs,"align").to_owned()) }
-        if eq_bytes(align, "left") || eq_bytes(align, "right") || eq_bytes(align, "center") { html_field(mut a,"align",align,false) }
+        if kind == 5 && scp_a < scp_b {
+            let scope = sub_str(attrs, scp_a, scp_b)
+            match scope.len() {
+                3 => if std.text.eq_ignore_ascii_case(scope, "col") { html_field(mut a, "scope", "col", false) }
+                    else if std.text.eq_ignore_ascii_case(scope, "row") { html_field(mut a, "scope", "row", false) }
+                8 => if std.text.eq_ignore_ascii_case(scope, "colgroup") { html_field(mut a, "scope", "colgroup", false) }
+                    else if std.text.eq_ignore_ascii_case(scope, "rowgroup") { html_field(mut a, "scope", "rowgroup", false) }
+                _ => {}
+            }
+        }
+    }
+    if kind != 2 {
+        let align = sub_str(style, box.a_start, box.a_end)
+        if align.is_empty() { align = sub_str(attrs, aln_a, aln_b) }
+        if !align.is_empty() { push_align(mut a, align) }
     }
     a.to_str() ?? ""
 }

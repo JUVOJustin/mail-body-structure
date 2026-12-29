@@ -335,17 +335,31 @@ priv fn data_table(src: str, at: u64, role: str) -> bool {
     cells == 1 && first != 0 && (!image || !graphic_cell(sub_str(s, first, cursor.at)))
 }
 
-priv fn signature_marker(attrs: str, classes: str, id: str) -> bool {
-    let smart = attr(attrs,"data-smartmail")
+priv fn signature_marker_vals(classes: str, id: str, smart: str) -> bool {
     if !has_byte(classes, '&') && !has_byte(id, '&') && !has_byte(smart, '&') { return signature_attrs(classes,id,smart) }
-    signature_attrs(html.decode_entities(classes),html.decode_entities(id),html.decode_entities(smart.to_owned()))
+    let c = if has_byte(classes, '&') { html.decode_entities(classes) } else { classes.clone() }
+    let d = if has_byte(id, '&') { html.decode_entities(id) } else { id.clone() }
+    let s = if has_byte(smart, '&') { html.decode_entities(smart) } else { smart.clone() }
+    signature_attrs(c, d, s)
 }
 
 priv fn signature_attrs(classes: str, id: str, smart: str) -> bool {
-    classed(classes,"gmail_signature") || classed(classes,"moz-signature") ||
-        classed(classes,"protonmail_signature_block") || classed(classes,"protonmail_signature_block-user") ||
-        classed(classes,"protonmail_signature_block-proton") || eq_bytes(smart, "gmail_signature") ||
-        eq_bytes(id, "Signature") || eq_bytes(id, "AppleMailSignature")
+    if eq_bytes(smart, "gmail_signature") || eq_bytes(id, "Signature") || eq_bytes(id, "AppleMailSignature") { return true }
+    if classes.len() < 13 { return false }
+    let i: u64 = 0
+    while i < classes.len() {
+        while i < classes.len() && whitespace(classes.byte(i)) { i += 1 }
+        let start = i
+        while i < classes.len() && !whitespace(classes.byte(i)) { i += 1 }
+        if i - start >= 13 {
+            match sub_str(classes, start, i) {
+                "gmail_signature" | "moz-signature" | "protonmail_signature_block" |
+                "protonmail_signature_block-user" | "protonmail_signature_block-proton" => return true
+                _ => {}
+            }
+        }
+    }
+    false
 }
 
 priv fn style_of(tag: str, attrs: str, parent: Style, src: str, at: u64, stack: [Frame], p: Projection) -> Style {
@@ -355,41 +369,75 @@ priv fn style_of(tag: str, attrs: str, parent: Style, src: str, at: u64, stack: 
     }
     if eq_bytes(tag, "pre") { s.pre = true }
     if p.bare { return s }
-    if eq_bytes(tag, "pre") || eq_bytes(tag, "code") || (!attrs.is_empty() && (htmltokens.attribute(attrs, "hidden").is_some() ||
-        std.text.eq_ignore_ascii_case(attr(attrs, "aria-hidden"), "true"))) {
+    if eq_bytes(tag, "pre") || eq_bytes(tag, "code") {
         s.opaque = true
         s.literal = true
     }
-    if eq_bytes(tag, "table") && !s.hidden && s.origin == 0 && !s.opaque { s.opaque = data_table(src, at, attr(attrs, "role")) }
+    let seen: u32 = 0
+    let id_a: u64 = 0; let id_b: u64 = 0
+    let role_a: u64 = 0; let role_b: u64 = 0
+    let typ_a: u64 = 0; let typ_b: u64 = 0
+    let cls_a: u64 = 0; let cls_b: u64 = 0
+    let sty_a: u64 = 0; let sty_b: u64 = 0
+    let aria_a: u64 = 0; let aria_b: u64 = 0
+    let smt_a: u64 = 0; let smt_b: u64 = 0
+    if !attrs.is_empty() {
+        let pos: u64 = 0
+        while pos < attrs.len() {
+            pos = htmltokens.skip_space(attrs, pos)
+            if pos == attrs.len() || attrs.byte(pos) == 62 { break }
+            if attrs.byte(pos) == 47 { pos += 1; continue }
+            let item = htmltokens.read_attr(attrs, pos)
+            let key = sub_str(attrs, item.key, item.end)
+            match key.len() {
+                2 => if (seen & 1) == 0 && std.text.eq_ignore_ascii_case(key, "id") { seen |= 1; id_a = item.first; id_b = item.last }
+                4 => if (seen & 2) == 0 && std.text.eq_ignore_ascii_case(key, "role") { seen |= 2; role_a = item.first; role_b = item.last }
+                    else if (seen & 4) == 0 && std.text.eq_ignore_ascii_case(key, "type") { seen |= 4; typ_a = item.first; typ_b = item.last }
+                5 => if (seen & 8) == 0 && std.text.eq_ignore_ascii_case(key, "class") { seen |= 8; cls_a = item.first; cls_b = item.last }
+                    else if (seen & 16) == 0 && std.text.eq_ignore_ascii_case(key, "style") { seen |= 16; sty_a = item.first; sty_b = item.last }
+                6 => if (seen & 32) == 0 && std.text.eq_ignore_ascii_case(key, "hidden") { seen |= 32 }
+                11 => if (seen & 64) == 0 && std.text.eq_ignore_ascii_case(key, "aria-hidden") { seen |= 64; aria_a = item.first; aria_b = item.last }
+                14 => if (seen & 128) == 0 && std.text.eq_ignore_ascii_case(key, "data-smartmail") { seen |= 128; smt_a = item.first; smt_b = item.last }
+                17 => if (seen & 256) == 0 && std.text.eq_ignore_ascii_case(key, "data-mail-history") { seen |= 256 }
+                _ => {}
+            }
+            pos = item.after
+        }
+        if (seen & 32) != 0 || ((seen & 64) != 0 && aria_b - aria_a == 4 && std.text.eq_ignore_ascii_case(sub_str(attrs, aria_a, aria_b), "true")) {
+            s.opaque = true
+            s.literal = true
+        }
+    }
+    if eq_bytes(tag, "table") && !s.hidden && s.origin == 0 && !s.opaque { s.opaque = data_table(src, at, sub_str(attrs, role_a, role_b)) }
     if s.hidden || s.segment != 0 || s.card || (attrs.is_empty() && !eq_bytes(tag, "blockquote")) { return s }
-    let classes = attr(attrs, "class")
-    let id = attr(attrs, "id")
+    let classes = sub_str(attrs, cls_a, cls_b)
+    let id = sub_str(attrs, id_a, id_b)
     if eq_bytes(tag, "blockquote") {
         s.quote = true
-        if classed(classes,"gmail_quote") && (parent.gmail || p.prior.origin == 4) { s.origin = 3 }
-        else if std.text.eq_ignore_ascii_case(attr(attrs, "type"),"cite") && !classed(classes,"Apple-paste-as-quotation") { s.origin = 2 }
-    } else if eq_bytes(tag, "div") && web_header(id) {
+        if !classes.is_empty() && classed(classes,"gmail_quote") && (parent.gmail || p.prior.origin == 4) { s.origin = 3 }
+        else if typ_b - typ_a == 4 && std.text.eq_ignore_ascii_case(sub_str(attrs, typ_a, typ_b),"cite") && (classes.is_empty() || !classed(classes,"Apple-paste-as-quotation")) { s.origin = 2 }
+    } else if eq_bytes(tag, "div") && !id.is_empty() && web_header(id) {
         s.origin = 6
         s.quote = true
         s.until = stack.len()
-    } else if eq_bytes(tag, "div") && classed(classes, "gmail_quote") && !classed(classes,"gmail_quote_container") {
+    } else if eq_bytes(tag, "div") && !classes.is_empty() && classed(classes, "gmail_quote") && !classed(classes,"gmail_quote_container") {
         let info = preview(src, at)
         s.gmail = true
         if info.forward || (info.marker && !info.has_quote) { s.origin = 3; s.quote = true }
         else if !info.has_quote { s.quote = true }
-    } else if eq_bytes(tag, "div") && (classed(classes,"gmail_attr") || classed(classes,"moz-cite-prefix")) {
+    } else if eq_bytes(tag, "div") && !classes.is_empty() && (classed(classes,"gmail_attr") || classed(classes,"moz-cite-prefix")) {
         if preview(src, at).cites { s.origin = 4; s.quote = true }
-    } else if eq_bytes(tag, "div") && htmltokens.attribute(attrs, "data-mail-history") is .Some(_) {
+    } else if eq_bytes(tag, "div") && (seen & 256) != 0 {
         s.quote = true
         s.origin = 2
-    } else if eq_bytes(tag, "div") && classed(classes,"yahoo_quoted") {
+    } else if eq_bytes(tag, "div") && !classes.is_empty() && classed(classes,"yahoo_quoted") {
         s.quote = true
         s.origin = 5
-    } else if signature_marker(attrs, classes, id) {
+    } else if (seen & 137) != 0 && signature_marker_vals(classes, id, sub_str(attrs, smt_a, smt_b)) {
         for ignored in p.ignored { if ignored == at { s.card = true; return s } }
         s.card = true
         if p.authored { s.origin = 1 }
-    } else if eq_bytes(tag, "div") && desktop_header(attr(attrs,"style")) {
+    } else if eq_bytes(tag, "div") && sty_a < sty_b && desktop_header(sub_str(attrs, sty_a, sty_b)) {
         let info = preview(src, at)
         if info.fields >= 2 {
             s.quote = true
@@ -542,7 +590,7 @@ priv fn anchor(mut p: Projection, src: str, frame: Frame) {
     let collect = p.row < 128 && p.anchors.len() < 32 && !target.is_empty() && target.len() <= 2048 &&
         !has_byte(visible, '\n') && !has_byte(target, '\n') && !has_byte(target, '\r')
     if !collect && !candidate && (mail || !has_byte(visible, '.')) { return }
-    let href = html.decode_entities(target.to_owned())
+    let href = if has_byte(target, '&') { html.decode_entities(target.to_owned()) } else { target.to_owned() }
     if !mail && (candidate || has_byte(visible, '.')) { warning(mut p.links, visible, href) }
     if candidate {
         p.offset += units(sub_str(p.text, p.measured, left))
