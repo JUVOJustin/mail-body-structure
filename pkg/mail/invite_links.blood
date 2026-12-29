@@ -195,7 +195,7 @@ priv fn unwrap_address(href: str) -> str {
     let wrapped = address_value(a.rest, key)
     let target = ""
     std.url.decode_component(wrapped, mut target) ?? return href.clone()
-    if split_address(target) is .None || safe_link(target).is_empty() { return href.clone() }
+    if split_address(target) is .None || !is_safe_reference(target, 1) { return href.clone() }
     target
 }
 

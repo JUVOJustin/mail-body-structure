@@ -1,6 +1,6 @@
 import { mailModule } from "#mail-module";
 
-import type { MailThread } from "./types.ts";
+import type { MailDocument, MailSection, MailThread } from "./types.ts";
 
 interface WasmExports {
   memory: WebAssembly.Memory;
@@ -36,6 +36,14 @@ export interface MailWasmTransport {
   (kind: number, source: string, options: string, index?: PackedIndex): string;
   /** Decode a serialized thread once, for any number of later calls. */
   pack: (thread: string) => PackedIndex;
+  /** Invoke Wasm and decode the response bytes directly from linear memory. */
+  decode: <T>(
+    kind: number,
+    source: string,
+    options: string,
+    read: (view: Uint8Array) => T,
+    index?: PackedIndex
+  ) => T;
 }
 
 const encoder = new TextEncoder();
@@ -44,6 +52,9 @@ const maxLentBytes = 8 * 1024 * 1024;
 const maxLentIndexes = 4;
 const OP_THREAD_INDEX = 65_537;
 const OP_OBJECT_DOCUMENT = 65_539;
+const OP_OBJECT_DOCUMENT_LEAN = 65_540;
+export const OP_HTML_PARSE_LEAN = 65_541;
+export const OP_PARSE_BODY_BIN = 65_542;
 
 const extractExports = (exports: WebAssembly.Exports) =>
   // SAFETY: Blood's Wasm cdylib always exports memory, blood_alloc, blood_free, and mail_parse.
@@ -63,8 +74,7 @@ export const createWasmTransport = (
     throw new Error("Unexpected Blood module imports");
   }
 
-  let packing = false;
-  let packed: Uint8Array | undefined;
+  let receiver: ((view: Uint8Array) => void) | undefined;
   let response: string | undefined;
   let pointer = 0;
   let capacity = 0;
@@ -81,8 +91,8 @@ export const createWasmTransport = (
 
           const view = new Uint8Array(exports.memory.buffer, offset, size);
 
-          if (packing) {
-            packed = Uint8Array.from(view);
+          if (receiver) {
+            receiver(view);
           } else {
             response = decoder.decode(view);
           }
@@ -102,7 +112,7 @@ export const createWasmTransport = (
   const markDead = () => {
     api = undefined;
     response = undefined;
-    packed = undefined;
+    receiver = undefined;
     pointer = 0;
     capacity = 0;
     bytes = undefined;
@@ -292,17 +302,47 @@ export const createWasmTransport = (
     return result;
   };
 
+  const decode = <T>(
+    kind: number,
+    source: string,
+    options: string,
+    read: (view: Uint8Array) => T,
+    index?: PackedIndex
+  ) => {
+    let received = false;
+    let result: T | undefined;
+    const previous = receiver;
+    receiver = (view) => {
+      result = read(view);
+      received = true;
+    };
+
+    try {
+      run(kind, source, options, index);
+    } finally {
+      receiver = previous;
+    }
+
+    if (!received) {
+      throw new Error("Blood rejected the call");
+    }
+
+    // SAFETY: received guarantees result was assigned by read(view).
+    return result as T;
+  };
+
   const pack = (thread: string) => {
-    packing = true;
+    let result: Uint8Array | undefined;
+    const previous = receiver;
+    receiver = (view) => {
+      result = Uint8Array.from(view);
+    };
 
     try {
       run(OP_THREAD_INDEX, "", thread);
     } finally {
-      packing = false;
+      receiver = previous;
     }
-
-    const result = packed;
-    packed = undefined;
 
     if (!result) {
       throw new Error("Blood rejected the thread");
@@ -314,7 +354,7 @@ export const createWasmTransport = (
     } satisfies PackedIndex;
   };
 
-  return Object.assign(invoke, { pack }) satisfies MailWasmTransport;
+  return Object.assign(invoke, { decode, pack }) satisfies MailWasmTransport;
 };
 
 let shared: MailWasmTransport | undefined;
@@ -399,34 +439,67 @@ interface KnownIndex {
 
 const packedIndexes = new WeakMap<Index, KnownIndex>();
 
-const indexState = ({ authors = [], lines = [], messages = [] }: Index) => {
-  const state: unknown[] = [authors.length, lines.length, messages.length];
+const messageFields = 6;
 
-  state.push(...authors);
+const messageState = (message: Messages[number]) => [
+  message.author,
+  message.body,
+  message.from,
+  message.id,
+  message.normalizeLine,
+  message.structure,
+];
 
-  for (const rows of lines) {
-    state.push(rows, rows.length);
-  }
+const indexState = ({ authors = [], lines = [], messages = [] }: Index) => [
+  authors.length,
+  lines.length,
+  messages.length,
+  ...authors,
+  ...lines.flatMap((rows) => [rows, rows.length]),
+  ...messages.flatMap(messageState),
+];
 
-  for (const message of messages) {
-    const { author, body, from, id, normalizeLine, structure } = message;
-    state.push(author, body, from, id, normalizeLine, structure);
-  }
+const sameState = (
+  { authors = [], lines = [], messages = [] }: Index,
+  state: readonly unknown[]
+) => {
+  const rowsAt = 3 + authors.length;
+  const messagesAt = rowsAt + 2 * lines.length;
 
-  return state;
+  return (
+    state[0] === authors.length &&
+    state[1] === lines.length &&
+    state[2] === messages.length &&
+    authors.every((author, i) => author === state[3 + i]) &&
+    lines.every(
+      (rows, i) =>
+        rows === state[rowsAt + 2 * i] &&
+        rows.length === state[rowsAt + 2 * i + 1]
+    ) &&
+    messages.every((message, i) => {
+      const at = messagesAt + messageFields * i;
+
+      return (
+        message.author === state[at] &&
+        message.body === state[at + 1] &&
+        message.from === state[at + 2] &&
+        message.id === state[at + 3] &&
+        message.normalizeLine === state[at + 4] &&
+        message.structure === state[at + 5]
+      );
+    })
+  );
 };
 
 const packIndex = (index: Index) => {
   const { authors, lines, messages } = index;
-  const state = indexState(index);
   const known = packedIndexes.get(index);
 
-  if (
-    known?.state.length === state.length &&
-    known.state.every((value, i) => value === state[i])
-  ) {
+  if (known && sameState(index, known.state)) {
     return known.packed;
   }
+
+  const state = indexState(index);
 
   const normalized = (messages ?? []).flatMap(({ normalizeLine }, i) =>
     rowsRenamedBy(messages ?? [], i, normalizeLine)
@@ -473,11 +546,7 @@ const serializeThread = ({
 export const callRaw = (kind: number, source: string, rawOptions: string) =>
   sharedTransport()(kind, source, rawOptions);
 
-export const callJson = <T, O = object>(
-  kind: number,
-  source: string,
-  options?: O
-) => {
+const prepareOptions = <O = object>(options?: O) => {
   let json = "{}";
   let index: PackedIndex | undefined;
 
@@ -490,6 +559,26 @@ export const callJson = <T, O = object>(
     json = JSON.stringify(options);
   }
 
+  return { index, json };
+};
+
+export const callBinary = <T, O = object>(
+  kind: number,
+  source: string,
+  read: (view: Uint8Array) => T,
+  options?: O
+) => {
+  const { index, json } = prepareOptions(options);
+
+  return sharedTransport().decode(kind, source, json, read, index);
+};
+
+export const callJson = <T, O = object>(
+  kind: number,
+  source: string,
+  options?: O
+) => {
+  const { index, json } = prepareOptions(options);
   const raw = sharedTransport()(kind, source, json, index);
 
   // SAFETY: Blood's Wasm dispatcher returns JSON matching the operation's schema.
@@ -507,12 +596,28 @@ const asJsonRecord = (node: JsonNode) =>
   // SAFETY: every non-leaf path segment in Blood's missing-fields list addresses an object or array.
   node as JsonRecord;
 
-export const callObjectDocument = <T, O = object>(
-  source: string,
-  options?: O
-) => {
+export const hydrateSections = (sections: MailSection[], text: string) => {
+  for (const section of sections) {
+    section.value = text.slice(section.start, section.end);
+
+    if (section.quoted) {
+      for (const mail of section.quoted) {
+        mail.value = text.slice(mail.start, mail.end);
+        hydrateSections(mail.children, text);
+      }
+    }
+  }
+};
+
+const asMailDocument = <T>(node: JsonNode) =>
+  // SAFETY: value is the root MailDocument emitted by OP_OBJECT_DOCUMENT(_LEAN).
+  node as T;
+
+export const callObjectDocument = <O = object>(source: string, options?: O) => {
+  const lean = source.isWellFormed();
+
   const [value, ...missing] = callJson<[JsonNode, ...(string | number)[][]], O>(
-    OP_OBJECT_DOCUMENT,
+    lean ? OP_OBJECT_DOCUMENT_LEAN : OP_OBJECT_DOCUMENT,
     source,
     options
   );
@@ -539,8 +644,13 @@ export const callObjectDocument = <T, O = object>(
     asJsonRecord(parent)[field] = undefined;
   }
 
-  // SAFETY: value is the root MailDocument emitted by OP_OBJECT_DOCUMENT.
-  return value as T;
+  const doc = asMailDocument<MailDocument>(value);
+
+  if (lean) {
+    hydrateSections(doc.children, source);
+  }
+
+  return doc;
 };
 
 export const callHelper = <T, A = object>(

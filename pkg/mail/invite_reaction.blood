@@ -68,7 +68,7 @@ priv fn reaction_of(nodes: [RenderNode], page: EventPage) -> Option<EventSpan> {
     if emoji.is_empty() || last >= page.rows.len() || page.rows[last].zone != 0 || !reaction_ends(page, last+1) { return .None }
     if last == 1 { by = page.rows[1].text.clone() }
     if by.len() > 240 { return .None }
-    let phrase = phrase_at(MESSAGEREACTION_WORDS, by)
+    let phrase = phrase_at(MESSAGEREACTION_WORDS.text, by)
     if eq_bytes(provider, "gmail") {
         let linked = false
         for i in page.rows[1].links..page.rows[1].links_end { if page.links[i].kind == GMAIL_HOME { linked = true } }

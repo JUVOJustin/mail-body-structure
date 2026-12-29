@@ -98,17 +98,34 @@ priv fn phone_label(text: str) -> bool {
     label.is_empty() || word(PHONELABEL_WORDS, label)
 }
 
+priv fn card_objection_lower(lower: str, has_digit: bool, has_colon: bool, has_link: bool) -> bool {
+    if notice_request(lower) { return true }
+    if has_link && (has_bytes(lower, "](mailto:") || has_bytes(lower, "](tel:")) { return channel_mismatch(lower) }
+    if starts_bytes(lower, "https://") || starts_bytes(lower, "http://") { return false }
+    if !has_digit && !has_colon && !has_link { return false }
+    let hit = false
+    if has_digit {
+        let split = find_byte(lower, ' ') ?? lower.len()
+        if word(BANK_WORDS, sub_str(lower, 0, split)) { hit = true }
+    }
+    if !hit && has_colon && has_term(DELIVERY_WORDS, lower) { hit = true }
+    if !hit && (has_digit || has_link) && notice_contains(lower, REFLABELS, false) { hit = true }
+    if !hit && (has_colon || has_link) && notice_contains(lower, CREDENTIALS, false) { hit = true }
+    hit && !registered_number(lower)
+}
+
 priv fn card_objection(value: str) -> bool {
     if value.len() > 512 || value.is_empty() { return false }
-    let lower = lower_s(value)
-    if notice_request(lower) { return true }
-    if has_bytes(lower, "](mailto:") || has_bytes(lower, "](tel:") { return channel_mismatch(lower) }
-    if starts_bytes(lower, "https://") || starts_bytes(lower, "http://") || registered_number(lower) { return false }
-    let split = find_byte(lower, ' ') ?? lower.len()
-    if digit(lower) && word(BANK_WORDS, sub_str(lower, 0, split)) { return true }
-    if has_byte(lower, ':') && has_term(DELIVERY_WORDS, lower) { return true }
-    if (digit(lower) || has_bytes(lower, "](")) && notice_contains(lower, REFLABELS, false) { return true }
-    (has_byte(lower, ':') || has_bytes(lower, "](")) && notice_contains(lower, CREDENTIALS, false)
+    let has_digit = false
+    let has_colon = false
+    let has_link = false
+    for i in 0..value.len() {
+        let c = value.byte(i)
+        if std.text.is_ascii_digit(c) { has_digit = true }
+        else if c == ':' { has_colon = true }
+        else if c == ']' && i + 1 < value.len() && value.byte(i + 1) == '(' { has_link = true }
+    }
+    card_objection_lower(lower_s(value), has_digit, has_colon, has_link)
 }
 
 test "original labelled phone alongside mailbox confirms a contact card" {

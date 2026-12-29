@@ -98,10 +98,29 @@ priv fn html_forward(nodes: [Imported], i: u64, outlook: bool) -> bool {
 priv fn html_quote(src: str, mut nodes: Vec<Imported>, i: u64, previous: u64, subject: u32) {
     let node = nodes[i]
     let attrs = sub_str(src, node.attrs, node.end)
-    let classes = attr(attrs,"class")
     if eq_bytes(node.tag, "div") {
-        let desktop = desktop_header(attr(attrs,"style")) && preview(src,node.end+1).fields >= 2
-        if web_header(attr(attrs,"id")) || desktop {
+        let seen: u32 = 0
+        let id_a: u64 = 0; let id_b: u64 = 0
+        let cls_a: u64 = 0; let cls_b: u64 = 0
+        let sty_a: u64 = 0; let sty_b: u64 = 0
+        let pos: u64 = 0
+        while pos < attrs.len() {
+            pos = htmltokens.skip_space(attrs, pos)
+            if pos == attrs.len() || attrs.byte(pos) == 62 { break }
+            if attrs.byte(pos) == 47 { pos += 1; continue }
+            let at = htmltokens.read_attr(attrs, pos)
+            let key = sub_str(attrs, at.key, at.end)
+            match key.len() {
+                2 => if (seen & 1) == 0 && std.text.eq_ignore_ascii_case(key, "id") { seen |= 1; id_a = at.first; id_b = at.last }
+                5 => if (seen & 2) == 0 && std.text.eq_ignore_ascii_case(key, "class") { seen |= 2; cls_a = at.first; cls_b = at.last }
+                    else if (seen & 4) == 0 && std.text.eq_ignore_ascii_case(key, "style") { seen |= 4; sty_a = at.first; sty_b = at.last }
+                17 => if (seen & 8) == 0 && std.text.eq_ignore_ascii_case(key, "data-mail-history") { seen |= 8 }
+                _ => {}
+            }
+            pos = at.after
+        }
+        let desktop = sty_a < sty_b && desktop_header(sub_str(attrs, sty_a, sty_b)) && preview(src,node.end+1).fields >= 2
+        if (id_a < id_b && web_header(sub_str(attrs, id_a, id_b))) || desktop {
             if subject != 1 && (subject == 2 || !html_forward(nodes,i,true)) {
                 let p = node.parent
                 if desktop && eq_bytes(nodes[p].tag, "div") && p+1 == i && node.after == nodes[p].after {
@@ -110,7 +129,7 @@ priv fn html_quote(src: str, mut nodes: Vec<Imported>, i: u64, previous: u64, su
             }
             return
         }
-        if htmltokens.attribute(attrs,"data-mail-history") is .Some(_) {
+        if (seen & 8) != 0 {
             // Our own markup: its quotations need no history of their own.
             let j = i+1
             let stop = node.after
@@ -119,6 +138,8 @@ priv fn html_quote(src: str, mut nodes: Vec<Imported>, i: u64, previous: u64, su
             nodes[i].tag = "history"
             return
         }
+        if cls_a == cls_b { return }
+        let classes = sub_str(attrs, cls_a, cls_b)
         let gmail = classed(classes,"gmail_quote") && !classed(classes,"gmail_quote_container")
         if !gmail && !classed(classes,"yahoo_quoted") { return }
         if html_forward(nodes,i,false) { nodes[i].opaque = true; return }
@@ -146,11 +167,36 @@ priv fn html_quote(src: str, mut nodes: Vec<Imported>, i: u64, previous: u64, su
         return
     }
     if !eq_bytes(node.tag, "blockquote") { return }
-    let gmail = classed(classes, "gmail_quote") && !nodes[node.parent].opaque &&
+    let seen: u32 = 0
+    let cls_a: u64 = 0; let cls_b: u64 = 0
+    let typ_a: u64 = 0; let typ_b: u64 = 0
+    let cit_a: u64 = 0; let cit_b: u64 = 0
+    let pos: u64 = 0
+    while pos < attrs.len() {
+        pos = htmltokens.skip_space(attrs, pos)
+        if pos == attrs.len() || attrs.byte(pos) == 62 { break }
+        if attrs.byte(pos) == 47 { pos += 1; continue }
+        let at = htmltokens.read_attr(attrs, pos)
+        let key = sub_str(attrs, at.key, at.end)
+        match key.len() {
+            4 => if (seen & 2) == 0 && std.text.eq_ignore_ascii_case(key, "type") { seen |= 2; typ_a = at.first; typ_b = at.last }
+                else if (seen & 4) == 0 && std.text.eq_ignore_ascii_case(key, "cite") { seen |= 4; cit_a = at.first; cit_b = at.last }
+            5 => if (seen & 1) == 0 && std.text.eq_ignore_ascii_case(key, "class") { seen |= 1; cls_a = at.first; cls_b = at.last }
+            _ => {}
+        }
+        pos = at.after
+    }
+    let classes = sub_str(attrs, cls_a, cls_b)
+    let gmail = cls_a < cls_b && classed(classes, "gmail_quote") && !nodes[node.parent].opaque &&
         (classed(html_classes(src,nodes[node.parent]),"gmail_quote") || classed(html_classes(src,nodes[previous]),"gmail_attr"))
-    let citation = std.text.eq_ignore_ascii_case(attr(attrs,"type"),"cite") && !classed(classes,"Apple-paste-as-quotation")
-    let cite = safe_quote_source(attr(attrs,"cite").to_owned())
-    if !gmail && !citation && !starts_bytes(std.text.ascii_lower_str(cite), "mid:") { return }
+    let citation = typ_b - typ_a == 4 && std.text.eq_ignore_ascii_case(sub_str(attrs, typ_a, typ_b),"cite") &&
+        (cls_a == cls_b || !classed(classes,"Apple-paste-as-quotation"))
+    if !gmail && !citation {
+        if cit_b - cit_a < 4 { return }
+        let raw_cite = sub_str(attrs, cit_a, cit_b)
+        if raw_cite.byte(3) != ':' || !std.text.eq_ignore_ascii_case(sub_str(raw_cite, 0, 4), "mid:") ||
+            !is_safe_reference(raw_cite, 3) { return }
+    }
     if !gmail && html_forward(nodes,i,false) { return }
     nodes[i].history = true
     if (citation || gmail) && html_attribution(src,nodes,previous) {

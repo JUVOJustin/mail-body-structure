@@ -50,9 +50,9 @@ priv fn same_mailbox(name: str, user: str) -> bool {
     let normalized = ""
     // Latin mailbox local parts commonly drop combining accents.
     for ch in lower.chars() {
+        if ch < 128 { normalized.push_char(ch); continue }
         let token = ""
         token.push_char(ch)
-        if token.len() == 1 { normalized.push_char(ch); continue }
         for group in ["aàáâãäå", "cç", "eèéêë", "iìíîï", "nñ", "oòóôõö", "uùúûü", "yýÿ"] {
             if group.contains(token) {
                 token = sub_str(group, 0, 1).trim()
@@ -122,6 +122,14 @@ priv fn dated_sender(value: str, end: u64, multiple: bool, marked: bool) -> Opti
     .None
 }
 
+priv fn needs_header_text(raw: str) -> bool {
+    for i in 0..raw.len() {
+        let b = raw.byte(i)
+        if b == '*' || b == '\\' || b == ']' || b == '&' || b == 0xEF { return true }
+    }
+    false
+}
+
 priv fn reply_header(source: str, rows: [Row], first: u64, limit: u64, marked: bool) -> Option<Heading> {
     let depth = rows[first].level
     let joined = ""
@@ -129,19 +137,32 @@ priv fn reply_header(source: str, rows: [Row], first: u64, limit: u64, marked: b
         let row = rows[i]
         let label = trim_s(line(source, row))
         if row.opaque || row.level != depth || label.is_empty() || label.len() > 800 { return .None }
-        if !joined.is_empty() { joined.push(" ") }
-        joined.push(label)
+        let single = i == first
+        if !single {
+            if joined.is_empty() { joined.push(trim_s(row_line(source, rows, first))) }
+            joined.push(" ")
+            joined.push(label)
+        }
         if !ends_byte(label, ':') && !ends_bytes(label, "：") {
             if !(digit(label) || has_byte(label, '@') || marked) || ends_byte(label, '.') || ends_byte(label, '?') || ends_byte(label, '!') { break }
             continue
         }
+        let candidate = if single { label } else { from_str(joined, 0) }
         let next = i + 1
         while next < limit && (rows[next].blank ||
             (depth > 0 && rows[next].level == depth && trim_s(line(source,rows[next])).is_empty())) { next += 1 }
         if next >= limit { return .None }
         let quoted = rows[next].level > depth || (depth > 0 && rows[next].level == depth && rows[first].start > 0 && ends_bytes(line(source,rows[first]), "  "))
-        if !quoted && (!has_byte(joined, '@') || stamped_time(joined) == 0) { return .None }
-        let value = header_text(joined).replace("< ", "<")
+        if !quoted && (!has_byte(candidate, '@') || stamped_time(candidate) == 0) { return .None }
+        let owned = ""
+        let value = if needs_header_text(candidate) {
+            owned = header_text(candidate)
+            if has_bytes(owned, "< ") { owned = owned.replace("< ", "<") }
+            from_str(owned, 0)
+        } else if has_bytes(candidate, "< ") {
+            owned = candidate.to_owned().replace("< ", "<")
+            from_str(owned, 0)
+        } else { candidate }
         if attribution(value, i + 1) is .Some(h) { return .Some(move h) }
         if quoted && (i == first || marked) {
             let below = trim_s(row_line(source, rows, next))

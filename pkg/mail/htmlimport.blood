@@ -36,13 +36,39 @@ priv struct HtmlFrame {
 
 priv fn html_tag(tag: str) -> str {
     match tag {
-        "b" => "strong"
-        "i" => "em"
-        "del" | "strike" => "s"
-        "ins" => "u"
-        "article" | "section" | "header" | "footer" | "main" | "address" => "div"
-        "signature" | "history" => ""
-        _ => if body_tag(tag) { tag.clone() } else { "" }
+        "b" | "strong" => "strong"
+        "i" | "em" => "em"
+        "del" | "strike" | "s" => "s"
+        "ins" | "u" => "u"
+        "div" | "article" | "section" | "header" | "footer" | "main" | "address" => "div"
+        "p" => "p"
+        "br" => "br"
+        "hr" => "hr"
+        "blockquote" => "blockquote"
+        "h1" => "h1"
+        "h2" => "h2"
+        "h3" => "h3"
+        "h4" => "h4"
+        "h5" => "h5"
+        "h6" => "h6"
+        "ul" => "ul"
+        "ol" => "ol"
+        "li" => "li"
+        "pre" => "pre"
+        "code" => "code"
+        "a" => "a"
+        "img" => "img"
+        "table" => "table"
+        "caption" => "caption"
+        "thead" => "thead"
+        "tbody" => "tbody"
+        "tfoot" => "tfoot"
+        "tr" => "tr"
+        "th" => "th"
+        "td" => "td"
+        "sub" => "sub"
+        "sup" => "sup"
+        _ => ""
     }
 }
 
@@ -78,14 +104,21 @@ priv struct InlineStyle {
 
 priv fn decoration_flags(value: str) -> u32 {
     let flags: u32 = 0
-    if classed(value,"line-through") { flags = 1 }
-    if classed(value,"underline") { flags += 2 }
+    let i: u64 = 0
+    while i < value.len() {
+        while i < value.len() && whitespace(value.byte(i)) { i += 1 }
+        let start = i
+        while i < value.len() && !whitespace(value.byte(i)) { i += 1 }
+        let len = i - start
+        if len == 12 && std.text.eq_ignore_ascii_case(sub_str(value, start, i), "line-through") { flags |= 1 }
+        else if len == 9 && std.text.eq_ignore_ascii_case(sub_str(value, start, i), "underline") { flags |= 2 }
+    }
     flags
 }
 
 priv fn declaration_value(part: str) -> view str from { part } {
     let v = trim_s(part)
-    if ends_bytes(v, "!important") {
+    if v.len() >= 10 && v.byte(v.len()-10) == '!' && std.text.eq_ignore_ascii_case(sub_str(v, v.len()-10, v.len()), "!important") {
         let short: view str = sub_str(v, 0, v.len()-10)
         return trim_s(short)
     }
@@ -96,45 +129,106 @@ priv fn inline_style(css: str) -> InlineStyle {
     let result = InlineStyle {}
     let pos: u64 = 0
     while pos < css.len() {
-        let end = css.find_from(";",pos) ?? css.len()
+        let end = std.bytes.find_byte(css, pos, css.len(), ';')
         let part = sub_str(css, pos, end)
         pos = end+1
         let sep = find_byte(part, ':') ?? continue
-        let value = declaration_value(from_str(part, sep+1))
-        match trim_s(sub_str(part, 0, sep)) {
-            "visibility" => result.invisible = eq_bytes(value, "hidden") || eq_bytes(value, "collapse")
-            "mso-hide" => result.mso = eq_bytes(value, "all")
-            "display" => { result.display = !value.is_empty(); result.none = eq_bytes(value, "none") }
-            "font-weight" => result.bold = eq_bytes(value, "bold") || eq_bytes(value, "bolder") || eq_bytes(value, "600") || eq_bytes(value, "700") || eq_bytes(value, "800") || eq_bytes(value, "900")
-            "font-style" => result.italic = eq_bytes(value, "italic") || eq_bytes(value, "oblique")
-            "text-decoration-line" => { result.explicit_line = !value.is_empty(); result.line = decoration_flags(value) }
-            "text-decoration" => result.shorthand = decoration_flags(value)
+        let name = trim_s(sub_str(part, 0, sep))
+        match name.len() {
+            7 => if std.text.eq_ignore_ascii_case(name, "display") {
+                let value = declaration_value(from_str(part, sep+1))
+                result.display = !value.is_empty()
+                result.none = value.len() == 4 && std.text.eq_ignore_ascii_case(value, "none")
+            }
+            8 => if std.text.eq_ignore_ascii_case(name, "mso-hide") {
+                let value = declaration_value(from_str(part, sep+1))
+                result.mso = value.len() == 3 && std.text.eq_ignore_ascii_case(value, "all")
+            }
+            10 => if std.text.eq_ignore_ascii_case(name, "visibility") {
+                let value = declaration_value(from_str(part, sep+1))
+                result.invisible = (value.len() == 6 && std.text.eq_ignore_ascii_case(value, "hidden")) ||
+                    (value.len() == 8 && std.text.eq_ignore_ascii_case(value, "collapse"))
+            } else if std.text.eq_ignore_ascii_case(name, "font-style") {
+                let value = declaration_value(from_str(part, sep+1))
+                result.italic = (value.len() == 6 && std.text.eq_ignore_ascii_case(value, "italic")) ||
+                    (value.len() == 7 && std.text.eq_ignore_ascii_case(value, "oblique"))
+            }
+            11 => if std.text.eq_ignore_ascii_case(name, "font-weight") {
+                let value = declaration_value(from_str(part, sep+1))
+                result.bold = match value.len() {
+                    3 => eq_bytes(value, "600") || eq_bytes(value, "700") || eq_bytes(value, "800") || eq_bytes(value, "900")
+                    4 => std.text.eq_ignore_ascii_case(value, "bold")
+                    6 => std.text.eq_ignore_ascii_case(value, "bolder")
+                    _ => false
+                }
+            }
+            15 => if std.text.eq_ignore_ascii_case(name, "text-decoration") {
+                result.shorthand = decoration_flags(declaration_value(from_str(part, sep+1)))
+            }
+            20 => if std.text.eq_ignore_ascii_case(name, "text-decoration-line") {
+                let value = declaration_value(from_str(part, sep+1))
+                result.explicit_line = !value.is_empty()
+                result.line = decoration_flags(value)
+            }
             _ => {}
         }
     }
     result
 }
 
-priv fn css_value(css: str, key: str) -> str {
-    let result = ""
-    let pos: u64 = 0
-    while pos < css.len() {
-        let end = css.find_from(";",pos) ?? css.len()
-        let part = sub_str(css, pos, end)
-        pos = end+1
-        let sep = find_byte(part, ':') ?? continue
-        if trim_s(sub_str(part, 0, sep)) == key { result = declaration_value(from_str(part, sep+1)).to_owned() }
-    }
-    result
+@derive(Copy)
+priv struct CssBox {
+    w_start: u64 = 0
+    w_end: u64 = 0
+    h_start: u64 = 0
+    h_end: u64 = 0
+    a_start: u64 = 0
+    a_end: u64 = 0
 }
 
-priv fn html_hidden(attrs: str, css: InlineStyle) -> bool {
-    if css.invisible || css.mso || std.text.eq_ignore_ascii_case(attr(attrs, "aria-hidden"), "true") { return true }
-    if css.display { return css.none }
-    if htmltokens.attribute(attrs,"hidden") is .Some(value) {
-        return !std.text.eq_ignore_ascii_case(value,"until-found")
+priv fn decl_span(css: str, from: u64, to: u64) -> (u64, u64) {
+    let part = sub_str(css, from, to)
+    let lead = part.trim_start_view()
+    let v = lead.trim_end_view()
+    if v.is_empty() { return (0, 0) }
+    let start = from + (part.len() - lead.len())
+    let len = v.len()
+    if len >= 10 && v.byte(len-10) == '!' && std.text.eq_ignore_ascii_case(sub_str(v, len-10, len), "!important") {
+        len = sub_str(v, 0, len-10).trim_end_view().len()
     }
-    false
+    if len == 0 { (0, 0) } else { (start, start + len) }
+}
+
+priv fn css_box(css: str, want_size: bool, want_align: bool) -> CssBox {
+    let result = CssBox {}
+    let pos: u64 = 0
+    while pos < css.len() {
+        let end = std.bytes.find_byte(css, pos, css.len(), ';')
+        let part = sub_str(css, pos, end)
+        let base = pos
+        pos = end+1
+        let sep = find_byte(part, ':') ?? continue
+        let name = trim_s(sub_str(part, 0, sep))
+        match name.len() {
+            5 => if want_size && std.text.eq_ignore_ascii_case(name, "width") {
+                let (s, e) = decl_span(css, base+sep+1, end)
+                result.w_start = s
+                result.w_end = e
+            }
+            6 => if want_size && std.text.eq_ignore_ascii_case(name, "height") {
+                let (s, e) = decl_span(css, base+sep+1, end)
+                result.h_start = s
+                result.h_end = e
+            }
+            10 => if want_align && std.text.eq_ignore_ascii_case(name, "text-align") {
+                let (s, e) = decl_span(css, base+sep+1, end)
+                result.a_start = s
+                result.a_end = e
+            }
+            _ => {}
+        }
+    }
+    result
 }
 
 priv fn active_mark(tag: str) -> u32 {
@@ -247,14 +341,44 @@ priv fn import_open(src: str, raw: str, first: u64, pos: u64, end: u64,
     }
     frame.hidden = frame.hidden || html_omit(raw)
     let css = InlineStyle {}
+    let seen: u32 = 0
+    let sty_a: u64 = 0; let sty_b: u64 = 0
+    let aria_a: u64 = 0; let aria_b: u64 = 0
+    let hid_a: u64 = 0; let hid_b: u64 = 0
+    let cls_a: u64 = 0; let cls_b: u64 = 0
+    let id_a: u64 = 0; let id_b: u64 = 0
+    let smt_a: u64 = 0; let smt_b: u64 = 0
     if !frame.hidden && !attrs.is_empty() {
-        let style = attr(attrs,"style")
-        if !style.is_empty() { css = inline_style(std.text.ascii_lower_str(style.to_owned())) }
-        frame.hidden = html_hidden(attrs,css)
+        let i: u64 = 0
+        while i < attrs.len() {
+            i = htmltokens.skip_space(attrs, i)
+            if i == attrs.len() || attrs.byte(i) == 62 { break }
+            if attrs.byte(i) == 47 { i += 1; continue }
+            let a = htmltokens.read_attr(attrs, i)
+            let key = sub_str(attrs, a.key, a.end)
+            match key.len() {
+                2 => if (seen & 16) == 0 && std.text.eq_ignore_ascii_case(key, "id") { seen |= 16; id_a = a.first; id_b = a.last }
+                5 => if (seen & 1) == 0 && std.text.eq_ignore_ascii_case(key, "style") { seen |= 1; sty_a = a.first; sty_b = a.last }
+                    else if (seen & 8) == 0 && std.text.eq_ignore_ascii_case(key, "class") { seen |= 8; cls_a = a.first; cls_b = a.last }
+                6 => if (seen & 4) == 0 && std.text.eq_ignore_ascii_case(key, "hidden") { seen |= 4; hid_a = a.first; hid_b = a.last }
+                11 => if (seen & 2) == 0 && std.text.eq_ignore_ascii_case(key, "aria-hidden") { seen |= 2; aria_a = a.first; aria_b = a.last }
+                14 => if (seen & 32) == 0 && std.text.eq_ignore_ascii_case(key, "data-smartmail") { seen |= 32; smt_a = a.first; smt_b = a.last }
+                _ => {}
+            }
+            i = a.after
+        }
+        if sty_a < sty_b { css = inline_style(sub_str(attrs, sty_a, sty_b)) }
+        if css.invisible || css.mso || ((seen & 2) != 0 && aria_b - aria_a == 4 && std.text.eq_ignore_ascii_case(sub_str(attrs, aria_a, aria_b), "true")) {
+            frame.hidden = true
+        } else if css.display {
+            frame.hidden = css.none
+        } else if (seen & 4) != 0 {
+            frame.hidden = !(hid_b - hid_a == 11 && std.text.eq_ignore_ascii_case(sub_str(attrs, hid_a, hid_b), "until-found"))
+        }
     }
     if !frame.hidden {
         let tag = html_tag(raw)
-        if !attrs.is_empty() && signature_marker(attrs, attr(attrs,"class"), attr(attrs,"id")) {
+        if (seen & 56) != 0 && signature_marker_vals(sub_str(attrs, cls_a, cls_b), sub_str(attrs, id_a, id_b), sub_str(attrs, smt_a, smt_b)) {
             if eq_bytes(raw, "table") {
                 let section = nodes.len()
                 nodes.push(Imported { tag: "signature", parent: frame.node })
@@ -263,7 +387,9 @@ priv fn import_open(src: str, raw: str, first: u64, pos: u64, end: u64,
         }
         frame.pre = frame.pre || eq_bytes(tag, "pre")
         frame.literal = frame.literal || frame.pre || eq_bytes(tag, "code")
-        frame.marks = html_styles(css,tag,frame.marks)
+        if frame.marks != 0 || css.bold || css.italic || css.explicit_line || css.shorthand != 0 {
+            frame.marks = html_styles(css,tag,frame.marks)
+        }
         if !tag.is_empty() {
             let index = nodes.len()
             if eq_bytes(tag, "a") { frame.anchor = index }

@@ -4,17 +4,92 @@ priv fn header_block(source: str, rows: [Row], first: u64) -> Option<Heading> {
     read_envelope(source, rows, first, false)
 }
 
+priv fn all_dashes(s: str) -> bool {
+    for i in 0..s.len() {
+        if s.byte(i) != '-' { return false }
+    }
+    true
+}
+
+priv fn trim_dashes_view(s: view str) -> view str {
+    let a: u64 = 0
+    let b = s.len()
+    while a < b && s.byte(a) == '-' { a += 1 }
+    while b > a && s.byte(b - 1) == '-' { b -= 1 }
+    trim_s(sub_str(s, a, b))
+}
+
+priv fn row_ends_colon(source: str, row: Row) -> bool {
+    if row.stop <= row.content { return false }
+    let last = source.byte(row.stop - 1)
+    if last == ':' { return true }
+    if last > 32 && last < 128 { return false }
+    ends_byte(trim_s(line(source, row)), ':')
+}
+
+priv fn needs_header_field(raw: str) -> bool {
+    for i in 0..raw.len() {
+        let b = raw.byte(i)
+        if b == '*' || b == '\\' || b == ']' || b == 0xEF { return true }
+    }
+    false
+}
+
+priv const FROM_FIRST_MASK: u32 = (1u32 << 0u32) | (1u32 << 3u32) | (1u32 << 5u32) | (1u32 << 10u32) | (1u32 << 11u32) | (1u32 << 14u32) | (1u32 << 21u32)
+priv const DATE_FIRST_MASK: u32 = (1u32 << 3u32) | (1u32 << 4u32) | (1u32 << 5u32) | (1u32 << 6u32) | (1u32 << 8u32) | (1u32 << 11u32) | (1u32 << 14u32) | (1u32 << 15u32) | (1u32 << 18u32) | (1u32 << 19u32) | (1u32 << 21u32) | (1u32 << 22u32)
+priv const RECIPIENT_FIRST_MASK: u32 = (1u32 << 0u32) | (1u32 << 1u32) | (1u32 << 3u32) | (1u32 << 4u32) | (1u32 << 10u32) | (1u32 << 15u32) | (1u32 << 19u32) | (1u32 << 21u32)
+priv const SUBJECT_FIRST_MASK: u32 = (1u32 << 0u32) | (1u32 << 1u32) | (1u32 << 4u32) | (1u32 << 10u32) | (1u32 << 14u32) | (1u32 << 15u32) | (1u32 << 18u32) | (1u32 << 19u32)
+priv const COPY_FIRST_MASK: u32 = (1u32 << 1u32) | (1u32 << 2u32) | (1u32 << 3u32) | (1u32 << 10u32)
+priv const PRIORITY_FIRST_MASK: u32 = (1u32 << 8u32) | (1u32 << 22u32)
+priv const ALL_ENVELOPE_FIRST_MASK: u32 = FROM_FIRST_MASK | DATE_FIRST_MASK | RECIPIENT_FIRST_MASK | SUBJECT_FIRST_MASK | COPY_FIRST_MASK | PRIORITY_FIRST_MASK
+
+// Classify an envelope header field key in a single lowercase pass, rejecting
+// keys that cannot match any header label before scanning the catalog tables.
+priv fn envelope_field_kind(key: str, mut form: bool) -> u32 {
+    if key.is_empty() || key.len() > 32 { return 0 }
+    let fold = false
+    for i in 0..key.len() {
+        let c = key.byte(i)
+        if c < 128 {
+            if c >= 'A' && c <= 'Z' { fold = true }
+            else if !(c >= 'a' && c <= 'z') && c != ' ' { return 0 }
+        } else {
+            fold = true
+        }
+    }
+    let b0 = key.byte(0)
+    let ascii = b0 < 128
+    let bit: u32 = 0u32
+    if ascii {
+        let lo = if b0 >= 'A' && b0 <= 'Z' { b0 + 32 } else { b0 }
+        if lo < 'a' || lo > 'z' { return 0 }
+        bit = 1u32 << (lo - 'a').to_u32()
+        if (ALL_ENVELOPE_FIRST_MASK & bit) == 0u32 { return 0 }
+    }
+    let owned = if fold { lower_s(key) } else { "" }
+    let k = if fold { from_str(owned, 0) } else { from_str(key, 0) }
+    let kind: u32 = if (!ascii || (FROM_FIRST_MASK & bit) != 0u32) && listed(FROM_WORDS, k) { 1 }
+        else if (!ascii || (DATE_FIRST_MASK & bit) != 0u32) && listed(DATE_WORDS, k) { 2 }
+        else if (!ascii || (RECIPIENT_FIRST_MASK & bit) != 0u32) && listed(RECIPIENT_WORDS, k) { 3 }
+        else if (!ascii || (SUBJECT_FIRST_MASK & bit) != 0u32) && listed(SUBJECT_WORDS, k) { 4 }
+        else if (!ascii || (COPY_FIRST_MASK & bit) != 0u32) && listed(COPY_WORDS, k) { 5 }
+        else if (!ascii || (PRIORITY_FIRST_MASK & bit) != 0u32) && listed(PRIORITY_WORDS, k) { 6 }
+        else { 0 }
+    if kind != 0 && !form && (kind == 1 || kind == 2) && listed(FORMFIELD_WORDS, k) { form = true }
+    kind
+}
+
 priv fn read_envelope(source: str, rows: [Row], first: u64, forwarded: bool) -> Option<Heading> {
     let h = Heading { body: first, format: 3 }
-    let opening = row_line(source, rows, first).to_owned()
+    let opening = row_line(source, rows, first)
     let named = ends_byte(opening, ':') && opening.len() <= 120 && !has_byte(opening, '.') &&
         !has_byte(opening, '?') && !has_byte(opening, '!') && has_term(FORWARDED_WORDS, lower_s(opening))
     let rule = eq_bytes(opening, "-- ") || eq_bytes(opening, "--") ||
-        (starts_bytes(opening, "---") && opening.trim_matches("-").is_empty())
+        (starts_bytes(opening, "---") && all_dashes(opening))
     let banner = named || rule || (starts_bytes(opening, "--") && ends_bytes(opening, "--"))
     let form = false
     if banner {
-        let label = opening.trim_matches("-").trim()
+        let label = trim_dashes_view(opening)
         h.forward = named || word(FORWARDED_WORDS, label)
         if !rule && !h.forward && !word(ORIGINAL_WORDS, label) { return .None }
         h.body += 1
@@ -29,13 +104,19 @@ priv fn read_envelope(source: str, rows: [Row], first: u64, forwarded: bool) -> 
         if i >= field_start + 8 + continued { break }
         if rows[i].opaque || rows[i].level != rows[first].level { break }
         if rows[i].stop - rows[i].content > 1600 { break }
-        let text = header_field(row_line(source, rows, i))
+        let raw = row_line(source, rows, i)
+        let cleaned = ""
+        let text = if needs_header_field(raw) {
+            cleaned = header_field(raw)
+            from_str(cleaned, 0)
+        } else { trim_s(raw) }
         if text.is_empty() || (has_byte(text, '`') && plain_line(text).is_empty()) { list = 0; continue }
         if starts_byte(text, '[') && has_bytes(text, "](") {
             let close = find_bytes(text, "](") ?? break
             let end = find_bytes(text, "):") ?? break
             if end <= close || close == 0 { break }
-            text = "${text[1..close]}${text[end+1..text.len()]}"
+            cleaned = "${text[1..close]}${text[end+1..text.len()]}"
+            text = from_str(cleaned, 0)
         }
         let sep = find_byte(text, ':') ?? text.len()
         // Recipient lists wrap across rows ending in punctuation or
@@ -51,30 +132,32 @@ priv fn read_envelope(source: str, rows: [Row], first: u64, forwarded: bool) -> 
         }
         list = 0
         if sep >= text.len() || sep > 80 { break }
-        let key = sub_str(text, 0, sep).trim().replace("\\", "")
+        let raw_key = trim_s(sub_str(text, 0, sep))
+        let unescaped = if has_byte(raw_key, '\\') { raw_key.to_owned().replace("\\", "") } else { "" }
+        let key = if has_byte(raw_key, '\\') { from_str(unescaped, 0) } else { raw_key }
+        let kind = envelope_field_kind(key, mut form)
+        if kind == 0 { break }
         let value = trim_s(from_str(text, sep + 1))
-        let sender = word(FROM_WORDS, key)
-        if fields == 0 { led = sender }
-        if word(FORMFIELD_WORDS, key) { form = true }
-        if sender {
+        if fields == 0 { led = kind == 1 }
+        if kind == 1 {
             if !h.sender.is_empty() { break }
             h.sender = header_text(value)
-        } else if word(DATE_WORDS, key) {
+        } else if kind == 2 {
             if h.date.is_empty() { h.date = value.to_owned() }
             if led && continued == 0 { outlook = true }
-        } else if word(RECIPIENT_WORDS, key) {
+        } else if kind == 3 {
             if h.recipient.is_empty() { h.recipient = value.to_owned(); list = 1 }
             else { list = 3 }
-        } else if word(SUBJECT_WORDS, key) {
+        } else if kind == 4 {
             if h.subject.is_empty() { h.subject = value.to_owned() }
             let prefix = find_byte(value, ':') ?? value.len()
             if prefix < value.len() && word(FORWARD_WORDS, sub_str(value, 0, prefix)) && (!word(REPLY_WORDS, sub_str(value, 0, prefix)) || word(LABELLEDFORWARD_WORDS, "${key}:${value[0..prefix]}")) {
                 h.forward = true
             }
-        } else if word(COPY_WORDS, key) {
+        } else if kind == 5 {
             if h.cc.is_empty() { h.cc = value.to_owned(); list = 2 }
             else { list = 3 }
-        } else if !word(PRIORITY_WORDS, key) { break }
+        }
         fields += 1
         h.body = i + 1
     }
@@ -108,24 +191,32 @@ priv fn read_envelope(source: str, rows: [Row], first: u64, forwarded: bool) -> 
 @inline(never)
 priv fn introductions(source: str, mut doc: Document) {
     let n = doc.rows.len() - 1
+    let fullwidth_colon = has_bytes(source, "：")
     let i: u64 = 0
     while i < n {
         let row = doc.rows[i]
-        let label = trim_s(line(source, row))
-        if row.opaque || row.blank || label.len() > 1200 {
+        if row.opaque || row.blank || row.stop <= row.content {
             i += 1
             continue
         }
-        let colon = has_byte(label, ':') || has_bytes(label, "：")
-        let found = if ends_byte(label, ':') || ends_bytes(label, "：") ||
-            (i + 1 < n && (digit(label) || has_byte(label, '@')) && ends_byte(trim_s(row_line(source, doc.rows, i + 1)), ':')) {
+        let label = trim_s(line(source, row))
+        if label.is_empty() || label.len() > 1200 {
+            i += 1
+            continue
+        }
+        let ends_ascii = ends_byte(label, ':')
+        let ends_colon = ends_ascii || (fullwidth_colon && ends_bytes(label, "："))
+        let found = if ends_colon ||
+            (i + 1 < n && !doc.rows[i + 1].opaque && !doc.rows[i + 1].blank &&
+                doc.rows[i + 1].level == row.level && row_ends_colon(source, doc.rows[i + 1]) &&
+                (digit(label) || has_byte(label, '@'))) {
             reply_header(source, doc.rows, i, n, false)
         } else { Option<Heading>.None }
-        if found is .None && row.level > 0 && ends_byte(label, ':') && stamped_time(label) != 0 &&
+        if found is .None && row.level > 0 && ends_ascii && stamped_time(label) != 0 &&
             i+2 < n && doc.rows[i+1].blank && doc.rows[i+2].level == row.level {
             found = attribution(label,i+1)
         }
-        if found is .None && (colon || starts_bytes(label, "--")) {
+        if found is .None && (ends_colon || starts_bytes(label, "--") || has_byte(label, ':') || (fullwidth_colon && has_bytes(label, "："))) {
             let forwarded = !doc.headers.is_empty() && doc.headers[doc.headers.len()-1].forward
             found = read_envelope(source, doc.rows, i, forwarded)
         }
@@ -449,4 +540,20 @@ test "counterexample a marked forward inside an attributed quote remains history
     let source = "Now.\nOn Monday, Kim wrote:\n> Old.\n> Begin forwarded message:\n> Is this ready?"
     let doc = analyze(source, "", [])
     assert doc.rows[0].kind == 1 && doc.rows[1].kind == 2 && doc.rows[3].kind == 2 && doc.rows[4].kind == 2
+}
+
+test "envelope_field_kind matches every header catalog entry" {
+    for pair in [(FROM_WORDS.text, 1u32), (DATE_WORDS.text, 2u32), (RECIPIENT_WORDS.text, 3u32), (SUBJECT_WORDS.text, 4u32), (COPY_WORDS.text, 5u32), (PRIORITY_WORDS.text, 6u32)] {
+        for entry in pair.0.split("|") {
+            if entry.is_empty() { continue }
+            let form = false
+            assert envelope_field_kind(entry, mut form) == pair.1
+            let upper = std.text.upper(entry)
+            assert envelope_field_kind(upper, mut form) == pair.1
+        }
+    }
+    let form = false
+    assert envelope_field_kind("https", mut form) == 0
+    assert envelope_field_kind("Tel.", mut form) == 0
+    assert envelope_field_kind("Absender", mut form) == 1 && form
 }

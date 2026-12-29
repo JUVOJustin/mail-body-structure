@@ -9,12 +9,39 @@ priv struct CardScan {
     first: u64 = 0
     end: u64 = 0
     phone: bool = false
+    row_phone: bool = false
     site: bool = false
     mail: bool = false
     own: bool = false
     foreign: bool = false
     elsewhere: bool = false
     images: u64 = 0
+}
+
+priv fn plain_fast(s: str) -> bool {
+    let space = false
+    let i: u64 = 0
+    while i < s.len() {
+        let c = s.byte(i)
+        if c < 128 {
+            if c == '\\' || c == '*' || c == '_' || c == '`' || c == '[' || c == ']' || c == '>' || c < 32 { return false }
+            if c == ' ' {
+                if space || i == 0 || i + 1 == s.len() { return false }
+                space = true
+            } else { space = false }
+            i += 1
+        } else {
+            let d = std.text.decode_char(s, i)
+            if d.c == 65279 || std.text.is_whitespace(d.c) { return false }
+            space = false
+            i += d.len
+        }
+    }
+    true
+}
+
+priv fn post_script_raw(raw: str) -> bool {
+    (starts_byte(raw, 'p') || starts_byte(raw, 'P')) && post_script(lower_s(raw))
 }
 
 // A short number needs both a phone label and a country prefix. Without
@@ -87,14 +114,15 @@ priv fn typed_clause(v: str) -> bool {
 // prove it and never include a sentence, a request or a labelled value.
 priv fn card_identity(raw: str, plain: str) -> bool {
     if plain.is_empty() || plain.len() > 80 || has_byte(plain, '?') || has_byte(plain, '!') || has_byte(plain, ':') { return false }
-    if postal_locality(plain) || lf_street(plain) { return true }
-    if digit(plain) || !short_field(plain,6) || (authored(plain) && !company(plain)) { return false }
+    if digit(plain) { return postal_locality(plain) || lf_street(plain) }
+    if !short_field(plain,6) || (authored(plain) && !company(plain)) { return false }
     if hint_note(plain) || signoff(plain) || speech(plain) || campaign_row(raw) != 0 { return false }
     objection_reason(raw).is_empty()
 }
 
 // Read one row into the scan. Return false where the card ends.
-priv fn scan_row(raw: str, owner: str, mut scan: CardScan) -> bool {
+priv fn scan_row(raw: str, plain: str, owner: str, mut scan: CardScan) -> bool {
+    scan.row_phone = false
     if raw.len() > 400 || has_byte(raw, '|') || misleading_channel(raw) { return false }
     if inline_image(raw) { scan.images += 1; return scan.images <= 4 }
     if site_row(raw) {
@@ -102,7 +130,6 @@ priv fn scan_row(raw: str, owner: str, mut scan: CardScan) -> bool {
         if !owner.is_empty() && !has_bytes(lower_s(raw), from_str(owner, (find_byte(owner, '@') ?? 0)+1)) { scan.elsewhere = true }
         return true
     }
-    let plain = plain_line(raw)
     let address = mail_row(plain)
     if !address.is_empty() {
         scan.mail = true
@@ -112,7 +139,7 @@ priv fn scan_row(raw: str, owner: str, mut scan: CardScan) -> bool {
         }
         return true
     }
-    if labelled_phone(plain) { scan.phone = true; return true }
+    if labelled_phone(plain) { scan.phone = true; scan.row_phone = true; return true }
     card_identity(raw,plain)
 }
 
@@ -248,17 +275,45 @@ priv fn signed_card(source: str, mut doc: Document, owner_raw: str) {
     if limit < 4 || (limit < n && doc.rows[limit].opaque) { return }
     // A pasted or forwarded mail below may explain whose card this is.
     if limit < n && doc.rows[limit].intro != 0 && doc.headers[doc.rows[limit].intro-1].forward { return }
-    let owner = lower_s(owner_address(owner_raw))
     let floor = limit-std.num.min(limit,96)
+    let check = floor+1
+    if !owner_raw.is_empty() {
+        let steps: u64 = 0
+        while check > 0 && steps < 12 && !doc.rows[check-1].blank {
+            check -= 1
+            steps += 1
+        }
+    }
+    let settled_all = for j in check..limit {
+        let r = doc.rows[j]
+        if !r.blank && (r.kind != 3 || r.proof == 1) { break false }
+    } else { true }
+    if settled_all { return }
+    let owner = if owner_raw.is_empty() { "" } else { lower_s(owner_address(owner_raw)) }
     let i = limit
+    let suffix_settled = true
     while i > floor+1 {
         i -= 1
         let row = doc.rows[i]
-        if row.blank || row.stop-row.start > 400 { continue }
+        if row.blank { continue }
+        if row.kind != 3 || row.proof == 1 { suffix_settled = false }
+        if row.stop-row.start > 400 { continue }
         if signature_delimiter(sub_str(source,row.start,row.stop)) { return }
         let raw = trim_s(line(source,row))
-        if closing_kind(plain_line(raw)) != 0 { closing_card(source,mut doc,i,limit,owner); return }
-        if !owner.is_empty() && mail_row(plain_line(raw)) == owner && owned_card(source,mut doc,i,limit,owner) { return }
+        let need_mail = !owner.is_empty() && has_byte(raw, '@')
+        let maybe_closing = has_bytes(raw, "](") || (!has_byte(raw, '?') && !has_byte(raw, '@') && !has_byte(raw, ':') && !has_byte(raw, '|') && !digit(raw))
+        if !need_mail && !maybe_closing { continue }
+        let fast = plain_fast(raw)
+        let owned_plain = if fast { "" } else { plain_line(raw) }
+        let plain = if fast { raw } else { from_str(owned_plain, 0) }
+        if maybe_closing {
+            let tier = closing_kind(plain)
+            if tier != 0 {
+                if !suffix_settled && tier != 3 && tier != 4 { closing_card(source,mut doc,i,limit,owner,tier) }
+                return
+            }
+        }
+        if need_mail && mail_row(plain) == owner && owned_card(source,mut doc,i,limit,owner) { return }
     }
 }
 
@@ -268,29 +323,34 @@ priv fn lead_name(source: str, row: Row) -> str {
     from_str(v, at+2).to_owned()
 }
 
-priv fn closing_card(source: str, mut doc: Document, first: u64, limit: u64, owner: str) {
-    let tier = closing_kind(plain_line(trim_s(line(source,doc.rows[first]))))
+priv fn closing_card(source: str, mut doc: Document, first: u64, limit: u64, owner: str, tier: u32) {
     if tier == 3 || tier == 4 { return }
     let above = first
     while above > 0 && doc.rows[above-1].blank { above -= 1 }
     if above == 0 { return }
-    let lead = trim_s(line(source,doc.rows[above-1]))
-    if ends_byte(lead, ':') || ends_bytes(lead, "：") || card_question(lead) { return }
-    // An open request introduces the contact that somebody asked for.
-    if !ends_byte(plain_line(lead), '.') && !ends_byte(lead, '!') &&
-        (notice_request(lower_s(lead)) || eq_bytes(objection_reason(lead), "request")) { return }
     let at = first+1
     while at < limit && at < first+3 && doc.rows[at].blank { at += 1 }
     if at >= limit { return }
-    let signer = ""
-    if tier != 5 {
-        let who = plain_line(trim_s(line(source,doc.rows[at])))
-        if !(personal_name(who) || team_label(who)) || hint_note(who) { return }
-        signer = who
-    } else { signer = lead_name(source,doc.rows[first]) }
     // A narrower rule can fold the card and leave its lead-in visible.
     if doc.rows[at].kind == 3 && doc.rows[first].kind != 3 { return }
     for j in 0..first { if doc.rows[j].kind == 3 { return } }
+    let lead = trim_s(line(source,doc.rows[above-1]))
+    if ends_byte(lead, ':') || ends_bytes(lead, "：") || card_question(lead) { return }
+    // An open request introduces the contact that somebody asked for.
+    let lead_fast = plain_fast(lead)
+    let lead_owned = if lead_fast { "" } else { plain_line(lead) }
+    let lead_plain = if lead_fast { lead } else { from_str(lead_owned, 0) }
+    if !ends_byte(lead_plain, '.') && !ends_byte(lead, '!') &&
+        (notice_request(lower_s(lead)) || eq_bytes(objection_reason(lead), "request")) { return }
+    let signer = ""
+    if tier != 5 {
+        let who_raw = trim_s(line(source,doc.rows[at]))
+        let who_fast = plain_fast(who_raw)
+        let who_owned = if who_fast { "" } else { plain_line(who_raw) }
+        let who = if who_fast { who_raw } else { from_str(who_owned, 0) }
+        if !(personal_name(who) || team_label(who)) || hint_note(who) { return }
+        signer = who.to_owned()
+    } else { signer = lead_name(source,doc.rows[first]) }
     let scan = CardScan { first, end: first+1 }
     let gap: u64 = 0
     while at < limit && at-first < 40 {
@@ -298,24 +358,29 @@ priv fn closing_card(source: str, mut doc: Document, first: u64, limit: u64, own
         if row.blank { gap += 1; at += 1; if gap > 2 { break }; continue }
         let raw = trim_s(line(source,row))
         let seen = scan
-        if post_script(lower_s(raw)) || !scan_row(raw,owner,mut scan) { break }
+        if post_script_raw(raw) { break }
+        let fast = plain_fast(raw)
+        let owned_plain = if fast { "" } else { plain_line(raw) }
+        let plain = if fast { raw } else { from_str(owned_plain, 0) }
+        if !scan_row(raw,plain,owner,mut scan) { break }
+        let row_phone = scan.row_phone || (scan.images != seen.images && labelled_phone(plain))
         // A second number below a gap needs its own reading. It can be a
         // reference that somebody typed under the finished card.
-        if gap > 0 && seen.phone && labelled_phone(plain_line(raw)) { break }
+        if gap > 0 && seen.phone && row_phone { break }
         gap = 0
         at += 1
-        if (scan.phone && !seen.phone) || (scan.site && !seen.site) || (scan.mail && !seen.mail) || labelled_phone(plain_line(raw)) { scan.end = at }
+        if (scan.phone && !seen.phone) || (scan.site && !seen.site) || (scan.mail && !seen.mail) || row_phone { scan.end = at }
     }
     if scan.foreign || !scan.phone || !(scan.site || scan.mail) { return }
     if !owner.is_empty() && !scan.own {
         let split = find_byte(owner, '@') ?? owner.len()
         if scan.mail || !same_mailbox(signer,sub_str(owner, 0, split)) { return }
     }
-    if scan.end < limit && !doc.rows[scan.end].blank && !post_script(lower_s(trim_s(line(source,doc.rows[scan.end])))) { return }
+    if scan.end < limit && !doc.rows[scan.end].blank && !post_script_raw(trim_s(line(source,doc.rows[scan.end]))) { return }
     let tail = card_tail(source,doc.rows,scan.end,limit,scan.own)
     let below = tail.end
     while below < limit && doc.rows[below].blank { below += 1 }
-    let bounded = below == limit || post_script(lower_s(trim_s(line(source,doc.rows[below]))))
+    let bounded = below == limit || post_script_raw(trim_s(line(source,doc.rows[below])))
     // A loose or abbreviated closing, an ambiguous company suffix and an
     // earlier uncertain reading keep the card visible in compact output.
     let exact = (tier == 1 || tier == 5) && !dotted_company(source,doc.rows,first,scan.end)
@@ -347,7 +412,7 @@ priv fn owned_card(source: str, mut doc: Document, mail: u64, limit: u64, owner:
         let words = lower_s(plain)
         if i > mail && scan.phone && (layout_footer(raw) || (ends_byte(plain, '.') && short_field(plain,4) &&
             has_term(CONFIDENTIALITY_WORDS,words) && !notice_request(words) && !notice_contains(words,FIRSTPERSON,false))) { continue }
-        if !scan_row(raw,owner,mut scan) { return false }
+        if !scan_row(raw,plain,owner,mut scan) { return false }
         if i < mail && (personal_name(plain) || team_label(plain) || company(plain)) { named = true }
     }
     if !named || !scan.phone || scan.foreign { return false }

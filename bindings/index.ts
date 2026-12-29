@@ -195,7 +195,7 @@ export const parseEmailBody = (source: string, options?: ParseOptions) =>
   options?.isFooterImage ||
   options?.contactExtensionEnd
     ? parseWithCallbacks(source, options)
-    : callObjectDocument<MailDocument>(source, options);
+    : callObjectDocument(source, options);
 
 /** Reclassify uncertain signatures as message text without mutating the parsed document. */
 export const authoredSections = (

@@ -400,8 +400,8 @@ priv fn write_block(mut w: MailWriter, i: u64, other: bool) {
 }
 
 // A hook asks for one element: `root` is that element, 0 the whole body.
-priv fn mail_markdown(nodes: [RenderNode], root: u64, children: bool) -> str {
-    let own = canonical(nodes, false)
+priv fn mail_markdown(move nodes: Vec<RenderNode>, root: u64, children: bool) -> str {
+    let own = canonical(move nodes, false)
     let marks = block_marks(own)
     if root != 0 && own.len() < 2 { return "" }
     let w = MailWriter { nodes: move own, marks: move marks }

@@ -55,29 +55,53 @@ priv fn footer_chunk(src: str, nodes: [Imported], i: u64, mut f: HtmlFooter, exa
             "img" => {
                 if exact { return false }
                 let attrs = sub_str(src, n.attrs, n.end)
-                if !safe_image(attr(attrs,"src").to_owned()).is_empty() {
+                let seen: u32 = 0
+                let src_a: u64 = 0; let src_b: u64 = 0
+                let sty_a: u64 = 0; let sty_b: u64 = 0
+                let w_a: u64 = 0; let w_b: u64 = 0
+                let h_a: u64 = 0; let h_b: u64 = 0
+                let pos: u64 = 0
+                while pos < attrs.len() {
+                    pos = htmltokens.skip_space(attrs, pos)
+                    if pos == attrs.len() || attrs.byte(pos) == 62 { break }
+                    if attrs.byte(pos) == 47 { pos += 1; continue }
+                    let at = htmltokens.read_attr(attrs, pos)
+                    let key = sub_str(attrs, at.key, at.end)
+                    match key.len() {
+                        3 => if (seen & 1) == 0 && std.text.eq_ignore_ascii_case(key, "src") { seen |= 1; src_a = at.first; src_b = at.last }
+                        5 => if (seen & 2) == 0 && std.text.eq_ignore_ascii_case(key, "style") { seen |= 2; sty_a = at.first; sty_b = at.last }
+                            else if (seen & 4) == 0 && std.text.eq_ignore_ascii_case(key, "width") { seen |= 4; w_a = at.first; w_b = at.last }
+                        6 => if (seen & 8) == 0 && std.text.eq_ignore_ascii_case(key, "height") { seen |= 8; h_a = at.first; h_b = at.last }
+                        _ => {}
+                    }
+                    pos = at.after
+                }
+                if src_a < src_b && is_safe_reference(sub_str(attrs, src_a, src_b), 2) {
                     f.image = f.text.len()+1
-                    let css = std.text.ascii_lower_str(attr(attrs,"style").to_owned())
-                    let w = html_size(attrs,css,"width")
-                    let h = html_size(attrs,css,"height")
+                    let style = sub_str(attrs, sty_a, sty_b)
+                    let box = if style.is_empty() { CssBox {} } else { css_box(style, true, false) }
+                    let w = html_size_val(sub_str(style, box.w_start, box.w_end), sub_str(attrs, w_a, w_b))
+                    let h = html_size_val(sub_str(style, box.h_start, box.h_end), sub_str(attrs, h_a, h_b))
                     if !w.is_empty() && !h.is_empty() && !ends_byte(w, '%') && !ends_byte(h, '%') {
                         f.text.push("![image](cid:image#size=${w}x${h})")
                     } else { f.text.push("![image](cid:image)") }
                 }
             }
             "a" => {
-                let target = safe_link(html.decode_entities(attr(sub_str(src, n.attrs, n.end),"href").to_owned()))
+                let raw_href = attr(sub_str(src, n.attrs, n.end),"href")
+                let target = if raw_href.is_empty() { "" }
+                    else if has_byte(raw_href, '&') { safe_link(html.decode_entities(raw_href.to_owned())) }
+                    else { safe_link(raw_href.to_owned()) }
                 let label = ""
                 for k in j+1..n.after {
                     if html_block(nodes[k].tag) || nodes[k].literal || (exact && eq_bytes(nodes[k].tag, "img")) { return false }
                     label.push(nodes[k].value)
                     if label.len() > 8192 { return false }
                 }
-                let href = std.text.ascii_lower_str(target)
                 if exact { f.text.push("[${label}](${target})") }
-                else if starts_bytes(href, "mailto:") && has_byte(href, '@') && !has_byte(href, '?') { f.text.push(from_str(target, 7)) }
-                else if starts_bytes(href, "tel:") && telephone(from_str(target, 4)) { f.text.push(from_str(target, 4)) }
-                else if web(href) { f.text.push(target) }
+                else if target.len() >= 7 && target.byte(6) == ':' && std.text.eq_ignore_ascii_case(sub_str(target, 0, 7), "mailto:") && has_byte(target, '@') && !has_byte(target, '?') { f.text.push(from_str(target, 7)) }
+                else if target.len() >= 4 && target.byte(3) == ':' && std.text.eq_ignore_ascii_case(sub_str(target, 0, 4), "tel:") && telephone(from_str(target, 4)) { f.text.push(from_str(target, 4)) }
+                else if (target.len() >= 8 && target.byte(7) == '/' && std.text.eq_ignore_ascii_case(sub_str(target, 0, 8), "https://")) || (target.len() >= 7 && target.byte(6) == '/' && std.text.eq_ignore_ascii_case(sub_str(target, 0, 7), "http://")) { f.text.push(target) }
                 else { f.text.push(label) }
                 next = n.after
             }

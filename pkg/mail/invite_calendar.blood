@@ -34,12 +34,12 @@ priv fn event_news(page: EventPage, first: u64, last: u64) -> EventNews {
         news.row = i
         for n in 0..6 {
             let table = match n {
-                0 => INVITATIONTENTATIVE_WORDS
-                1 => INVITATIONDECLINED_WORDS
-                2 => INVITATIONACCEPTED_WORDS
-                3 => INVITATIONCANCELLED_WORDS
-                4 => INVITATIONUPDATED_WORDS
-                _ => INVITATIONRECEIVED_WORDS
+                0 => INVITATIONTENTATIVE_WORDS.text
+                1 => INVITATIONDECLINED_WORDS.text
+                2 => INVITATIONACCEPTED_WORDS.text
+                3 => INVITATIONCANCELLED_WORDS.text
+                4 => INVITATIONUPDATED_WORDS.text
+                _ => INVITATIONRECEIVED_WORDS.text
             }
             let at = phrase_at(table, text) ?? continue
             if n == 3 { news.status = "cancelled"; return news }

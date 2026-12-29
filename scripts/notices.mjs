@@ -155,6 +155,63 @@ const bloodStr = (text) =>
     })
     .join("")}"`;
 
+const letterBytes = Array.from({ length: 256 }, (_, byte) => byte).filter(
+  (byte) => byte >= 128 || /[A-Za-z]/u.test(String.fromCodePoint(byte))
+);
+
+const everyByte = Array.from({ length: 256 }, (_, byte) => byte);
+
+const firstBytes = (program, at, printed) => {
+  if (at >= program.length) {
+    return everyByte;
+  }
+
+  const op = String.fromCodePoint(program[at]);
+  const skip = (program[at + 1] - 32) * 95 + program[at + 2] - 32;
+
+  if (op === "?") {
+    return [
+      ...firstBytes(program, at + 3, printed),
+      ...firstBytes(program, at + 3 + skip, printed),
+    ];
+  }
+
+  if (op === ">") {
+    return firstBytes(program, at + 3 + skip, printed);
+  }
+
+  if (op === "*") {
+    return [...letterBytes, ...firstBytes(program, at + 1, printed)];
+  }
+
+  if (op === "+") {
+    return letterBytes;
+  }
+
+  if (op === "%") {
+    return printed;
+  }
+
+  return op === "#" ? [...Buffer.from("0123456789")] : [program[at]];
+};
+
+const startBytes = (codes, printed) =>
+  codes.flatMap((code) => firstBytes(Buffer.from(code), 0, printed));
+
+export const bitMask = (bits, words) =>
+  Array.from({ length: words }, (_, word) =>
+    [...new Set(bits)]
+      .filter((bit) => Math.floor(bit / 64) === word)
+      .reduce((sum, bit) => sum + 2n ** BigInt(bit % 64), 0n)
+  );
+
+const firstMasks = (tables) => {
+  const mail = tables.find(({ name }) => name === "PRINTEDMAIL");
+  const printed = startBytes(mail.codes, []);
+
+  return tables.flatMap(({ codes }) => bitMask(startBytes(codes, printed), 4));
+};
+
 export const emitProgramTables = (tables) => {
   let data = "";
   let offsets = "";
@@ -201,7 +258,10 @@ export const emitProgramTables = (tables) => {
 
   bases.push(total);
 
+  const first = firstMasks(tables);
+
   return [
+    `priv const NOTICE_FIRST: [u64; ${first.length}] = [${first.join(", ")}]`,
     `priv const NOTICE_DATA: str = ${bloodStr(data)}`,
     `priv const NOTICE_OFF: str = ${bloodStr(offsets)}`,
     `priv const NOTICE_BASE: [u16; ${bases.length}] = [${bases.join(", ")}]`,

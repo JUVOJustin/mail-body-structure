@@ -8,7 +8,12 @@ import {
 import path from "node:path";
 
 import { grammar, loadLexicon } from "./lexicon.mjs";
-import { emitProgramTables, noticeTables, programs } from "./notices.mjs";
+import {
+  bitMask,
+  emitProgramTables,
+  noticeTables,
+  programs,
+} from "./notices.mjs";
 
 const calendar = loadLexicon("calendar");
 const clients = loadLexicon("clients");
@@ -353,6 +358,19 @@ const data = {
   thanks,
 };
 
+const wordTable = (name, values) => {
+  const unique = [...new Set(values)].toSorted((a, b) =>
+    Buffer.compare(Buffer.from(a), Buffer.from(b))
+  );
+
+  const encoded = unique.map((value) => Buffer.from(value));
+  const sizes = encoded.map(({ length }) => Math.min(length, 63));
+  const longer = encoded.filter(({ length }) => length > 1);
+  const pairs = longer.map(([first, second]) => (first * 29 + second) % 256);
+
+  return `priv const ${name}: Words = Words { text: "|${unique.join("|").replaceAll('"', '\\"')}|", sizes: ${bitMask(sizes, 1)}, pairs: [${bitMask(pairs, 4).join(", ")}], sorted: true }`;
+};
+
 const clientTerms = new Set([
   ...Object.values(clients),
   data.mobileLead,
@@ -409,7 +427,7 @@ const tables = Object.entries(data).map(([name, item]) => {
     return `priv const ${key}_INDEX: [u16; ${offsets.length}] = [${offsets.join(", ")}]\npriv const ${key}_WORDS: str = "${entries}"`;
   }
 
-  return `priv const ${name.toUpperCase()}_WORDS: str = "|${values.join("|").replaceAll('"', '\\"')}|"`;
+  return wordTable(`${name.toUpperCase()}_WORDS`, values);
 });
 
 for (const item of [
@@ -583,12 +601,12 @@ tables.push(
   ...[looseClosing, farewell, determiner].map((item) =>
     programs(item.name, terms(item))
   ),
-  `priv const CLOSING_JOINERS: str = "|${grammar.closingJoiners.join("|")}|"`,
+  wordTable("CLOSING_JOINERS", grammar.closingJoiners),
   `priv const DEVICE_ENDINGS: [str; ${grammar.deviceEndings.length}] = ${JSON.stringify(grammar.deviceEndings)}`,
   `priv const DEVICE_INFLECTION: str = "${grammar.deviceInflection.join("")}"`,
   `priv const CLIENT_CASE: str = "${grammar.turkishClientCase}"`,
-  `priv const TITLECONNECTOR_WORDS: str = "|${grammar.titleConnectors.join("|")}|"`,
-  `priv const KOREAN_CLOSING: str = "|${grammar.koreanClosing.join("|")}|"`
+  wordTable("TITLECONNECTOR_WORDS", grammar.titleConnectors),
+  wordTable("KOREAN_CLOSING", grammar.koreanClosing)
 );
 
 const lines = tables.filter((entry) => !entry.codes);

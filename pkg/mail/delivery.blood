@@ -29,7 +29,7 @@ priv fn preview_of(source: str, rows: [Row], first: u64, matched: [u64]) -> bool
 priv fn delivery_key(raw: str) -> str {
     let value = lower_s(raw)
     if has_byte(value, ' ') && digit(value) {
-        for suffix in STREETSUFFIX_WORDS.split("|") {
+        for suffix in STREETSUFFIX_WORDS.text.split("|") {
             if suffix.len() <= 3 || !suffix.is_char_boundary(3) { continue }
             value = value.replace("${suffix} ", "${suffix[0..3]}. ")
         }

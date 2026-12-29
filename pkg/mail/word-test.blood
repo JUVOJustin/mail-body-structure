@@ -1,30 +1,76 @@
 namespace mail
 
+priv fn word_table(text: str) -> Words {
+    let sizes: u64 = 0
+    let pairs: [u64; 4] = [0, 0, 0, 0]
+    for entry in text.split("|") {
+        if entry.is_empty() { continue }
+        sizes = sizes | (1 << std.num.min(entry.len(), 63))
+        if entry.len() == 1 { continue }
+        let pair = (entry.byte(0).to_u64() * 29 + entry.byte(1).to_u64()) & 255
+        pairs[pair >> 6] = pairs[pair >> 6] | (1 << (pair & 63))
+    }
+    Words { text: text.clone(), sizes, pairs }
+}
+
+test "generated tables describe their own entries" {
+    for table in [CONFIDENTIALITY_WORDS, LAYOUTPARTICLES_WORDS, FROM_WORDS, KOREAN_CLOSING, REQUESTCJK_WORDS] {
+        let expected = word_table(table.text)
+        assert table.sizes == expected.sizes
+        for i in 0..4 { assert table.pairs[i] == expected.pairs[i] }
+    }
+}
+
+test "one-byte entries and the end of the text are found" {
+    assert has_term(word_table("|x|abc|"), "axb") && !has_term(word_table("|x|abc|"), "ab")
+    assert has_term(word_table("|abc|"), "zabc") && !has_term(word_table("|abc|"), "zab")
+    assert has_term(word_table("|abd|abc|"), "abc") && word(word_table("|x|"), "X")
+}
+
 test "original exact catalog lookup folds mixed ASCII case" {
-    assert word("|abcxy|abc|", "AbC")
+    assert word(word_table("|abcxy|abc|"), "AbC")
 }
 
 test "invariant exact catalog lookup folds Unicode and the last entry" {
-    assert word("|ício|íña|", "ÍÑA")
+    assert word(word_table("|ício|íña|"), "ÍÑA")
 }
 
 test "counterexample exact catalog lookup rejects fragments and joined entries" {
     let table = "|abcxy|xabc|íña|"
-    assert !word(table, "abc")
-    assert !word(table, "xabc|ÍÑA")
-    assert !word(table, "ÍÑA|")
-    assert !word(table, "")
+    assert !word(word_table(table), "abc")
+    assert !word(word_table(table), "xabc|ÍÑA")
+    assert !word(word_table(table), "ÍÑA|")
+    assert !word(word_table(table), "")
 }
 
 test "original substring catalog finds a term inside a longer token" {
-    assert has_term("|abc|def|", "xabcxy")
+    assert has_term(word_table("|abc|def|"), "xabcxy")
 }
 
 test "invariant substring catalog finds a Unicode suffix after longer entries" {
-    assert has_term("|abčxyz|íñ|", "aíñ")
+    assert has_term(word_table("|abčxyz|íñ|"), "aíñ")
 }
 
 test "counterexample substring catalog rejects an empty or partial term" {
-    assert !has_term("|abc|def|", "ab")
-    assert !has_term("||", "abc")
+    assert !has_term(word_table("|abc|def|"), "ab")
+    assert !has_term(word_table("||"), "abc")
+}
+
+test "original sorted catalog lookup matches boundary and folded entries" {
+    assert word(TAX_WORDS, "VAT") && word(TAX_WORDS, "Umsatzsteuer") && word(PHONELABEL_WORDS, "BÜRO")
+    assert word(FORM_WORDS, "GmbH") && word(FORM_WORDS, "SÀRL")
+}
+
+test "invariant sorted catalog handles single-byte, lowercase Latin-1 and Unicode shrink" {
+    assert word(PHONELABEL_WORDS, "T") && word(PHONELABEL_WORDS, "t")
+    assert word(CONTACTMAILLABEL_WORDS, "Büro") == false
+    assert word(FROM_WORDS, "Lähettäjä") && word(FROM_WORDS, "LÄHETTÄJÄ")
+    assert word(FIRSTPERSON_WORDS, "İ") == word(FIRSTPERSON_WORDS, "i")
+}
+
+test "counterexample sorted catalog rejects pipes and non-entries even with matching prefix" {
+    assert !word(TAX_WORDS, "vat|ust")
+    assert !word(TAX_WORDS, "va")
+    assert !word(FORM_WORDS, "gmbh|ag")
+    assert !word(REGISTERCOURT_WORDS, "hafenstraße 12, 12345 teststadt")
 }

@@ -130,11 +130,25 @@ priv fn rich_titled(attributes: str, title: str) -> str {
     a.to_str() ?? ""
 }
 
+priv fn web_ci(s: str) -> bool {
+    (s.len() >= 8 && s.byte(7) == '/' && std.text.eq_ignore_ascii_case(sub_str(s, 0, 8), "https://")) ||
+        (s.len() >= 7 && s.byte(6) == '/' && std.text.eq_ignore_ascii_case(sub_str(s, 0, 7), "http://"))
+}
+
+priv fn mailto_ci(s: str) -> bool {
+    s.len() >= 7 && s.byte(6) == ':' && std.text.eq_ignore_ascii_case(sub_str(s, 0, 7), "mailto:")
+}
+
 priv fn rich_anchor(label: str, href: str, prefix: str, image: bool, remove: bool, marked: str) -> str {
     let links = Links {}
-    let safe = !safe_link(href).is_empty()
-    if safe { warning(mut links, trim_s(label), href) }
-    let a = std.bytes.Bytes.new()
+    let safe = is_safe_reference(href, 1)
+    if safe {
+        let trimmed = trim_s(label)
+        if has_byte(trimmed, '.') && web_ci(href) && !(eq_bytes(trimmed, href) && !has_byte(href, '?')) {
+            warning(mut links, trimmed, href)
+        }
+    }
+    let a = std.bytes.Bytes.with_capacity(if safe { href.len() + 12 } else { 0 })
     if safe && (!remove || links.warnings.is_empty()) {
         a.push_bytes("\"href\":")
         std.json.push_str(mut a, href)
@@ -146,9 +160,11 @@ priv fn rich_anchor(label: str, href: str, prefix: str, image: bool, remove: boo
     }
     if !image {
         let activated = !prefix.is_empty() && !starts_byte(label, '+') && !starts_byte(label, '@') &&
-            !starts_byte(label, ' ') && starts_bytes(std.text.ascii_lower_str(href), "mailto:")
+            !starts_byte(label, ' ') && mailto_ci(href)
         if activated { mention(mut links, "${prefix}${label}", 0, href, marked) }
-        else { mention(mut links, label, 0, href, marked) }
+        else if !marked.is_empty() || starts_byte(label, '@') || starts_byte(label, '+') {
+            mention(mut links, label, 0, href, marked)
+        }
         if !links.mentions.is_empty() {
             let item = std.json.Cursor.new(links.mentions)
             if (try item.field("target")) is .Ok(target) {
@@ -176,13 +192,14 @@ priv fn collapsed_spaces(text: str) -> Option<str> {
         let start = at
         let b = text.byte(at)
         at += 1
-        if b != 9 && b != 10 && b != 12 && b != 13 && b != 32 { continue }
+        if b > 32 || (b != 32 && b != 10 && b != 13 && b != 9 && b != 12) { continue }
         while at < text.len() {
             let c = text.byte(at)
-            if c != 9 && c != 10 && c != 12 && c != 13 && c != 32 { break }
+            if c > 32 || (c != 32 && c != 10 && c != 13 && c != 9 && c != 12) { break }
             at += 1
         }
         if b == 32 && at == start+1 { continue }
+        if pos == 0 { result = std.text.with_capacity(text.len()) }
         result.push(sub_str(text, pos, start))
         result.push(" ")
         pos = at

@@ -26,7 +26,7 @@ priv fn detached_fields(source: str, mut doc: Document, owner: str) {
         let v = line(source, row)
         if v.len() > 512 { continue }
         if v == address { mail = i }
-        else if v == "www.${domain}" || v == "https://${domain}" { site = i; break }
+        else if ends_bytes(v, domain) && (v.len() == domain.len()+4 && starts_bytes(v, "www.") || v.len() == domain.len()+8 && starts_bytes(v, "https://")) { site = i; break }
         else if starts_bytes(v, "![") && inline_image(v) { graphic = i }
         else if postal_locality(v) { postal = i }
         else if telephone(v) && phone_label(v) { phone = i }

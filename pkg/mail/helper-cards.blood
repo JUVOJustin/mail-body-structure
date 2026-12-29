@@ -62,8 +62,8 @@ priv fn script_request(text: str, terms: str, exclusions: str) -> bool {
 
 priv fn row_request(v: str) -> bool {
     if !std.text.is_ascii(v) && (has_term(REQUESTCJK_WORDS,v) || has_term(REQUESTKO_WORDS,v) ||
-        script_request(v,REQUESTJA_WORDS,REQUESTJAEXCLUDED_WORDS) ||
-        script_request(v,REQUESTZH_WORDS,REQUESTZHEXCLUDED_WORDS)) { return true }
+        script_request(v,REQUESTJA_WORDS.text,REQUESTJAEXCLUDED_WORDS.text) ||
+        script_request(v,REQUESTZH_WORDS.text,REQUESTZHEXCLUDED_WORDS.text)) { return true }
     notice_contains(v,NOTICEREQUESTS,false)
 }
 
@@ -89,11 +89,11 @@ priv fn row_registry(s: str) -> bool {
 priv fn script_referral(s: str) -> bool {
     if std.text.is_ascii(s) { return false }
     let japanese = s.trim_matches("。").trim_matches("．").trim_matches(".")
-    for term in REFERRALJA_WORDS.split("|") {
+    for term in REFERRALJA_WORDS.text.split("|") {
         if !term.is_empty() && japanese.ends_with(term) { return true }
     }
     let chinese = s.trim_matches("。").trim_matches("：").trim_matches(":")
-    for term in REFERRALZH_WORDS.split("|") {
+    for term in REFERRALZH_WORDS.text.split("|") {
         if !term.is_empty() && chinese.ends_with(term) { return true }
     }
     false

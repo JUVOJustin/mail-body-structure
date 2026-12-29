@@ -70,16 +70,139 @@ priv fn catalog_has(table: [u8], key: [u8]) -> bool {
     false
 }
 
+// Binary search a UTF-8-sorted "|w1|w2|...|wn|" catalog without allocating or
+// scanning linearly. `lo` points at an entry start, `hi` at the closing '|'.
+priv fn catalog_has_sorted(entries: [u8], key: [u8]) -> bool {
+    if key.is_empty() || entries.len() < 3 { return false }
+    let lo: u64 = 1
+    let hi: u64 = entries.len() - 1
+    let klen = key.len()
+    while lo < hi {
+        let mid = (lo + hi) >> 1
+        let start = if entries[mid] == '|' { mid + 1 } else { mid }
+        while start > lo && entries[start - 1] != '|' { start -= 1 }
+        let i: u64 = 0
+        let cmp: i32 = 0
+        while i < klen {
+            let b = entries[start + i]
+            if b == '|' { cmp = 1; break }
+            let a = key[i]
+            if a != b { cmp = if a < b { -1 } else { 1 }; break }
+            i += 1
+        }
+        if cmp == 0 {
+            if entries[start + klen] == '|' { return true }
+            cmp = -1
+        }
+        if cmp < 0 {
+            if start == lo { return false }
+            hi = start - 1
+        } else {
+            let end = start + i
+            while end < hi && entries[end] != '|' { end += 1 }
+            lo = end + 1
+        }
+    }
+    false
+}
+
+// A catalog table and what rules a candidate out before the table is searched:
+// the byte lengths of its entries and the first two bytes of each entry.
+priv struct Words {
+    text: str
+    sizes: u64
+    pairs: [u64; 4]
+    sorted: bool = false
+}
+
+priv fn may_start(table: Words, a: u8, b: u8) -> bool {
+    let pair = (a.to_u64() * 29 + b.to_u64()) & 255
+    (table.pairs[pair >> 6] >> (pair & 63)) & 1 == 1
+}
+
+priv fn table_has(table: Words, key: [u8]) -> bool {
+    if table.sorted { catalog_has_sorted(table.text, key) } else { catalog_has(table.text, key) }
+}
+
+priv fn listed(table: Words, key: [u8]) -> bool {
+    let size = key.len()
+    if size == 0 || (table.sizes >> std.num.min(size, 63)) & 1 == 0 { return false }
+    if size > 1 && !may_start(table, key[0], key[1]) { return false }
+    table_has(table, key)
+}
+
+// Fold ASCII and Latin-1 uppercase bytes into a small stack buffer so common
+// capitalized words avoid heap allocation in std.text.lower.
 @inline(never)
-priv fn word(table: [u8], candidate: str) -> bool {
-    if candidate.is_empty() || candidate.len() > 160 { return false }
-    let fold = false
-    for i in 0..candidate.len() {
+priv fn word_fold_lookup(table: Words, candidate: str) -> bool {
+    let size = candidate.len()
+    if size > 64 { return listed(table, lower_s(candidate)) }
+    let buf: [u8; 64] = [0; 64]
+    let j: u64 = 0
+    while j < size {
+        let c = candidate.byte(j)
+        if c >= 'A' && c <= 'Z' {
+            buf[j] = c + 32
+            j += 1
+        } else if c == 0xC3 {
+            buf[j] = 0xC3
+            let b1 = candidate.byte(j + 1)
+            buf[j + 1] = if (b1 >= 0x80 && b1 <= 0x96) || (b1 >= 0x98 && b1 <= 0x9E) { b1 + 32 } else { b1 }
+            j += 2
+        } else {
+            buf[j] = c
+            j += 1
+        }
+    }
+    if size > 1 && !may_start(table, buf[0], buf[1]) { return false }
+    table_has(table, buf[0..size])
+}
+
+@inline(never)
+priv fn word(table: Words, candidate: str) -> bool {
+    let size = candidate.len()
+    if size == 0 || size > 160 { return false }
+    let b0 = candidate.byte(0)
+    if size == 1 {
+        if b0 == '|' || (table.sizes & 2) == 0 { return false }
+        if b0 >= 'A' && b0 <= 'Z' {
+            let one: [u8; 1] = [b0 + 32]
+            return table_has(table, one)
+        }
+        return table_has(table, candidate)
+    }
+    let b1 = candidate.byte(1)
+    if b0 < 128 && b1 < 128 {
+        if !may_start(table, std.text.ascii_lower(b0), std.text.ascii_lower(b1)) { return false }
+    }
+    let fold: u8 = 0
+    let i: u64 = 0
+    while i < size {
         let c = candidate.byte(i)
         if c == '|' { return false }
-        if c >= 128 || (c >= 'A' && c <= 'Z') { fold = true }
+        if c < 128 {
+            if c >= 'A' && c <= 'Z' { fold = 1 }
+            i += 1
+        } else if c == 0xC2 {
+            i += 2
+        } else if c == 0xC3 {
+            let c1 = candidate.byte(i + 1)
+            if (c1 >= 0x80 && c1 <= 0x96) || (c1 >= 0x98 && c1 <= 0x9E) { fold = 1 }
+            i += 2
+        } else if c == 0xE2 && candidate.byte(i + 1) <= 0x81 {
+            i += 3
+        } else {
+            let d = std.text.decode_char(candidate, i)
+            if std.text.lower_char(d.c) != d.c {
+                return !has_byte(candidate[i..size], '|') && listed(table, lower_s(candidate))
+            }
+            i += d.len
+        }
     }
-    if fold { catalog_has(table, lower_s(candidate)) } else { catalog_has(table, candidate) }
+    if (table.sizes >> std.num.min(size, 63)) & 1 == 0 { return false }
+    if fold != 0 { return word_fold_lookup(table, candidate) }
+    if (b0 >= 128 || b1 >= 128) && !may_start(table, b0, b1) { return false }
+    table_has(table, candidate)
 }
 
 priv fn digit(s: str) -> bool {
@@ -183,8 +306,28 @@ priv fn telephone(text: str) -> bool {
     digits >= 7 && digits <= 18
 }
 
+// Only a position whose two bytes begin an entry is compared with the entries.
 @inline(never)
-priv fn has_term(table: [u8], text: [u8]) -> bool {
+priv fn has_term(table: Words, text: [u8]) -> bool {
+    let entries: [u8] = table.text
+    // One-byte entries have no second byte to look at.
+    if table.sizes & 2 != 0 { return has_short_term(entries, text) }
+    for i in 1..text.len() {
+        if !may_start(table, text[i - 1], text[i]) { continue }
+        let lead: [u8; 3] = ['|', text[i - 1], text[i]]
+        let from: u64 = 0
+        while from < entries.len() {
+            let start = std.bytes.find(entries, from, entries.len(), lead) + 1
+            if start >= entries.len() { break }
+            let end = std.bytes.find_byte(entries, start, entries.len(), '|')
+            if starts_bytes(text[i - 1..text.len()], entries[start..end]) { return true }
+            from = end
+        }
+    }
+    false
+}
+
+priv fn has_short_term(table: [u8], text: [u8]) -> bool {
     let i: u64 = 0
     while i < table.len() {
         let end = std.bytes.find_byte(table, i, table.len(), '|')
@@ -279,7 +422,7 @@ priv fn signatures(source: str, mut doc: Document, owner: str, layout: bool) {
             continue
         }
         if in_forward { i += 1; continue }
-        if i > 0 && !doc.rows[i - 1].blank && row_line(source, doc.rows, i - 1) == text && doc.rows[i - 1].kind == 1 { i += 1; continue }
+        if i > 0 && doc.rows[i - 1].kind == 1 && !doc.rows[i - 1].blank && row_line(source, doc.rows, i - 1) == text { i += 1; continue }
         let form = closing_kind(text)
         if layout && form == 5 && i > 0 && i + 1 == n {
             let at = text.rfind(",") ?? text.len()
@@ -330,17 +473,42 @@ priv fn signatures(source: str, mut doc: Document, owner: str, layout: bool) {
         while end < n && end - i <= 64 {
             let child = doc.rows[end]
             if child.opaque || child.level > 0 || child.kind != 1 || child.intro != 0 { break }
+            if child.blank { separate = true; end += 1; continue }
             let value = line(source, child)
             if signature_delimiter(sub_str(source, child.start, child.stop)) { break }
             // A client footer establishes its own signer and evidence.
-            if mobile_line(value) && ends_mobile_run(source,doc.rows,end,mut mobile) { protected = true; break }
-            if child.blank { separate = true; end += 1; continue }
+            let is_mobile = mobile_line(value)
+            if is_mobile && ends_mobile_run(source,doc.rows,end,mut mobile) { protected = true; break }
+            let has_digit = false
+            let has_at = false
+            let has_colon = false
+            let has_space = false
+            let has_question = false
+            let has_pipe = false
+            let has_bang = false
+            let has_link = false
+            let need_lower = false
+            let has_non_ascii = false
+            for bi in 0..value.len() {
+                let c = value.byte(bi)
+                if c >= 128 { has_non_ascii = true; need_lower = true }
+                else if c >= 'A' && c <= 'Z' { need_lower = true }
+                else if c >= '0' && c <= '9' { has_digit = true }
+                else if c == ' ' { has_space = true }
+                else if c == '@' { has_at = true }
+                else if c == ':' { has_colon = true }
+                else if c == '?' { has_question = true }
+                else if c == '|' { has_pipe = true }
+                else if c == '!' { has_bang = true }
+                else if c == ']' && bi + 1 < value.len() && value.byte(bi + 1) == '(' { has_link = true }
+            }
             // Another closing starts a new candidate. Contact evidence below
             // it cannot turn an earlier unconfirmed sign-off into a card.
-            if value.len() <= 240 && (value == text || signoff(value)) && single_closing(value) == 1 { break }
+            if value.len() <= 128 && !has_digit && !has_at && !has_colon && !has_question && !has_pipe &&
+                (value == text || signoff(value)) && single_closing(value) == 1 { break }
             if !channels && !established && end-i <= 6 && value.len() <= 128 &&
-                (company(value) || is_team_signature(value) || personal_name(value) && client_person(value)) { established = true }
-            if starts_byte(value, '[') && ends_byte(value, ']') && !has_bytes(value, "](") && has_byte(value, ':') { placeholder = true }
+                (company(value) || is_team_signature(value) || (!has_digit && personal_name(value) && client_person(value))) { established = true }
+            if starts_byte(value, '[') && ends_byte(value, ']') && !has_link && has_colon { placeholder = true }
             if (phone && mailbox && !registered && starts_byte(value, '\\') && company_rule(value)) || starts_bytes(value, "___") || starts_bytes(value, "---") || starts_bytes(value, "-- ") { break }
             if gratitude && starts_bytes(value, "![") && !identity && !phone && !mailbox { protected = true; break }
             // Keep the 12-row contact proximity limit across an image gallery.
@@ -348,10 +516,17 @@ priv fn signatures(source: str, mut doc: Document, owner: str, layout: bool) {
                 images += 1
                 if images >= 12 { protected = true; break }
             }
-            if joined && !doc.rows[end - 1].blank && value.len() < 1024 &&
-                ((has_bytes(value, "](") && notice_contains(lower_s(value), POLICYPAGE, false)) || starts_bytes(value, "![") ||
-                 (has_bytes(value, ": ") && !authored(value) && !has_byte(value, '@'))) { end += 1; continue }
-            if identity && (joined_contact(value, owner) || (form == 1 && owner.is_empty() && contact_cells(value))) {
+            let lower_buf = ""
+            let lower_ready = !need_lower
+            if joined && !doc.rows[end - 1].blank && value.len() < 1024 {
+                let policy_join = false
+                if has_link {
+                    if !lower_ready { lower_buf = lower_s(value); lower_ready = true }
+                    policy_join = notice_contains(if need_lower { from_str(lower_buf, 0) } else { value }, POLICYPAGE, false)
+                }
+                if policy_join || starts_bytes(value, "![") || (has_colon && has_bytes(value, ": ") && !authored(value) && !has_at) { end += 1; continue }
+            }
+            if identity && has_at && (joined_contact(value, owner) || (form == 1 && owner.is_empty() && has_digit && contact_cells(value))) {
                 joined = true
                 mailbox = true
                 contact = true
@@ -359,38 +534,60 @@ priv fn signatures(source: str, mut doc: Document, owner: str, layout: bool) {
                 end += 1
                 continue
             }
-            if contact && !phone && has_byte(value, ':') && value.len() < 200 && has_term(DELIVERY_WORDS, lower_s(value)) { break }
+            if contact && !phone && has_colon && value.len() < 200 {
+                if !lower_ready { lower_buf = lower_s(value); lower_ready = true }
+                if has_term(DELIVERY_WORDS, if need_lower { from_str(lower_buf, 0) } else { value }) { break }
+            }
             if (ends_byte(value, ':') || ends_bytes(value, "：")) && attribution(value,end) is .Some(_) { break }
-            if (identity || end > i + 1) && card_objection(value) && (!doc.rows[end - 1].blank || (!phone && !mailbox && !website)) {
-                if (mailbox || phone || website) && (notice_request(lower_s(value)) || authored(value)) { break }
-                protected = true
-                break
+            if (identity || end > i + 1) && (!doc.rows[end - 1].blank || (!phone && !mailbox && !website)) && value.len() <= 512 && !value.is_empty() {
+                if !lower_ready { lower_buf = lower_s(value); lower_ready = true }
+                let low = if need_lower { from_str(lower_buf, 0) } else { value }
+                if card_objection_lower(low, has_digit, has_colon, has_link) {
+                    if (mailbox || phone || website) && (notice_request(low) || authored(value)) { break }
+                    protected = true
+                    break
+                }
             }
-            let registry = value.len() <= 320 && digit(value) && registered_number(lower_s(value))
+            let registry = false
+            if has_digit && value.len() <= 320 && !has_at && !has_question && !has_bang && !ends_byte(value, '.') && !has_bytes(value, "://") {
+                if !lower_ready { lower_buf = lower_s(value); lower_ready = true }
+                registry = registered_number(if need_lower { from_str(lower_buf, 0) } else { value })
+            }
             if registry { registered = true }
-            let registration = registry || (channels && !doc.rows[end-1].blank && !authored(value) && registration_clause(value))
-            let number = !registration && telephone(value)
+            let registration = registry || (has_digit && channels && !doc.rows[end-1].blank && !authored(value) && registration_clause(value))
+            let number = !registration && has_digit && !has_at && telephone(value)
             let after_card = (mailbox || phone || website) && doc.rows[end - 1].blank
-            let address = has_byte(value, '@') && !has_byte(value, ' ')
-            let web = !address && !has_byte(value, ' ') && (starts_bytes(value, "www.") || starts_bytes(value, "https://") || starts_bytes(value, "http://"))
+            let address = has_at && !has_space
+            let web = !address && !has_space && (starts_bytes(value, "www.") || starts_bytes(value, "https://") || starts_bytes(value, "http://"))
             if after_card && number && phone { break }
-            if number && !phone && !phone_label(value) && !has_bytes(value, "://") && !value.contains("|") {
+            if number && !phone && !phone_label(value) && !has_bytes(value, "://") && !has_pipe {
                 protected = true
                 break
             }
-            if web && (mailbox || phone) && (has_byte(value, '?') || (has_byte(value, '/') && digit(value) && has_bytes(value, "://") && !website)) { break }
+            if web && (mailbox || phone) && (has_question || (has_digit && has_byte(value, '/') && has_bytes(value, "://") && !website)) { break }
             let dotted = !after_card && ends_byte(value, '.') && (company(value) || initials_suffix(value))
-            if has_bytes(value, "**") && digit(value) && !number && !address && !web { protected = true; break }
+            if has_digit && has_bytes(value, "**") && !number && !address && !web { protected = true; break }
             if dotted && has_bytes(value, ". ") {
                 spaced_suffix = true
                 let split = value.rfind(" ") ?? 0
                 if value.len() == split + 3 { protected = true; break }
             }
-            if identity && !phone && !mailbox && !number && !address && value.len() < 256 && has_byte(value, ' ') &&
-                (has_term(REFERRAL_WORDS, lower_s(value)) || (speech(value) && !has_byte(value, ':')) || (value.len() > 28 && has_term(LEADIN_WORDS, lower_s(value)) && !company(value))) { protected = true; break }
-            if (phone || mailbox) && financial(value) { protected = true; break }
-            let site = web && !has_byte(value, '?') && (!after_card || (mailbox && !website))
-            if !number && !address && !site && !dotted && !registration && (after_card || authored(value) || value.len() > 80 || speech(value)) {
+            let speech_checked = false
+            let speech_hit = false
+            if identity && !phone && !mailbox && !number && !address && value.len() < 256 && has_space {
+                if !has_colon {
+                    speech_checked = true
+                    speech_hit = speech(value)
+                    if speech_hit { protected = true; break }
+                }
+                if !lower_ready { lower_buf = lower_s(value); lower_ready = true }
+                let low = if need_lower { from_str(lower_buf, 0) } else { value }
+                if has_term(REFERRAL_WORDS, low) || (value.len() > 28 && has_term(LEADIN_WORDS, low) && !company(value)) { protected = true; break }
+            }
+            if has_digit && (phone || mailbox) && financial(value) { protected = true; break }
+            let site = web && !has_question && (!after_card || (mailbox && !website))
+            if !number && !address && !site && !dotted && !registration &&
+                (after_card || authored(value) || value.len() > 80 || (if speech_checked { speech_hit } else { speech(value) })) {
                 if mailbox && phone && !separate_before && !spaced_suffix && notice(value) {
                     stop = end
                     end += 1
@@ -400,10 +597,13 @@ priv fn signatures(source: str, mut doc: Document, owner: str, layout: bool) {
                 }
                 break
             }
-            if (mailbox || phone || website) && ends_byte(value, ',') && notice_contains(lower_s(value),SALUTATION,true) { interruption = true }
-            if ((starts_bytes(value, "* ") || starts_bytes(value, "- ")) && (channels || established || authored(value))) ||
-                public_header(value,false) || mobile_line(value) { interruption = true }
-            if !phone && !mailbox && !number && !address && postal_locality(value) { locality = true }
+            if !interruption && (mailbox || phone || website) && ends_byte(value, ',') {
+                if !lower_ready { lower_buf = lower_s(value); lower_ready = true }
+                if notice_contains(if need_lower { from_str(lower_buf, 0) } else { value }, SALUTATION, true) { interruption = true }
+            }
+            if !interruption && (((starts_bytes(value, "* ") || starts_bytes(value, "- ")) && (channels || established || authored(value))) ||
+                ((has_colon || has_non_ascii) && public_header(value,false)) || is_mobile) { interruption = true }
+            if has_digit && !phone && !mailbox && !number && !address && postal_locality(value) { locality = true }
             separate_before = separate
             if number || site || address { images = 0; channels = true }
             else if channels && suffix == n && !registration && !inline_image(value) && !layout_footer(value) { suffix = end }
@@ -415,7 +615,10 @@ priv fn signatures(source: str, mut doc: Document, owner: str, layout: bool) {
             }
             else if address {
                 mailbox = true
-                contact = !owner.is_empty() && lower_s(value) == owner
+                if !owner.is_empty() {
+                    if !lower_ready { lower_buf = lower_s(value); lower_ready = true }
+                    contact = (if need_lower { from_str(lower_buf, 0) } else { value }) == owner
+                }
                 if !contact && !owner.is_empty() && !phone {
                     relay = relay_card(source, doc.rows, i, owner, row_line(source, doc.rows, i + 1), value)
                 }
@@ -423,8 +626,8 @@ priv fn signatures(source: str, mut doc: Document, owner: str, layout: bool) {
                 let domain = find_byte(owner, '@') ?? owner.len()
                 shared = domain < owner.len() && word(ROLEMAILBOX_WORDS, sub_str(value, 0, split)) && from_str(owner, domain) == from_str(value, split)
             }
-            else if !identity && !digit(value) && !has_byte(value, ':') && value.len() <= 64 {
-                identity = has_byte(value, ' ') || (value.len() > 2 && value.byte(0) >= 224 && value.len() <= 24 && end == i + 1)
+            else if !identity && !has_digit && !has_colon && value.len() <= 64 {
+                identity = has_space || (value.len() > 2 && value.byte(0) >= 224 && value.len() <= 24 && end == i + 1)
                 full = end == i + 1 && identity
             } else { details = true }
             end += 1
@@ -466,14 +669,24 @@ priv fn signatures(source: str, mut doc: Document, owner: str, layout: bool) {
         let numbered = at_boundary && form <= 2 && end == i + 2 && numbered_label(row_line(source, doc.rows, i + 1))
         let first_name = i+1
         while first_name < end && doc.rows[first_name].blank { first_name += 1 }
-        let who = if first_name < end { line(source,doc.rows[first_name]).trim() } else { "" }
-        let person = !who.is_empty() && (personal_name(plain_line(who)) || team_label(who))
+        let who = if first_name < end { trim_s(line(source,doc.rows[first_name])) } else { sub_str(source, 0, 0) }
+        let need_signer = (layout && form <= 2 && first_name == i + 1 && !mailbox && !phone && !website) ||
+            end == i + 2 ||
+            form == 3 ||
+            (layout && !certain && !(joined || (phone && mailbox) || numbered)) ||
+            (layout && full && form == 1 && phone && website && !mailbox && !deep_link && !at_boundary && !joined && !numbered) ||
+            (layout && end == i + 3 && !owner.is_empty() && first_name == i + 1 && !channels && prior == i)
         let signer = false
         let full_name = false
-        if person {
-            let f = line_features(who,first_name)
-            signer = team_label(who) || (signer_kind(who,f) == 1 && !hint_note(f.text))
-            full_name = signer && f.name_like && f.words >= 2 && f.words <= 4 && !signatory_team(f.text)
+        if need_signer && !who.is_empty() {
+            let is_team = team_label(who)
+            if is_team && form != 3 {
+                signer = true
+            } else if is_team || personal_name(plain_line(who)) {
+                let f = line_features(who.to_owned(),first_name)
+                signer = is_team || (signer_kind(who,f) == 1 && !hint_note(f.text))
+                full_name = signer && f.name_like && f.words >= 2 && f.words <= 4 && !signatory_team(f.text)
+            }
         }
         // A short status or absence notice below a signer stays authored.
         // A standalone title cannot supply the writer for a closing.
