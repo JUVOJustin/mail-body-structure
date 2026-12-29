@@ -1,0 +1,88 @@
+namespace mail
+
+// A reaction mail consists of an emoji and one generated sentence. Any other
+// authored row makes it an ordinary answer.
+priv fn emoji_only(text: str) -> bool {
+    if text.is_empty() || text.len() > 40 { return false }
+    let shown = false
+    for c in text.chars() {
+        if c == 0x200D || c == 0xFE0F || (c >= 0x1F3FB && c <= 0x1F3FF) || (c >= 0xE0020 && c <= 0xE007F) { continue }
+        if (c >= 0x2190 && c <= 0x2BFF) || (c >= 0x1F000 && c <= 0x1FAFF) || c == 0x3030 || c == 0x303D || c == 0xA9 || c == 0xAE { shown = true; continue }
+        return false
+    }
+    shown
+}
+
+priv fn reaction_emoji(name: str) -> str {
+    match name {
+        "like" => "👍"
+        "heart" => "❤️"
+        "celebrate" => "🎉"
+        "laugh" => "😆"
+        "surprised" => "😮"
+        "sad" => "😢"
+        _ => ""
+    }
+}
+
+priv fn reaction_image(attributes: str) -> str {
+    let a = split_address(std.json.Cursor.new(attributes).str_or("src", "") ?? "") ?? return ""
+    if !site(a.host, "office.net") && !site(a.host, "office.com") { return "" }
+    let at = (a.path.find("/assets/reaction/") ?? return "")+17
+    let end = a.path.find_from(".", at) ?? return ""
+    reaction_emoji(sub_str(a.path, at, end).to_owned())
+}
+
+// Nothing but history or the header of the answered message may follow.
+priv fn reaction_ends(page: EventPage, at: u64) -> bool {
+    let i = at
+    let ruled = false
+    while i < page.rows.len() && page.rows[i].zone == 0 && page.rows[i].rule { i += 1; ruled = true }
+    if i == page.rows.len() || page.rows[i].zone != 0 { return true }
+    let text = page.rows[i].text
+    let colon = find_byte(text, ':') ?? return false
+    ruled && word(FROM_WORDS, trim_s(sub_str(text, 0, colon)))
+}
+
+priv fn reaction_of(nodes: [RenderNode], page: EventPage) -> Option<EventSpan> {
+    if page.rows.is_empty() || page.rows[0].zone != 0 { return .None }
+    let text = page.rows[0].text
+    let emoji = ""
+    let provider = "outlook"
+    let last: u64 = 0
+    let by = ""
+    if page.rows[0].image != 0 {
+        emoji = reaction_image(nodes[page.rows[0].image].attributes)
+        // The sentence stands in the next cell or in the same row.
+        if text.is_empty() { last = 1 }
+        by = text.clone()
+    } else if starts_byte(text, '[') {
+        let end = find_byte(text, ']') ?? return .None
+        emoji = reaction_emoji(sub_str(text, 1, end).to_owned())
+        by = trim_s(from_str(text, end+1)).to_owned()
+    } else if emoji_only(text) {
+        emoji = text.clone()
+        provider = "gmail"
+        last = 1
+    }
+    if emoji.is_empty() || last >= page.rows.len() || page.rows[last].zone != 0 || !reaction_ends(page, last+1) { return .None }
+    if last == 1 { by = page.rows[1].text.clone() }
+    if by.len() > 240 { return .None }
+    let phrase = phrase_at(MESSAGEREACTION_WORDS, by)
+    if eq_bytes(provider, "gmail") {
+        let linked = false
+        for i in page.rows[1].links..page.rows[1].links_end { if page.links[i].kind == GMAIL_HOME { linked = true } }
+        if !linked && (phrase is .None || !has_bytes(std.text.ascii_lower_str(by), "gmail")) { return .None }
+    } else if !ends_byte(by, ':') || (page.rows[0].image == 0 && phrase is .None) { return .None }
+    let a = std.bytes.Bytes.new()
+    html_field(mut a, "provider", provider, false)
+    prop(mut a, "emoji", emoji)
+    if phrase is .Some(at) { prop(mut a, "by", trim_s(sub_str(by, 0, at))) }
+    .Some(EventSpan { tag: "reaction", first: 0, last, attributes: a.to_str() ?? "" })
+}
+
+test "original emoji alone in a row" { assert emoji_only("👍") && emoji_only("❤️") }
+
+test "invariant skin tones and joined emoji" { assert emoji_only("👍🏽") && emoji_only("👩‍💻") }
+
+test "counterexample digits, words and mixed rows are no emoji" { assert !emoji_only("1") && !emoji_only("👍 ok") && !emoji_only("ü") && !emoji_only("") }

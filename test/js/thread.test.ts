@@ -1,8 +1,12 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 
-import { parseMailBody, renderMailBody } from "../../dist/body.js";
-import { createMailThreads, parseEmailBody } from "../../dist/index.js";
+import {
+  createMailThreads,
+  parseEmailBody,
+  parseMailBody,
+  renderMailBody,
+} from "../../dist/index.js";
 
 const copied = [
   "The first draft: ![plan.png](/files/1)",

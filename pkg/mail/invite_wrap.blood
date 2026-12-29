@@ -1,0 +1,158 @@
+namespace mail
+
+// A recognized region: rows `first` to `last` become one element.
+priv struct EventSpan {
+    tag: str = ""
+    attributes: str = ""
+    first: u64 = 0
+    last: u64 = 0
+    from: u64 = 0
+    until: u64 = 0
+    base: u64 = 0
+}
+
+priv fn event_tag(tag: str) -> bool {
+    match tag { "meeting" | "invitation" | "rsvp" | "reaction" => true, _ => false }
+}
+
+// Attributes of these elements that an application opens.
+priv fn event_address(key: str) -> bool {
+    match key {
+        "url" | "meetingUrl" | "accept" | "decline" | "tentative" | "cancel" | "reschedule" => true
+        _ => false
+    }
+}
+
+priv fn whole_tag(tag: str) -> bool {
+    match tag {
+        "table" | "caption" | "thead" | "tbody" | "tfoot" | "tr" | "td" | "th" | "ul" | "ol" | "li" | "pre" => true
+        _ => false
+    }
+}
+
+priv fn event_parent(tag: str) -> bool {
+    match tag { "" | "div" | "td" | "th" | "li" | "blockquote" | "history" => true, _ => false }
+}
+
+// Short rows above the region in the same table, such as its heading.
+priv fn heading_rows(page: EventPage, span: EventSpan, table: u64) -> u64 {
+    let i = span.first
+    while i > 0 && page.rows[i-1].last > table {
+        i -= 1
+        if span.first-i > 3 || page.rows[i].text.len() > 100 || page.rows[i].links < page.rows[i].links_end || page.rows[i].first < table { return span.first }
+    }
+    i
+}
+
+// Widen one edge to a table or list that has nothing else to show.
+priv fn span_edge(nodes: [RenderNode], page: EventPage, mut span: EventSpan, at: u64) -> bool {
+    let i = at
+    while i > span.base {
+        if whole_tag(nodes[i].tag) {
+            let tag = nodes[i].tag
+            if eq_bytes(tag, "table") || eq_bytes(tag, "tbody") || eq_bytes(tag, "tr") { span.first = heading_rows(page, span, i) }
+            if span.first > 0 && page.rows[span.first-1].last > i { return false }
+            if span.last+1 < page.rows.len() && page.rows[span.last+1].first < nodes[i].end { return false }
+            span.from = std.num.min(span.from, std.num.min(page.rows[span.first].first, i+1))
+            span.until = std.num.max(span.until, nodes[i].end)
+        }
+        i = page.parents[i]
+    }
+    true
+}
+
+// The nodes of a region and the container that takes the new element.
+priv fn place_span(nodes: [RenderNode], page: EventPage, mut span: EventSpan) -> bool {
+    let from = page.rows[span.first].first
+    let until = page.rows[span.last].last
+    let base = page.parents[from]
+    while nodes[base].end < until { base = page.parents[base] }
+    while !event_parent(nodes[base].tag) { base = page.parents[base] }
+    span.base = base
+    span.from = from
+    span.until = until
+    if !span_edge(nodes, page, mut span, page.parents[from]) || !span_edge(nodes, page, mut span, page.parents[until-1]) { return false }
+    for i in span.from..span.until { if nodes[i].depth > 253 { return false } }
+    true
+}
+
+priv struct Rewrap {
+    out: Vec<RenderNode> = []
+    // The open source nodes. The new element has the index of the document.
+    open: Vec<u64> = []
+    at: Vec<u64> = []
+}
+
+priv fn rewrap_close(mut w: Rewrap, keep: u64) {
+    while w.open.len() > keep {
+        let at = w.at.pop() ?? break
+        w.open.truncate(w.open.len()-1)
+        w.out[at].end = w.out.len()
+    }
+}
+
+priv fn rewrap_open(mut w: Rewrap, tag: str, attributes: str, source: u64) {
+    w.at.push(w.out.len())
+    w.out.push(RenderNode { tag: tag.clone(), attributes: attributes.clone(), depth: w.open.len() })
+    w.open.push(source)
+}
+
+// Copy the document once. An element that a region divides is closed before
+// it and continues after it; tables and lists were ruled out before.
+priv fn wrap_events(nodes: [RenderNode], page: EventPage, spans: [EventSpan]) -> Vec<RenderNode> {
+    let w = Rewrap {}
+    let path: Vec<u64> = []
+    let k: u64 = 0
+    rewrap_open(mut w, "", "", 0)
+    for i in 1..nodes.len() {
+        while k < spans.len() && spans[k].until <= i { k += 1 }
+        let inside = k < spans.len() && spans[k].from <= i
+        if !nodes[i].text && nodes[i].end > i+1 { continue }
+        // Line breaks at the edges are part of the division.
+        if eq_bytes(nodes[i].tag, "br") {
+            let next = i+1
+            while next < nodes.len() && eq_bytes(nodes[next].tag, "br") { next += 1 }
+            let outer = if next < nodes.len() { nodes[next].depth } else { 0 }
+            while next < nodes.len() && !nodes[next].text && nodes[next].end > next+1 { next += 1 }
+            let later = if inside { k+1 } else { k }
+            if later < spans.len() && next == spans[later].from && nodes[i].depth <= outer { continue }
+            let prior = i
+            while prior > 1 && eq_bytes(nodes[prior-1].tag, "br") { prior -= 1 }
+            if k > 0 && prior == spans[k-1].until && nodes[i].depth <= nodes[prior-1].depth { continue }
+        }
+        path.clear()
+        let p = page.parents[i]
+        while p > 0 {
+            path.push(p)
+            if inside && p == spans[k].base { break }
+            p = page.parents[p]
+        }
+        // The new element stands between its container and the content.
+        let same: u64 = 1
+        if inside {
+            let base = spans[k].base
+            let outer: Vec<u64> = []
+            let q = base
+            while q > 0 { outer.push(q); q = page.parents[q] }
+            if base > 0 && !path.is_empty() && path[path.len()-1] == base { path.truncate(path.len()-1) }
+            path.push(nodes.len()+k)
+            for j in 0..outer.len() { path.push(outer[j]) }
+        }
+        while same < w.open.len() && same <= path.len() && w.open[same] == path[path.len()-same] { same += 1 }
+        rewrap_close(mut w, same)
+        while same <= path.len() {
+            let source = path[path.len()-same]
+            if source >= nodes.len() { rewrap_open(mut w, spans[k].tag, "{${spans[k].attributes}}", source) }
+            else { rewrap_open(mut w, nodes[source].tag, nodes[source].attributes, source) }
+            same += 1
+        }
+        let copy = nodes[i].clone()
+        copy.depth = w.open.len()
+        copy.end = w.out.len()+1
+        w.out.push(copy)
+    }
+    rewrap_close(mut w, 0)
+    let result: Vec<RenderNode> = []
+    std.mem.swap(mut result, mut w.out)
+    result
+}

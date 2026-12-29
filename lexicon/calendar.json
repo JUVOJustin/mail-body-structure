@@ -1,0 +1,200 @@
+{
+  "invitationAccepted": {
+    "name": "invitationAccepted",
+    "terms": {
+      "de": ["hat diese einladung angenommen"],
+      "en": ["has accepted this invitation", "has accepted this event"],
+      "es": ["ha aceptado este evento", "ha aceptado esta invitación"],
+      "fr": ["a accepté cet événement", "a accepté cette invitation"],
+      "it": {
+        "notApplicable": "No Italian sample of acceptances is known yet"
+      },
+      "nl": ["heeft deze afspraak geaccepteerd"],
+      "pl": {
+        "notApplicable": "No Polish sample of acceptances is known yet"
+      },
+      "pt": {
+        "notApplicable": "No Portuguese sample of acceptances is known yet"
+      }
+    }
+  },
+  "invitationCancelled": {
+    "name": "invitationCancelled",
+    "terms": {
+      "de": ["dieser termin wurde abgesagt"],
+      "en": [
+        "this event has been cancell?ed(?: and removed from your calendar)?"
+      ],
+      "es": {
+        "notApplicable": "No Spanish sample of cancellations is known yet"
+      },
+      "fr": {
+        "notApplicable": "No French sample of cancellations is known yet"
+      },
+      "it": {
+        "notApplicable": "No Italian sample of cancellations is known yet"
+      },
+      "nl": {
+        "notApplicable": "No Dutch sample of cancellations is known yet"
+      },
+      "pl": {
+        "notApplicable": "No Polish sample of cancellations is known yet"
+      },
+      "pt": {
+        "notApplicable": "No Portuguese sample of cancellations is known yet"
+      }
+    }
+  },
+  "invitationDeclined": {
+    "name": "invitationDeclined",
+    "terms": {
+      "de": ["hat diese einladung abgelehnt"],
+      "en": ["has declined this invitation", "has declined this event"],
+      "es": {
+        "notApplicable": "No Spanish sample of refusals is known yet"
+      },
+      "fr": {
+        "notApplicable": "No French sample of refusals is known yet"
+      },
+      "it": {
+        "notApplicable": "No Italian sample of refusals is known yet"
+      },
+      "nl": {
+        "notApplicable": "No Dutch sample of refusals is known yet"
+      },
+      "pl": {
+        "notApplicable": "No Polish sample of refusals is known yet"
+      },
+      "pt": {
+        "notApplicable": "No Portuguese sample of refusals is known yet"
+      }
+    }
+  },
+  "invitationReceived": {
+    "name": "invitationReceived",
+    "terms": {
+      "de": {
+        "notApplicable": "No German sample of the older plain invitation is known yet"
+      },
+      "en": ["you have been invited to the following event"],
+      "es": {
+        "notApplicable": "No Spanish sample of the older plain invitation is known yet"
+      },
+      "fr": {
+        "notApplicable": "No French sample of the older plain invitation is known yet"
+      },
+      "it": {
+        "notApplicable": "No Italian sample of the older plain invitation is known yet"
+      },
+      "nl": {
+        "notApplicable": "No Dutch sample of the older plain invitation is known yet"
+      },
+      "pl": {
+        "notApplicable": "No Polish sample of the older plain invitation is known yet"
+      },
+      "pt": {
+        "notApplicable": "No Portuguese sample of the older plain invitation is known yet"
+      }
+    }
+  },
+  "invitationTentative": {
+    "name": "invitationTentative",
+    "terms": {
+      "de": ["hat diese einladung vorläufig angenommen"],
+      "en": [
+        "has replied \"maybe\" to this invitation",
+        "has replied “maybe” to this invitation",
+        "has tentatively accepted this invitation"
+      ],
+      "es": {
+        "notApplicable": "No Spanish sample of tentative answers is known yet"
+      },
+      "fr": {
+        "notApplicable": "No French sample of tentative answers is known yet"
+      },
+      "it": {
+        "notApplicable": "No Italian sample of tentative answers is known yet"
+      },
+      "nl": {
+        "notApplicable": "No Dutch sample of tentative answers is known yet"
+      },
+      "pl": {
+        "notApplicable": "No Polish sample of tentative answers is known yet"
+      },
+      "pt": {
+        "notApplicable": "No Portuguese sample of tentative answers is known yet"
+      }
+    }
+  },
+  "invitationUpdated": {
+    "name": "invitationUpdated",
+    "terms": {
+      "de": {
+        "notApplicable": "No German sample of updates is known yet"
+      },
+      "en": ["this event has been updated", "this event has been changed"],
+      "es": {
+        "notApplicable": "No Spanish sample of updates is known yet"
+      },
+      "fr": {
+        "notApplicable": "No French sample of updates is known yet"
+      },
+      "it": {
+        "notApplicable": "No Italian sample of updates is known yet"
+      },
+      "nl": {
+        "notApplicable": "No Dutch sample of updates is known yet"
+      },
+      "pl": {
+        "notApplicable": "No Polish sample of updates is known yet"
+      },
+      "pt": {
+        "notApplicable": "No Portuguese sample of updates is known yet"
+      }
+    }
+  },
+  "messageReaction": {
+    "name": "messageReaction",
+    "terms": {
+      "de": ["hat über gmail reagiert"],
+      "en": ["reacted via gmail", "reacted to your message"],
+      "es": {
+        "notApplicable": "No Spanish sample of reactions is known yet"
+      },
+      "fr": ["a réagi à votre message"],
+      "it": {
+        "notApplicable": "No Italian sample of reactions is known yet"
+      },
+      "nl": {
+        "notApplicable": "No Dutch sample of reactions is known yet"
+      },
+      "pl": {
+        "notApplicable": "No Polish sample of reactions is known yet"
+      },
+      "pt": {
+        "notApplicable": "No Portuguese sample of reactions is known yet"
+      }
+    }
+  },
+  "passcodeLabel": {
+    "name": "passcodeLabel",
+    "terms": {
+      "de": ["passcode", "kenncode", "kennwort", "kennung", "passwort"],
+      "en": ["passcode", "password"],
+      "es": ["código de acceso", "contraseña"],
+      "fr": ["code secret", "mot de passe"],
+      "it": {
+        "notApplicable": "No Italian sample of passcode labels is known yet"
+      },
+      "nl": {
+        "notApplicable": "No Dutch sample of passcode labels is known yet"
+      },
+      "pl": {
+        "notApplicable": "No Polish sample of passcode labels is known yet"
+      },
+      "pt": {
+        "notApplicable": "No Portuguese sample of passcode labels is known yet"
+      }
+    }
+  }
+}

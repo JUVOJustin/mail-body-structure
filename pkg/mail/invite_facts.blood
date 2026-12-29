@@ -1,0 +1,93 @@
+namespace mail
+
+// Google describes each event in invisible schema.org attributes. They give
+// exact times and the state without any language.
+priv struct EventFacts {
+    key: str = ""
+    status: str = ""
+    title: str = ""
+    start: str = ""
+    stop: str = ""
+    location: str = ""
+}
+
+// `20270303T090000Z` and `20270303` in the extended form of ISO 8601.
+priv fn event_time(value: str) -> str {
+    let v = trim_s(value)
+    if v.len() != 8 && v.len() != 15 && v.len() != 16 { return "" }
+    for i in 0..v.len() {
+        let c = v.byte(i)
+        if i == 8 { if c != 'T' { return "" } }
+        else if i == 15 { if c != 'Z' { return "" } }
+        else if !std.text.is_ascii_digit(c) { return "" }
+    }
+    let day = "${sub_str(v, 0, 4)}-${sub_str(v, 4, 6)}-${sub_str(v, 6, 8)}"
+    if v.len() == 8 { return day }
+    "${day}T${sub_str(v, 9, 11)}:${sub_str(v, 11, 13)}:${sub_str(v, 13, 15)}${from_str(v, 15)}"
+}
+
+priv fn plain_value(value: str) -> str { trim_s(rich_collapse(html.decode_entities(value))).to_owned() }
+
+priv fn event_facts(source: str) -> Vec<EventFacts> {
+    let result: Vec<EventFacts> = []
+    if !has_bytes(source, "schema.org/Event") || !has_bytes(source, "Google Calendar") { return result }
+    let at: u64 = 0
+    // What the next text belongs to: 1 the title, 2 the place.
+    let place = false
+    while (try source.find_from("item", at)) is .Ok(found) {
+        at = found+4
+        let mark = source.floor_char_boundary(std.num.min(source.len(), found+9))
+        if !eq_bytes(sub_str(source, found, mark), "itemprop=") && !eq_bytes(sub_str(source, found, mark), "itemtype=") { continue }
+        let open = found
+        while open > 0 && found-open < 2048 && source.byte(open) != '<' { open -= 1 }
+        let end = source.find_from(">", at) ?? break
+        if source.byte(open) != '<' { continue }
+        at = end
+        let name = open+1
+        while name < end && !whitespace(source.byte(name)) { name += 1 }
+        let attrs = sub_str(source, name, end)
+        if has_bytes(attr(attrs, "itemtype"), "schema.org/Event") && result.len() < 64 { result.push(EventFacts {}); place = false }
+        if result.is_empty() { continue }
+        let k = result.len()-1
+        match attr(attrs, "itemprop") {
+            "eventStatus" => {
+                let status = attr(attrs, "content")
+                result[k].status = if ends_bytes(status, "EventCancelled") { "cancelled" }
+                    else if ends_bytes(status, "EventRescheduled") { "updated" }
+                    else if ends_bytes(status, "EventScheduled") { "new" } else { "" }
+            }
+            "startDate" => if result[k].start.is_empty() { result[k].start = event_time(attr(attrs, "datetime")) }
+            "endDate" => if result[k].stop.is_empty() { result[k].stop = event_time(attr(attrs, "datetime")) }
+            "url" => if result[k].key.is_empty() {
+                let link = attr(attrs, if attr(attrs, "content").is_empty() { "href" } else { "content" })
+                result[k].key = address_value(html.decode_entities(link.to_owned()), "eid")
+            }
+            "location" => place = true
+            "attendee" | "publisher" | "description" => place = false
+            "name" => if htmltokens.attribute(attrs, "content") is .None {
+                let stop = source.find_from("<", end) ?? source.len()
+                let value = plain_value(sub_str(source, end+1, stop))
+                if place { if result[k].location.is_empty() { result[k].location = value } }
+                else if result[k].title.is_empty() { result[k].title = value }
+                place = false
+            }
+            _ => {}
+        }
+    }
+    result
+}
+
+test "original exact times from the compact form" {
+    assert event_time("20270303T090000Z") == "2027-03-03T09:00:00Z" && event_time("20270303") == "2027-03-03"
+}
+
+test "invariant attribute order and entities in the event description" {
+    let f = event_facts("<span itemscope itemtype='http://schema.org/Event'><meta content='http://schema.org/EventCancelled' itemprop=\"eventStatus\"/><meta itemprop='name' content='Google Calendar'/><span style='x' itemprop=\"name\">R&amp;D  review</span><time datetime='20270303' itemprop='startDate'></time><span itemprop='location'><span itemprop='name'>Room 4</span></span>")
+    assert f.len() == 1
+    assert f[0].status == "cancelled" && f[0].title == "R&D review" && f[0].start == "2027-03-03" && f[0].location == "Room 4"
+}
+
+test "counterexample other times and other events describe nothing" {
+    assert event_time("2027-03-03") == "" && event_time("20270303X090000Z") == ""
+    assert event_facts("<div itemtype='http://schema.org/Event'><span itemprop='name'>Concert</span></div>").is_empty()
+}

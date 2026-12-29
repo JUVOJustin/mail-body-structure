@@ -10,10 +10,7 @@ node --input-type=module <<'JS'
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
-import { annotateMailBody, compactMailText, parseEmailBody, readMailDirectives, stripMailAnnotations, writeMailDirectives } from 'mail-body-structure';
-import { parseHtmlEmailBody } from 'mail-body-structure/html';
-import { parseMailBody, quoteMailBody, renderMailBody } from 'mail-body-structure/body';
-import { mentionFromLink } from 'mail-body-structure/mentions';
+import { annotateMailBody, compactMailText, mentionFromLink, parseEmailBody, parseHtmlEmailBody, parseMailBody, quoteMailBody, readMailDirectives, renderMailBody, stripMailAnnotations, writeMailDirectives } from 'mail-body-structure';
 
 assert.equal(parseEmailBody('Ready.').children[0].value, 'Ready.');
 const signed = 'Ready.\n-- \nJuniper desk';

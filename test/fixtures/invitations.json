@@ -1,0 +1,851 @@
+[
+ {
+  "name": "original: a Teams block of 2026 below an authored agenda",
+  "format": "html",
+  "source": "<p>Hallo Jo,</p><p>bitte die Zahlen mitbringen.</p><div class=\"me-email-text\" lang=\"de-DE\">\n  <div aria-hidden=\"true\">________________________________________________________________________________</div>\n  <div><span class=\"me-email-text\">Microsoft Teams-Besprechung</span></div>\n  <div><span class=\"me-email-text\">Teilnehmen: </span><a href=\"https://teams.microsoft.com/meet/20000000000001?p=SyntheticToken01\" id=\"meet_invite_block.action.join_link\" class=\"me-email-link\" title=\"Meeting join\">https://teams.microsoft.com/meet/20000000000001?p=SyntheticToken01</a></div>\n  <div><span class=\"me-email-text-secondary\">Besprechungs-ID: </span><span class=\"me-email-text\">200 000 000 000 01</span></div>\n  <div><span class=\"me-email-text-secondary\">Passcode: </span><span class=\"me-email-text\">Ab1Cd2Ef</span></div>\n  <div><hr></div>\n  <div><a href=\"https://aka.ms/JoinTeamsMeeting?omkt=de-DE\" id=\"meet_invite_block.action.help\" class=\"me-email-link\">Benötigen Sie Hilfe?</a> <span>|</span> <a href=\"https://teams.microsoft.com/l/meetup-join/19%3ameeting_U1lOVEhFVElD%40thread.v2/0?context=%7b%22Tid%22%3a%2200000000-0000-4000-8000-000000000001%22%2c%22Oid%22%3a%2200000000-0000-4000-8000-000000000002%22%7d\" id=\"meet_invite_block.action.join_link_compatibility\" class=\"me-email-link\">Systemreferenz</a></div>\n  <div><span class=\"me-email-text-secondary\">Für Organisatoren: </span><a href=\"https://teams.microsoft.com/meetingOptions/?organizerId=00000000-0000-4000-8000-000000000002&amp;language=de-DE\" id=\"meet_invite_block.action.organizer_meet_options\" class=\"me-email-link\">Besprechungsoptionen</a></div>\n  <div aria-hidden=\"true\">________________________________________________________________________________</div>\n</div>",
+  "elements": [
+   {
+    "tag": "meeting",
+    "provider": "microsoft-teams",
+    "url": "https://teams.microsoft.com/meet/20000000000001?p=SyntheticToken01",
+    "meetingId": "20000000000001",
+    "passcode": "Ab1Cd2Ef"
+   }
+  ],
+  "outside": "Hallo Jo, bitte die Zahlen mitbringen. ¦"
+ },
+ {
+  "name": "original: the same Teams block with a dial-in as plain text",
+  "format": "text",
+  "source": "Hi Jo,\n\nplease bring the figures.\n\n________________________________________________________________________________\nMicrosoft Teams meeting\nJoin: https://teams.microsoft.com/meet/20000000000001?p=SyntheticToken01 <https://teams.microsoft.com/meet/20000000000001?p=SyntheticToken01>\nMeeting ID: 200 000 000 000 01\nPasscode: Ab1Cd2Ef\n________________________________\n\nNeed help? <https://aka.ms/JoinTeamsMeeting?omkt=en-US> | System reference <https://teams.microsoft.com/l/meetup-join/19%3ameeting_U1lOVEhFVElD%40thread.v2/0?context=%7b%7d>\nDial in by phone\n+1 555-010-0100,,100200300# <tel:+15550100100,,100200300#> United States, Springfield\nFind a local number <https://dialin.teams.microsoft.com/00000000-0000-4000-8000-000000000003?id=100200300>\nPhone conference ID: 100 200 300#\nFor organizers: Meeting options <https://teams.microsoft.com/meetingOptions/?organizerId=00000000-0000-4000-8000-000000000002> | Reset dial-in PIN <https://dialin.teams.microsoft.com/usp/pstnconferencing>\n________________________________________________________________________________",
+  "elements": [
+   {
+    "tag": "meeting",
+    "provider": "microsoft-teams",
+    "url": "https://teams.microsoft.com/meet/20000000000001?p=SyntheticToken01",
+    "meetingId": "20000000000001",
+    "passcode": "Ab1Cd2Ef",
+    "phone": "+1 555-010-0100",
+    "phonePin": "100200300"
+   }
+  ],
+  "outside": "Hi Jo, please bring the figures. ¦"
+ },
+ {
+  "name": "invariant: the Teams block of 2024 names its link",
+  "format": "html",
+  "source": "<div>________________________________________________________________________________</div>\n<div class=\"me-email-text\" lang=\"en-US\">\n  <div><span>Microsoft Teams</span> <a id=\"meet_invite_block.action.help\" class=\"me-email-link\" href=\"https://aka.ms/JoinTeamsMeeting?omkt=en-US\">Need help?</a></div>\n  <div><a id=\"meet_invite_block.action.join_link\" class=\"me-email-headline\" href=\"https://teams.microsoft.com/l/meetup-join/19%3ameeting_U1lOVEhFVElD%40thread.v2/0?context=%7b%7d\">Join the meeting now</a></div>\n  <div><span>Meeting ID: </span><span>200 000 000 001</span></div>\n  <div><span>Passcode: </span><span>Ab1Cd2</span></div>\n  <div><hr></div>\n  <div><span>For organizers: </span><a id=\"meet_invite_block.action.organizer_meet_options\" class=\"me-email-link\" href=\"https://teams.microsoft.com/meetingOptions/?organizerId=00000000-0000-4000-8000-000000000002\">Meeting options</a></div>\n</div>\n<div>________________________________________________________________________________</div>",
+  "elements": [
+   {
+    "tag": "meeting",
+    "provider": "microsoft-teams",
+    "url": "https://teams.microsoft.com/l/meetup-join/19%3ameeting_U1lOVEhFVElD%40thread.v2/0?context=%7b%7d",
+    "meetingId": "200000000001",
+    "passcode": "Ab1Cd2"
+   }
+  ],
+  "outside": "¦"
+ },
+ {
+  "name": "invariant: the Teams block of 2021 has no meeting number",
+  "format": "html",
+  "source": "<div><span style=\"white-space:nowrap; color:#5F5F5F; opacity:.36\">________________________________________________________________________________</span></div>\n<div class=\"me-email-text\" lang=\"de-DE\">\n  <div><span>Microsoft Teams-Besprechung</span></div>\n  <div><div><span>Nehmen Sie auf dem Computer, in der mobilen App oder im Raumgerät teil</span></div>\n  <a href=\"https://teams.microsoft.com/l/meetup-join/19%3ameeting_U1lOVEhFVElD%40thread.v2/0?context=%7b%7d\" class=\"me-email-headline\">Klicken Sie hier, um an der Besprechung teilzunehmen</a></div>\n  <div><a href=\"https://aka.ms/JoinTeamsMeeting\" class=\"me-email-link\">Weitere Informationen</a> | <a href=\"https://teams.microsoft.com/meetingOptions/?organizerId=00000000-0000-4000-8000-000000000002\" class=\"me-email-link\">Besprechungsoptionen</a></div>\n</div>\n<div><span style=\"white-space:nowrap; color:#5F5F5F; opacity:.36\">________________________________________________________________________________</span></div>",
+  "elements": [
+   {
+    "tag": "meeting",
+    "provider": "microsoft-teams",
+    "url": "https://teams.microsoft.com/l/meetup-join/19%3ameeting_U1lOVEhFVElD%40thread.v2/0?context=%7b%7d"
+   }
+  ],
+  "outside": "¦"
+ },
+ {
+  "name": "invariant: the Teams block of 2020 has only a telephone conference",
+  "format": "html",
+  "source": "<div><span style=\"white-space:nowrap; color:gray; opacity:.36\">________________________________________________________________________________</span></div>\n<div class=\"me-email-text\">\n  <a href=\"https://teams.microsoft.com/l/meetup-join/19%3ameeting_U1lOVEhFVElD%40thread.v2/0?context=%7b%7d\" class=\"me-email-headline\">Join Microsoft Teams Meeting</a>\n  <div><a href=\"tel:+15550100100,,100200300#\" class=\"me-email-link\">+1 555-010-0100</a> <span>United States, Springfield (Toll)</span></div>\n  <div>Conference ID: <span>100 200 300#</span></div>\n  <div><a href=\"https://dialin.teams.microsoft.com/00000000-0000-4000-8000-000000000003?id=100200300\" class=\"me-email-link\">Local numbers</a> | <a href=\"https://mysettings.lync.com/pstnconferencing\" class=\"me-email-link\">Reset PIN</a> | <a href=\"https://aka.ms/JoinTeamsMeeting\" class=\"me-email-link\">Learn more about Teams</a> | <a href=\"https://teams.microsoft.com/meetingOptions/?organizerId=00000000-0000-4000-8000-000000000002\" class=\"me-email-link\">Meeting options</a></div>\n</div>\n<div><span style=\"white-space:nowrap; color:gray; opacity:.36\">________________________________________________________________________________</span></div>",
+  "elements": [
+   {
+    "tag": "meeting",
+    "provider": "microsoft-teams",
+    "url": "https://teams.microsoft.com/l/meetup-join/19%3ameeting_U1lOVEhFVElD%40thread.v2/0?context=%7b%7d",
+    "phone": "+1 555-010-0100",
+    "phonePin": "100200300"
+   }
+  ],
+  "outside": "¦"
+ },
+ {
+  "name": "invariant: a mobile client keeps the Teams block in its signature element",
+  "format": "html",
+  "source": "<div>Bis Mittwoch.</div><div id=\"ms-outlook-mobile-signature\"><div class=\"me-email-text\" lang=\"de-DE\">\n  <div aria-hidden=\"true\">________________________________________________________________________________</div>\n  <div><span class=\"me-email-text\">Microsoft Teams-Besprechung</span></div>\n  <div><span class=\"me-email-text\">Teilnehmen: </span><a href=\"https://teams.microsoft.com/meet/20000000000001?p=SyntheticToken01\" id=\"meet_invite_block.action.join_link\" class=\"me-email-link\" title=\"Meeting join\">https://teams.microsoft.com/meet/20000000000001?p=SyntheticToken01</a></div>\n  <div><span class=\"me-email-text-secondary\">Besprechungs-ID: </span><span class=\"me-email-text\">200 000 000 000 01</span></div>\n  <div><span class=\"me-email-text-secondary\">Passcode: </span><span class=\"me-email-text\">Ab1Cd2Ef</span></div>\n  <div><hr></div>\n  <div><a href=\"https://aka.ms/JoinTeamsMeeting?omkt=de-DE\" id=\"meet_invite_block.action.help\" class=\"me-email-link\">Benötigen Sie Hilfe?</a> <span>|</span> <a href=\"https://teams.microsoft.com/l/meetup-join/19%3ameeting_U1lOVEhFVElD%40thread.v2/0?context=%7b%22Tid%22%3a%2200000000-0000-4000-8000-000000000001%22%2c%22Oid%22%3a%2200000000-0000-4000-8000-000000000002%22%7d\" id=\"meet_invite_block.action.join_link_compatibility\" class=\"me-email-link\">Systemreferenz</a></div>\n  <div><span class=\"me-email-text-secondary\">Für Organisatoren: </span><a href=\"https://teams.microsoft.com/meetingOptions/?organizerId=00000000-0000-4000-8000-000000000002&amp;language=de-DE\" id=\"meet_invite_block.action.organizer_meet_options\" class=\"me-email-link\">Besprechungsoptionen</a></div>\n  <div aria-hidden=\"true\">________________________________________________________________________________</div>\n</div></div>",
+  "elements": [
+   {
+    "tag": "meeting",
+    "provider": "microsoft-teams",
+    "url": "https://teams.microsoft.com/meet/20000000000001?p=SyntheticToken01",
+    "meetingId": "20000000000001",
+    "passcode": "Ab1Cd2Ef"
+   }
+  ],
+  "outside": "Bis Mittwoch. ¦"
+ },
+ {
+  "name": "invariant: a gateway wraps the Teams address",
+  "format": "html",
+  "source": "<p>See you.</p><p>Microsoft Teams meeting<br>Join: <a href=\"https://eur01.safelinks.protection.outlook.com/?url=https%3A%2F%2Fteams.microsoft.com%2Fmeet%2F20000000000001%3Fp%3DSyntheticToken01&amp;data=05\">Join the meeting now</a><br>Meeting ID: 200 000 000 000 01<br>Passcode: Ab1Cd2Ef</p><p>Kind regards<br>Mara</p>",
+  "elements": [
+   {
+    "tag": "meeting",
+    "provider": "microsoft-teams",
+    "url": "https://teams.microsoft.com/meet/20000000000001?p=SyntheticToken01",
+    "meetingId": "20000000000001",
+    "passcode": "Ab1Cd2Ef"
+   }
+  ],
+  "outside": "See you. ¦Kind regards Mara"
+ },
+ {
+  "name": "counterexample: an author asks about a Teams link",
+  "format": "html",
+  "source": "<p>Can you open <a href=\"https://teams.microsoft.com/l/meetup-join/19%3ameeting_U1lOVEhFVElD%40thread.v2/0?context=%7b%7d\">this link</a>? It gives me an error.</p><p>Kind regards<br>Mara</p>",
+  "elements": [],
+  "outside": "Can you open this link? It gives me an error. Kind regards Mara"
+ },
+ {
+  "name": "counterexample: the author's own link above the block stays outside",
+  "format": "html",
+  "source": "<p>Hi all,</p><p><a href=\"https://teams.microsoft.com/meet/20000000000001?p=SyntheticToken01\">Join the meeting</a> five minutes early, please.</p><div class=\"me-email-text\" lang=\"de-DE\">\n  <div aria-hidden=\"true\">________________________________________________________________________________</div>\n  <div><span class=\"me-email-text\">Microsoft Teams-Besprechung</span></div>\n  <div><span class=\"me-email-text\">Teilnehmen: </span><a href=\"https://teams.microsoft.com/meet/20000000000001?p=SyntheticToken01\" id=\"meet_invite_block.action.join_link\" class=\"me-email-link\" title=\"Meeting join\">https://teams.microsoft.com/meet/20000000000001?p=SyntheticToken01</a></div>\n  <div><span class=\"me-email-text-secondary\">Besprechungs-ID: </span><span class=\"me-email-text\">200 000 000 000 01</span></div>\n  <div><span class=\"me-email-text-secondary\">Passcode: </span><span class=\"me-email-text\">Ab1Cd2Ef</span></div>\n  <div><hr></div>\n  <div><a href=\"https://aka.ms/JoinTeamsMeeting?omkt=de-DE\" id=\"meet_invite_block.action.help\" class=\"me-email-link\">Benötigen Sie Hilfe?</a> <span>|</span> <a href=\"https://teams.microsoft.com/l/meetup-join/19%3ameeting_U1lOVEhFVElD%40thread.v2/0?context=%7b%22Tid%22%3a%2200000000-0000-4000-8000-000000000001%22%2c%22Oid%22%3a%2200000000-0000-4000-8000-000000000002%22%7d\" id=\"meet_invite_block.action.join_link_compatibility\" class=\"me-email-link\">Systemreferenz</a></div>\n  <div><span class=\"me-email-text-secondary\">Für Organisatoren: </span><a href=\"https://teams.microsoft.com/meetingOptions/?organizerId=00000000-0000-4000-8000-000000000002&amp;language=de-DE\" id=\"meet_invite_block.action.organizer_meet_options\" class=\"me-email-link\">Besprechungsoptionen</a></div>\n  <div aria-hidden=\"true\">________________________________________________________________________________</div>\n</div><p>Bitte Kamera einschalten.</p>",
+  "elements": [
+   {
+    "tag": "meeting",
+    "provider": "microsoft-teams",
+    "url": "https://teams.microsoft.com/meet/20000000000001?p=SyntheticToken01",
+    "meetingId": "20000000000001",
+    "passcode": "Ab1Cd2Ef"
+   }
+  ],
+  "outside": "Hi all, Join the meeting five minutes early, please. ¦Bitte Kamera einschalten."
+ },
+ {
+  "name": "original: a Google Meet section in a calendar description",
+  "format": "text",
+  "source": "Agenda: figures\n\n-::~:~::~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~::~:~::-\nJoin with Google Meet: https://meet.google.com/abc-defg-hij\nOr dial: (US) +1 555-010-0101 PIN: 100200300#\nMore phone numbers: https://tel.meet/abc-defg-hij?pin=1002003004005&hs=7\n\nLearn more about Meet at: https://support.google.com/a/users/answer/9282720\n\nPlease do not edit this section.\n-::~:~::~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~:~::~:~::-",
+  "elements": [
+   {
+    "tag": "meeting",
+    "provider": "google-meet",
+    "url": "https://meet.google.com/abc-defg-hij",
+    "meetingId": "abc-defg-hij",
+    "phone": "+1 555-010-0101",
+    "phonePin": "100200300"
+   }
+  ],
+  "outside": "Agenda: figures ¦"
+ },
+ {
+  "name": "invariant: copied German joining details without a frame",
+  "format": "text",
+  "source": "Link zum Videoanruf: https://meet.google.com/abc-defg-hij\nOder wählen Sie: (DE) +49 30 23125 001 PIN: 100 200 300#\nWeitere Einwahlnummern: https://tel.meet/abc-defg-hij?pin=1002003004005",
+  "elements": [
+   {
+    "tag": "meeting",
+    "provider": "google-meet",
+    "url": "https://meet.google.com/abc-defg-hij",
+    "meetingId": "abc-defg-hij",
+    "phone": "+49 30 23125 001",
+    "phonePin": "100200300"
+   }
+  ],
+  "outside": "¦"
+ },
+ {
+  "name": "counterexample: a Meet link inside a sentence",
+  "format": "text",
+  "source": "Wir treffen uns um drei in https://meet.google.com/abc-defg-hij, ich bin etwas früher da.\n\nTelefon: +49 30 23125 001",
+  "elements": [],
+  "outside": "Wir treffen uns um drei in https://meet.google.com/abc-defg-hij, ich bin etwas früher da. Telefon: +49 30 23125 001"
+ },
+ {
+  "name": "original: a Zoom invitation with topic and time",
+  "format": "text",
+  "source": "Mara Beispiel is inviting you to a scheduled Zoom meeting.\n\nTopic: Quarterly planning\nTime: Mar 3, 2027 10:00 AM Berlin\n\nJoin Zoom Meeting\nhttps://us02web.zoom.us/j/80000000001?pwd=SyntheticToken02.1\n\nMeeting ID: 800 0000 0001\nPasscode: 123456\n\n---\n\nOne tap mobile\n+15550100102,,80000000001#,,,,*123456# US\n+15550100103,,80000000001#,,,,*123456# US (Springfield)\n\n---\n\nDial by your location\n• +1 555 010 0102 US\n• +1 555 010 0103 US (Springfield)\n\nMeeting ID: 800 0000 0001\nPasscode: 123456\n\nFind your local number: https://us02web.zoom.us/u/kSynthetic1",
+  "elements": [
+   {
+    "tag": "meeting",
+    "provider": "zoom",
+    "title": "Quarterly planning",
+    "when": "Mar 3, 2027 10:00 AM Berlin",
+    "url": "https://us02web.zoom.us/j/80000000001?pwd=SyntheticToken02.1",
+    "meetingId": "80000000001",
+    "passcode": "123456",
+    "phone": "+15550100102"
+   }
+  ],
+  "outside": "¦"
+ },
+ {
+  "name": "invariant: a German Zoom invitation from a company address",
+  "format": "text",
+  "source": "Hallo Jo,\n\nhier die Daten für Mittwoch.\n\nMara Beispiel lädt Sie zu einem geplanten Zoom-Meeting ein.\n\nBeitreten Zoom Meeting\nhttps://firma.zoom.us/j/80000000001?pwd=SyntheticToken02.1\n\nMeeting-ID: 800 0000 0001\nKenncode: 123456\n\n---\n\nSchnelleinwahl mobil\n+493023125002,,80000000001# Deutschland\n\n---\n\nEinwahl nach aktuellem Standort\n• +49 30 23125 002 Deutschland\n\nMeeting-ID: 800 0000 0001\n\nOrtseinwahl suchen: https://firma.zoom.us/u/kSynthetic1\n\nViele Grüße\nMara Beispiel",
+  "elements": [
+   {
+    "tag": "meeting",
+    "provider": "zoom",
+    "url": "https://firma.zoom.us/j/80000000001?pwd=SyntheticToken02.1",
+    "meetingId": "80000000001",
+    "passcode": "123456",
+    "phone": "+493023125002"
+   }
+  ],
+  "outside": "Hallo Jo, hier die Daten für Mittwoch. ¦Viele Grüße Mara Beispiel"
+ },
+ {
+  "name": "invariant: a Zoom invitation as Markdown",
+  "format": "markdown",
+  "source": "Mara Beispiel is inviting you to a scheduled Zoom meeting.\n\nTopic: Quarterly planning  \nTime: Mar 3, 2027 10:00 AM Berlin\n\nJoin Zoom Meeting  \n<https://us02web.zoom.us/j/80000000001?pwd=x>\n\nMeeting ID: 800 0000 0001  \nPasscode: 123456",
+  "elements": [
+   {
+    "tag": "meeting",
+    "provider": "zoom",
+    "title": "Quarterly planning",
+    "when": "Mar 3, 2027 10:00 AM Berlin",
+    "url": "https://us02web.zoom.us/j/80000000001?pwd=x",
+    "meetingId": "80000000001",
+    "passcode": "123456"
+   }
+  ],
+  "outside": "¦"
+ },
+ {
+  "name": "counterexample: joined Markdown rows give no doubtful title",
+  "format": "markdown",
+  "source": "Mara Beispiel is inviting you to a scheduled Zoom meeting.\n\nTopic: Quarterly planning\nTime: Mar 3, 2027 10:00 AM Berlin\n\nJoin Zoom Meeting\nhttps://us02web.zoom.us/j/80000000001\n\nMeeting ID: 800 0000 0001",
+  "elements": [
+   {
+    "tag": "meeting",
+    "provider": "zoom",
+    "url": "https://us02web.zoom.us/j/80000000001",
+    "meetingId": "80000000001"
+   }
+  ],
+  "outside": "¦"
+ },
+ {
+  "name": "counterexample: joining details inside a long paragraph",
+  "format": "html",
+  "source": "<p>We could use <a href=\"https://firma.zoom.us/j/80000000001\">my room</a> with the number 800 0000 0001 again, although the last time two of us could not hear anything for the first ten minutes, and nobody wants to repeat that with the customer on the line. What do you think about a telephone call instead?</p>",
+  "elements": [],
+  "outside": "We could use my room with the number 800 0000 0001 again, although the last time two of us could not hear anything for the first ten minutes, and nobody wants to repeat that with the customer on the line. What do you think about a telephone call instead?"
+ },
+ {
+  "name": "counterexample: a permanent room and a booking page in a signature",
+  "format": "text",
+  "source": "Hallo Jo,\n\npasst, wir sprechen am Mittwoch weiter.\n\nViele Grüße\nMara Beispiel\nProjektleitung\nFirma Beispiel GmbH\nMein Zoom-Raum: https://firma.zoom.us/my/mara\nTermin buchen: https://calendly.com/mara-beispiel/30min",
+  "elements": [],
+  "outside": "Hallo Jo, passt, wir sprechen am Mittwoch weiter. Viele Grüße Mara Beispiel Projektleitung Firma Beispiel GmbH Mein Zoom-Raum: https://firma.zoom.us/my/mara Termin buchen: https://calendly.com/mara-beispiel/30min"
+ },
+ {
+  "name": "counterexample: labels without an address and an unrelated number",
+  "format": "text",
+  "source": "Die Einwahl-PIN bitte nicht weitergeben. Passcode: ändern wir morgen.\n\nMeeting ID: 2027-03-03 10:00\nhttps://firma.zoom.us/j/80000000001\nOrder: 70000000009",
+  "elements": [],
+  "outside": "Die Einwahl-PIN bitte nicht weitergeben. Passcode: ändern wir morgen. Meeting ID: 2027-03-03 10:00 https://firma.zoom.us/j/80000000001 Order: 70000000009"
+ },
+ {
+  "name": "counterexample: a webinar link in a newsletter",
+  "format": "html",
+  "source": "<p>Register now: <a href=\"https://zoom.us/w/80000000001\">Webinar on pumps</a></p><p><a href=\"https://example.com/calendar.ics\">Add to calendar</a></p>",
+  "elements": [],
+  "outside": "Register now: Webinar on pumps Add to calendar"
+ },
+ {
+  "name": "counterexample: help pages of the services join nothing",
+  "format": "text",
+  "source": "https://aka.ms/JoinTeamsMeeting\nhttps://us02web.zoom.us/u/kSynthetic1\nhttps://chime.aws/dialinnumbers/\nMeeting ID: 800 0000 0001",
+  "elements": [],
+  "outside": "https://aka.ms/JoinTeamsMeeting https://us02web.zoom.us/u/kSynthetic1 https://chime.aws/dialinnumbers/ Meeting ID: 800 0000 0001"
+ },
+ {
+  "name": "original: a Webex invitation",
+  "format": "text",
+  "source": "Mara Beispiel is inviting you to a scheduled Webex meeting.\nWednesday, March 3, 2027\n10:00 AM | (UTC+01:00) Berlin | 1 hr\n\nJoin meeting <https://firma.webex.com/firma/j.php?MTID=m00000000000000000000000000000001>\n\nMore ways to join:\n\nJoin from the meeting link\nhttps://firma.webex.com/firma/j.php?MTID=m00000000000000000000000000000001\n\nJoin by meeting number\nMeeting number (access code): 2300 000 0001\nMeeting password: Synth3tic (79684842 from phones and video systems)\n\nTap to join from a mobile device (attendees only)\n+1-555-010-0104,,23000000001## United States Toll\n\nJoin by phone\n+1-555-010-0104 United States Toll\nGlobal call-in numbers\n\nJoin from a video system or application\nDial 23000000001@firma.webex.com\n\nNeed help? Go to https://help.webex.com",
+  "elements": [
+   {
+    "tag": "meeting",
+    "provider": "webex",
+    "url": "https://firma.webex.com/firma/j.php?MTID=m00000000000000000000000000000001",
+    "meetingId": "23000000001",
+    "passcode": "Synth3tic",
+    "phone": "+1-555-010-0104"
+   }
+  ],
+  "outside": "¦"
+ },
+ {
+  "name": "counterexample: a personal Webex room in a signature",
+  "format": "text",
+  "source": "Passt.\n\nViele Grüße\nMara Beispiel\n+49 30 23125 002\nhttps://firma.webex.com/meet/mara",
+  "elements": [],
+  "outside": "Passt. Viele Grüße Mara Beispiel +49 30 23125 002 https://firma.webex.com/meet/mara"
+ },
+ {
+  "name": "original: a GoTo invitation",
+  "format": "text",
+  "source": "Please join my meeting from your computer, tablet or smartphone.\nhttps://meet.goto.com/100200301\n\nYou can also dial in using your phone.\nAccess Code: 100-200-301\nUnited States: +1 (555) 010-0105\n\nGet the app now and be ready when your first meeting starts:\nhttps://meet.goto.com/install",
+  "elements": [
+   {
+    "tag": "meeting",
+    "provider": "goto",
+    "url": "https://meet.goto.com/100200301",
+    "meetingId": "100200301",
+    "phone": "+1 (555) 010-0105"
+   }
+  ],
+  "outside": "Please join my meeting from your computer, tablet or smartphone. ¦"
+ },
+ {
+  "name": "original: a Chime invitation",
+  "format": "text",
+  "source": "Click to join the meeting: https://chime.aws/1002003004\nMeeting ID: 1002003004\nInternational: https://chime.aws/dialinnumbers/\nOne-click Mobile Dial-in (United States (1)): +1 555-010-0106,,,1002003004#",
+  "elements": [
+   {
+    "tag": "meeting",
+    "provider": "chime",
+    "url": "https://chime.aws/1002003004",
+    "meetingId": "1002003004",
+    "phone": "+1 555-010-0106"
+   }
+  ],
+  "outside": "¦"
+ },
+ {
+  "name": "original: a RingCentral invitation",
+  "format": "text",
+  "source": "Mara Beispiel has invited you to a RingCentral Video meeting.\n\nPlease join using this link:\n    https://v.ringcentral.com/join/100200302?pw=synthetic\n\nMeeting ID: 100200302\nPassword: Synth3tic\n\nOne tap to join audio only from a smartphone:\n    +15550100107,,100200302# United States\n\nOr dial:\n    +1 (555) 010-0107 United States\n\nAccess Code / Meeting ID: 100200302\nInternational numbers available: https://v.ringcentral.com/teleconference",
+  "elements": [
+   {
+    "tag": "meeting",
+    "provider": "ringcentral",
+    "url": "https://v.ringcentral.com/join/100200302?pw=synthetic",
+    "meetingId": "100200302",
+    "passcode": "Synth3tic",
+    "phone": "+15550100107"
+   }
+  ],
+  "outside": "¦"
+ },
+ {
+  "name": "original: a Google Calendar invitation",
+  "format": "html",
+  "source": "<html><body class=\"body\"><span itemscope itemtype=\"http://schema.org/InformAction\"><span itemprop=\"about\" itemscope itemtype=\"http://schema.org/Person\"><meta itemprop=\"description\" content=\"Invitation from Mara Beispiel\"/></span><span itemprop=\"object\" itemscope itemtype=\"http://schema.org/Event\"><meta itemprop=\"eventStatus\" content=\"http://schema.org/EventScheduled\"/><span itemprop=\"publisher\" itemscope itemtype=\"http://schema.org/Organization\"><meta itemprop=\"name\" content=\"Google Calendar\"/></span><meta itemprop=\"eventId/googleCalendar\" content=\"synthetic0000000000000001\"/>\n<span itemprop=\"name\" style=\"display:none\">Quarterly planning</span><meta itemprop=\"url\" content=\"https://calendar.google.com/calendar/event?action=VIEW&amp;eid=SYNTHEID&amp;tok=SYNTHTOK&amp;ctz=Europe%2FBerlin&amp;hl=en&amp;es=0\"/>\n<span aria-hidden=\"true\"><time itemprop=\"startDate\" datetime=\"20270303T090000Z\"></time><time itemprop=\"endDate\" datetime=\"20270303T100000Z\"></time></span>\n<div style=\"display:none\">Join with Google Meet – Please bring the figures.</div>\n<table role=\"presentation\" class=\"body-container\"><tbody><tr><td><table role=\"presentation\"><tbody><tr><td class=\"main-container-inner\">\n<div class=\"column-per-37 outlook-group-fix\"><a href=\"https://meet.google.com/abc-defg-hij?hs=224\" class=\"primary-button-text\" target=\"_blank\">Join with Google Meet</a>\n<h2 class=\"primary-text\">Meeting link</h2><a href=\"https://meet.google.com/abc-defg-hij?hs=224\">meet.google.com/abc-defg-hij</a>\n<h2 class=\"primary-text\">Join by phone</h2>(US) <a href=\"tel:+15550100101\">+1 555-010-0101</a><div>PIN: 100200300</div><a href=\"https://tel.meet/abc-defg-hij?pin=1002003004005&amp;hs=0\">More phone numbers</a></div>\n<div class=\"column-per-63 outlook-group-fix\"><table role=\"presentation\" class=\"main-column-table-ltr\"><tbody><tr><td class=\"main-column-td\"><table role=\"presentation\">\n<tr><td><div class=\"primary-text\"><span>Please bring the figures.</span><meta itemprop=\"description\" content=\"Please bring the figures.\"/></div></td></tr>\n<tr><td><h2 class=\"primary-text\">When</h2><span>Wednesday Mar 3, 2027 ⋅ 10am – 11am (Central European Time - Berlin)</span></td></tr>\n<tr><td><h2 class=\"primary-text\">Location</h2><span itemprop=\"location\" itemscope itemtype=\"http://schema.org/Place\"><span itemprop=\"name\" class=\"notranslate\">Room 4</span></span></td></tr>\n<tr><td><h2 class=\"primary-text\">Guests</h2>\n<div><span itemprop=\"attendee\" itemscope itemtype=\"http://schema.org/Person\"><span itemprop=\"name\" class=\"notranslate\"><a class=\"primary-text underline-on-hover\" href=\"mailto:mara@example.com\">Mara Beispiel</a></span><meta itemprop=\"email\" content=\"mara@example.com\"/></span><span class=\"secondary-text\"> - organizer</span></div>\n<div><span itemprop=\"attendee\" itemscope itemtype=\"http://schema.org/Person\"><span itemprop=\"name\" class=\"notranslate\"><a class=\"primary-text underline-on-hover\" href=\"mailto:jo@example.com\">jo@example.com</a></span><meta itemprop=\"email\" content=\"jo@example.com\"/></span></div>\n<a href=\"https://calendar.google.com/calendar/event?action=VIEW&amp;eid=SYNTHEID&amp;tok=SYNTHTOK\">View all guest info</a></td></tr>\n<tr><td><div><span>Reply</span><span class=\"secondary-text\"> for <a href=\"mailto:jo@example.com\">jo@example.com</a></span></div></td></tr>\n<tr><td>\n<span itemprop=\"potentialaction\" itemscope itemtype=\"http://schema.org/RsvpAction\"><meta itemprop=\"attendance\" content=\"http://schema.org/RsvpAttendance/Yes\"/><span itemprop=\"handler\" itemscope itemtype=\"http://schema.org/HttpActionHandler\"><link itemprop=\"method\" href=\"http://schema.org/HttpRequestMethod/GET\"/><a href=\"https://calendar.google.com/calendar/event?action=RESPOND&amp;eid=SYNTHEID&amp;rst=1&amp;tok=SYNTHTOK&amp;ctz=Europe%2FBerlin&amp;hl=en&amp;es=0\" class=\"grey-button-text\" itemprop=\"url\">Yes</a></span></span>\n<span itemprop=\"potentialaction\" itemscope itemtype=\"http://schema.org/RsvpAction\"><meta itemprop=\"attendance\" content=\"http://schema.org/RsvpAttendance/No\"/><span itemprop=\"handler\" itemscope itemtype=\"http://schema.org/HttpActionHandler\"><link itemprop=\"method\" href=\"http://schema.org/HttpRequestMethod/GET\"/><a href=\"https://calendar.google.com/calendar/event?action=RESPOND&amp;eid=SYNTHEID&amp;rst=2&amp;tok=SYNTHTOK&amp;ctz=Europe%2FBerlin&amp;hl=en&amp;es=0\" class=\"grey-button-text\" itemprop=\"url\">No</a></span></span>\n<span itemprop=\"potentialaction\" itemscope itemtype=\"http://schema.org/RsvpAction\"><meta itemprop=\"attendance\" content=\"http://schema.org/RsvpAttendance/Maybe\"/><span itemprop=\"handler\" itemscope itemtype=\"http://schema.org/HttpActionHandler\"><link itemprop=\"method\" href=\"http://schema.org/HttpRequestMethod/GET\"/><a href=\"https://calendar.google.com/calendar/event?action=RESPOND&amp;eid=SYNTHEID&amp;rst=3&amp;tok=SYNTHTOK&amp;ctz=Europe%2FBerlin&amp;hl=en&amp;es=0\" class=\"grey-button-text\" itemprop=\"url\">Maybe</a></span></span>\n<a href=\"https://calendar.google.com/calendar/event?action=VIEW&amp;eid=SYNTHEID&amp;tok=SYNTHTOK&amp;ctz=Europe%2FBerlin&amp;hl=en&amp;es=0\" class=\"grey-button-text\">More options</a></td></tr>\n</table></td></tr></tbody></table></div></td></tr></tbody></table>\n<table role=\"presentation\"><tbody><tr><td><div class=\"secondary-text\"><p>Invitation from <a href=\"https://calendar.google.com/calendar/\" class=\"accent-text underline-on-hover\">Google Calendar</a></p><p>You are receiving this email because you are an attendee on the event.</p><p>Forwarding this invitation could allow any recipient to send a response to the organizer, be added to the guest list, invite others regardless of their own invitation status, or modify your RSVP. <a href=\"https://support.google.com/calendar/answer/37135#forwarding\">Learn more</a></p></div></td></tr></tbody></table>\n</td></tr></tbody></table></span></span></body></html>",
+  "elements": [
+   {
+    "tag": "invitation",
+    "provider": "google",
+    "status": "new",
+    "title": "Quarterly planning",
+    "startDate": "2027-03-03T09:00:00Z",
+    "endDate": "2027-03-03T10:00:00Z",
+    "when": "Wednesday Mar 3, 2027 ⋅ 10am – 11am (Central European Time - Berlin)",
+    "location": "Room 4",
+    "url": "https://calendar.google.com/calendar/event?action=VIEW&eid=SYNTHEID&tok=SYNTHTOK",
+    "accept": "https://calendar.google.com/calendar/event?action=RESPOND&eid=SYNTHEID&rst=1&tok=SYNTHTOK&ctz=Europe%2FBerlin&hl=en&es=0",
+    "decline": "https://calendar.google.com/calendar/event?action=RESPOND&eid=SYNTHEID&rst=2&tok=SYNTHTOK&ctz=Europe%2FBerlin&hl=en&es=0",
+    "tentative": "https://calendar.google.com/calendar/event?action=RESPOND&eid=SYNTHEID&rst=3&tok=SYNTHTOK&ctz=Europe%2FBerlin&hl=en&es=0",
+    "meetingUrl": "https://meet.google.com/abc-defg-hij?hs=224"
+   }
+  ],
+  "outside": "¦"
+ },
+ {
+  "name": "invariant: a client removed the invisible description of the event",
+  "format": "html",
+  "source": "<div>Kommst du?</div><blockquote type=\"cite\"><html><body class=\"ydp1yiv2body\"><span><span itemprop=\"about\"></span><span itemprop=\"object\"><span itemprop=\"publisher\"></span>\n<span itemprop=\"name\" style=\"display:none\">Quarterly planning</span>\n<span aria-hidden=\"true\"></span>\n<div style=\"display:none\">Join with Google Meet – Please bring the figures.</div>\n<table role=\"presentation\" class=\"ydp1yiv2body-container\"><tbody><tr><td><table role=\"presentation\"><tbody><tr><td class=\"ydp1yiv2main-container-inner\">\n<div class=\"ydp1yiv2column-per-37 outlook-group-fix\"><a href=\"https://meet.google.com/abc-defg-hij?hs=224\" class=\"ydp1yiv2primary-button-text\" target=\"_blank\">Join with Google Meet</a>\n<h2 class=\"ydp1yiv2primary-text\">Meeting link</h2><a href=\"https://meet.google.com/abc-defg-hij?hs=224\">meet.google.com/abc-defg-hij</a>\n<h2 class=\"ydp1yiv2primary-text\">Join by phone</h2>(US) <a href=\"tel:+15550100101\">+1 555-010-0101</a><div>PIN: 100200300</div><a href=\"https://tel.meet/abc-defg-hij?pin=1002003004005&amp;hs=0\">More phone numbers</a></div>\n<div class=\"ydp1yiv2column-per-63 outlook-group-fix\"><table role=\"presentation\" class=\"ydp1yiv2main-column-table-ltr\"><tbody><tr><td class=\"ydp1yiv2main-column-td\"><table role=\"presentation\">\n<tr><td><div class=\"ydp1yiv2primary-text\"><span>Please bring the figures.</span></div></td></tr>\n<tr><td><h2 class=\"ydp1yiv2primary-text\">When</h2><span>Wednesday Mar 3, 2027 ⋅ 10am – 11am (Central European Time - Berlin)</span></td></tr>\n<tr><td><h2 class=\"ydp1yiv2primary-text\">Location</h2><span itemprop=\"location\"><span itemprop=\"name\" class=\"ydp1yiv2notranslate\">Room 4</span></span></td></tr>\n<tr><td><h2 class=\"ydp1yiv2primary-text\">Guests</h2>\n<div><span itemprop=\"attendee\"><span itemprop=\"name\" class=\"ydp1yiv2notranslate\"><a class=\"ydp1yiv2primary-text underline-on-hover\" href=\"mailto:mara@example.com\">Mara Beispiel</a></span></span><span class=\"ydp1yiv2secondary-text\"> - organizer</span></div>\n<div><span itemprop=\"attendee\"><span itemprop=\"name\" class=\"ydp1yiv2notranslate\"><a class=\"ydp1yiv2primary-text underline-on-hover\" href=\"mailto:jo@example.com\">jo@example.com</a></span></span></div>\n<a href=\"https://calendar.google.com/calendar/event?action=VIEW&amp;eid=SYNTHEID&amp;tok=SYNTHTOK\">View all guest info</a></td></tr>\n<tr><td><div><span>Reply</span><span class=\"ydp1yiv2secondary-text\"> for <a href=\"mailto:jo@example.com\">jo@example.com</a></span></div></td></tr>\n<tr><td>\n<span itemprop=\"potentialaction\"><span itemprop=\"handler\"><link itemprop=\"method\" href=\"http://schema.org/HttpRequestMethod/GET\"/><a href=\"https://calendar.google.com/calendar/event?action=RESPOND&amp;eid=SYNTHEID&amp;rst=1&amp;tok=SYNTHTOK&amp;ctz=Europe%2FBerlin&amp;hl=en&amp;es=0\" class=\"ydp1yiv2grey-button-text\" itemprop=\"url\">Yes</a></span></span>\n<span itemprop=\"potentialaction\"><span itemprop=\"handler\"><link itemprop=\"method\" href=\"http://schema.org/HttpRequestMethod/GET\"/><a href=\"https://calendar.google.com/calendar/event?action=RESPOND&amp;eid=SYNTHEID&amp;rst=2&amp;tok=SYNTHTOK&amp;ctz=Europe%2FBerlin&amp;hl=en&amp;es=0\" class=\"ydp1yiv2grey-button-text\" itemprop=\"url\">No</a></span></span>\n<span itemprop=\"potentialaction\"><span itemprop=\"handler\"><link itemprop=\"method\" href=\"http://schema.org/HttpRequestMethod/GET\"/><a href=\"https://calendar.google.com/calendar/event?action=RESPOND&amp;eid=SYNTHEID&amp;rst=3&amp;tok=SYNTHTOK&amp;ctz=Europe%2FBerlin&amp;hl=en&amp;es=0\" class=\"ydp1yiv2grey-button-text\" itemprop=\"url\">Maybe</a></span></span>\n<a href=\"https://calendar.google.com/calendar/event?action=VIEW&amp;eid=SYNTHEID&amp;tok=SYNTHTOK&amp;ctz=Europe%2FBerlin&amp;hl=en&amp;es=0\" class=\"ydp1yiv2grey-button-text\">More options</a></td></tr>\n</table></td></tr></tbody></table></div></td></tr></tbody></table>\n<table role=\"presentation\"><tbody><tr><td><div class=\"ydp1yiv2secondary-text\"><p>Invitation from <a href=\"https://calendar.google.com/calendar/\" class=\"ydp1yiv2accent-text underline-on-hover\">Google Calendar</a></p><p>You are receiving this email because you are an attendee on the event.</p><p>Forwarding this invitation could allow any recipient to send a response to the organizer, be added to the guest list, invite others regardless of their own invitation status, or modify your RSVP. <a href=\"https://support.google.com/calendar/answer/37135#forwarding\">Learn more</a></p></div></td></tr></tbody></table>\n</td></tr></tbody></table></span></span></body></html></blockquote>",
+  "elements": [
+   {
+    "tag": "invitation",
+    "provider": "google",
+    "status": "new",
+    "when": "Wednesday Mar 3, 2027 ⋅ 10am – 11am (Central European Time - Berlin)",
+    "url": "https://calendar.google.com/calendar/event?action=VIEW&eid=SYNTHEID&tok=SYNTHTOK",
+    "accept": "https://calendar.google.com/calendar/event?action=RESPOND&eid=SYNTHEID&rst=1&tok=SYNTHTOK&ctz=Europe%2FBerlin&hl=en&es=0",
+    "decline": "https://calendar.google.com/calendar/event?action=RESPOND&eid=SYNTHEID&rst=2&tok=SYNTHTOK&ctz=Europe%2FBerlin&hl=en&es=0",
+    "tentative": "https://calendar.google.com/calendar/event?action=RESPOND&eid=SYNTHEID&rst=3&tok=SYNTHTOK&ctz=Europe%2FBerlin&hl=en&es=0",
+    "meetingUrl": "https://meet.google.com/abc-defg-hij?hs=224"
+   }
+  ],
+  "outside": "Kommst du? ¦"
+ },
+ {
+  "name": "invariant: an updated Google event",
+  "format": "html",
+  "source": "<html><body class=\"body\"><span itemscope itemtype=\"http://schema.org/InformAction\"><span itemprop=\"about\" itemscope itemtype=\"http://schema.org/Person\"><meta itemprop=\"description\" content=\"Invitation from Mara Beispiel\"/></span><span itemprop=\"object\" itemscope itemtype=\"http://schema.org/Event\"><meta itemprop=\"eventStatus\" content=\"http://schema.org/EventRescheduled\"/><span itemprop=\"publisher\" itemscope itemtype=\"http://schema.org/Organization\"><meta itemprop=\"name\" content=\"Google Calendar\"/></span><meta itemprop=\"eventId/googleCalendar\" content=\"synthetic0000000000000001\"/>\n<span itemprop=\"name\" style=\"display:none\">Quarterly planning</span><meta itemprop=\"url\" content=\"https://calendar.google.com/calendar/event?action=VIEW&amp;eid=SYNTHEID&amp;tok=SYNTHTOK&amp;ctz=Europe%2FBerlin&amp;hl=en&amp;es=0\"/>\n<span aria-hidden=\"true\"><time itemprop=\"startDate\" datetime=\"20270303T090000Z\"></time><time itemprop=\"endDate\" datetime=\"20270303T100000Z\"></time></span>\n<div style=\"display:none\">Join with Google Meet – Please bring the figures.</div>\n<table role=\"presentation\" class=\"body-container\"><tbody><tr><td class=\"info-bar-inner\"><span>This event has been updated</span><div>Changed: time</div></td></tr><tr><td><table role=\"presentation\"><tbody><tr><td class=\"main-container-inner\">\n<div class=\"column-per-37 outlook-group-fix\"><a href=\"https://meet.google.com/abc-defg-hij?hs=224\" class=\"primary-button-text\" target=\"_blank\">Join with Google Meet</a>\n<h2 class=\"primary-text\">Meeting link</h2><a href=\"https://meet.google.com/abc-defg-hij?hs=224\">meet.google.com/abc-defg-hij</a>\n<h2 class=\"primary-text\">Join by phone</h2>(US) <a href=\"tel:+15550100101\">+1 555-010-0101</a><div>PIN: 100200300</div><a href=\"https://tel.meet/abc-defg-hij?pin=1002003004005&amp;hs=0\">More phone numbers</a></div>\n<div class=\"column-per-63 outlook-group-fix\"><table role=\"presentation\" class=\"main-column-table-ltr\"><tbody><tr><td class=\"main-column-td\"><table role=\"presentation\">\n<tr><td><div class=\"primary-text\"><span>Please bring the figures.</span><meta itemprop=\"description\" content=\"Please bring the figures.\"/></div></td></tr>\n<tr><td><h2 class=\"primary-text\">When</h2><span>Wednesday Mar 3, 2027 ⋅ 10am – 11am (Central European Time - Berlin)</span></td></tr>\n<tr><td><h2 class=\"primary-text\">Location</h2><span itemprop=\"location\" itemscope itemtype=\"http://schema.org/Place\"><span itemprop=\"name\" class=\"notranslate\">Room 4</span></span></td></tr>\n<tr><td><h2 class=\"primary-text\">Guests</h2>\n<div><span itemprop=\"attendee\" itemscope itemtype=\"http://schema.org/Person\"><span itemprop=\"name\" class=\"notranslate\"><a class=\"primary-text underline-on-hover\" href=\"mailto:mara@example.com\">Mara Beispiel</a></span><meta itemprop=\"email\" content=\"mara@example.com\"/></span><span class=\"secondary-text\"> - organizer</span></div>\n<div><span itemprop=\"attendee\" itemscope itemtype=\"http://schema.org/Person\"><span itemprop=\"name\" class=\"notranslate\"><a class=\"primary-text underline-on-hover\" href=\"mailto:jo@example.com\">jo@example.com</a></span><meta itemprop=\"email\" content=\"jo@example.com\"/></span></div>\n<a href=\"https://calendar.google.com/calendar/event?action=VIEW&amp;eid=SYNTHEID&amp;tok=SYNTHTOK\">View all guest info</a></td></tr>\n<tr><td><div><span>Reply</span><span class=\"secondary-text\"> for <a href=\"mailto:jo@example.com\">jo@example.com</a></span></div></td></tr>\n<tr><td>\n<span itemprop=\"potentialaction\" itemscope itemtype=\"http://schema.org/RsvpAction\"><meta itemprop=\"attendance\" content=\"http://schema.org/RsvpAttendance/Yes\"/><span itemprop=\"handler\" itemscope itemtype=\"http://schema.org/HttpActionHandler\"><link itemprop=\"method\" href=\"http://schema.org/HttpRequestMethod/GET\"/><a href=\"https://calendar.google.com/calendar/event?action=RESPOND&amp;eid=SYNTHEID&amp;rst=1&amp;tok=SYNTHTOK&amp;ctz=Europe%2FBerlin&amp;hl=en&amp;es=0\" class=\"grey-button-text\" itemprop=\"url\">Yes</a></span></span>\n<span itemprop=\"potentialaction\" itemscope itemtype=\"http://schema.org/RsvpAction\"><meta itemprop=\"attendance\" content=\"http://schema.org/RsvpAttendance/No\"/><span itemprop=\"handler\" itemscope itemtype=\"http://schema.org/HttpActionHandler\"><link itemprop=\"method\" href=\"http://schema.org/HttpRequestMethod/GET\"/><a href=\"https://calendar.google.com/calendar/event?action=RESPOND&amp;eid=SYNTHEID&amp;rst=2&amp;tok=SYNTHTOK&amp;ctz=Europe%2FBerlin&amp;hl=en&amp;es=0\" class=\"grey-button-text\" itemprop=\"url\">No</a></span></span>\n<span itemprop=\"potentialaction\" itemscope itemtype=\"http://schema.org/RsvpAction\"><meta itemprop=\"attendance\" content=\"http://schema.org/RsvpAttendance/Maybe\"/><span itemprop=\"handler\" itemscope itemtype=\"http://schema.org/HttpActionHandler\"><link itemprop=\"method\" href=\"http://schema.org/HttpRequestMethod/GET\"/><a href=\"https://calendar.google.com/calendar/event?action=RESPOND&amp;eid=SYNTHEID&amp;rst=3&amp;tok=SYNTHTOK&amp;ctz=Europe%2FBerlin&amp;hl=en&amp;es=0\" class=\"grey-button-text\" itemprop=\"url\">Maybe</a></span></span>\n<a href=\"https://calendar.google.com/calendar/event?action=VIEW&amp;eid=SYNTHEID&amp;tok=SYNTHTOK&amp;ctz=Europe%2FBerlin&amp;hl=en&amp;es=0\" class=\"grey-button-text\">More options</a></td></tr>\n</table></td></tr></tbody></table></div></td></tr></tbody></table>\n<table role=\"presentation\"><tbody><tr><td><div class=\"secondary-text\"><p>Invitation from <a href=\"https://calendar.google.com/calendar/\" class=\"accent-text underline-on-hover\">Google Calendar</a></p><p>You are receiving this email because you are an attendee on the event.</p><p>Forwarding this invitation could allow any recipient to send a response to the organizer, be added to the guest list, invite others regardless of their own invitation status, or modify your RSVP. <a href=\"https://support.google.com/calendar/answer/37135#forwarding\">Learn more</a></p></div></td></tr></tbody></table>\n</td></tr></tbody></table></span></span></body></html>",
+  "elements": [
+   {
+    "tag": "invitation",
+    "provider": "google",
+    "status": "updated",
+    "title": "Quarterly planning",
+    "startDate": "2027-03-03T09:00:00Z",
+    "endDate": "2027-03-03T10:00:00Z",
+    "when": "Wednesday Mar 3, 2027 ⋅ 10am – 11am (Central European Time - Berlin)",
+    "location": "Room 4",
+    "url": "https://calendar.google.com/calendar/event?action=VIEW&eid=SYNTHEID&tok=SYNTHTOK",
+    "accept": "https://calendar.google.com/calendar/event?action=RESPOND&eid=SYNTHEID&rst=1&tok=SYNTHTOK&ctz=Europe%2FBerlin&hl=en&es=0",
+    "decline": "https://calendar.google.com/calendar/event?action=RESPOND&eid=SYNTHEID&rst=2&tok=SYNTHTOK&ctz=Europe%2FBerlin&hl=en&es=0",
+    "tentative": "https://calendar.google.com/calendar/event?action=RESPOND&eid=SYNTHEID&rst=3&tok=SYNTHTOK&ctz=Europe%2FBerlin&hl=en&es=0",
+    "meetingUrl": "https://meet.google.com/abc-defg-hij?hs=224"
+   }
+  ],
+  "outside": "¦"
+ },
+ {
+  "name": "invariant: a cancelled Google event",
+  "format": "html",
+  "source": "<html><body class=\"body\"><span itemscope itemtype=\"http://schema.org/InformAction\"><span itemprop=\"about\" itemscope itemtype=\"http://schema.org/Person\"><meta itemprop=\"description\" content=\"Invitation from Mara Beispiel\"/></span><span itemprop=\"object\" itemscope itemtype=\"http://schema.org/Event\"><meta itemprop=\"eventStatus\" content=\"http://schema.org/EventCancelled\"/><span itemprop=\"publisher\" itemscope itemtype=\"http://schema.org/Organization\"><meta itemprop=\"name\" content=\"Google Calendar\"/></span><meta itemprop=\"eventId/googleCalendar\" content=\"synthetic0000000000000001\"/>\n<span itemprop=\"name\" style=\"display:none\">Quarterly planning</span><meta itemprop=\"url\" content=\"https://calendar.google.com/calendar/event?action=VIEW&amp;eid=SYNTHEID&amp;tok=SYNTHTOK&amp;ctz=Europe%2FBerlin&amp;hl=en&amp;es=0\"/>\n<span aria-hidden=\"true\"><time itemprop=\"startDate\" datetime=\"20270303T090000Z\"></time><time itemprop=\"endDate\" datetime=\"20270303T100000Z\"></time></span>\n<div style=\"display:none\">Join with Google Meet – Please bring the figures.</div>\n<table role=\"presentation\" class=\"body-container\"><tbody><tr><td class=\"info-bar-inner\"><span>This event has been canceled and removed from your calendar.</span></td></tr><tr><td><table role=\"presentation\"><tbody><tr><td class=\"main-container-inner\">\n<div class=\"column-per-37 outlook-group-fix\"><a href=\"https://meet.google.com/abc-defg-hij?hs=224\" class=\"primary-button-text\" target=\"_blank\">Join with Google Meet</a>\n<h2 class=\"primary-text\">Meeting link</h2><a href=\"https://meet.google.com/abc-defg-hij?hs=224\">meet.google.com/abc-defg-hij</a>\n<h2 class=\"primary-text\">Join by phone</h2>(US) <a href=\"tel:+15550100101\">+1 555-010-0101</a><div>PIN: 100200300</div><a href=\"https://tel.meet/abc-defg-hij?pin=1002003004005&amp;hs=0\">More phone numbers</a></div>\n<div class=\"column-per-63 outlook-group-fix\"><table role=\"presentation\" class=\"main-column-table-ltr\"><tbody><tr><td class=\"main-column-td\"><table role=\"presentation\">\n<tr><td><div class=\"primary-text\"><span>Please bring the figures.</span><meta itemprop=\"description\" content=\"Please bring the figures.\"/></div></td></tr>\n<tr><td><h2 class=\"primary-text\">When</h2><span>Wednesday Mar 3, 2027 ⋅ 10am – 11am (Central European Time - Berlin)</span></td></tr>\n<tr><td><h2 class=\"primary-text\">Location</h2><span itemprop=\"location\" itemscope itemtype=\"http://schema.org/Place\"><span itemprop=\"name\" class=\"notranslate\">Room 4</span></span></td></tr>\n<tr><td><h2 class=\"primary-text\">Guests</h2>\n<div><span itemprop=\"attendee\" itemscope itemtype=\"http://schema.org/Person\"><span itemprop=\"name\" class=\"notranslate\"><a class=\"primary-text underline-on-hover\" href=\"mailto:mara@example.com\">Mara Beispiel</a></span><meta itemprop=\"email\" content=\"mara@example.com\"/></span><span class=\"secondary-text\"> - organizer</span></div>\n<div><span itemprop=\"attendee\" itemscope itemtype=\"http://schema.org/Person\"><span itemprop=\"name\" class=\"notranslate\"><a class=\"primary-text underline-on-hover\" href=\"mailto:jo@example.com\">jo@example.com</a></span><meta itemprop=\"email\" content=\"jo@example.com\"/></span></div>\n<a href=\"https://calendar.google.com/calendar/event?action=VIEW&amp;eid=SYNTHEID&amp;tok=SYNTHTOK\">View all guest info</a></td></tr>\n\n</table></td></tr></tbody></table></div></td></tr></tbody></table>\n<table role=\"presentation\"><tbody><tr><td><div class=\"secondary-text\"><p>Invitation from <a href=\"https://calendar.google.com/calendar/\" class=\"accent-text underline-on-hover\">Google Calendar</a></p><p>You are receiving this email because you are an attendee on the event.</p><p>Forwarding this invitation could allow any recipient to send a response to the organizer, be added to the guest list, invite others regardless of their own invitation status, or modify your RSVP. <a href=\"https://support.google.com/calendar/answer/37135#forwarding\">Learn more</a></p></div></td></tr></tbody></table>\n</td></tr></tbody></table></span></span></body></html>",
+  "elements": [
+   {
+    "tag": "invitation",
+    "provider": "google",
+    "status": "cancelled",
+    "title": "Quarterly planning",
+    "startDate": "2027-03-03T09:00:00Z",
+    "endDate": "2027-03-03T10:00:00Z",
+    "when": "Wednesday Mar 3, 2027 ⋅ 10am – 11am (Central European Time - Berlin)",
+    "location": "Room 4",
+    "url": "https://calendar.google.com/calendar/event?action=VIEW&eid=SYNTHEID&tok=SYNTHTOK",
+    "meetingUrl": "https://meet.google.com/abc-defg-hij?hs=224"
+   }
+  ],
+  "outside": "¦"
+ },
+ {
+  "name": "invariant: the plain text of a Google update",
+  "format": "text",
+  "source": "This event has been updated\nChanged: time\n\n\nQuarterly planning\nWednesday Mar 3, 2027 ⋅ 10am – 11am\nCentral European Time - Berlin\n\nPlease bring the figures.\n\nJoin with Google Meet\nhttps://meet.google.com/abc-defg-hij?hs=224\n\n\n\nOrganizer\nMara Beispiel\nmara@example.com\n\nGuests\nMara Beispiel - organizer\njo@example.com\nView all guest info  \nhttps://calendar.google.com/calendar/event?action=VIEW&eid=SYNTHEID&tok=SYNTHTOK&ctz=Europe%2FBerlin&hl=en&es=0\n\nReply for jo@example.com and view more details  \nhttps://calendar.google.com/calendar/event?action=VIEW&eid=SYNTHEID&tok=SYNTHTOK&ctz=Europe%2FBerlin&hl=en&es=0\nYour attendance is optional.\n\n~~//~~\nInvitation from Google Calendar: https://calendar.google.com/calendar/\n\nYou are receiving this email because you are an attendee on the event.\n\nForwarding this invitation could allow any recipient to send a response to  \nthe organizer, be added to the guest list, invite others regardless of  \ntheir own invitation status, or modify your RSVP.\n\nLearn more https://support.google.com/calendar/answer/37135#forwarding",
+  "elements": [
+   {
+    "tag": "invitation",
+    "provider": "google",
+    "status": "updated",
+    "title": "Quarterly planning",
+    "when": "Wednesday Mar 3, 2027 ⋅ 10am – 11am",
+    "url": "https://calendar.google.com/calendar/event?action=VIEW&eid=SYNTHEID&tok=SYNTHTOK&ctz=Europe%2FBerlin&hl=en&es=0",
+    "meetingUrl": "https://meet.google.com/abc-defg-hij?hs=224"
+   }
+  ],
+  "outside": "¦"
+ },
+ {
+  "name": "invariant: the plain text of a Google cancellation",
+  "format": "text",
+  "source": "This event has been canceled and removed from your calendar.\n\n\nQuarterly planning\nWednesday Mar 3, 2027 ⋅ 10am – 11am\nCentral European Time - Berlin\n\nPlease bring the figures.\n\nJoin with Google Meet\nhttps://meet.google.com/abc-defg-hij?hs=224\n\n\n\nOrganizer\nMara Beispiel\nmara@example.com\n\nGuests\nMara Beispiel - organizer\njo@example.com\nView all guest info  \nhttps://calendar.google.com/calendar/event?action=VIEW&eid=SYNTHEID&tok=SYNTHTOK&ctz=Europe%2FBerlin&hl=en&es=0\n\n\n~~//~~\nInvitation from Google Calendar: https://calendar.google.com/calendar/\n\nYou are receiving this email because you are an attendee on the event.\n\nForwarding this invitation could allow any recipient to send a response to  \nthe organizer, be added to the guest list, invite others regardless of  \ntheir own invitation status, or modify your RSVP.\n\nLearn more https://support.google.com/calendar/answer/37135#forwarding",
+  "elements": [
+   {
+    "tag": "invitation",
+    "provider": "google",
+    "status": "cancelled",
+    "title": "Quarterly planning",
+    "when": "Wednesday Mar 3, 2027 ⋅ 10am – 11am",
+    "url": "https://calendar.google.com/calendar/event?action=VIEW&eid=SYNTHEID&tok=SYNTHTOK&ctz=Europe%2FBerlin&hl=en&es=0",
+    "meetingUrl": "https://meet.google.com/abc-defg-hij?hs=224"
+   }
+  ],
+  "outside": "¦"
+ },
+ {
+  "name": "invariant: the older table of Google names the event at its link",
+  "format": "html",
+  "source": "<div itemscope itemtype=\"http://schema.org/Event\"><meta itemprop=\"eventStatus\" content=\"http://schema.org/EventScheduled\"/><span itemprop=\"publisher\"><meta itemprop=\"name\" content=\"Google Calendar\"/></span><a href=\"https://www.google.com/calendar/event?action=VIEW&eid=SYNTHEID&tok=SYNTHTOK\" itemprop=\"url\">more details</a><table summary=\"Event details\"><tr><td><h3><span itemprop=\"name\">Quarterly planning</span></h3>\n<table><tr><td><i>When</i></td><td><time itemprop=\"startDate\" datetime=\"20190306T090000Z\"></time><time itemprop=\"endDate\" datetime=\"20190306T100000Z\"></time>Wed Mar 6, 2019 10am – 11am</td></tr>\n<tr><td><i>Who</i></td><td>Mara Beispiel - organizer</td></tr></table></td></tr></table>\n<p>Going (jo@example.com)? <a href=\"https://www.google.com/calendar/event?action=RESPOND&amp;eid=SYNTHEID&amp;rst=1&amp;tok=SYNTHTOK\">Yes</a> - <a href=\"https://www.google.com/calendar/event?action=RESPOND&amp;eid=SYNTHEID&amp;rst=3&amp;tok=SYNTHTOK\">Maybe</a> - <a href=\"https://www.google.com/calendar/event?action=RESPOND&amp;eid=SYNTHEID&amp;rst=2&amp;tok=SYNTHTOK\">No</a>    <a href=\"https://www.google.com/calendar/event?action=VIEW&amp;eid=SYNTHEID&amp;tok=SYNTHTOK\">more options »</a></p></div>",
+  "elements": [
+   {
+    "tag": "invitation",
+    "provider": "google",
+    "status": "new",
+    "title": "Quarterly planning",
+    "startDate": "2019-03-06T09:00:00Z",
+    "endDate": "2019-03-06T10:00:00Z",
+    "url": "https://www.google.com/calendar/event?action=VIEW&eid=SYNTHEID&tok=SYNTHTOK",
+    "accept": "https://www.google.com/calendar/event?action=RESPOND&eid=SYNTHEID&rst=1&tok=SYNTHTOK",
+    "decline": "https://www.google.com/calendar/event?action=RESPOND&eid=SYNTHEID&rst=2&tok=SYNTHTOK",
+    "tentative": "https://www.google.com/calendar/event?action=RESPOND&eid=SYNTHEID&rst=3&tok=SYNTHTOK"
+   }
+  ],
+  "outside": "¦"
+ },
+ {
+  "name": "invariant: a forwarded Google invitation below its header",
+  "format": "text",
+  "source": "Kannst du hin?\n\n---------- Forwarded message ---------\nFrom: Mara Beispiel <mara@example.com>\nDate: Mon, Mar 1, 2027 at 9:12 AM\nSubject: Invitation: Quarterly planning\nTo: <jo@example.com>\n\n\nThis event has been updated\nChanged: time\n\n\nQuarterly planning\nWednesday Mar 3, 2027 ⋅ 10am – 11am\nCentral European Time - Berlin\n\nPlease bring the figures.\n\nJoin with Google Meet\nhttps://meet.google.com/abc-defg-hij?hs=224\n\n\n\nOrganizer\nMara Beispiel\nmara@example.com\n\nGuests\nMara Beispiel - organizer\njo@example.com\nView all guest info  \nhttps://calendar.google.com/calendar/event?action=VIEW&eid=SYNTHEID&tok=SYNTHTOK&ctz=Europe%2FBerlin&hl=en&es=0\n\nReply for jo@example.com and view more details  \nhttps://calendar.google.com/calendar/event?action=VIEW&eid=SYNTHEID&tok=SYNTHTOK&ctz=Europe%2FBerlin&hl=en&es=0\nYour attendance is optional.\n\n~~//~~\nInvitation from Google Calendar: https://calendar.google.com/calendar/\n\nYou are receiving this email because you are an attendee on the event.\n\nForwarding this invitation could allow any recipient to send a response to  \nthe organizer, be added to the guest list, invite others regardless of  \ntheir own invitation status, or modify your RSVP.\n\nLearn more https://support.google.com/calendar/answer/37135#forwarding",
+  "elements": [
+   {
+    "tag": "invitation",
+    "provider": "google",
+    "status": "updated",
+    "title": "Quarterly planning",
+    "when": "Wednesday Mar 3, 2027 ⋅ 10am – 11am",
+    "url": "https://calendar.google.com/calendar/event?action=VIEW&eid=SYNTHEID&tok=SYNTHTOK&ctz=Europe%2FBerlin&hl=en&es=0",
+    "meetingUrl": "https://meet.google.com/abc-defg-hij?hs=224"
+   }
+  ],
+  "outside": "Kannst du hin? ---------- Forwarded message --------- From: Mara Beispiel <mara@example.com> Date: Mon, Mar 1, 2027 at 9:12 AM Subject: Invitation: Quarterly planning To: <jo@example.com> ¦"
+ },
+ {
+  "name": "invariant: the older plain Google invitation",
+  "format": "text",
+  "source": "You have been invited to the following event.\n\nTitle: Quarterly planning\nPlease bring the figures.\nWhen: Wed Mar 6, 2019 10am – 11am Central European Time - Berlin\nWhere: Room 4\nJoining info: Join with Google Meet\nhttps://meet.google.com/abc-defg-hij\nOr dial: +1 555-010-0101  PIN: 100200300#\nCalendar: jo@example.com\nWho:\n     * Mara Beispiel - organizer\n     * jo@example.com\n\nEvent details:\nhttps://www.google.com/calendar/event?action=VIEW&eid=SYNTHEID&tok=SYNTHTOK\n\nInvitation from Google Calendar: https://www.google.com/calendar/\n\nYou are receiving this courtesy email at the account jo@example.com because you are an attendee of this event.",
+  "elements": [
+   {
+    "tag": "invitation",
+    "provider": "google",
+    "status": "new",
+    "url": "https://www.google.com/calendar/event?action=VIEW&eid=SYNTHEID&tok=SYNTHTOK",
+    "meetingUrl": "https://meet.google.com/abc-defg-hij"
+   }
+  ],
+  "outside": "¦"
+ },
+ {
+  "name": "counterexample: a calendar link that a person sends",
+  "format": "text",
+  "source": "Der Termin steht hier: https://calendar.google.com/calendar/event?action=VIEW&eid=SYNTHEID&tok=SYNTHTOK\n\nYes - Maybe - No\n~~//~~\nPasst das?",
+  "elements": [],
+  "outside": "Der Termin steht hier: https://calendar.google.com/calendar/event?action=VIEW&eid=SYNTHEID&tok=SYNTHTOK Yes - Maybe - No ~~//~~ Passt das?"
+ },
+ {
+  "name": "counterexample: a daily agenda lists events without an invitation",
+  "format": "html",
+  "source": "<table><tr><td>10:00</td><td><a href=\"https://calendar.google.com/calendar/event?action=VIEW&eid=SYNTHEID&tok=SYNTHTOK\">Quarterly planning</a></td></tr><tr><td>12:00</td><td><a href=\"https://calendar.google.com/calendar/event?action=VIEW&eid=SYNTHTWO&tok=SYNTHTOK\">Lunch</a></td></tr></table><p>Sent by <a href=\"https://calendar.google.com/calendar/\">Google Calendar</a></p>",
+  "elements": [],
+  "outside": "10:00 Quarterly planning 12:00 Lunch Sent by Google Calendar"
+ },
+ {
+  "name": "original: a Google reply with a note",
+  "format": "text",
+  "source": "Jo Muster has accepted this invitation with a note:\n\"Running ten minutes late\"\n\n\nQuarterly planning\nWednesday Mar 3, 2027 ⋅ 10am – 11am\nCentral European Time - Berlin\n\nOrganizer\nMara Beispiel\nmara@example.com\n\n~~//~~\nInvitation from Google Calendar: https://calendar.google.com/calendar/\n\nYou are receiving this email because you are subscribed to calendar notifications.",
+  "elements": [
+   {
+    "tag": "rsvp",
+    "provider": "google",
+    "response": "accepted",
+    "attendee": "Jo Muster",
+    "title": "Quarterly planning",
+    "when": "Wednesday Mar 3, 2027 ⋅ 10am – 11am"
+   }
+  ],
+  "outside": "¦"
+ },
+ {
+  "name": "invariant: a Google reply that proposes a new time",
+  "format": "html",
+  "source": "<span itemscope itemtype=\"http://schema.org/InformAction\"><span itemprop=\"about\" itemscope itemtype=\"http://schema.org/Person\"><meta itemprop=\"description\" content=\"Jo Muster responded maybe\"/></span><span itemprop=\"object\" itemscope itemtype=\"http://schema.org/Event\"><meta itemprop=\"eventStatus\" content=\"http://schema.org/EventScheduled\"/><span itemprop=\"publisher\" itemscope itemtype=\"http://schema.org/Organization\"><meta itemprop=\"name\" content=\"Google Calendar\"/></span><span itemprop=\"name\" style=\"display:none\">Quarterly planning</span>\n<table role=\"presentation\" class=\"body-container\"><tbody><tr><td class=\"info-bar-inner\"><span>Jo Muster has replied \"Maybe\" to this invitation and proposed a new time:</span><div>Thu Mar 4, 2027 2pm – 3pm</div></td></tr>\n<tr><td class=\"main-container-inner\"><h2 class=\"primary-text\">When</h2><time itemprop=\"startDate\" datetime=\"20270303T090000Z\"></time><span>Wednesday Mar 3, 2027 ⋅ 10am – 11am</span></td></tr></tbody></table></span></span>",
+  "elements": [
+   {
+    "tag": "rsvp",
+    "provider": "google",
+    "response": "tentative",
+    "attendee": "Jo Muster",
+    "proposed": "Thu Mar 4, 2027 2pm – 3pm",
+    "title": "Quarterly planning",
+    "startDate": "2027-03-03T09:00:00Z"
+   }
+  ],
+  "outside": "¦"
+ },
+ {
+  "name": "invariant: a German refusal in the Google template",
+  "format": "text",
+  "source": "Jo Muster hat diese Einladung abgelehnt.\n\nQuartalsplanung\nMittwoch 3. März 2027 ⋅ 10:00 – 11:00\n\n~~//~~\nEinladung von Google Kalender: https://calendar.google.com/calendar/",
+  "elements": [
+   {
+    "tag": "rsvp",
+    "provider": "google",
+    "response": "declined",
+    "attendee": "Jo Muster",
+    "title": "Quartalsplanung",
+    "when": "Mittwoch 3. März 2027 ⋅ 10:00 – 11:00"
+   }
+  ],
+  "outside": "¦"
+ },
+ {
+  "name": "counterexample: a person reports an acceptance",
+  "format": "text",
+  "source": "Ann has accepted this invitation, so we can start.\n\nhttps://calendar.google.com/calendar/",
+  "elements": [],
+  "outside": "Ann has accepted this invitation, so we can start. https://calendar.google.com/calendar/"
+ },
+ {
+  "name": "original: an iCloud invitation",
+  "format": "text",
+  "source": "iCloud Calendar\n\nWED\n3\n\nQuarterly planning\n\nWednesday, March 3, 2027\n10:00 AM - 11:00 AM (CET)\n\n\nAccept https://www.icloud.com/calendar/event/#t=SYNTHTOKEN&p=p00&uid=00000000-0000-4000-8000-000000000004&reply=accept\nDecline https://www.icloud.com/calendar/event/#t=SYNTHTOKEN&p=p00&uid=00000000-0000-4000-8000-000000000004&reply=decline\nMaybe https://www.icloud.com/calendar/event/#t=SYNTHTOKEN&p=p00&uid=00000000-0000-4000-8000-000000000004&reply=tentative\n\n    Location\n    Room 4\n\n    Notes\n    Please bring the figures.\n\n    Participants\n    Mara Beispiel (Organizer)\n    jo@example.com (You)\n\nView Details and Replies\n\nThis invitation is specific to you and should not be shared with other users.",
+  "elements": [
+   {
+    "tag": "invitation",
+    "provider": "icloud",
+    "status": "new",
+    "title": "Quarterly planning",
+    "when": "Wednesday, March 3, 2027 10:00 AM - 11:00 AM (CET)",
+    "accept": "https://www.icloud.com/calendar/event/#t=SYNTHTOKEN&p=p00&uid=00000000-0000-4000-8000-000000000004&reply=accept",
+    "decline": "https://www.icloud.com/calendar/event/#t=SYNTHTOKEN&p=p00&uid=00000000-0000-4000-8000-000000000004&reply=decline",
+    "tentative": "https://www.icloud.com/calendar/event/#t=SYNTHTOKEN&p=p00&uid=00000000-0000-4000-8000-000000000004&reply=tentative"
+   }
+  ],
+  "outside": "¦"
+ },
+ {
+  "name": "invariant: the HTML of an older iCloud invitation",
+  "format": "html",
+  "source": "<div class=\"mailwrapper\"><table class=\"mainTable\" align=\"center\"><tr><td class=\"centerColumn\"><table align=\"center\">\n<tr><td colspan=\"3\" align=\"center\"><div class=\"cal-icon-month\"><img src=\"https://statici.icloud.com/emailimages/v4/calendar/new/months/en_us/mar@2x.png\" alt=\"\"></div><div class=\"cal-icon-date\"><img src=\"https://statici.icloud.com/emailimages/v4/calendar/new/numbers/date_3@2x.png\" alt=\"\"></div></td></tr>\n<tr><td colspan=\"3\" class=\"header\" align=\"center\">Mara Beispiel invited you to «Quarterly planning».</td></tr>\n<tr><td class=\"table-text left\">when</td><td class=\"table-text separator\"></td><td class=\"table-text right\">Wednesday, March 3, 2027, 10:00 – 11:00</td></tr>\n<tr><td class=\"table-text left\">invitees</td><td class=\"table-text separator\"></td><td class=\"table-text right\"><a href=\"mailto:jo@example.com\">jo@example.com</a></td></tr></table></td></tr>\n<tr><td class=\"centerColumn btn-padd\"><a class=\"accept-button button\" href=\"https://www.icloud.com/calendar/eventreply/en-us/?t=SYNTHTOKEN&amp;p=p00&amp;cc=US#reply=accept\">Accept</a> <a class=\"decline-button button\" href=\"https://www.icloud.com/calendar/eventreply/en-us/?t=SYNTHTOKEN&amp;p=p00&amp;cc=US#reply=decline\">Decline</a> <a class=\"maybe-button button\" href=\"https://www.icloud.com/calendar/eventreply/en-us/?t=SYNTHTOKEN&amp;p=p00&amp;cc=US#reply=tentative\">Maybe</a></td></tr></table></div>",
+  "elements": [
+   {
+    "tag": "invitation",
+    "provider": "icloud",
+    "status": "new",
+    "accept": "https://www.icloud.com/calendar/eventreply/en-us/?t=SYNTHTOKEN&p=p00&cc=US#reply=accept",
+    "decline": "https://www.icloud.com/calendar/eventreply/en-us/?t=SYNTHTOKEN&p=p00&cc=US#reply=decline",
+    "tentative": "https://www.icloud.com/calendar/eventreply/en-us/?t=SYNTHTOKEN&p=p00&cc=US#reply=tentative"
+   }
+  ],
+  "outside": "¦"
+ },
+ {
+  "name": "counterexample: one iCloud link in a sentence",
+  "format": "text",
+  "source": "Bitte hier zusagen: https://www.icloud.com/calendar/event/#t=SYNTHTOKEN&p=p00&reply=accept",
+  "elements": [],
+  "outside": "Bitte hier zusagen: https://www.icloud.com/calendar/event/#t=SYNTHTOKEN&p=p00&reply=accept"
+ },
+ {
+  "name": "original: a Nextcloud invitation",
+  "format": "text",
+  "source": "Mara Beispiel möchte Sie zu \"Quartalsplanung\" einladen\n\nWann: Mittwoch, 3. März 2027 10:00 - 11:00 (Europe/Berlin)\nWo: Raum 4\n\nAnnehmen: https://cloud.example.com/index.php/apps/dav/invitation/accept/SYNTHTOKEN\nAblehnen: https://cloud.example.com/index.php/apps/dav/invitation/decline/SYNTHTOKEN\nWeitere Optionen …: https://cloud.example.com/index.php/apps/dav/invitation/moreOptions/SYNTHTOKEN",
+  "elements": [
+   {
+    "tag": "invitation",
+    "provider": "nextcloud",
+    "status": "new",
+    "url": "https://cloud.example.com/index.php/apps/dav/invitation/moreOptions/SYNTHTOKEN",
+    "accept": "https://cloud.example.com/index.php/apps/dav/invitation/accept/SYNTHTOKEN",
+    "decline": "https://cloud.example.com/index.php/apps/dav/invitation/decline/SYNTHTOKEN"
+   }
+  ],
+  "outside": "¦"
+ },
+ {
+  "name": "original: a Calendly booking",
+  "format": "text",
+  "source": "Hi Jo,\n\nthe room is booked.\n\nEvent Name: Intro call 30 Minutes\n\nLocation: This is a Google Meet web conference.\n\nNeed to make changes to this event?\nCancel: https://calendly.com/cancellations/00000000-0000-4000-8000-000000000005\nReschedule: https://calendly.com/reschedulings/00000000-0000-4000-8000-000000000005\n\nPowered by Calendly.com",
+  "elements": [
+   {
+    "tag": "invitation",
+    "provider": "calendly",
+    "cancel": "https://calendly.com/cancellations/00000000-0000-4000-8000-000000000005",
+    "reschedule": "https://calendly.com/reschedulings/00000000-0000-4000-8000-000000000005"
+   }
+  ],
+  "outside": "Hi Jo, the room is booked. ¦Powered by Calendly.com"
+ },
+ {
+  "name": "counterexample: a Calendly cancellation link alone",
+  "format": "text",
+  "source": "You can cancel here: https://calendly.com/cancellations/00000000-0000-4000-8000-000000000005",
+  "elements": [],
+  "outside": "You can cancel here: https://calendly.com/cancellations/00000000-0000-4000-8000-000000000005"
+ },
+ {
+  "name": "original: the time banner of Exchange",
+  "format": "text",
+  "source": "When: Mittwoch, 6. März 2019 10:00-11:00 (UTC+01:00) Amsterdam, Berlin, Bern, Rom, Stockholm, Wien.\nWhere: Raum 4\n\nNote: The GMT offset above does not reflect daylight saving time adjustments.\n\n*~*~*~*~*~*~*~*~*~*\n\nBitte bringt die Zahlen mit.",
+  "elements": [
+   {
+    "tag": "invitation",
+    "provider": "outlook",
+    "when": "Mittwoch, 6. März 2019 10:00-11:00 (UTC+01:00) Amsterdam, Berlin, Bern, Rom, Stockholm, Wien.",
+    "location": "Raum 4"
+   }
+  ],
+  "outside": "¦Bitte bringt die Zahlen mit."
+ },
+ {
+  "name": "counterexample: typed labels for time and place",
+  "format": "text",
+  "source": "When: tomorrow at 10\nWhere: my office\n\nBring the figures.",
+  "elements": [],
+  "outside": "When: tomorrow at 10 Where: my office Bring the figures."
+ },
+ {
+  "name": "original: a Gmail reaction",
+  "format": "html",
+  "source": "<div><p style=\"font-size:50px\">👍</p><p>Jo Muster reacted via <a href=\"https://www.google.com/gmail/about/?utm_source=gmail-in-product\">Gmail</a></p></div><div class=\"gmail_quote\"><div class=\"gmail_attr\">On Mon, Mar 1, 2027 at 9:12 AM Mara wrote:</div><blockquote class=\"gmail_quote\"><p>See you on Wednesday.</p></blockquote></div>",
+  "elements": [
+   {
+    "tag": "reaction",
+    "provider": "gmail",
+    "emoji": "👍",
+    "by": "Jo Muster"
+   }
+  ],
+  "outside": "¦On Mon, Mar 1, 2027 at 9:12 AM Mara wrote: See you on Wednesday."
+ },
+ {
+  "name": "invariant: a German Gmail reaction as plain text",
+  "format": "text",
+  "source": "❤️\n\nJo Muster hat über Gmail reagiert\n\nAm Mo., 1. März 2027 um 09:12 Uhr schrieb Mara Beispiel <mara@example.com>:\n\n> Bis Mittwoch.",
+  "elements": [
+   {
+    "tag": "reaction",
+    "provider": "gmail",
+    "emoji": "❤️",
+    "by": "Jo Muster"
+   }
+  ],
+  "outside": "¦Am Mo., 1. März 2027 um 09:12 Uhr schrieb Mara Beispiel <mara@example.com>: Bis Mittwoch."
+ },
+ {
+  "name": "counterexample: an emoji as the whole answer",
+  "format": "text",
+  "source": "👍",
+  "elements": [],
+  "outside": "👍"
+ },
+ {
+  "name": "counterexample: an emoji with further words",
+  "format": "text",
+  "source": "👍\n\nJo Muster reacted via Gmail\n\nThat was me, by the way.",
+  "elements": [],
+  "outside": "👍 Jo Muster reacted via Gmail That was me, by the way."
+ },
+ {
+  "name": "original: an Outlook reaction",
+  "format": "html",
+  "source": "<html><body><table><tr><td><img alt=\"like\" src=\"https://outlook-1.cdn.office.net/assets/reaction/like.png\" style=\"height:25px\"></td><td><span>Jo Muster</span> reacted to your message:</td></tr></table><hr>\n<div><b>From:</b> Mara Beispiel &lt;mara@example.com&gt;<br><b>Sent:</b> Monday, March 1, 2027 9:12:00 AM<br><b>To:</b> Jo Muster &lt;jo@example.com&gt;<br><b>Subject:</b> Quarterly planning</div><p>See you on Wednesday.</p></body></html>",
+  "elements": [
+   {
+    "tag": "reaction",
+    "provider": "outlook",
+    "emoji": "👍",
+    "by": "Jo Muster"
+   }
+  ],
+  "outside": "¦ From: Mara Beispiel <mara@example.com> Sent: Monday, March 1, 2027 9:12:00 AM To: Jo Muster <jo@example.com> Subject: Quarterly planning See you on Wednesday."
+ },
+ {
+  "name": "invariant: an Outlook reaction as plain text",
+  "format": "text",
+  "source": "[like]  Jo Muster reacted to your message:\n________________________________\nFrom: Mara Beispiel <mara@example.com>\nSent: Monday, March 1, 2027 9:12:00 AM\nTo: Jo Muster <jo@example.com>\nSubject: Quarterly planning\n\nSee you on Wednesday.",
+  "elements": [
+   {
+    "tag": "reaction",
+    "provider": "outlook",
+    "emoji": "👍",
+    "by": "Jo Muster"
+   }
+  ],
+  "outside": "¦________________________________ From: Mara Beispiel <mara@example.com> Sent: Monday, March 1, 2027 9:12:00 AM To: Jo Muster <jo@example.com> Subject: Quarterly planning See you on Wednesday."
+ },
+ {
+  "name": "counterexample: a person writes about a reaction",
+  "format": "text",
+  "source": "[like] Tom reacted to your message: he likes the plan.",
+  "elements": [],
+  "outside": "[like] Tom reacted to your message: he likes the plan."
+ },
+ {
+  "name": "original: the nested tables of a Webex invitation",
+  "format": "html",
+  "source": "<p>See the attached agenda.</p><table><tr><td><table><tr><td><b>Mara Beispiel is inviting you to a scheduled Webex meeting.</b></td></tr></table><table><tr><td>Occurs every day effective Wednesday, March 3, 2027 until Friday, March 5, 2027 from 10:00 AM to 11:00 AM, (UTC+01:00) Berlin</td></tr><tr><td>10:00 AM | (UTC+01:00) Berlin | 1 hr</td></tr></table><table><tr><td><a href=\"https://firma.webex.com/firma/j.php?MTID=m01\">Join meeting</a></td></tr></table><table><tr><td><b>More ways to join:</b></td></tr><tr><td><table><tr><td><b>Join from the meeting link</b></td></tr><tr><td><a href=\"https://firma.webex.com/firma/j.php?MTID=m01\">https://firma.webex.com/firma/j.php?MTID=m01</a></td></tr></table><table><tr><td><b>Join by meeting number</b></td></tr><tr><td>Meeting number (access code): 2300 000 0001</td></tr><tr><td>Meeting password: Synth3tic</td></tr></table><table><tr><td><b>Join by phone</b></td></tr><tr><td>+1-555-010-0104 United States Toll</td></tr><tr><td><a href=\"https://firma.webex.com/firma/globalcallin.php?MTID=m02\">Global call-in numbers</a></td></tr></table><table><tr><td>Need help? Go to <a href=\"https://help.webex.com\">https://help.webex.com</a></td></tr></table></td></tr></table></td></tr></table>",
+  "elements": [
+   {
+    "tag": "meeting",
+    "provider": "webex",
+    "url": "https://firma.webex.com/firma/j.php?MTID=m01",
+    "meetingId": "23000000001",
+    "passcode": "Synth3tic",
+    "phone": "+1-555-010-0104"
+   }
+  ],
+  "outside": "See the attached agenda. ¦"
+ },
+ {
+  "name": "invariant: a table keeps the short heading above the Webex address",
+  "format": "html",
+  "source": "<table><tr><td>Reach us online</td></tr><tr><td><a href=\"https://firma.webex.com/firma/j.php?MTID=m01\">Join</a></td></tr><tr><td>Meeting number: 2300 000 0001</td></tr><tr><td>Password: Synth3tic</td></tr></table>",
+  "elements": [
+   {
+    "tag": "meeting",
+    "provider": "webex",
+    "url": "https://firma.webex.com/firma/j.php?MTID=m01",
+    "meetingId": "23000000001",
+    "passcode": "Synth3tic"
+   }
+  ],
+  "outside": "¦"
+ },
+ {
+  "name": "counterexample: a table with a long authored row above the address is not divided",
+  "format": "html",
+  "source": "<table><tr><td>Please read the notes of the last review before we meet, since we will decide about the new pumps and their delivery dates.</td></tr><tr><td><a href=\"https://firma.webex.com/firma/j.php?MTID=m01\">Join</a></td></tr><tr><td>Meeting number: 2300 000 0001</td></tr><tr><td>Password: Synth3tic</td></tr></table>",
+  "elements": [],
+  "outside": "Please read the notes of the last review before we meet, since we will decide about the new pumps and their delivery dates. Join Meeting number: 2300 000 0001 Password: Synth3tic"
+ },
+ {
+  "name": "original: Teams rows with label and value on lines of their own",
+  "format": "text",
+  "source": "Dear all,\n\n________________________________________________________________________________\n\nMicrosoft Teams meeting\n\nJoin:\nhttps://teams.microsoft.com/meet/20000000000001?p=SyntheticToken01\n\nMeeting ID:\n200 000 000 000 01\n\nPasscode:\nAb1Cd2Ef\n\nNeed\nhelp? |\nSystem reference\n\nDial in by phone\n+1 555-010-0100,,,,100200300#\nUnited States, Springfield\nPhone conference ID:\n100 200 300#\n\n________________________________________________________________________________\n\nBring the figures.",
+  "elements": [
+   {
+    "tag": "meeting",
+    "provider": "microsoft-teams",
+    "url": "https://teams.microsoft.com/meet/20000000000001?p=SyntheticToken01",
+    "meetingId": "20000000000001",
+    "passcode": "Ab1Cd2Ef",
+    "phone": "+1 555-010-0100",
+    "phonePin": "100200300"
+   }
+  ],
+  "outside": "Dear all, ¦Bring the figures."
+ },
+ {
+  "name": "invariant: label and value in separate cells",
+  "format": "html",
+  "source": "<table><tr><td>Join:</td><td><a href=\"https://teams.microsoft.com/meet/20000000000001?p=SyntheticToken01\">Teams</a></td></tr><tr><td>Besprechungs-ID:</td><td>200 000 000 000 01</td></tr><tr><td>Kennung:</td><td>Ab1Cd2Ef</td></tr></table>",
+  "elements": [
+   {
+    "tag": "meeting",
+    "provider": "microsoft-teams",
+    "url": "https://teams.microsoft.com/meet/20000000000001?p=SyntheticToken01",
+    "meetingId": "20000000000001",
+    "passcode": "Ab1Cd2Ef"
+   }
+  ],
+  "outside": "¦"
+ },
+ {
+  "name": "counterexample: another number below the label is not the meeting",
+  "format": "text",
+  "source": "Join:\nhttps://teams.microsoft.com/meet/20000000000001?p=SyntheticToken01\nOrder number:\n4711 0815",
+  "elements": [],
+  "outside": "Join: https://teams.microsoft.com/meet/20000000000001?p=SyntheticToken01 Order number: 4711 0815"
+ },
+ {
+  "name": "original: a framed Teams block with nothing but its address",
+  "format": "html",
+  "source": "<p>Passt euch 12 Uhr?</p><div>________________________________________________________________________________</div><div><div>Microsoft Teams-Besprechung</div><div>Nehmen Sie an der Besprechung teil</div><a href=\"https://teams.microsoft.com/l/meetup-join/19%3ameeting_U1lOVEhFVElD%40thread.v2/0?context=%7b%7d\">Klicken Sie hier, um an der Besprechung teilzunehmen</a></div><div>________________________________________________________________________________</div><p>Mara</p>",
+  "elements": [
+   {
+    "tag": "meeting",
+    "provider": "microsoft-teams",
+    "url": "https://teams.microsoft.com/l/meetup-join/19%3ameeting_U1lOVEhFVElD%40thread.v2/0?context=%7b%7d"
+   }
+  ],
+  "outside": "Passt euch 12 Uhr? ¦Mara"
+ },
+ {
+  "name": "counterexample: rules around an author's link name no service",
+  "format": "html",
+  "source": "<div>________________________________________________________________________________</div><p>Der Link von gestern: <a href=\"https://teams.microsoft.com/l/meetup-join/19%3ameeting_U1lOVEhFVElD%40thread.v2/0?context=%7b%7d\">hier</a></p><div>________________________________________________________________________________</div>",
+  "elements": [],
+  "outside": "________________________________________________________________________________ Der Link von gestern: hier ________________________________________________________________________________"
+ }
+]

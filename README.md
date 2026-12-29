@@ -19,8 +19,7 @@ npm install mail-body-structure
 ## Check links
 
 ```ts
-import { inspectMailLink } from "mail-body-structure";
-import { parseMailBody } from "mail-body-structure/body";
+import { inspectMailLink, parseMailBody } from "mail-body-structure";
 
 inspectMailLink("shop.example", "https://other.example/");
 // { reason: "host-mismatch", displayedHost: "shop.example", targetHost: "other.example" }
@@ -51,7 +50,7 @@ const newText = children
 
 ## Quote a message
 
-Use the `/body` entry point to parse a message, select the text to quote and render a reply. The parser runs in a single zero-dependency WebAssembly module compiled from Blood (`mail-body-structure/mail.wasm`), loaded automatically for Cloudflare Workers (`workerd`), Node.js, and browsers.
+Parse a message, select the text to quote and render a reply. Every function comes from `mail-body-structure`. The parser runs in a single zero-dependency WebAssembly module compiled from Blood (`mail-body-structure/mail.wasm`), loaded automatically for Cloudflare Workers (`workerd`), Node.js, and browsers.
 
 | Function | Purpose |
 | --- | --- |
@@ -64,7 +63,7 @@ import {
   parseMailBody,
   quoteMailBody,
   renderMailBody,
-} from "mail-body-structure/body";
+} from "mail-body-structure";
 
 const mail = parseMailBody("Approved.\n-- \nHarbor desk", { format: "text" });
 const quote = quoteMailBody(mail);
@@ -186,8 +185,11 @@ Message text stays bare. History becomes a `history` block and a signature a `si
 HTML marks history, forwards and signatures independently of language. If you store text instead of HTML, store that evidence with it:
 
 ```ts
-import { alignMailStructure, parseEmailBody } from "mail-body-structure";
-import { htmlMailStructure } from "mail-body-structure/html";
+import {
+  alignMailStructure,
+  htmlMailStructure,
+  parseEmailBody,
+} from "mail-body-structure";
 
 const { text, structure } = htmlMailStructure(html, { subject });
 // Store `text` and `structure`, or transfer it to the text you store:
@@ -237,21 +239,54 @@ Text that only looks like a directive is escaped when it is written, and directi
 const components = {
   img: ({ attributes }, { renderDefault }) =>
     renderDefault({ ...attributes, src: attachmentUrl(attributes?.src) }),
-  invoice: ({ attributes }, { renderChildren }) =>
-    `<section data-invoice="${escapeHtml(attributes?.id)}">${renderChildren()}</section>`,
+  meeting: ({ attributes }) =>
+    `<a class="button" href="${escapeHtml(attributes?.url)}">Join</a>`,
   signature: (_element, { renderChildren }) =>
     `<details><summary>Signature</summary>${renderChildren()}</details>`,
 };
 
-const body = 'Due on Friday.\n\n:::invoice{id="4"}\nPump, 2 pieces\n:::';
-
-renderMailBody(parseMailBody(body, { format: "mail-markdown" }), {
+renderMailBody(parseMailBody(html, { format: "html" }), {
   renderElement: (element, context) =>
     components[element.tag]?.(element, context),
 });
 ```
 
-`renderDefault(attributes)` writes the element with other attributes and checks them like its own, so an unsafe address is still left out. A block of your own, such as `:::invoice`, becomes an element with that name. Without a component its content is shown. Everything a component returns is written as is: escape values that come from a mail.
+`renderDefault(attributes)` writes the element with other attributes and checks them like its own, so an unsafe address is still left out. Everything a component returns is written as is: escape values that come from a mail.
+
+Your application can also write blocks of its own into `mail-markdown`. The parser never creates them from a mail, it only hands them back. [Own blocks](docs/reference.md#mail-markdown)
+
+## Invitations, meetings and reactions
+
+Join details, calendar invitations, answers to them and reactions become elements with their facts as attributes. Without a component every row of the mail stays visible.
+
+```ts
+const body = parseMailBody(
+  `See you then.
+
+Join Zoom Meeting
+https://example.zoom.us/j/80000000001
+Meeting ID: 800 0000 0001
+Passcode: 123456`,
+  { format: "text" }
+);
+
+renderMailBody(body, {
+  renderElement: ({ attributes, tag }) =>
+    tag === "meeting"
+      ? `<a class="button" href="${escapeHtml(attributes?.url)}">Join</a>`
+      : undefined,
+});
+// <p>See you then.</p><a class="button" href="https://example.zoom.us/j/80000000001">Join</a>
+```
+
+| Element | From |
+| --- | --- |
+| `meeting` | Microsoft Teams, Google Meet, Zoom, Webex, GoTo, Amazon Chime, RingCentral |
+| `invitation` | Google Calendar, iCloud, Nextcloud, Calendly, the time banner of Exchange |
+| `rsvp` | Answers to Google Calendar invitations |
+| `reaction` | Gmail and Outlook |
+
+The addresses in `accept`, `decline` and `tentative` can answer for the recipient as soon as someone opens them. Do not prefetch or log them. [All attributes, evidence and limits](docs/reference.md#invitations-meetings-and-reactions)
 
 ## Email client features
 

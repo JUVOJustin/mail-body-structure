@@ -1,5 +1,13 @@
 namespace mail
 
+priv const INVITATIONACCEPTED_WORDS: str = "|a accepté cet événement|a accepté cette invitation|ha aceptado esta invitación|ha aceptado este evento|has accepted this event|has accepted this invitation|hat diese einladung angenommen|heeft deze afspraak geaccepteerd|"
+priv const INVITATIONCANCELLED_WORDS: str = "|dieser termin wurde abgesagt|this event has been canceled|this event has been canceled and removed from your calendar|this event has been cancelled|this event has been cancelled and removed from your calendar|"
+priv const INVITATIONDECLINED_WORDS: str = "|has declined this event|has declined this invitation|hat diese einladung abgelehnt|"
+priv const INVITATIONRECEIVED_WORDS: str = "|you have been invited to the following event|"
+priv const INVITATIONTENTATIVE_WORDS: str = "|has replied \"maybe\" to this invitation|has replied “maybe” to this invitation|has tentatively accepted this invitation|hat diese einladung vorläufig angenommen|"
+priv const INVITATIONUPDATED_WORDS: str = "|this event has been changed|this event has been updated|"
+priv const MESSAGEREACTION_WORDS: str = "|a réagi à votre message|hat über gmail reagiert|reacted to your message|reacted via gmail|"
+priv const PASSCODELABEL_WORDS: str = "|code secret|contraseña|código de acceso|kenncode|kennung|kennwort|mot de passe|passcode|password|passwort|"
 priv const LAYOUTPARTICLES_WORDS: str = "|&|af|and|av|da|de|del|della|den|der|di|dos|du|e|et|la|le|ten|ter|und|van|von|y|zu|zur|"
 priv const LAYOUTPROFILES_WORDS: str = "|bsky|facebook|github|instagram|linkedin|mastodon|threads|tiktok|twitter|x|xing|youtube|"
 priv const LAYOUTFORMS_WORDS: str = "|a.s.|b.v.|d.o.o.|e.k.|e.v.|g.m.b.h.|k.k.|l.l.c.|l.l.p.|n.v.|o.o.o.|p.l.c.|pty.ltd.|pvt.ltd.|s.a.|s.a.r.l.|s.a.s.|s.c.a.r.l.|s.k.a.|s.l.|s.l.l.|s.l.u.|s.n.c.|s.p.a.|s.r.l.|s.r.o.|s.à.r.l.|s.àr.l.|sp.j.|sp.k.|sp.p.|sp.zo.o.|v.o.f.|v.o.s.|"

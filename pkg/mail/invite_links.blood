@@ -1,0 +1,259 @@
+namespace mail
+
+// What a link in an invitation does. Host and path decide, never the label,
+// so the same rules hold for every language of the client.
+priv const JOINS: u32 = 1
+priv const HELPS: u32 = 2
+priv const ANSWERS: u32 = 3
+priv const SHOWS: u32 = 4
+priv const CALENDAR_HOME: u32 = 5
+priv const GMAIL_HOME: u32 = 6
+
+priv struct EventLink {
+    kind: u32 = 0
+    provider: str = ""
+    key: str = ""
+    act: str = ""
+    href: str = ""
+    node: u64 = 0
+    row: u64 = 0
+}
+
+priv struct SplitAddress {
+    host: str = ""
+    path: str = ""
+    rest: str = ""
+}
+
+priv fn split_address(href: str) -> Option<SplitAddress> {
+    let head = std.text.ascii_lower_str(sub_str(href, 0, href.floor_char_boundary(std.num.min(8, href.len()))).to_owned())
+    let from: u64 = if starts_bytes(head, "https://") { 8 } else if starts_bytes(head, "http://") { 7 } else { return .None }
+    let at = from
+    while at < href.len() && href.byte(at) != '/' && href.byte(at) != '?' && href.byte(at) != '#' { at += 1 }
+    let end = at
+    while end < href.len() && href.byte(end) != '?' && href.byte(end) != '#' { end += 1 }
+    let host = std.text.ascii_lower_str(sub_str(href, from, at).to_owned())
+    let port = find_byte(host, ':') ?? host.len()
+    .Some(SplitAddress { host: sub_str(host, 0, port).to_owned(), path: sub_str(href, at, end).to_owned(), rest: from_str(href, end).to_owned() })
+}
+
+// A value of the query or of a fragment written like one.
+priv fn address_value(rest: str, name: str) -> str {
+    let at: u64 = 0
+    while at < rest.len() {
+        let end = at+1
+        while end < rest.len() && rest.byte(end) != '&' && rest.byte(end) != '#' && rest.byte(end) != '?' { end += 1 }
+        let part = sub_str(rest, at+1, end)
+        if part.len() > name.len() && part.byte(name.len()) == '=' && starts_bytes(part, name) {
+            return from_str(part, name.len()+1).to_owned()
+        }
+        at = end
+    }
+    ""
+}
+
+// The path segment behind `prefix`, if it consists of `min` to `max` digits.
+priv fn number_segment(path: str, prefix: str, min: u64, max: u64) -> str {
+    if !starts_bytes(path, prefix) { return "" }
+    let end = prefix.len()
+    while end < path.len() && std.text.is_ascii_digit(path.byte(end)) { end += 1 }
+    let size = end-prefix.len()
+    if size < min || size > max || (end < path.len() && path.byte(end) != '/') { return "" }
+    sub_str(path, prefix.len(), end).to_owned()
+}
+
+priv fn named_segment(path: str, prefix: str) -> str {
+    if !starts_bytes(path, prefix) { return "" }
+    let end = path.find_from("/", prefix.len()) ?? path.len()
+    sub_str(path, prefix.len(), end).to_owned()
+}
+
+priv fn site(host: str, domain: str) -> bool {
+    eq_bytes(host, domain) || (host.len() > domain.len() && ends_bytes(host, domain) && host.byte(host.len()-domain.len()-1) == '.')
+}
+
+priv fn teams_host(host: str) -> bool {
+    match host {
+        "teams.microsoft.com" | "teams.live.com" | "teams.cloud.microsoft" |
+        "gov.teams.microsoft.us" | "dod.teams.microsoft.us" => true
+        _ => false
+    }
+}
+
+priv fn zoom_host(host: str) -> bool {
+    site(host, "zoom.us") || site(host, "zoom.com") || site(host, "zoomgov.com") || site(host, "zoom.com.cn") || site(host, "zoom-x.de")
+}
+
+priv fn meet_code(path: str) -> str {
+    let code = named_segment(path, "/")
+    if code.len() != 12 || code.byte(3) != '-' || code.byte(8) != '-' { return "" }
+    for i in 0..12 { if i != 3 && i != 8 && !std.text.is_ascii_alpha(code.byte(i)) { return "" } }
+    std.text.ascii_lower_str(code)
+}
+
+priv fn event_link_of(kind: u32, provider: str, key: str, act: str) -> EventLink {
+    EventLink { kind, provider: provider.clone(), key: key.clone(), act: act.clone() }
+}
+
+priv fn meeting_link(a: SplitAddress) -> EventLink {
+    let path = std.text.ascii_lower_str(a.path)
+    if teams_host(a.host) {
+        let id = number_segment(path, "/meet/", 9, 18)
+        if !id.is_empty() || starts_bytes(path, "/l/meetup-join/") { return event_link_of(JOINS, "microsoft-teams", id, "") }
+        if starts_bytes(path, "/meetingoptions") { return event_link_of(HELPS, "microsoft-teams", "", "") }
+    }
+    if (eq_bytes(a.host, "aka.ms") && eq_bytes(path, "/jointeamsmeeting")) || starts_bytes(a.host, "dialin.teams.") ||
+        (site(a.host, "lync.com") && starts_bytes(path, "/pstnconferencing")) { return event_link_of(HELPS, "microsoft-teams", "", "") }
+    if eq_bytes(a.host, "meet.google.com") {
+        let code = meet_code(path)
+        if !code.is_empty() || starts_bytes(path, "/lookup/") { return event_link_of(JOINS, "google-meet", code, "") }
+    }
+    if eq_bytes(a.host, "tel.meet") || (eq_bytes(a.host, "support.google.com") && starts_bytes(path, "/a/users/answer/9282720")) {
+        return event_link_of(HELPS, "google-meet", "", "")
+    }
+    if zoom_host(a.host) {
+        for prefix in ["/j/", "/w/"] {
+            let id = number_segment(path, prefix, 9, 11)
+            if !id.is_empty() { return event_link_of(JOINS, "zoom", id, "") }
+        }
+        if starts_bytes(path, "/my/") { return event_link_of(JOINS, "zoom", "", "") }
+        if starts_bytes(path, "/u/") { return event_link_of(HELPS, "zoom", "", "") }
+    }
+    if site(a.host, "webex.com") {
+        if ends_bytes(path, "/j.php") || starts_bytes(path, "/meet/") { return event_link_of(JOINS, "webex", "", "") }
+        if ends_bytes(path, "/globalcallin.php") || eq_bytes(a.host, "help.webex.com") { return event_link_of(HELPS, "webex", "", "") }
+    }
+    if eq_bytes(a.host, "meet.goto.com") {
+        let id = number_segment(path, "/", 9, 9)
+        if !id.is_empty() { return event_link_of(JOINS, "goto", id, "") }
+        if starts_bytes(path, "/install") { return event_link_of(HELPS, "goto", "", "") }
+    }
+    if site(a.host, "gotomeeting.com") {
+        let id = number_segment(path, "/join/", 9, 9)
+        if !id.is_empty() { return event_link_of(JOINS, "goto", id, "") }
+    }
+    if eq_bytes(a.host, "gotomeet.me") && path.len() > 1 { return event_link_of(JOINS, "goto", "", "") }
+    if eq_bytes(a.host, "chime.aws") {
+        let id = number_segment(path, "/", 10, 10)
+        if !id.is_empty() { return event_link_of(JOINS, "chime", id, "") }
+        if starts_bytes(path, "/dialinnumbers") { return event_link_of(HELPS, "chime", "", "") }
+    }
+    if eq_bytes(a.host, "v.ringcentral.com") {
+        let id = number_segment(path, "/join/", 9, 15)
+        if !id.is_empty() { return event_link_of(JOINS, "ringcentral", id, "") }
+        if starts_bytes(path, "/teleconference") { return event_link_of(HELPS, "ringcentral", "", "") }
+    }
+    EventLink {}
+}
+
+priv fn calendar_link(a: SplitAddress) -> EventLink {
+    let google = eq_bytes(a.host, "calendar.google.com")
+    if (google || eq_bytes(a.host, "www.google.com")) && starts_bytes(a.path, "/calendar") {
+        let key = address_value(a.rest, "eid")
+        if !key.is_empty() && ends_bytes(a.path, "/event") {
+            let action = address_value(a.rest, "action")
+            if eq_bytes(action, "VIEW") { return event_link_of(SHOWS, "google", key, "") }
+            if !eq_bytes(action, "RESPOND") { return EventLink {} }
+            let act = match address_value(a.rest, "rst") { "1" => "accept", "2" => "decline", "3" => "tentative", _ => "" }
+            return if act.is_empty() { EventLink {} } else { event_link_of(ANSWERS, "google", key, act) }
+        }
+        if a.rest.is_empty() && (eq_bytes(a.path, "/calendar") || eq_bytes(a.path, "/calendar/")) { return event_link_of(CALENDAR_HOME, "google", "", "") }
+    }
+    if eq_bytes(a.host, "support.google.com") && starts_bytes(a.path, "/calendar/answer/37135") { return event_link_of(CALENDAR_HOME, "google", "", "") }
+    if eq_bytes(a.host, "www.google.com") && starts_bytes(a.path, "/gmail/about") { return event_link_of(GMAIL_HOME, "gmail", "", "") }
+    if site(a.host, "icloud.com") && starts_bytes(a.path, "/calendar/event") {
+        let key = address_value(a.rest, "t")
+        let act = address_value(a.rest, "reply")
+        if !key.is_empty() && (eq_bytes(act, "accept") || eq_bytes(act, "decline") || eq_bytes(act, "tentative")) {
+            return event_link_of(ANSWERS, "icloud", key, act)
+        }
+    }
+    if (try a.path.find("/apps/dav/invitation/")) is .Ok(at) {
+        let tail = from_str(a.path, at+21)
+        for act in ["accept", "decline"] {
+            let key = named_segment(tail, "${act}/")
+            if key.len() >= 8 { return event_link_of(ANSWERS, "nextcloud", key, act) }
+        }
+        let key = named_segment(tail, "moreOptions/")
+        if key.len() >= 8 { return event_link_of(SHOWS, "nextcloud", key, "") }
+    }
+    if eq_bytes(a.host, "calendly.com") {
+        let key = named_segment(a.path, "/cancellations/")
+        if key.len() >= 16 { return event_link_of(ANSWERS, "calendly", key, "cancel") }
+        key = named_segment(a.path, "/reschedulings/")
+        if key.len() >= 16 { return event_link_of(ANSWERS, "calendly", key, "reschedule") }
+    }
+    EventLink {}
+}
+
+// Mail gateways and Gmail put their own address in front of the real one.
+priv fn unwrap_address(href: str) -> str {
+    let a = split_address(href) ?? return href.clone()
+    let key = if site(a.host, "safelinks.protection.outlook.com") { "url" }
+        else if eq_bytes(a.host, "www.google.com") && eq_bytes(a.path, "/url") { "q" }
+        else { return href.clone() }
+    let wrapped = address_value(a.rest, key)
+    let target = ""
+    std.url.decode_component(wrapped, mut target) ?? return href.clone()
+    if split_address(target) is .None || safe_link(target).is_empty() { return href.clone() }
+    target
+}
+
+// The host alone rules out nearly every link before anything is copied.
+priv fn event_host(attributes: str) -> bool {
+    if !starts_bytes(attributes, "{\"href\":\"http") { return false }
+    let from = attributes.find_from("://", 9) ?? return false
+    let end = from+3
+    while end < attributes.len() && attributes.byte(end) != '/' && attributes.byte(end) != '"' && attributes.byte(end) != '?' { end += 1 }
+    let host = std.text.ascii_lower_str(sub_str(attributes, from+3, end).to_owned())
+    for name in ["microsoft", "teams.live.com", "aka.ms", "lync.com", "google.com", "tel.meet", "zoom", "webex.com", "goto",
+        "chime.aws", "ringcentral.com", "icloud.com", "calendly.com", "safelinks.protection.outlook.com"] {
+        if has_bytes(host, name) { return true }
+    }
+    has_bytes(attributes, "/apps/dav/invitation/")
+}
+
+priv fn event_link(attributes: str) -> Option<EventLink> {
+    if !event_host(attributes) { return .None }
+    let href = unwrap_address(std.json.Cursor.new(attributes).str_or("href", "") ?? "")
+    let a = split_address(href) ?? return .None
+    let link = meeting_link(a)
+    if link.kind == 0 { link = calendar_link(a) }
+    if link.kind == 0 { return .None }
+    link.href = href
+    .Some(link)
+}
+
+priv fn link_text_of(href: str) -> str {
+    let a = std.bytes.Bytes.new()
+    html_field(mut a, "href", href, false)
+    let link = event_link("{${a.to_str() ?? ""}}") ?? return ""
+    "${link.kind} ${link.provider} ${link.key} ${link.act}"
+}
+
+test "original join addresses name provider and number" {
+    assert link_text_of("https://teams.microsoft.com/meet/20000000000001?p=x") == "1 microsoft-teams 20000000000001 "
+    assert link_text_of("https://teams.microsoft.com/l/meetup-join/19%3ameeting_x%40thread.v2/0?context=%7b%7d") == "1 microsoft-teams  "
+    assert link_text_of("https://us02web.zoom.us/j/80000000001?pwd=x.1") == "1 zoom 80000000001 "
+    assert link_text_of("https://meet.google.com/abc-defg-hij?hs=224") == "1 google-meet abc-defg-hij "
+    assert link_text_of("https://firma.webex.com/firma/j.php?MTID=m01") == "1 webex  "
+    assert link_text_of("https://calendar.google.com/calendar/event?action=RESPOND&eid=E1&rst=3&tok=T") == "3 google E1 tentative"
+    assert link_text_of("https://www.icloud.com/calendar/event/#t=T1&p=p00&reply=decline") == "3 icloud T1 decline"
+}
+
+test "invariant wrapped, regional and older addresses mean the same" {
+    assert link_text_of("https://eur01.safelinks.protection.outlook.com/?url=https%3A%2F%2Ffirma.zoom.us%2Fj%2F80000000001%3Fpwd%3Dx&data=1") == "1 zoom 80000000001 "
+    assert link_text_of("https://www.google.com/url?q=https://meet.google.com/abc-defg-hij&sa=D") == "1 google-meet abc-defg-hij "
+    assert link_text_of("https://www.google.com/calendar/event?action=RESPOND&eid=E1&rst=1") == "3 google E1 accept"
+    assert link_text_of("https://www.icloud.com/calendar/eventreply/en-us/?t=T1&p=p00#reply=accept") == "3 icloud T1 accept"
+    assert link_text_of("https://cloud.example.com/index.php/apps/dav/invitation/accept/SYNTHTOKEN") == "3 nextcloud SYNTHTOKEN accept"
+}
+
+test "counterexample help pages, booking pages and look-alike hosts join nothing" {
+    assert link_text_of("https://aka.ms/JoinTeamsMeeting?omkt=de-DE") == "2 microsoft-teams  "
+    assert link_text_of("https://us02web.zoom.us/u/kSynthetic1") == "2 zoom  "
+    for href in ["https://zoom.us/help", "https://zoom.us.example.com/j/80000000001", "https://meet.google.com/", "https://calendly.com/mara/30min",
+        "https://notzoom.us/j/80000000001", "https://calendar.google.com/calendar/event?eid=E1", "https://teams.microsoft.com/", "https://webex.com/pricing"] {
+        assert link_text_of(href) == ""
+    }
+}

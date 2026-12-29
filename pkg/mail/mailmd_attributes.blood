@@ -7,6 +7,7 @@ priv fn typed_attributes(tag: str, a: DirectiveAttributes) -> str {
     if eq_bytes(tag, "lines") || eq_bytes(tag, "text") { return "" }
     let out = std.bytes.Bytes.new()
     for i in 0..a.keys.len() {
+        if event_tag(tag) && event_address(a.keys[i]) && safe_link(a.values[i]).is_empty() { continue }
         if !body_tag(tag) { html_field(mut out, a.keys[i], a.values[i], false); continue }
         let key = if eq_bytes(tag, "signature") && eq_bytes(a.keys[i], "evidence") { "signatureEvidence" } else { a.keys[i].clone() }
         let value = known_attribute(tag, key, a.values[i])

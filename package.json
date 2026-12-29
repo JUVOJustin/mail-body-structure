@@ -1,6 +1,6 @@
 {
   "name": "mail-body-structure",
-  "version": "0.17.0",
+  "version": "0.18.0",
   "description": "Parse, quote and render email bodies as HTML, plain text and extensible Markdown, with source-addressable mail sections.",
   "license": "MIT",
   "repository": {
@@ -27,18 +27,6 @@
     ".": {
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
-    },
-    "./mentions": {
-      "types": "./dist/mentions.d.ts",
-      "import": "./dist/mentions.js"
-    },
-    "./html": {
-      "types": "./dist/html.d.ts",
-      "import": "./dist/html.js"
-    },
-    "./body": {
-      "types": "./dist/body.d.ts",
-      "import": "./dist/body.js"
     },
     "./mail.wasm": {
       "types": "./dist/mail.wasm.d.ts",

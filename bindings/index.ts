@@ -41,6 +41,40 @@ export type {
   ThreadMessage,
 } from "./types.ts";
 
+export { parseMailBody, quoteMailBody, renderMailBody } from "./body.ts";
+
+export type {
+  BodyAttributeValue,
+  BodyAttributes,
+  BodyElement,
+  BodyNode,
+  BodyTag,
+  ElementRenderer,
+  MailBodyDocument,
+  MailBodyFormat,
+  MailBodyOptions,
+  QuoteOptions,
+  RenderElementContext,
+  RenderMailOptions,
+} from "./types.ts";
+
+export {
+  htmlMailBody,
+  htmlMailStructure,
+  htmlMailText,
+  htmlToText,
+  isSignatureElement,
+  isTrailingSignature,
+  parseHtmlEmailBody,
+  plainMailText,
+} from "./html.ts";
+
+export type { HtmlStructureOptions } from "./types.ts";
+
+export { mentionFromLink, mentionsInText } from "./mentions.ts";
+
+export type { MailMention, MentionTarget } from "./types.ts";
+
 interface CallbackPrompt {
   request?:
     | "canSplit"

@@ -1,0 +1,122 @@
+namespace mail_tests
+
+priv struct Seen {
+    elements: Vec<str> = []
+    outside: str = ""
+}
+
+priv fn own_element(tag: str) -> bool { tag == "meeting" || tag == "invitation" || tag == "rsvp" || tag == "reaction" }
+
+// The attributes in the order of the document, one `name=value` per line.
+priv fn element_fields(move c: std.json.Cursor) -> str {
+    let result = ""
+    while (c.next_field() ?? .None) is .Some(field) {
+        result.push("${field.key_str() ?? ""}=${field.value.as_str() ?? ""}\n")
+    }
+    result
+}
+
+priv fn look(move node: std.json.Cursor, mut seen: Seen) {
+    let .Some(children) = (node.get_field("children") ?? .None) else { return }
+    while (children.next_elem() ?? .None) is .Some(child) {
+        if (child.str_or("type", "") ?? "") == "text" { seen.outside.push(child.str_or("value", "") ?? ""); continue }
+        let tag = child.str_or("tag", "") ?? ""
+        if own_element(tag) {
+            let fields = "tag=$tag\n"
+            if (child.get_field("attributes") ?? .None) is .Some(a) { fields.push(element_fields(a)) }
+            seen.elements.push(fields)
+            seen.outside.push("¦")
+            continue
+        }
+        if tag == "br" || tag == "hr" { seen.outside.push(" ") }
+        look(child, mut seen)
+        if tag != "a" && tag != "em" && tag != "strong" { seen.outside.push(" ") }
+    }
+}
+
+priv fn seen_in(tree: str) -> Seen {
+    let seen = Seen {}
+    look(std.json.Cursor.new(tree), mut seen)
+    let words = ""
+    for part in seen.outside.replace("\n", " ").replace("\u{a0}", " ").split(" ") {
+        if part.is_empty() { continue }
+        if !words.is_empty() { words.push(" ") }
+        words.push(part)
+    }
+    seen.outside = words
+    seen
+}
+
+test "invitation fixtures name the element, its facts and the text around it" {
+    provide { std.sys.Host } {
+        let arr = std.json.Cursor.new(read_repo_file("test/fixtures/invitations.json"))
+        let count: u64 = 0
+        while (arr.next_elem() ?? .None) is .Some(item) {
+            count += 1
+            let name = item.str_or("name", "") ?? ""
+            let source = item.str_or("source", "") ?? ""
+            let format = item.str_or("format", "") ?? ""
+            let tree = call_mail(14, source, body_options(format))
+            let seen = seen_in(tree)
+            let expected: Vec<str> = []
+            if (item.get_field("elements") ?? .None) is .Some(list) {
+                let c = list
+                while (c.next_elem() ?? .None) is .Some(e) { expected.push(element_fields(e)) }
+            }
+            if seen.elements.len() != expected.len() { dbg("$name: ${seen.elements.len()} elements"); assert false }
+            for i in 0..expected.len() {
+                if seen.elements[i] != expected[i] { dbg("$name\n expected: ${expected[i]}\n got: ${seen.elements[i]}"); assert false }
+            }
+            let outside = item.str_or("outside", "") ?? ""
+            if seen.outside != outside { dbg("$name\n expected: $outside\n got: ${seen.outside}"); assert false }
+            let problem = round_trip_problem(tree)
+            if !problem.is_empty() { dbg("$name$problem"); assert false }
+            // Every typed line is still there, inside or outside the element.
+            if format != "text" { continue }
+            let shown = body_render(tree, "text")
+            for line in source.split("\n") {
+                let words = line.trim()
+                if words.starts_with(">") || words.is_empty() { continue }
+                if !shown.contains(words) { dbg("$name lost: $words"); assert false }
+            }
+        }
+        assert count >= 64
+    }
+}
+
+test "original: two meetings in one conversation keep their own facts" {
+    let block = "Join Zoom Meeting\nhttps://firma.zoom.us/j/8000000000"
+    let tree = call_mail(14, "${block}1\nMeeting ID: 800 0000 0001\n\nor\n\n${block}2\nMeeting ID: 800 0000 0002", body_options("text"))
+    let seen = seen_in(tree)
+    assert seen.elements.len() == 2 && seen.outside == "¦or ¦"
+    assert seen.elements[0].contains("meetingId=80000000001") && seen.elements[1].contains("meetingId=80000000002")
+}
+
+test "invariant: a meeting that shares a list or a table takes the whole container" {
+    let rows = "<li>Join <a href='https://firma.zoom.us/j/80000000001'>here</a></li><li>Meeting ID: 800 0000 0001</li>"
+    assert seen_in(call_mail(14, "<p>Hi</p><ul>${rows}</ul>", body_options("html"))).outside == "Hi ¦"
+}
+
+test "counterexample: a list with other entries is not divided" {
+    let rows = "<li>Join <a href='https://firma.zoom.us/j/80000000001'>here</a></li><li>Meeting ID: 800 0000 0001</li>"
+    let seen = seen_in(call_mail(14, "<ul>${rows}<li>Bring the figures and the long list of questions that we collected during the last review of the pumps.</li></ul>", body_options("html")))
+    assert seen.elements.is_empty() && seen.outside.contains("Bring the figures")
+}
+
+test "original: stored invitations keep safe addresses" {
+    let tree = call_mail(14, "::invitation[Yes]{provider=\"google\" accept=\"https://calendar.google.com/x\"}", body_options("mail-markdown"))
+    assert tree.contains("\"accept\":\"https://calendar.google.com/x\"")
+}
+
+test "counterexample: a stored invitation opens no script" {
+    let tree = call_mail(14, "::invitation[Yes]{provider=\"google\" accept=\"javascript:alert(1)\" title=\"T\"}", body_options("mail-markdown"))
+    assert !tree.contains("javascript") && tree.contains("\"title\":\"T\"")
+}
+
+test "many invitations take linear time" {
+    let one = "<p>Join <a href='https://firma.zoom.us/j/80000000001'>here</a></p><p>Meeting ID: 800 0000 0001</p><p>Next one with enough words to end the block, as a person would write it in a longer mail about several different things.</p>"
+    let many = ""
+    for _ in 0..2000 { many.push(one) }
+    let seen = seen_in(call_mail(14, many, body_options("html")))
+    assert seen.elements.len() == 2000
+}

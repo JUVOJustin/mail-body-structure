@@ -1,0 +1,87 @@
+namespace mail
+
+// Invitations, meetings, answers and reactions become elements of their own.
+// Their rows stay inside as ordinary content, so nothing a sender wrote is
+// lost if an application does not know the element.
+
+// Most messages have none of the marks. They keep their tree untouched.
+priv fn may_invite(nodes: [RenderNode]) -> bool {
+    let first = true
+    for n in nodes {
+        if n.text {
+            if has_bytes(n.value, "*~*~*~*~*~") { return true }
+            if first {
+                let text = trim_s(n.value)
+                if text.is_empty() { continue }
+                first = false
+                if starts_byte(text, '[') || emoji_only(text) { return true }
+            }
+        } else if eq_bytes(n.tag, "a") { if event_host(n.attributes) { return true } }
+        else if eq_bytes(n.tag, "img") && has_bytes(n.attributes, "/assets/reaction/") { return true }
+    }
+    false
+}
+
+priv fn event_spans(nodes: [RenderNode], page: EventPage, facts: [EventFacts]) -> Vec<EventSpan> {
+    let spans: Vec<EventSpan> = []
+    if reaction_of(nodes, page) is .Some(found) { spans.push(found); return spans }
+    if described_at(page, facts) is .Some(found) { spans.push(found); return spans }
+    let floor: u64 = 0
+    let banner: u64 = 0
+    let read: u64 = 0
+    for i in 0..page.links.len()+1 {
+        let row = if i < page.links.len() { page.links[i].row } else { page.rows.len() }
+        // Banners contain no link, so they are read between the links.
+        while banner < row {
+            if banner >= floor && banner_at(page, banner, floor) is .Some(found) { floor = banner+1; spans.push(found) }
+            banner += 1
+        }
+        if i == page.links.len() || row < floor || i < read { continue }
+        let kind = page.links[i].kind
+        if kind == ANSWERS || kind == SHOWS || kind == CALENDAR_HOME {
+            // The rest of a rejected group holds even less evidence.
+            let group = event_group(page, i)
+            read = group.last+1
+            let found = invitation_at(nodes, page, facts, group, i, floor) ?? continue
+            floor = found.last+1
+            spans.push(found)
+        }
+    }
+    let joined: Vec<EventSpan> = []
+    let k: u64 = 0
+    floor = 0
+    for i in 0..page.links.len() {
+        let row = page.links[i].row
+        while k < spans.len() && spans[k].last < row { floor = std.num.max(floor, spans[k].last+1); k += 1 }
+        if page.links[i].kind != JOINS || row < floor || (k < spans.len() && spans[k].first <= row) { continue }
+        let found = meeting_at(page, i, floor) ?? continue
+        if k < spans.len() && found.last >= spans[k].first { continue }
+        floor = found.last+1
+        joined.push(found)
+    }
+    if joined.is_empty() { return spans }
+    let all: Vec<EventSpan> = []
+    k = 0
+    for i in 0..joined.len() {
+        while k < spans.len() && spans[k].first < joined[i].first { all.push(spans[k].clone()); k += 1 }
+        all.push(joined[i].clone())
+    }
+    while k < spans.len() { all.push(spans[k].clone()); k += 1 }
+    all
+}
+
+priv fn mark_invites(move nodes: Vec<RenderNode>, facts: [EventFacts], trim: bool) -> Vec<RenderNode> {
+    if facts.is_empty() && !may_invite(nodes) { return nodes }
+    let page = event_page(nodes)
+    let spans = event_spans(nodes, page, facts)
+    let placed: Vec<EventSpan> = []
+    let floor: u64 = 1
+    for i in 0..spans.len() {
+        let span = spans[i].clone()
+        if !place_span(nodes, page, mut span) || span.from < floor { continue }
+        floor = span.until
+        placed.push(span)
+    }
+    if placed.is_empty() { return nodes }
+    canonical(wrap_events(nodes, page, placed), trim)
+}

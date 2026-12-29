@@ -3,7 +3,7 @@
 `pnpm test` runs two layers:
 
 1. **Parser, fixture, lexicon, and invariant tests in Blood** (`pnpm run test:blood` / `blood test --frozen --engine native`): all unit tests inside `pkg/mail/` plus the fixture, lexicon, API, and invariant suites in `test/blood/`.
-2. **JS/Wasm ABI, callback, and trap-recovery tests in Node** (`pnpm run test:js` / `node --test test/js/*.test.ts`): thin integration tests covering all npm entry points, caller callbacks, Wasm bridge recovery, and TypeScript declarations (`tsc --noEmit`).
+2. **JS/Wasm ABI, callback, and trap-recovery tests in Node** (`pnpm run test:js` / `node --test test/js/*.test.ts`): thin integration tests covering the npm package, caller callbacks, Wasm bridge recovery, and TypeScript declarations (`tsc --noEmit`).
 
 ## Where a case goes
 
@@ -19,6 +19,7 @@ Parser tests are grouped by behaviour. A `test/fixtures/*.json` file holds cases
 | Quoted mails inside history | `test/fixtures/nested.json` | `test/blood/nested_tests.blood` |
 | HTML of mail clients | `test/fixtures/clients.json` | `test/blood/clients_tests.blood` |
 | Rendering a body tree | `test/fixtures/render.json` | `test/blood/clients_tests.blood` |
+| Invitations, meetings, calendar answers and reactions | `test/fixtures/invitations.json` | `test/blood/invitation_tests.blood` |
 | Words of the language catalogs, per concept and language | `lexicon/*.json`, `test/fixtures/lexicon-*.json` | `test/blood/lexicon_tests.blood`, `test/blood/sections_tests.blood` |
 | Public API, links, mentions, annotations, linear-time & invariants | `test/blood/api_tests.blood`, `test/blood/invariants_tests.blood` | `blood test --frozen --engine native` |
 | JS/Wasm ABI, callbacks, trap recovery & Worker smoke | `test/js/*.test.ts`, `scripts/worker-smoke.mjs` | `node --test test/js/*.test.ts` |
