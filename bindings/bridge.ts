@@ -399,34 +399,67 @@ interface KnownIndex {
 
 const packedIndexes = new WeakMap<Index, KnownIndex>();
 
-const indexState = ({ authors = [], lines = [], messages = [] }: Index) => {
-  const state: unknown[] = [authors.length, lines.length, messages.length];
+const messageFields = 6;
 
-  state.push(...authors);
+const messageState = (message: Messages[number]) => [
+  message.author,
+  message.body,
+  message.from,
+  message.id,
+  message.normalizeLine,
+  message.structure,
+];
 
-  for (const rows of lines) {
-    state.push(rows, rows.length);
-  }
+const indexState = ({ authors = [], lines = [], messages = [] }: Index) => [
+  authors.length,
+  lines.length,
+  messages.length,
+  ...authors,
+  ...lines.flatMap((rows) => [rows, rows.length]),
+  ...messages.flatMap(messageState),
+];
 
-  for (const message of messages) {
-    const { author, body, from, id, normalizeLine, structure } = message;
-    state.push(author, body, from, id, normalizeLine, structure);
-  }
+const sameState = (
+  { authors = [], lines = [], messages = [] }: Index,
+  state: readonly unknown[]
+) => {
+  const rowsAt = 3 + authors.length;
+  const messagesAt = rowsAt + 2 * lines.length;
 
-  return state;
+  return (
+    state[0] === authors.length &&
+    state[1] === lines.length &&
+    state[2] === messages.length &&
+    authors.every((author, i) => author === state[3 + i]) &&
+    lines.every(
+      (rows, i) =>
+        rows === state[rowsAt + 2 * i] &&
+        rows.length === state[rowsAt + 2 * i + 1]
+    ) &&
+    messages.every((message, i) => {
+      const at = messagesAt + messageFields * i;
+
+      return (
+        message.author === state[at] &&
+        message.body === state[at + 1] &&
+        message.from === state[at + 2] &&
+        message.id === state[at + 3] &&
+        message.normalizeLine === state[at + 4] &&
+        message.structure === state[at + 5]
+      );
+    })
+  );
 };
 
 const packIndex = (index: Index) => {
   const { authors, lines, messages } = index;
-  const state = indexState(index);
   const known = packedIndexes.get(index);
 
-  if (
-    known?.state.length === state.length &&
-    known.state.every((value, i) => value === state[i])
-  ) {
+  if (known && sameState(index, known.state)) {
     return known.packed;
   }
+
+  const state = indexState(index);
 
   const normalized = (messages ?? []).flatMap(({ normalizeLine }, i) =>
     rowsRenamedBy(messages ?? [], i, normalizeLine)
