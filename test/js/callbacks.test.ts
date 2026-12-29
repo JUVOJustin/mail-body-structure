@@ -1,14 +1,15 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 
-import { parseMailBody, renderMailBody } from "../../dist/body.js";
-import type { ElementRenderer } from "../../dist/body.js";
-import { isSignatureElement } from "../../dist/html.js";
 import {
   comparable,
   createMailThreads,
+  isSignatureElement,
   parseEmailBody,
+  parseMailBody,
+  renderMailBody,
 } from "../../dist/index.js";
+import type { ElementRenderer } from "../../dist/index.js";
 
 const normalizeLine = (line: string) =>
   line.replaceAll(/!\[[^\]]*\]\([^)]*\)/gu, "#picture");
@@ -89,13 +90,13 @@ describe("JS callback boundaries across Wasm", () => {
 
   test("own blocks of mail-markdown reach the hook with their attributes", () => {
     const doc = parseMailBody(
-      '::status[open]{tone="warn"}\n\n:::invoice{id="4"}\nDue **Friday**.\n:::',
+      '::status[open]{tone="warn"}\n\n:::order{id="4"}\nDue **Friday**.\n:::',
       { format: "mail-markdown" }
     );
 
     const components = new Map<string, ElementRenderer>([
       [
-        "invoice",
+        "order",
         ({ attributes }, { renderChildren }) =>
           `<section data-id="${attributes?.id}">${renderChildren()}</section>`,
       ],

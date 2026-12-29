@@ -2,21 +2,6 @@ import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 
 import {
-  parseMailBody,
-  quoteMailBody,
-  renderMailBody,
-} from "../../dist/body.js";
-import {
-  htmlMailBody,
-  htmlMailStructure,
-  htmlMailText,
-  htmlToText,
-  isSignatureElement,
-  isTrailingSignature,
-  parseHtmlEmailBody,
-  plainMailText,
-} from "../../dist/html.js";
-import {
   alignMailStructure,
   annotateMailBody,
   authoredSections,
@@ -25,17 +10,30 @@ import {
   comparable,
   createMailThreads,
   extendsEarlierLine,
+  htmlMailBody,
+  htmlMailStructure,
+  htmlMailText,
+  htmlToText,
   inspectMailLink,
   isForwardHeader,
   isMeetingLink,
   isMobileClientLine,
+  isSignatureElement,
+  isTrailingSignature,
   keepsAuthoredText,
   markQuotedLegalFooter,
   markTextSignature,
+  mentionFromLink,
+  mentionsInText,
   parseEmailBody,
+  parseHtmlEmailBody,
+  parseMailBody,
   plainLine,
+  plainMailText,
   quotedContentLines,
+  quoteMailBody,
   readMailDirectives,
+  renderMailBody,
   rowObjection,
   signatureDelimiter,
   singleSignatureSeparator,
@@ -44,10 +42,9 @@ import {
   withoutClosing,
   writeMailDirectives,
 } from "../../dist/index.js";
-import { mentionFromLink, mentionsInText } from "../../dist/mentions.js";
 
 describe("public npm entry points and JS ABI contracts", () => {
-  test("all entry points return expected values and JS types", () => {
+  test("the package returns expected values and JS types", () => {
     const doc = parseEmailBody("Ready.\n-- \nJuniper desk");
     assert.equal(doc.type, "document");
     assert.deepEqual(

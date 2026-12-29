@@ -1,8 +1,6 @@
 import { callJson } from "./bridge.ts";
 import type { MailMention, MentionTarget } from "./types.ts";
 
-export type { MailMention, MentionTarget } from "./types.ts";
-
 /** Interpret an already-decoded anchor label and target without following the link. */
 export const mentionFromLink = (
   label: string,

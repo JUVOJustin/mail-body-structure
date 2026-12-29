@@ -8,8 +8,6 @@ import type {
   MailStructure,
 } from "./types.ts";
 
-export type { HtmlStructureOptions } from "./types.ts";
-
 /**
  * The containers mail clients put their signature in: Gmail, Thunderbird, Outlook on the web and
  * the new Outlook (`#Signature`), Apple Mail on iOS and Proton Mail.

@@ -18,8 +18,7 @@ try {
   writeFileSync(
     path.join(dir, "index.mjs"),
     `import { parseEmailBody } from "../dist/index.js";
-import { parseHtmlEmailBody } from "../dist/html.js";
-import { parseMailBody, renderMailBody } from "../dist/body.js";
+import { parseHtmlEmailBody, parseMailBody, renderMailBody } from "../dist/index.js";
 
 export default {
   fetch() {

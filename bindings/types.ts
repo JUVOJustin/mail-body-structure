@@ -275,7 +275,7 @@ export interface BodyAttributes {
 
 export interface BodyElement {
   type: "element";
-  /** A known tag or the name of an own block, such as `invoice` for `:::invoice`. */
+  /** A known tag or the name of a block that your application wrote into `mail-markdown`. */
   tag: BodyTag | (string & Record<never, never>);
   attributes?: BodyAttributes;
   children: BodyNode[];
