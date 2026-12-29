@@ -83,28 +83,28 @@ priv fn may_start(table: Words, a: u8, b: u8) -> bool {
     (table.pairs[pair >> 6] >> (pair & 63)) & 1 == 1
 }
 
-priv fn listed(table: Words, key: str) -> bool {
+priv fn listed(table: Words, key: [u8]) -> bool {
     let size = key.len()
     if size == 0 || (table.sizes >> std.num.min(size, 63)) & 1 == 0 { return false }
-    if size > 1 && !may_start(table, key.byte(0), key.byte(1)) { return false }
+    if size > 1 && !may_start(table, key[0], key[1]) { return false }
     catalog_has(table.text, key)
 }
 
 @inline(never)
 priv fn word(table: Words, candidate: str) -> bool {
-    if candidate.is_empty() || candidate.len() > 160 { return false }
+    let size = candidate.len()
+    if size == 0 || size > 160 { return false }
     let fold = false
-    let ascii = true
-    for i in 0..candidate.len() {
+    for i in 0..size {
         let c = candidate.byte(i)
         if c == '|' { return false }
-        if c >= 128 { ascii = false } else if c >= 'A' && c <= 'Z' { fold = true }
+        if c >= 128 { return !has_byte(candidate, '|') && listed(table, lower_s(candidate)) }
+        if c >= 'A' && c <= 'Z' { fold = true }
     }
-    if ascii {
-        if (table.sizes >> std.num.min(candidate.len(), 63)) & 1 == 0 { return false }
-        if !fold { return listed(table, candidate) }
-    }
-    listed(table, lower_s(candidate))
+    if !fold { return listed(table, candidate) }
+    if (table.sizes >> std.num.min(size, 63)) & 1 == 0 { return false }
+    if size > 1 && !may_start(table, std.text.ascii_lower(candidate.byte(0)), std.text.ascii_lower(candidate.byte(1))) { return false }
+    catalog_has(table.text, lower_s(candidate))
 }
 
 priv fn digit(s: str) -> bool {

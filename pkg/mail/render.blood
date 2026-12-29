@@ -179,7 +179,7 @@ priv fn process_tree(source: str, options: [u8], op: u32, mut out: std.bytes.Byt
 
 priv fn render_nodes(mut tree: RenderTree, root: u64, children: bool, mut out: std.bytes.Bytes) {
     if eq_bytes(tree.format, "mail-markdown") {
-        std.json.push_str(mut out, mail_markdown(tree.nodes, root, children))
+        std.json.push_str(mut out, mail_markdown(std.mem.replace(mut tree.nodes, []), root, children))
         return
     }
     let at = tree.nodes[root].end

@@ -8,7 +8,12 @@ import {
 import path from "node:path";
 
 import { grammar, loadLexicon } from "./lexicon.mjs";
-import { emitProgramTables, noticeTables, programs } from "./notices.mjs";
+import {
+  bitMask,
+  emitProgramTables,
+  noticeTables,
+  programs,
+} from "./notices.mjs";
 
 const calendar = loadLexicon("calendar");
 const clients = loadLexicon("clients");
@@ -354,24 +359,14 @@ const data = {
 };
 
 const wordTable = (name, values) => {
-  let sizes = 0n;
-  const pairs = [0n, 0n, 0n, 0n];
+  const encoded = values.map((value) => Buffer.from(value));
+  const sizes = encoded.map(({ length }) => Math.min(length, 63));
 
-  for (const value of values) {
-    const bytes = Buffer.from(value);
-    sizes +=
-      BigInt.asUintN(64, 1n << BigInt(Math.min(bytes.length, 63))) & ~sizes;
+  const pairs = encoded
+    .filter(({ length }) => length > 1)
+    .map(([first, second]) => (first * 7 + second) % 256);
 
-    if (bytes.length === 1) {
-      pairs.fill(2n ** 64n - 1n);
-      continue;
-    }
-
-    const pair = (bytes[0] * 7 + bytes[1]) % 256;
-    pairs[Math.floor(pair / 64)] |= 1n << BigInt(pair % 64);
-  }
-
-  return `priv const ${name}: Words = Words { text: "|${values.join("|").replaceAll('"', '\\"')}|", sizes: ${sizes}, pairs: [${pairs.join(", ")}] }`;
+  return `priv const ${name}: Words = Words { text: "|${values.join("|").replaceAll('"', '\\"')}|", sizes: ${bitMask(sizes, 1)}, pairs: [${bitMask(pairs, 4).join(", ")}] }`;
 };
 
 const clientTerms = new Set([

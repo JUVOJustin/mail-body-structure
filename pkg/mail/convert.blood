@@ -6,7 +6,7 @@ priv fn begin_body(mut r: Rich) { r.tree.nodes.push(RenderNode {}) }
 
 priv fn finish_body(mut r: Rich, trim: bool, link: bool, mut out: std.bytes.Bytes) {
     r.tree.nodes[0].end = r.tree.nodes.len()
-    let nodes = canonical(r.tree.nodes, trim)
+    let nodes = canonical(std.mem.replace(mut r.tree.nodes, []), trim)
     if link { nodes = link_addresses(move nodes, r.remove) }
     if !r.exact { nodes = mark_invites(move nodes, r.events, trim) }
     if r.tree.format.is_empty() { write_nodes(nodes, mut out); return }

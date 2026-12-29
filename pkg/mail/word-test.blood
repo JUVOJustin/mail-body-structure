@@ -6,10 +6,7 @@ priv fn word_table(text: str) -> Words {
     for entry in text.split("|") {
         if entry.is_empty() { continue }
         sizes = sizes | (1 << std.num.min(entry.len(), 63))
-        if entry.len() == 1 {
-            for i in 0..4 { pairs[i] = 0xffffffffffffffff }
-            continue
-        }
+        if entry.len() == 1 { continue }
         let pair = (entry.byte(0).to_u64() * 7 + entry.byte(1).to_u64()) & 255
         pairs[pair >> 6] = pairs[pair >> 6] | (1 << (pair & 63))
     }

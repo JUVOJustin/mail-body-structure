@@ -255,7 +255,9 @@ priv fn indexed_lower(words: str, offsets: [u16], key: str) -> bool {
 }
 
 priv fn indexed_word(words: str, offsets: [u16], key: str) -> bool {
-    if key.is_empty() || key.len() > 160 { return false }
+    let size = key.len()
+    if size == 0 || size > 160 { return false }
+    if std.text.is_ascii(key) && (size >= offsets.len() || offsets[size - 1] == offsets[size]) { return false }
     indexed_lower(words, offsets, lower_s(key))
 }
 

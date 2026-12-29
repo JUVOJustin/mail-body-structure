@@ -161,7 +161,6 @@ const letterBytes = Array.from({ length: 256 }, (_, byte) => byte).filter(
 
 const everyByte = Array.from({ length: 256 }, (_, byte) => byte);
 
-/** Every byte that can start a match of `program` from `at`. */
 const firstBytes = (program, at, printed) => {
   if (at >= program.length) {
     return everyByte;
@@ -196,25 +195,21 @@ const firstBytes = (program, at, printed) => {
   return op === "#" ? [...Buffer.from("0123456789")] : [program[at]];
 };
 
+const startBytes = (codes, printed) =>
+  codes.flatMap((code) => firstBytes(Buffer.from(code), 0, printed));
+
+export const bitMask = (bits, words) =>
+  Array.from({ length: words }, (_, word) =>
+    [...new Set(bits)]
+      .filter((bit) => Math.floor(bit / 64) === word)
+      .reduce((sum, bit) => sum + 2n ** BigInt(bit % 64), 0n)
+  );
+
 const firstMasks = (tables) => {
-  const starts = (codes, printed) => [
-    ...new Set(
-      codes.flatMap((code) => firstBytes(Buffer.from(code), 0, printed))
-    ),
-  ];
-
   const mail = tables.find(({ name }) => name === "PRINTEDMAIL");
-  const printed = starts(mail.codes, []);
+  const printed = startBytes(mail.codes, []);
 
-  return tables.flatMap(({ codes }) => {
-    const mask = [0n, 0n, 0n, 0n];
-
-    for (const byte of starts(codes, printed)) {
-      mask[Math.floor(byte / 64)] |= 1n << BigInt(byte % 64);
-    }
-
-    return mask;
-  });
+  return tables.flatMap(({ codes }) => bitMask(startBytes(codes, printed), 4));
 };
 
 export const emitProgramTables = (tables) => {

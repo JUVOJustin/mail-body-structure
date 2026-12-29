@@ -31,12 +31,17 @@ priv fn reference_size(value: str, at: u64) -> u64 {
     0
 }
 
+priv fn starts_folded(value: str, at: u64, prefix: str) -> bool {
+    if at+prefix.len() > value.len() { return false }
+    for i in 0..prefix.len() { if std.text.ascii_lower(value.byte(at+i)) != prefix.byte(i) { return false } }
+    true
+}
+
 // 1 for a scheme, 2 for `www.`. The latter needs a boundary on its left.
 priv fn address_kind(value: str, at: u64) -> u64 {
     let c = value.byte(at)
     if c == 'h' || c == 'H' || c == 'f' || c == 'F' {
-        let head = std.text.ascii_lower_str(value[at..value.floor_char_boundary(std.num.min(value.len(), at+8))].clone())
-        return if starts_bytes(head, "http://") || starts_bytes(head, "https://") || starts_bytes(head, "ftp://") { 1 } else { 0 }
+        return if starts_folded(value, at, "http://") || starts_folded(value, at, "https://") || starts_folded(value, at, "ftp://") { 1 } else { 0 }
     }
     if (c != 'w' && c != 'W') || at+4 >= value.len() || value.byte(at+3) != '.' ||
         !std.text.eq_ignore_ascii_case(value[at..value.floor_char_boundary(at+3)], "www") { return 0 }
@@ -124,6 +129,8 @@ priv fn next_address(value: str, from: u64) -> Option<Address> {
     let at = from
     while at < value.len() {
         let c = value.byte(at)
+        let letter = c | 32
+        if c != '@' && letter != 'h' && letter != 'w' && letter != 'f' { at += 1; continue }
         if c == '@' {
             let start = at
             while start > from && mailbox_byte(value.byte(start-1), false) { start -= 1 }
@@ -174,12 +181,16 @@ priv fn link_addresses(move nodes: Vec<RenderNode>, remove: bool) -> Vec<RenderN
             let tag = nodes[i].tag
             if eq_bytes(tag, "a") || eq_bytes(tag, "code") || eq_bytes(tag, "pre") { quiet = std.num.max(quiet, nodes[i].end) }
             if nodes[i].end > i+1 { nodes[i].start = out.len(); open.push(i) }
-            let copy = nodes[i].clone()
-            copy.end = out.len()+1
-            out.push(copy)
+            let moved = RenderNode {}
+            std.mem.swap(mut moved, mut nodes[i])
+            // The walk above still needs where this element ends and went.
+            nodes[i].end = moved.end
+            nodes[i].start = moved.start
+            moved.end = out.len()+1
+            out.push(moved)
             continue
         }
-        let value = nodes[i].value
+        let value = std.mem.replace(mut nodes[i].value, "")
         let from: u64 = 0
         let at: u64 = 0
         while next_address(value, at) is .Some(found) {
@@ -193,7 +204,8 @@ priv fn link_addresses(move nodes: Vec<RenderNode>, remove: bool) -> Vec<RenderN
             link_text(mut out, label, depth+1)
             from = found.end
         }
-        link_text(mut out, from_str(value, from), depth)
+        if from == 0 && !value.is_empty() { out.push(RenderNode { text: true, value: move value, depth, end: out.len()+1 }) }
+        else { link_text(mut out, from_str(value, from), depth) }
     }
     while !open.is_empty() {
         let from = open.pop() ?? break
