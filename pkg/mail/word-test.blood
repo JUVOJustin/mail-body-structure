@@ -7,7 +7,7 @@ priv fn word_table(text: str) -> Words {
         if entry.is_empty() { continue }
         sizes = sizes | (1 << std.num.min(entry.len(), 63))
         if entry.len() == 1 { continue }
-        let pair = (entry.byte(0).to_u64() * 7 + entry.byte(1).to_u64()) & 255
+        let pair = (entry.byte(0).to_u64() * 29 + entry.byte(1).to_u64()) & 255
         pairs[pair >> 6] = pairs[pair >> 6] | (1 << (pair & 63))
     }
     Words { text: text.clone(), sizes, pairs }
@@ -54,4 +54,23 @@ test "invariant substring catalog finds a Unicode suffix after longer entries" {
 test "counterexample substring catalog rejects an empty or partial term" {
     assert !has_term(word_table("|abc|def|"), "ab")
     assert !has_term(word_table("||"), "abc")
+}
+
+test "original sorted catalog lookup matches boundary and folded entries" {
+    assert word(TAX_WORDS, "VAT") && word(TAX_WORDS, "Umsatzsteuer") && word(PHONELABEL_WORDS, "BÜRO")
+    assert word(FORM_WORDS, "GmbH") && word(FORM_WORDS, "SÀRL")
+}
+
+test "invariant sorted catalog handles single-byte, lowercase Latin-1 and Unicode shrink" {
+    assert word(PHONELABEL_WORDS, "T") && word(PHONELABEL_WORDS, "t")
+    assert word(CONTACTMAILLABEL_WORDS, "Büro") == false
+    assert word(FROM_WORDS, "Lähettäjä") && word(FROM_WORDS, "LÄHETTÄJÄ")
+    assert word(FIRSTPERSON_WORDS, "İ") == word(FIRSTPERSON_WORDS, "i")
+}
+
+test "counterexample sorted catalog rejects pipes and non-entries even with matching prefix" {
+    assert !word(TAX_WORDS, "vat|ust")
+    assert !word(TAX_WORDS, "va")
+    assert !word(FORM_WORDS, "gmbh|ag")
+    assert !word(REGISTERCOURT_WORDS, "hafenstraße 12, 12345 teststadt")
 }

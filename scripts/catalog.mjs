@@ -359,14 +359,17 @@ const data = {
 };
 
 const wordTable = (name, values) => {
-  const encoded = values.map((value) => Buffer.from(value));
+  const unique = [...new Set(values)].toSorted((a, b) =>
+    Buffer.compare(Buffer.from(a), Buffer.from(b))
+  );
+  const encoded = unique.map((value) => Buffer.from(value));
   const sizes = encoded.map(({ length }) => Math.min(length, 63));
 
   const pairs = encoded
     .filter(({ length }) => length > 1)
-    .map(([first, second]) => (first * 7 + second) % 256);
+    .map(([first, second]) => (first * 29 + second) % 256);
 
-  return `priv const ${name}: Words = Words { text: "|${values.join("|").replaceAll('"', '\\"')}|", sizes: ${bitMask(sizes, 1)}, pairs: [${bitMask(pairs, 4).join(", ")}] }`;
+  return `priv const ${name}: Words = Words { text: "|${unique.join("|").replaceAll('"', '\\"')}|", sizes: ${bitMask(sizes, 1)}, pairs: [${bitMask(pairs, 4).join(", ")}], sorted: true }`;
 };
 
 const clientTerms = new Set([
