@@ -102,10 +102,8 @@ priv fn collect_history_nodes(node: std.json.Cursor, mut out: Vec<str>) {
     let kind = node.str_or("type", "") ?? ""
     if kind == "text" { return }
     if kind == "element" {
-        if (node.get_field("attributes") ?? .None) is .Some(a) {
-            if (a.bool_or("replyHistory", false) ?? false) {
-                out.push(std.text.from_utf8_slice(node.raw() ?? []) ?? "{}")
-            }
+        if (node.str_or("tag", "") ?? "") == "history" {
+            out.push(std.text.from_utf8_slice(node.raw() ?? []) ?? "{}")
         }
     }
     if (node.get_field("children") ?? .None) is .Some(ch) {

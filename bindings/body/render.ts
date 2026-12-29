@@ -104,13 +104,20 @@ const renderWithHook = (
           ];
     });
 
-  const renderNode = (node: BodyElement, onlyChildren: boolean) => {
+  const renderNode = (
+    node: BodyElement,
+    onlyChildren: boolean,
+    attributes = node.attributes
+  ) => {
     const at = places.get(node)?.at ?? 0;
 
     return unwrapResult(
       callJson<string | ErrorResponse>(
         12,
-        JSON.stringify({ children: [node], type: "document" }),
+        JSON.stringify({
+          children: [{ ...node, attributes }],
+          type: "document",
+        }),
         {
           children: onlyChildren,
           format,
@@ -128,7 +135,7 @@ const renderWithHook = (
     renderElement?.(places.get(node)?.shown as BodyElement, {
       format: format ?? "html",
       renderChildren: () => renderNode(node, true),
-      renderDefault: () => renderNode(node, false),
+      renderDefault: (attributes) => renderNode(node, false, attributes),
     });
 
   return unwrapResult(

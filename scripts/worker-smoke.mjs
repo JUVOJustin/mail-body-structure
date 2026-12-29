@@ -19,13 +19,13 @@ try {
     path.join(dir, "index.mjs"),
     `import { parseEmailBody } from "../dist/index.js";
 import { parseHtmlEmailBody } from "../dist/html.js";
-import { parseHtmlMailBody, renderMailBody } from "../dist/body.js";
+import { parseMailBody, renderMailBody } from "../dist/body.js";
 
 export default {
   fetch() {
     const text = parseEmailBody("Ready.\\n-- \\nJuniper desk");
     const html = parseHtmlEmailBody('<p>Booked.</p><div class="moz-signature">Desk</div>');
-    const md = renderMailBody(parseHtmlMailBody('<p><b>Booked.</b></p>'), { format: "markdown" });
+    const md = renderMailBody(parseMailBody('<p><b>Booked.</b></p>', { format: "html" }), { format: "markdown" });
     return Response.json({
       textKinds: text.children.map((s) => s.type),
       htmlKinds: html.document.children.map((s) => s.type),

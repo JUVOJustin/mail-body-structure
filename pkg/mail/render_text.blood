@@ -2,7 +2,7 @@ namespace mail
 
 priv fn block_tag(v: str) -> bool {
     match v {
-        "p" | "div" | "hr" | "blockquote" | "signature" | "ul" | "ol" | "li" |
+        "p" | "div" | "hr" | "blockquote" | "signature" | "history" | "ul" | "ol" | "li" |
         "pre" | "table" | "caption" => true
         _ => heading_level(v) > 0
     }
@@ -14,7 +14,7 @@ priv fn append_block(mut result: str, part: str, sep: str) {
     result.push(part)
 }
 
-priv fn rendered_children(nodes: [RenderNode], i: u64, sep: str, html: bool) -> str {
+priv fn rendered_children(nodes: [RenderNode], i: u64, sep: str, html: bool, lines: bool = false) -> str {
     let end = nodes[i].end
     let at = i + 1
     let result = ""
@@ -23,8 +23,8 @@ priv fn rendered_children(nodes: [RenderNode], i: u64, sep: str, html: bool) -> 
     while at < end {
         let n = nodes[at]
         if html { result.push(n.rendered) }
-        else if block_tag(n.tag) {
-            if !trim_s(pending).is_empty() { append_block(mut result, std.text.trim_end_view(pending), sep) }
+        else if !n.text && (block_tag(n.tag) || !body_tag(n.tag)) {
+            if !trim_s(pending).is_empty() { append_block(mut result, if lines { md_lines(std.text.trim_end_view(pending)) } else { std.text.trim_end_view(pending).to_owned() }, sep) }
             pending = ""
             block = true
             append_block(mut result, n.rendered, sep)
@@ -32,8 +32,8 @@ priv fn rendered_children(nodes: [RenderNode], i: u64, sep: str, html: bool) -> 
         at = n.end
     }
     if html { return result }
-    if !block { return pending }
-    if !trim_s(pending).is_empty() { append_block(mut result, std.text.trim_start_view(pending), sep) }
+    if !block { return if lines { md_lines(pending) } else { pending } }
+    if !trim_s(pending).is_empty() { append_block(mut result, if lines { md_lines(std.text.trim_start_view(pending)) } else { std.text.trim_start_view(pending).to_owned() }, sep) }
     result
 }
 
@@ -76,7 +76,7 @@ priv fn render_list(nodes: [RenderNode], i: u64, a: std.json.Cursor, md: bool) -
     while at < nodes[i].end {
         if eq_bytes(nodes[at].tag, "li") {
             let prefix = if eq_bytes(nodes[i].tag, "ol") { "${next}. " } else { "- " }
-            let body = rendered_children(nodes, at, "\n", false)
+            let body = rendered_children(nodes, at, "\n", false, md)
             if md { body = body.trim() }
             if !result.is_empty() { result.push("\n") }
             result.push(prefix)
@@ -94,6 +94,7 @@ priv fn render_plain_link(a: std.json.Cursor, content: str) -> str {
     let mail = href.len() >= 7 && std.text.eq_ignore_ascii_case(href[0..href.floor_char_boundary(7)], "mailto:")
     let target = href[if mail { 7 } else { 0 }..href.len()]
     if content.is_empty() || content == href || content == target { return target.clone() }
+    if a.bool_or("autoLink", false) ?? false { return content.clone() }
     "${content} <${target}>"
 }
 
@@ -107,21 +108,22 @@ priv fn render_one(nodes: [RenderNode], i: u64, format: str) -> str {
         return node.value.clone()
     }
     let tag = node.tag
-    if i == 0 { return rendered_children(nodes, i, "\n\n", html) }
-    if !body_tag(tag) { return "" }
+    if i == 0 { return rendered_children(nodes, i, "\n\n", html, markdown) }
+    if html_omit(tag) { return "" }
+    if html && eq_bytes(tag, "history") { return html_history(nodes, i) }
     let attrs = std.json.Cursor.new(node.attributes)
     if html { return html_element(tag, attrs, rendered_children(nodes, i, "", true)) }
     if eq_bytes(tag, "ol") || eq_bytes(tag, "ul") { return render_list(nodes, i, attrs, markdown) }
     if eq_bytes(tag, "table") { return render_table(nodes, i, attrs, markdown) }
     if eq_bytes(tag, "img") {
-        let src = safe_image(attrs.str_or("src", "") ?? "")
-        if markdown { return md_image(src, attrs.str_or("alt", "") ?? "") }
+        let src = app_image(attrs.str_or("src", "") ?? "")
+        if markdown { return md_image(src, attrs.str_or("alt", "") ?? "", attrs.str_or("title", "") ?? "") }
         return render_image_alt(attrs, src)
     }
     if eq_bytes(tag, "br") { return if markdown { "  \n" } else { "\n" } }
     if eq_bytes(tag, "hr") { return "---" }
     let level = heading_level(tag)
-    let content = rendered_children(nodes, i, if markdown && level > 0 { " " } else { "\n\n" }, false)
+    let content = rendered_children(nodes, i, if markdown && level > 0 { " " } else { "\n\n" }, false, markdown && level == 0 && block_level(tag))
     if eq_bytes(tag, "signature") { return render_signature(content, attrs) }
     if eq_bytes(tag, "blockquote") { return render_lines(content, "", true) }
     if markdown { return md_render_inline(nodes, i, attrs, content, level) }

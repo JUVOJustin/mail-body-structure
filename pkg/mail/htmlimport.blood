@@ -41,14 +41,14 @@ priv fn html_tag(tag: str) -> str {
         "del" | "strike" => "s"
         "ins" => "u"
         "article" | "section" | "header" | "footer" | "main" | "address" => "div"
-        "signature" => ""
+        "signature" | "history" => ""
         _ => if body_tag(tag) { tag.clone() } else { "" }
     }
 }
 
 priv fn html_block(tag: str) -> bool {
     match tag {
-        "br" | "hr" | "signature" | "pre" | "td" | "th" | "caption" | "table" | "ul" | "ol" => true
+        "br" | "hr" | "signature" | "history" | "pre" | "td" | "th" | "caption" | "table" | "ul" | "ol" => true
         _ => block(tag)
     }
 }

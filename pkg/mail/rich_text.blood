@@ -1,6 +1,6 @@
 namespace mail
 
-priv fn rich_line(text: str, opaque: bool, mut r: Rich, mut out: std.bytes.Bytes) {
+priv fn rich_line(text: str, opaque: bool, mut r: Rich) {
     let from: u64 = 0
     if !opaque && has_byte(text, '@') {
         let at: u64 = 0
@@ -14,25 +14,26 @@ priv fn rich_line(text: str, opaque: bool, mut r: Rich, mut out: std.bytes.Bytes
                 let label = sub_str(text, start, open)
                 let attr = rich_anchor(label, sub_str(text, open+1, end), "", false, false, "")
                 if has_bytes(attr, "\"mention\":") {
-                    rich_text(mut r, mut out, sub_str(text, from, start))
-                    rich_open_attrs(mut r, mut out, "a", attr)
-                    rich_text(mut r, mut out, label)
-                    rich_close(mut r, mut out, "")
+                    rich_text(mut r, sub_str(text, from, start))
+                    rich_open_attrs(mut r, "a", attr)
+                    rich_text(mut r, label)
+                    rich_close(mut r, "")
                     from = end+1
                 }
             }
             at = end+1
         }
     }
-    rich_text(mut r, mut out, from_str(text, from))
+    rich_text(mut r, from_str(text, from))
 }
 
-priv fn rich_section(source: str, rows: [Row], mut r: Rich, mut out: std.bytes.Bytes) {
+priv fn rich_section(source: str, rows: [Row], mut r: Rich) {
     let history = rows[0].kind == 2
     let signature = rows[0].kind == 3
     let paragraph = false
     let depth: u64 = 0
-    if signature { rich_open_attrs(mut r, mut out, "signature", rich_proof(rows[0].proof)) }
+    if signature { rich_open_attrs(mut r, "signature", rich_proof(rows[0].proof)) }
+    if history { rich_open(mut r, "history") }
     for row in rows {
         let at = row.start
         while at < row.stop && at-row.start < 3 && source.byte(at) == ' ' { at += 1 }
@@ -42,23 +43,23 @@ priv fn rich_section(source: str, rows: [Row], mut r: Rich, mut out: std.bytes.B
             if at < row.stop && source.byte(at) == ' ' { at += 1 }
             level += 1
         }
-        if level == 0 { at = row.start; if history { level = 1 } }
+        if level == 0 { at = row.start }
         let text = sub_str(source, at, row.stop)
         let blank = trim_s(text).is_empty()
-        if paragraph && (level != depth || blank) { rich_close(mut r, mut out, ""); paragraph = false }
-        while depth > level { rich_close(mut r, mut out, ""); depth -= 1 }
+        if paragraph && (level != depth || blank) { rich_close(mut r, ""); paragraph = false }
+        while depth > level { rich_close(mut r, ""); depth -= 1 }
         while depth < level {
-            rich_open_attrs(mut r, mut out, "blockquote", if history { "\"replyHistory\":true" } else { "" })
+            rich_open(mut r, "blockquote")
             depth += 1
         }
         if blank { continue }
-        if paragraph { rich_void(mut r, mut out, "br") }
-        else { rich_open(mut r, mut out, "p"); paragraph = true }
-        rich_line(text, row.opaque, mut r, mut out)
+        if paragraph { rich_void(mut r, "br") }
+        else { rich_open(mut r, "p"); paragraph = true }
+        rich_line(text, row.opaque, mut r)
     }
-    if paragraph { rich_close(mut r, mut out, "") }
-    for _ in 0..depth { rich_close(mut r, mut out, "") }
-    if signature { rich_close(mut r, mut out, "") }
+    if paragraph { rich_close(mut r, "") }
+    for _ in 0..depth { rich_close(mut r, "") }
+    if signature || history { rich_close(mut r, "") }
 }
 
 priv fn rich_body(source: str, options: Options, mut out: std.bytes.Bytes) {
@@ -68,15 +69,15 @@ priv fn rich_body(source: str, options: Options, mut out: std.bytes.Bytes) {
 
 priv fn import_mail_text(source: str, options: Options, mut r: Rich, mut out: std.bytes.Bytes) {
     let doc = analyze_options(source, options, [], false, true)
-    begin_body(mut r, mut out)
+    begin_body(mut r)
     let at: u64 = 0
     let n = doc.rows.len()-1
     while at < n {
         let end = at+1
         let first = doc.rows[at]
         while end < n && !doc.rows[end].boundary && doc.rows[end].kind == first.kind && doc.rows[end].proof == first.proof { end += 1 }
-        rich_section(source, doc.rows[at..end], mut r, mut out)
+        rich_section(source, doc.rows[at..end], mut r)
         at = end
     }
-    finish_body(mut r, mut out)
+    finish_body(mut r, false, true, mut out)
 }

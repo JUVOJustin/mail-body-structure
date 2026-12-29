@@ -1,0 +1,169 @@
+namespace mail
+
+// Everything that is open, in order: Markdown's own elements and directives.
+// A directive that Markdown closes early, as in `*a :u[b* c]`, ends with it.
+priv const DIR_MARKDOWN: u64 = 18446744073709551615
+
+@derive(Copy)
+priv struct Dir {
+    pair: u64
+    label: u64 = 0
+    element: bool = true
+}
+
+priv fn md_open(mut r: Rich, tag: str, attributes: str) {
+    rich_open_attrs(mut r, tag, attributes)
+    r.dirs.push(Dir { pair: DIR_MARKDOWN })
+}
+
+priv fn md_close(mut r: Rich, attributes: str) {
+    while !r.dirs.is_empty() {
+        let dir = r.dirs.pop() ?? break
+        if dir.pair == DIR_MARKDOWN { break }
+        directive_end(mut r, dir)
+    }
+    rich_close(mut r, attributes)
+}
+
+priv fn md_settle(mut r: Rich, keep: u64) {
+    while r.dirs.len() > keep {
+        let dir = r.dirs.pop() ?? return
+        if dir.pair == DIR_MARKDOWN { rich_close(mut r, "") } else { directive_end(mut r, dir) }
+    }
+}
+
+priv fn rich_label(nodes: [RenderNode], from: u64) -> str {
+    let label = ""
+    for i in from..nodes.len() {
+        let n = nodes[i]
+        if n.text { label.push(n.value) }
+        else if eq_bytes(n.tag, "img") {
+            label.push(" ")
+            label.push(std.json.Cursor.new(n.attributes).str_or("alt", "") ?? "")
+            label.push(" ")
+        } else if html_block(n.tag) { label.push(" ") }
+    }
+    label
+}
+
+priv fn directive_start(mut r: Rich, index: u64) {
+    let mark = r.marks[index]
+    let tag = mark.tag.clone()
+    let attributes = mark.attributes.clone()
+    let bare = eq_bytes(tag, "text")
+    if !bare { rich_open_attrs(mut r, tag, attributes) }
+    r.dirs.push(Dir { pair: index, label: r.tree.nodes.len(), element: !bare })
+}
+
+// A link names its target honestly even if the source leaves the warning out.
+priv fn directive_end(mut r: Rich, dir: Dir) {
+    if !dir.element { return }
+    let attributes = r.marks[dir.pair].attributes.clone()
+    if eq_bytes(r.marks[dir.pair].tag, "a") && !has_bytes(attributes, "\"linkWarning\":") {
+        let own = "{${attributes}}"
+        let href = std.json.Cursor.new(own).str_or("href", "") ?? ""
+        let links = Links {}
+        warning(mut links, trim_s(rich_label(r.tree.nodes, dir.label)), href)
+        if !links.warnings.is_empty() { attributes.push(",\"linkWarning\":"); attributes.push(links.warnings) }
+    }
+    rich_close(mut r, attributes)
+}
+
+@derive(Copy)
+priv struct MarkAt {
+    start: u64
+    end: u64
+    index: u64
+}
+
+priv fn next_mark(value: str, from: u64) -> Option<MarkAt> {
+    let start = value.find_from(MARK_START, from) ?? return .None
+    let end = value.find_from(MARK_END, start) ?? return .None
+    let index: u64 = 0
+    for i in start+3..end { index = index*10 + (value.byte(i)-48).to_u64() }
+    .Some(MarkAt { start, end: end+3, index })
+}
+
+// Text that Markdown reads verbatim, such as code, gets its source back. A
+// decoded value such as a title takes the character that a reference names.
+priv fn unmark(value: str, marks: [Mark], decoded: bool) -> str {
+    let result = ""
+    let from: u64 = 0
+    while !marks.is_empty() && next_mark(value, from) is .Some(m) {
+        result.push(sub_str(value, from, m.start))
+        result.push(if decoded && marks[m.index].kind == MARK_LITERAL { marks[m.index].tag } else { marks[m.index].source })
+        from = m.end
+    }
+    result.push(from_str(value, from))
+    result
+}
+
+priv fn md_words(mut r: Rich, text: str) {
+    if text.is_empty() { return }
+    let value = rich_collapse(text)
+    rich_text(mut r, value)
+    r.tail = from_str(value, value.floor_char_boundary(value.len()-std.num.min(value.len(),16))).to_owned()
+}
+
+priv fn md_run(mut r: Rich, text: str) {
+    let from: u64 = 0
+    while !r.marks.is_empty() && next_mark(text, from) is .Some(m) {
+        md_words(mut r, sub_str(text, from, m.start))
+        from = m.end
+        let kind = r.marks[m.index].kind
+        if kind == MARK_LITERAL { let value = r.marks[m.index].tag.clone(); rich_text(mut r, value) }
+        else if kind == MARK_INLINE || kind == MARK_LEAF { directive_start(mut r, m.index) }
+        else if kind == MARK_VOID {
+            let mark = r.marks[m.index].clone()
+            rich_open_attrs(mut r, mark.tag, mark.attributes)
+            rich_close(mut r, mark.attributes)
+        } else if !r.dirs.is_empty() && r.dirs[r.dirs.len()-1].pair == r.marks[m.index].pair {
+            let dir = r.dirs.pop() ?? return
+            directive_end(mut r, dir)
+        } else { let source = r.marks[m.index].source.clone(); rich_text(mut r, source) }
+        r.tail.clear()
+    }
+    md_words(mut r, from_str(text, from))
+}
+
+// A paragraph that is one block mark opens or closes a container.
+priv fn md_block_mark(mut r: Rich, text: str) -> bool {
+    if r.marks.is_empty() || !starts_bytes(text, MARK_START) { return false }
+    let m = next_mark(text, 0) ?? return false
+    let kind = r.marks[m.index].kind
+    if m.end != text.len() { return false }
+    if kind == MARK_CONTAINER {
+        if !eq_bytes(r.marks[m.index].tag, "lines") { directive_start(mut r, m.index) }
+        return true
+    }
+    if kind == MARK_CONTAINER_END {
+        let k = r.dirs.len()
+        while k > 0 && r.dirs[k-1].pair != DIR_MARKDOWN {
+            k -= 1
+            if r.dirs[k].pair == r.marks[m.index].pair { md_settle(mut r, k); break }
+        }
+        return true
+    }
+    if kind != MARK_VOID || eq_bytes(r.marks[m.index].tag, "br") || eq_bytes(r.marks[m.index].tag, "img") { return false }
+    let mark = r.marks[m.index].clone()
+    if eq_bytes(mark.tag, "text") { return true }
+    let line = eq_bytes(mark.tag, "lines")
+    rich_open_attrs(mut r, if line { "div" } else { mark.tag }, mark.attributes)
+    if line { rich_void(mut r, "br") }
+    rich_close(mut r, mark.attributes)
+    true
+}
+
+priv fn bare_paragraph(r: Rich, text: str) -> bool {
+    if r.marks.is_empty() { return false }
+    if !r.dirs.is_empty() && !r.dirs[r.dirs.len()-1].element { return true }
+    if starts_bytes(text, MARK_START) && next_mark(text, 0) is .Some(m) { return r.marks[m.index].kind == MARK_LEAF }
+    false
+}
+
+priv fn mail_markdown_body(source: str, options: Options, mut r: Rich, mut out: std.bytes.Bytes) {
+    let Marked { text, marks } = scan_marks(source)
+    r.marks = move marks
+    r.exact = true
+    markdown_events(text, options, mut r, mut out)
+}

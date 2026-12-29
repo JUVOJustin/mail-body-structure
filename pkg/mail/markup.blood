@@ -379,6 +379,9 @@ priv fn style_of(tag: str, attrs: str, parent: Style, src: str, at: u64, stack: 
         else if !info.has_quote { s.quote = true }
     } else if eq_bytes(tag, "div") && (classed(classes,"gmail_attr") || classed(classes,"moz-cite-prefix")) {
         if preview(src, at).cites { s.origin = 4; s.quote = true }
+    } else if eq_bytes(tag, "div") && htmltokens.attribute(attrs, "data-mail-history") is .Some(_) {
+        s.quote = true
+        s.origin = 2
     } else if eq_bytes(tag, "div") && classed(classes,"yahoo_quoted") {
         s.quote = true
         s.origin = 5

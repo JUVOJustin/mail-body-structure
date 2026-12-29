@@ -68,9 +68,13 @@ priv fn html_prefix(tail: str) -> str {
     ""
 }
 
+priv fn html_title(attrs: str) -> str {
+    trim_s(rich_collapse(html.decode_entities(attr(attrs, "title").to_owned()))).to_owned()
+}
+
 priv fn html_attributes(src: str, nodes: [Imported], i: u64, r: Rich) -> str {
     let node = nodes[i]
-    if node.attrs == node.end && !node.history { return "" }
+    if node.attrs == node.end { return "" }
     let attrs = sub_str(src, node.attrs, node.end)
     let tag = node.tag
     if eq_bytes(tag, "a") {
@@ -86,7 +90,8 @@ priv fn html_attributes(src: str, nodes: [Imported], i: u64, r: Rich) -> str {
             else { label.push(item.value) }
         }
         let target = html.decode_entities(attr(attrs,"href").to_owned())
-        return rich_anchor(label, target, html_prefix(r.tail), opaque, r.remove, attr(attrs,"data-mention-user-id"))
+        let link = rich_anchor(label, target, html_prefix(r.tail), opaque, r.remove, attr(attrs,"data-mention-user-id"))
+        return rich_titled(link, html_title(attrs))
     }
     let a = std.bytes.Bytes.new()
     let cell = eq_bytes(tag, "th") || eq_bytes(tag, "td")
@@ -103,6 +108,8 @@ priv fn html_attributes(src: str, nodes: [Imported], i: u64, r: Rich) -> str {
         let source = safe_image(html.decode_entities(attr(attrs,"src").to_owned()))
         if !source.is_empty() { html_field(mut a, "src", source, false) }
         if htmltokens.attribute(attrs,"alt") is .Some(alt) { html_field(mut a,"alt",html.decode_entities(alt.to_owned()),false) }
+        let title = html_title(attrs)
+        if !title.is_empty() { html_field(mut a, "title", title, false) }
     } else if eq_bytes(tag, "table") {
         html_number(mut a, "cellPadding", attr(attrs, "cellpadding"), 0, 65535)
         html_number(mut a, "cellSpacing", attr(attrs, "cellspacing"), 0, 65535)
@@ -124,7 +131,6 @@ priv fn html_attributes(src: str, nodes: [Imported], i: u64, r: Rich) -> str {
     } else if eq_bytes(tag, "blockquote") {
         let cite = safe_quote_source(html.decode_entities(attr(attrs,"cite").to_owned()))
         if !cite.is_empty() { html_field(mut a,"cite",cite,false) }
-        if node.history { html_field(mut a,"replyHistory","true",true) }
     } else if eq_bytes(tag, "ol") { html_number(mut a, "start", attr(attrs,"start"),0,2147483647) }
     if cell || eq_bytes(tag, "table") || eq_bytes(tag, "p") || eq_bytes(tag, "div") {
         let align = css_value(css,"text-align")

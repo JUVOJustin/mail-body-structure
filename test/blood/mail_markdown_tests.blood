@@ -1,0 +1,209 @@
+namespace mail_tests
+
+priv fn body_options(format: str) -> str { "{\"format\":\"${format}\"}" }
+
+priv fn body_render(tree: str, format: str) -> str {
+    std.json.Cursor.new(call_mail(12, tree, body_options(format))).as_str() ?? ""
+}
+
+// Reads back what `mail-markdown` writes. Empty if both trees are the same.
+priv fn round_trip_problem(tree: str) -> str {
+    let stored = body_render(tree, "mail-markdown")
+    let again = call_mail(14, stored, body_options("mail-markdown"))
+    if again == tree { return "" }
+    "\n  tree: ${tree}\n  text: ${stored}\n  read: ${again}"
+}
+
+test "mail-markdown fixtures write the expected text and read back unchanged" {
+    provide { std.sys.Host } {
+        let arr = std.json.Cursor.new(read_repo_file("test/fixtures/mail-markdown.json"))
+        let count: u64 = 0
+        while (arr.next_elem() ?? .None) is .Some(item) {
+            count += 1
+            let name = item.str_or("name", "") ?? ""
+            let options = "{\"format\":\"${item.str_or("format", "") ?? ""}\"}"
+            if (item.get_field("options") ?? .None) is .Some(extra) {
+                let subject = extra.str_or("subject", "") ?? ""
+                options = "{\"format\":\"html\",\"subject\":\"${subject}\"}"
+            }
+            let tree = call_mail(14, item.str_or("source", "") ?? "", options)
+            let problem = round_trip_problem(tree)
+            if !problem.is_empty() { dbg("$name$problem"); assert false }
+            for check in ["stored", "html", "text", "markdown", "quoted"] {
+                let .Some(expected) = (item.opt_str(check) ?? .None) else { continue }
+                let got = match check {
+                    "stored" => body_render(tree, "mail-markdown")
+                    "quoted" => body_render(call_mail(13, tree, "{}"), "markdown")
+                    _ => body_render(tree, check)
+                }
+                if got != expected { dbg("$name: $check\n  expected: $expected\n  got: $got"); assert false }
+            }
+        }
+        assert count >= 32
+    }
+}
+
+test "original: a stored link still names a different target" {
+    let tree = call_mail(14, "[https://bank.test](https://evil.test/)", body_options("mail-markdown"))
+    assert tree.contains("\"linkWarning\":{\"reason\":\"host-mismatch\",\"displayedHost\":\"bank.test\",\"targetHost\":\"evil.test\"}")
+}
+
+test "invariant: a directive cannot hide that a link has a different target" {
+    let tree = call_mail(14, ":a[https://bank.test]{href=\"https://evil.test/\"}", body_options("mail-markdown"))
+    assert tree.contains("\"reason\":\"host-mismatch\"")
+}
+
+test "counterexample: a stored link to the shown host has no warning" {
+    let tree = call_mail(14, "[https://bank.test](https://bank.test/login)", body_options("mail-markdown"))
+    assert tree.contains("https://bank.test/login") && !tree.contains("linkWarning")
+}
+
+test "every fixture mail survives mail-markdown, as itself and as a quotation" {
+    provide { std.sys.Host } {
+        let count: u64 = 0
+        for name in ["clients", "render", "threads", "typed-text", "quotes", "cards"] {
+            let arr = std.json.Cursor.new(read_repo_file("test/fixtures/$name.json"))
+            while (arr.next_elem() ?? .None) is .Some(item) {
+                for field in ["html", "source", "text", "body"] {
+                    let .Some(source) = (item.opt_str(field) ?? .None) else { continue }
+                    for format in ["html", "text", "markdown", "mail-markdown"] {
+                        let tree = call_mail(14, source, body_options(format))
+                        let problem = round_trip_problem(tree)
+                        if problem.is_empty() { problem = round_trip_problem(call_mail(13, tree, "{\"includeSignatures\":true}")) }
+                        if !problem.is_empty() { dbg("$name $format$problem"); assert false }
+                        count += 1
+                    }
+                }
+            }
+        }
+        assert count > 1000
+    }
+}
+
+// A small generator (xorshift) composes mails from pieces that are awkward
+// in Markdown, in a fixed order for every run.
+@derive(Copy)
+priv struct Dice { state: u64 }
+
+priv fn roll(mut dice: Dice, sides: u64) -> u64 {
+    let x = dice.state
+    x = x ^ ((x << 13) & 0xFFFFFFFF)
+    x = x ^ (x >> 17)
+    x = x ^ ((x << 5) & 0xFFFFFFFF)
+    dice.state = x
+    (x >> 3) % sides
+}
+
+priv fn piece(mut dice: Dice) -> str {
+    let all = ["Hallo", "a", "1.", "2)", "-", "+", "*", "**", "_", "~~", "`", "```", ":", "::", ":::", ":::signature", ":sup[2]", "{a=\"b\"}",
+        "[", "]", "(", ")", "!", "#", "&gt;", "&lt;b&gt;", "&amp;", "&amp;amp;", "&amp;#32;", "|", "\\", "--", "-- ", "---", "===", "https://a.test/x_y",
+        "www.b.test", "ada@b.test", "@Ada", "„Zitat“", "\u{A0}", "\u{200B}", "😀", "12:30", "foo_bar", "2*3*4", "\u{2E19}0\u{2E16}", "\t", "[1]: https://x.test"]
+    all[roll(mut dice, all.len())].clone()
+}
+
+priv fn words(mut dice: Dice) -> str {
+    let result = ""
+    for i in 0..roll(mut dice, 5)+1 {
+        if i > 0 && roll(mut dice, 4) > 0 { result.push(" ") }
+        result.push(piece(mut dice))
+    }
+    result
+}
+
+priv fn some_inline(mut dice: Dice, depth: u64) -> str {
+    let result = ""
+    for _ in 0..roll(mut dice, 3)+1 {
+        let kind = if depth == 0 { 0 } else { roll(mut dice, 12) }
+        if kind < 5 { result.push(words(mut dice)); continue }
+        if kind == 5 { result.push("<br>"); continue }
+        if kind == 6 { result.push("<img src=\"cid:x_(1)\" alt=\"Bild *1*\" width=\"40\">"); continue }
+        let inner = some_inline(mut dice, depth-1)
+        if kind == 7 { result.push("<a href=\"https://a.test/_(x)\" title=\"a ] b\">$inner</a>"); continue }
+        let tags = ["b", "i", "s", "u", "sup", "code"]
+        let tag = tags[roll(mut dice, tags.len())]
+        result.push("<$tag>$inner</$tag>")
+    }
+    result
+}
+
+priv fn some_blocks(mut dice: Dice, depth: u64) -> str {
+    let result = ""
+    for _ in 0..roll(mut dice, 3)+1 {
+        let kind = roll(mut dice, if depth == 0 { 5 } else { 13 })
+        let inner = if kind < 5 { some_inline(mut dice, 2) } else { some_blocks(mut dice, depth-1) }
+        result.push(match kind {
+            0 | 1 => "<p>$inner</p>"
+            2 => "<div>$inner</div>"
+            3 => "<h2>$inner</h2>"
+            4 => "<pre><code>$inner\n</code></pre>"
+            5 => "<div>$inner</div>"
+            6 => "<blockquote>$inner</blockquote>"
+            7 => "<ul><li>$inner</li><li>b</li></ul>"
+            8 => "<ol start=\"4\"><li>a$inner</li></ol>"
+            9 => "<table><tr><td>$inner</td><td align=\"right\">b</td></tr></table>"
+            10 => "<table><thead><tr><th scope=\"col\">a|b</th></tr></thead><tbody><tr><td>c</td></tr></tbody></table>"
+            11 => "<div class=\"gmail_signature\">$inner</div>"
+            _ => "<div class=\"gmail_quote\"><div class=\"gmail_attr\">On Mon, 3 Mar 2025, Bo wrote:<br></div><blockquote class=\"gmail_quote\">$inner</blockquote></div>"
+        })
+    }
+    result
+}
+
+test "generated mails survive mail-markdown" {
+    let dice = Dice { state: 20260917 }
+    for _ in 0..2500 {
+        let source = some_blocks(mut dice, 3)
+        let tree = call_mail(14, source, body_options("html"))
+        let problem = round_trip_problem(tree)
+        if !problem.is_empty() { dbg("$source$problem") }
+        assert problem.is_empty()
+    }
+}
+
+test "generated lines survive mail-markdown from every input format" {
+    let dice = Dice { state: 71 }
+    for _ in 0..2500 {
+        let source = ""
+        for _ in 0..roll(mut dice, 6)+1 {
+            if roll(mut dice, 5) == 0 { source.push("> ") }
+            source.push(words(mut dice))
+            source.push(if roll(mut dice, 3) == 0 { "\n\n" } else { "\n" })
+        }
+        for format in ["text", "markdown", "mail-markdown"] {
+            let problem = round_trip_problem(call_mail(14, source, body_options(format)))
+            if !problem.is_empty() { dbg("$format: $source$problem") }
+            assert problem.is_empty()
+        }
+    }
+}
+
+test "bodies at the depth limit survive mail-markdown, also as a quotation" {
+    for tag in ["div align=\"right\"", "blockquote", "b", "u", "ul><li"] {
+        let name = tag.split(" ")[0]
+        let close = if name == "ul><li" { "</li></ul>" } else { "</$name>" }
+        let source = std.text.repeat("<$tag>", 300).concat("x").concat(std.text.repeat(close, 300))
+        let tree = call_mail(14, source, body_options("html"))
+        assert round_trip_problem(tree).is_empty()
+        let quoted = call_mail(13, tree, "{}")
+        assert !quoted.contains("\"error\"")
+        let problem = round_trip_problem(quoted)
+        if !problem.is_empty() { dbg("$name"); assert false }
+    }
+}
+
+test "malformed directives stay readable text and stay fast" {
+    for source in [":::", ":::{a=\"b\"}\nx\n:::", ":::x{a=\"b\nx\n:::", "::a[x", ":sup[2", ":sup[2]{a=", ":::x\n> :::\n:::", "- :::x\n  y\n:::", ":::lines", "::lines", ":::text\n:::"] {
+        let tree = call_mail(14, source, body_options("mail-markdown"))
+        assert tree.starts_with("{\"type\":\"document\"") && round_trip_problem(tree).is_empty()
+    }
+    for part in [":a[", ":::x\n", "`", "[", ":sup[a]{x=\"", "::p[**", "> :::x\n"] {
+        let tree = call_mail(14, std.text.repeat(part, 5000), body_options("mail-markdown"))
+        assert round_trip_problem(tree).is_empty()
+    }
+}
+
+test "quoting keeps authored quotes and drops only the history on request" {
+    let tree = call_mail(14, "<p>See:</p><blockquote><p>Rule one</p></blockquote><div class=\"gmail_quote\"><div class=\"gmail_attr\">On Mon, 3 Mar 2025, Bo wrote:</div><blockquote class=\"gmail_quote\"><p>Earlier</p></blockquote></div>", body_options("html"))
+    assert body_render(call_mail(13, tree, "{\"includeHistory\":false}"), "text") == "> See:\n>\n>> Rule one"
+    assert body_render(call_mail(13, tree, "{}"), "text").contains(">> Earlier")
+}

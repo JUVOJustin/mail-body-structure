@@ -8,7 +8,7 @@ The parser is a Blood-first library (`workspace.blood`) with a WebAssembly trans
 | --- | --- | --- |
 | `pkg/mail/` | Core Blood mail parser library (`mail`) | Must stay pure (`caps: []`), zero FFI, zero JS/Node dependencies, reusable directly via `blood pkg add ... --path pkg/mail`. |
 | `pkg/mail-wasm/` | Freestanding WebAssembly transport (`mail_wasm`) | Declares only the `mail_*` FFI export (`mail_parse`) and `env.mail_result` sink, calling into `pkg/mail/`. |
-| `bindings/` | Thin TypeScript/JS npm wrapper compiled into `dist/` | Runtime loaders (`#mail-module`: `workerd`, `node`, `browser`), Wasm bridge (`bridge.ts`), public `.d.ts` types, and the 7 npm entry points. **Never add parser logic, `parse5`, `marked`, or Vitest.** |
+| `bindings/` | Thin TypeScript/JS npm wrapper compiled into `dist/` | Runtime loaders (`#mail-module`: `workerd`, `node`, `browser`), Wasm bridge (`bridge.ts`), public `.d.ts` types, and the npm entry points. **Never add parser logic, `parse5`, `marked`, or Vitest.** |
 | `lexicon/` | Natural-language vocabulary catalogs (`*.json`) | Source of truth for all concepts and languages. Regenerate `pkg/mail/catalog.blood` with `node scripts/catalog.mjs` and verify with `node scripts/catalog.mjs --check`. |
 | `test/blood/` | Blood integration, fixture, lexicon, API & invariant tests (`mail_tests`) | Workspace test member (`caps: [.Fs, .Env]`) that reads `test/fixtures/*.json` and `lexicon/*.json` so `pkg/mail/` keeps `caps: []`. |
 | `test/fixtures/` | Declarative JSON test corpora (`*.json`) | Synthetic regression fixtures for sections, threads, nested quotes, HTML clients, rendering, and lexicon behaviour. |

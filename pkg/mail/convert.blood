@@ -1,29 +1,22 @@
 namespace mail
 
-// Both importers produce the same open/text/close stream. The ordinary
-// body API serializes these events immediately. A conversion keeps only
-// the pre-order nodes the renderer needs, with no intermediate JSON tree.
-priv fn begin_body(mut r: Rich, mut out: std.bytes.Bytes) {
-    if r.tree.format.is_empty() {
-        out.push_bytes("{\"type\":\"document\",\"children\":[")
-    } else {
-        r.tree.nodes.push(RenderNode {})
-    }
-}
+// All parsers produce the same open/text/close stream and hand it over in
+// one spelling, either as the document or straight to the renderer.
+priv fn begin_body(mut r: Rich) { r.tree.nodes.push(RenderNode {}) }
 
-priv fn finish_body(mut r: Rich, mut out: std.bytes.Bytes) {
-    if r.tree.format.is_empty() {
-        out.push_bytes("]}")
-    } else {
-        r.tree.nodes[0].end = r.tree.nodes.len()
-        render_nodes(mut r.tree, 0, false, mut out)
-    }
+priv fn finish_body(mut r: Rich, trim: bool, link: bool, mut out: std.bytes.Bytes) {
+    r.tree.nodes[0].end = r.tree.nodes.len()
+    let nodes = canonical(r.tree.nodes, trim)
+    if link { nodes = link_addresses(move nodes, r.remove) }
+    if r.tree.format.is_empty() { write_nodes(nodes, mut out); return }
+    r.tree.nodes = move nodes
+    render_nodes(mut r.tree, 0, false, mut out)
 }
 
 priv fn convert_mail(source: str, options: Options, mut out: std.bytes.Bytes) {
     let opts = std.json.Cursor.new(options.json)
     let target = opts.str_or("output", "markdown") ?? "markdown"
-    if !eq_bytes(target, "markdown") && !eq_bytes(target, "html") && !eq_bytes(target, "text") {
+    if !output_format(target) {
         out.push_bytes("{\"error\":\"Unsupported mail body output format\"}")
         return
     }
@@ -31,6 +24,8 @@ priv fn convert_mail(source: str, options: Options, mut out: std.bytes.Bytes) {
     match opts.str_or("input", "html") ?? "html" {
         "html" => import_mail_html(source, options, mut r, mut out)
         "text" => import_mail_text(source, options, mut r, mut out)
+        "markdown" => markdown_events(source, options, mut r, mut out)
+        "mail-markdown" => mail_markdown_body(source, options, mut r, mut out)
         _ => out.push_bytes("{\"error\":\"Unsupported mail body input format\"}")
     }
 }

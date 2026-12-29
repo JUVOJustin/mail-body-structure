@@ -423,7 +423,7 @@ priv fn code_at_u16(spans: [SectionSpan], offset: u64) -> str {
 }
 
 priv fn is_block_tag(tag: str) -> bool {
-    tag == "blockquote" || tag == "div" || tag == "h1" || tag == "h2" || tag == "h3"
+    tag == "history" || tag == "blockquote" || tag == "div" || tag == "h1" || tag == "h2" || tag == "h3"
         || tag == "h4" || tag == "h5" || tag == "h6" || tag == "hr" || tag == "li"
         || tag == "p" || tag == "pre" || tag == "signature" || tag == "table" || tag == "tr"
 }
@@ -462,12 +462,8 @@ priv fn collect_body_pieces(nodes: std.json.Cursor, code: str, mut text: std.byt
         if tag == "signature" {
             let ev = if (node.get_field("attributes") ?? .None) is .Some(a) { a.str_or("signatureEvidence", "") ?? "" } else { "" }
             inner = signature_code(ev)
-        } else if tag == "blockquote" {
-            if (node.get_field("attributes") ?? .None) is .Some(a) {
-                if (a.bool_or("replyHistory", false) ?? false) {
-                    inner = "Q"
-                }
-            }
+        } else if tag == "history" {
+            inner = "Q"
         }
         let block = is_block_tag(tag)
         if block {

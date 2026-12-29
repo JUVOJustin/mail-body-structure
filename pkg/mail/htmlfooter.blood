@@ -47,7 +47,7 @@ priv fn footer_chunk(src: str, nodes: [Imported], i: u64, mut f: HtmlFooter, exa
         let next = j+1
         let tag = n.tag
         match tag {
-            "signature" | "blockquote" | "pre" | "code" | "caption" | "thead" | "th" | "ol" | "ul" => return false
+            "signature" | "history" | "blockquote" | "pre" | "code" | "caption" | "thead" | "th" | "ol" | "ul" => return false
             "tr" => if !footer_row(src,nodes,j) { return false }
             "hr" => f.text.push("\n────\n")
             "br" => f.text.push("\n")

@@ -5,7 +5,8 @@ priv fn md_escape(value: str) -> str {
     let first: u64 = 0
     for i in 0..value.len() {
         let c = value.byte(i)
-        if c != 92 && c != 96 && c != '*' && c != '_' && c != '[' && c != ']' && c != '<' { continue }
+        if c == '&' && reference_size(value, i) == 0 { continue }
+        if c != 92 && c != 96 && c != '*' && c != '_' && c != '[' && c != ']' && c != '<' && c != '~' && c != '&' { continue }
         result.push(sub_str(value, first, i))
         if c == '<' { result.push("&lt;") }
         else { result.push("\\"); result.push(sub_str(value, i, i+1)) }
@@ -22,7 +23,63 @@ priv fn md_raw(nodes: [RenderNode], i: u64) -> str {
     value
 }
 
-priv fn md_image(src: str, alt: str) -> str {
+priv fn md_target(url: str, title: str) -> str {
+    let dest = url.replace("(", "%28").replace(")", "%29")
+    let words = trim_s(rich_collapse(title)).to_owned()
+    if words.is_empty() { return dest }
+    let safe = words.replace("\\", "\\\\").replace("\"", "\\\"").replace("<", "&lt;")
+    "${dest} \"${safe}\""
+}
+
+// Where a backslash keeps the start of a line from opening a list, quote,
+// heading or rule: the offset in `value`, or its length if none is needed.
+priv fn line_marker(value: str) -> u64 {
+    let none = value.len()
+    if none == 0 { return none }
+    let c = value.byte(0)
+    if c == '>' { return 0 }
+    let at: u64 = 0
+    if std.text.is_ascii_digit(c) {
+        while at < none && std.text.is_ascii_digit(value.byte(at)) { at += 1 }
+        if at > 9 || at == none || (value.byte(at) != '.' && value.byte(at) != ')') { return none }
+        return if at+1 == none || whitespace(value.byte(at+1)) { at } else { none }
+    }
+    if c != '#' && c != '-' && c != '+' && c != '=' && c != '|' && c != ':' { return none }
+    while at < none && value.byte(at) == c { at += 1 }
+    if c == '|' || c == ':' || c == '=' || (c == '-' && at > 1) {
+        // Dashes and bars alone rule off a heading, a section or a table head.
+        for i in 0..none {
+            let b = value.byte(i)
+            if b != ' ' && b != '-' && b != '|' && b != ':' && b != '=' { return none }
+        }
+        return 0
+    }
+    if at < none && !whitespace(value.byte(at)) { return none }
+    if (c == '#' && at > 6) || (c == '+' && at > 1) { none } else { 0 }
+}
+
+// Running text of a block. A signature delimiter needs no protection.
+priv fn md_lines(text: str) -> str {
+    let result = ""
+    let from: u64 = 0
+    let at: u64 = 0
+    while at < text.len() {
+        let end = text.find_from("\n", at) ?? text.len()
+        let row = sub_str(text, at, end)
+        let mark = line_marker(row)
+        if mark < row.len() && !(at == 0 && eq_bytes(trim_s(row), "--")) {
+            result.push(sub_str(text, from, at+mark))
+            result.push("\\")
+            from = at+mark
+        }
+        at = end+1
+    }
+    if from == 0 && result.is_empty() { return text.clone() }
+    result.push(from_str(text, from))
+    result
+}
+
+priv fn md_image(src: str, alt: str, title: str) -> str {
     if src.is_empty() { return md_escape(alt) }
     let label = ""
     let space = false
@@ -40,11 +97,10 @@ priv fn md_image(src: str, alt: str) -> str {
         }
         at = end
     }
-    let dest = src.replace("(", "%28").replace(")", "%29")
-    "![${label}](${dest})"
+    "![${label}](${md_target(src, title)})"
 }
 
-priv fn md_code(raw: str, fenced: bool) -> str {
+priv fn md_code(raw: str, fenced: bool, plain: bool = false) -> str {
     let max: u64 = if fenced { 2 } else { 0 }
     let run: u64 = 0
     for i in 0..raw.len() {
@@ -54,8 +110,8 @@ priv fn md_code(raw: str, fenced: bool) -> str {
     }
     let ticks = std.text.repeat("`", max + 1)
     if fenced {
-        let body = sub_str(raw, 0, raw.len() - if ends_byte(raw, '\n') { 1 } else { 0 })
-        return "${ticks}\n${body}\n${ticks}"
+        let body = sub_str(raw, 0, raw.len() - if !plain && ends_byte(raw, '\n') { 1 } else { 0 })
+        return "${ticks}${if plain { "pre" } else { "" }}\n${body}\n${ticks}"
     }
     if starts_byte(raw, '`') || ends_byte(raw, '`') || (starts_byte(raw, ' ') && ends_byte(raw, ' ') && !trim_s(raw).is_empty()) {
         return "${ticks} ${raw} ${ticks}"
@@ -89,9 +145,13 @@ priv fn md_render_inline(nodes: [RenderNode], i: u64, a: std.json.Cursor, conten
             if (try a.field("linkWarning")) is .Ok(_) { return md_inert(content) }
             return content.clone()
         }
+        if a.bool_or("autoLink", false) ?? false {
+            let raw = md_raw(nodes, i)
+            if raw == href && !has_byte(raw, '<') && !has_byte(raw, '>') { return "<${raw}>" }
+            if href == "mailto:${raw}" && !starts_byte(raw, '_') { return raw }
+        }
         let label = if content.is_empty() { md_escape(href) } else { content.clone() }
-        let dest = href.replace("(", "%28").replace(")", "%29")
-        return "[${label}](${dest})"
+        return "[${label}](${md_target(href, a.str_or("title", "") ?? "")})"
     }
     if eq_bytes(tag, "code") || eq_bytes(tag, "pre") { return md_code(md_raw(nodes, i), eq_bytes(tag, "pre")) }
     let marker = match tag { "strong" => "**", "em" => "*", "s" => "~~", _ => return content.clone() }

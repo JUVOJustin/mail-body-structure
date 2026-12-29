@@ -1,0 +1,237 @@
+namespace mail
+
+// Addresses in running text. HTML and plain text get the links that GitHub
+// Flavored Markdown finds in the same words. Links and code keep their text.
+
+priv const HOLDS_REFERENCE: u64 = 40
+
+priv fn ends_address(ch: u32) -> bool {
+    if ch < 128 { return ch <= 32 || ch == 127 || ch == '"' || ch == '<' || ch == '>' || ch == '[' || ch == ']' }
+    // Spaces and punctuation outside ASCII close an address; letters stay.
+    ch <= 161 || ch == 167 || ch == 171 || ch == 182 || ch == 183 || ch == 187 || ch == 191 ||
+        ch == 1548 || ch == 1563 || ch == 1567 || ch == 1748 || ch == 2404 || ch == 2405 || ch == 5760 ||
+        (ch >= 0x2000 && ch <= 0x206F) || (ch >= 0x3000 && ch <= 0x3003) || (ch >= 0x3008 && ch <= 0x3020) ||
+        ch == 0xFEFF || (ch >= 0xFF01 && ch <= 0xFF0F) || (ch >= 0xFF1A && ch <= 0xFF20) ||
+        (ch >= 0xFF3B && ch <= 0xFF3D) || (ch >= 0xFF5B && ch <= 0xFF65)
+}
+
+// The length of `&name;` or `&#1;` at `at`, or zero.
+priv fn reference_size(value: str, at: u64) -> u64 {
+    if value.byte(at) != '&' { return 0 }
+    let limit = std.num.min(value.len(), at+HOLDS_REFERENCE)
+    let i = at+1
+    if i < limit && value.byte(i) == '#' { i += 1 }
+    let first = i
+    while i < limit {
+        let c = value.byte(i)
+        if c == ';' { return if i > first { i+1-at } else { 0 } }
+        if !std.text.is_ascii_digit(c) && !(c >= 'a' && c <= 'z') && !(c >= 'A' && c <= 'Z') { return 0 }
+        i += 1
+    }
+    0
+}
+
+// 1 for a scheme, 2 for `www.`. The latter needs a boundary on its left.
+priv fn address_kind(value: str, at: u64) -> u64 {
+    let c = value.byte(at)
+    if c == 'h' || c == 'H' || c == 'f' || c == 'F' {
+        let head = std.text.ascii_lower_str(value[at..value.floor_char_boundary(std.num.min(value.len(), at+8))].clone())
+        return if starts_bytes(head, "http://") || starts_bytes(head, "https://") || starts_bytes(head, "ftp://") { 1 } else { 0 }
+    }
+    if (c != 'w' && c != 'W') || at+4 >= value.len() || value.byte(at+3) != '.' ||
+        !std.text.eq_ignore_ascii_case(value[at..value.floor_char_boundary(at+3)], "www") { return 0 }
+    if at == 0 { return 2 }
+    let left = value.floor_char_boundary(at-1)
+    let before = std.text.decode_char(value, left).c
+    if before == '.' || before == '-' || (before >= '0' && before <= '9') || std.text.is_alphabetic(before) { return 0 }
+    2
+}
+
+priv fn address_stop(value: str, start: u64) -> u64 {
+    let at = start
+    while at < value.len() {
+        let d = std.text.decode_char(value, at)
+        if d.c == '[' {
+            // An IPv6 host keeps its brackets; an unmatched one ends the address.
+            let close = at+1
+            while close < value.len() {
+                let inner = std.text.decode_char(value, close)
+                if ends_address(inner.c) { break }
+                close += inner.len
+            }
+            if close >= value.len() || value.byte(close) != ']' { return at }
+            at = close+1
+            continue
+        }
+        if ends_address(d.c) { return at }
+        at += d.len
+    }
+    at
+}
+
+// Sentence punctuation and an unmatched parenthesis belong to the text.
+priv fn address_trim(value: str) -> u64 {
+    let open: u64 = 0
+    let closed: u64 = 0
+    for i in 0..value.len() {
+        if value.byte(i) == '(' { open += 1 }
+        if value.byte(i) == ')' { closed += 1 }
+    }
+    let end = value.len()
+    while end > 0 {
+        let c = value.byte(end-1)
+        if c == ')' && closed > open { closed -= 1; end -= 1; continue }
+        if c == ';' {
+            let from = end-std.num.min(end, HOLDS_REFERENCE)
+            let i = end-1
+            while i > from && value.byte(i) != '&' { i -= 1 }
+            if reference_size(value, i) == end-i { end = i; continue }
+        }
+        if c != '?' && c != '!' && c != '.' && c != ',' && c != ':' && c != ';' && c != '*' && c != '_' &&
+            c != '~' && c != '\'' && c != '"' { break }
+        end -= 1
+    }
+    end
+}
+
+priv fn mailbox_byte(c: u8, domain: bool) -> bool {
+    std.text.is_ascii_digit(c) || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '-' || c == '_' || (!domain && (c == '.' || c == '+'))
+}
+
+// The end of a mailbox whose `@` is at `at`, or zero.
+priv fn mailbox_stop(value: str, at: u64) -> u64 {
+    let end: u64 = 0
+    let i = at+1
+    let label = i
+    while i < value.len() && mailbox_byte(value.byte(i), true) { i += 1 }
+    while i > label && i+1 < value.len() && value.byte(i) == '.' && mailbox_byte(value.byte(i+1), true) {
+        i += 1
+        while i < value.len() && mailbox_byte(value.byte(i), true) { i += 1 }
+        end = i
+    }
+    end
+}
+
+@derive(Copy)
+priv struct Address {
+    start: u64 = 0
+    end: u64 = 0
+    kind: u64 = 0
+}
+
+// The next address at or after `from`: 1 with a scheme, 2 `www.`, 3 a mailbox.
+priv fn next_address(value: str, from: u64) -> Option<Address> {
+    let at = from
+    while at < value.len() {
+        let c = value.byte(at)
+        if c == '@' {
+            let start = at
+            while start > from && mailbox_byte(value.byte(start-1), false) { start -= 1 }
+            let end = if start < at { mailbox_stop(value, at) } else { 0 }
+            if end != 0 && value.byte(end-1) != '_' && value.byte(end-1) != '-' {
+                return .Some(Address { start, end, kind: 3 })
+            }
+            at += 1
+            continue
+        }
+        let kind = address_kind(value, at)
+        if kind == 0 { at += 1; continue }
+        let stop = address_stop(value, at)
+        let end = at+address_trim(sub_str(value, at, stop))
+        let url = sub_str(value, at, end)
+        let body = if kind == 2 { 4 } else { (url.find("://") ?? url.len())+3 }
+        let host = url.find_from("/", std.num.min(body, url.len())) ?? url.len()
+        // `www.` before an `@` is a mailbox or misleading user data.
+        if has_byte(sub_str(url, 0, host), '@') {
+            at = if kind == 2 { at+4 } else { stop }
+            continue
+        }
+        if url.len() <= body { at += if kind == 2 { 4 } else { 1 }; continue }
+        return .Some(Address { start: at, end, kind })
+    }
+    .None
+}
+
+priv fn may_link(nodes: [RenderNode]) -> bool {
+    for n in nodes {
+        if n.text && (has_byte(n.value, '@') || has_bytes(n.value, "://") || has_byte(n.value, '.')) { return true }
+    }
+    false
+}
+
+priv fn link_addresses(move nodes: Vec<RenderNode>, remove: bool) -> Vec<RenderNode> {
+    if !may_link(nodes) { return nodes }
+    let out: Vec<RenderNode> = []
+    let open: Vec<u64> = []
+    let quiet: u64 = 0
+    for i in 0..nodes.len() {
+        while !open.is_empty() && nodes[open[open.len()-1]].end <= i {
+            let from = open.pop() ?? break
+            out[nodes[from].start].end = out.len()
+        }
+        let depth = nodes[i].depth
+        if !nodes[i].text || i < quiet {
+            let tag = nodes[i].tag
+            if eq_bytes(tag, "a") || eq_bytes(tag, "code") || eq_bytes(tag, "pre") { quiet = std.num.max(quiet, nodes[i].end) }
+            if nodes[i].end > i+1 { nodes[i].start = out.len(); open.push(i) }
+            let copy = nodes[i].clone()
+            copy.end = out.len()+1
+            out.push(copy)
+            continue
+        }
+        let value = nodes[i].value
+        let from: u64 = 0
+        let at: u64 = 0
+        while next_address(value, at) is .Some(found) {
+            at = found.end
+            let label = sub_str(value, found.start, found.end)
+            let href = match found.kind { 2 => "http://${label}", 3 => "mailto:${label}", _ => label.to_owned() }
+            let attrs = rich_anchor(label, href, "", false, remove, "")
+            if attrs.is_empty() { continue }
+            link_text(mut out, sub_str(value, from, found.start), depth)
+            out.push(RenderNode { tag: "a", attributes: "{${attrs},\"autoLink\":true}", depth, end: out.len()+2 })
+            link_text(mut out, label, depth+1)
+            from = found.end
+        }
+        link_text(mut out, from_str(value, from), depth)
+    }
+    while !open.is_empty() {
+        let from = open.pop() ?? break
+        out[nodes[from].start].end = out.len()
+    }
+    out
+}
+
+priv fn link_text(mut out: Vec<RenderNode>, value: str, depth: u64) {
+    if value.is_empty() { return }
+    let owned = std.text.with_capacity(value.len())
+    owned.push(value)
+    out.push(RenderNode { text: true, value: owned, depth, end: out.len()+1 })
+}
+
+priv fn addresses_in(value: str) -> str {
+    let result = ""
+    let at: u64 = 0
+    while next_address(value, at) is .Some(found) {
+        result.push(sub_str(value, found.start, found.end))
+        result.push("|")
+        at = found.end
+    }
+    result
+}
+
+test "original web and mail addresses in a sentence" {
+    assert addresses_in("Siehe https://example.test/x und www.example.test oder ada@example.test") ==
+        "https://example.test/x|www.example.test|ada@example.test|"
+}
+
+test "invariant punctuation, brackets, case and scripts around an address stay text" {
+    assert addresses_in("(HTTPS://example.test/a_(b)), „www.example.test/a_b“!") == "HTTPS://example.test/a_(b)|www.example.test/a_b|"
+    assert addresses_in("http://[2001:db8::1]/x. https://exämple.test/ä、次") == "http://[2001:db8::1]/x|https://exämple.test/ä|"
+    assert addresses_in("Bo <bo@example.test>: https://example.test/?a=1&amp;") == "bo@example.test|https://example.test/?a=1|"
+}
+
+test "counterexample bare prefixes, joined words and user data are no address" {
+    assert addresses_in("https:// www. awww.example.test ada@example 10:30 3.5") == ""
+    assert addresses_in("https://portal.example@other.test/") == ""
+}

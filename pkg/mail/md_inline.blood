@@ -1,13 +1,11 @@
 namespace mail
 
-priv fn md_flush(mut r: Rich, mut out: std.bytes.Bytes) {
+priv fn md_flush(mut r: Rich) {
     if r.run.is_empty() { return }
-    let text = rich_collapse(r.run)
-    r.run.clear()
-    if r.in_image { r.alt.push(text); return }
-    if !r.href.is_empty() { r.label.push(text) }
-    rich_text(mut r, mut out, text)
-    r.tail = text[text.floor_char_boundary(text.len()-std.num.min(text.len(),16))..text.len()].clone()
+    let text = ""
+    std.mem.swap(mut text, mut r.run)
+    if r.in_image { r.alt.push(rich_collapse(unmark(text, r.marks, true))); return }
+    md_run(mut r, text)
 }
 
 priv fn md_prefix(tail: str) -> str {
@@ -46,65 +44,74 @@ priv fn md_punctuation(c: u8) -> bool {
     (c > 32 && c < 48) || (c > 57 && c < 65) || (c > 90 && c < 97) || (c > 122 && c < 127)
 }
 
-priv fn md_inline(ev: md.Inline, mut r: Rich, mut out: std.bytes.Bytes) {
+priv fn md_inline(ev: md.Inline, mut r: Rich) {
     match ev {
         .Text { text } => { r.run.push(std.text.from_utf8_slice(text) ?? ""); return }
         .Break { kind: .Soft } => { r.run.push(" "); return }
         _ => {}
     }
-    md_flush(mut r, mut out)
+    md_flush(mut r)
     if r.in_image {
         match ev {
             .EndImage => {
                 r.in_image = false
-                rich_open(mut r, mut out, "img")
-                rich_close(mut r, mut out, rich_image(r.image, r.alt))
+                let src = if r.exact { app_image(r.image) } else { safe_image(r.image) }
+                let attributes = rich_image(src, r.alt, r.caption)
+                rich_open_attrs(mut r, "img", attributes)
+                rich_close(mut r, attributes)
+                r.tail.clear()
             }
-            .Code { text } | .Autolink { text, .. } => r.alt.push(std.text.from_utf8_slice(text) ?? "")
+            .Code { text } | .Autolink { text, .. } => r.alt.push(unmark(std.text.from_utf8_slice(text) ?? "", r.marks, false))
             _ => {}
         }
         return
     }
     match ev {
-        .Open { tag } => rich_open(mut r, mut out, match tag { .Em => "em", .Strong => "strong", .Del => "s" })
-        .Close { .. } => rich_close(mut r, mut out, "")
-        .Html { text } => rich_text(mut r, mut out, rich_collapse(std.text.from_utf8_slice(text) ?? ""))
+        .Open { tag } => md_open(mut r, match tag { .Em => "em", .Strong => "strong", .Del => "s" }, "")
+        .Close { .. } => md_close(mut r, "")
+        .Html { text } => { let raw = unmark(std.text.from_utf8_slice(text) ?? "", r.marks, false); rich_text(mut r, rich_collapse(raw)) }
         .Code { text } => {
-            rich_open(mut r, mut out, "code")
-            r.run.push(std.text.from_utf8_slice(text) ?? "")
-            md_flush(mut r, mut out)
-            rich_close(mut r, mut out, "")
+            let raw = unmark(std.text.from_utf8_slice(text) ?? "", r.marks, false)
+            rich_open(mut r, "code")
+            rich_text(mut r, if r.exact { raw } else { rich_collapse(raw) })
+            rich_close(mut r, "")
+            r.tail.clear()
         }
         .Break { .. } => {
-            rich_void(mut r, mut out, "br")
+            rich_void(mut r, "br")
             r.tail.clear()
         }
         .Autolink { kind, text, .. } => {
             let found = std.text.from_utf8_slice(text) ?? ""
             let end = if kind is .Uri { md_bracket_end(r.tail, found) } else { found.len() }
+            if !r.marks.is_empty() { end = std.num.min(end, found.find(MARK_START) ?? end) }
             let value = sub_str(found, 0, end)
             let href = match kind { .Email => "mailto:${value}", .Www => "http://${value}", _ => value.to_owned() }
-            let attrs = rich_anchor(value, href, md_prefix(r.tail), false, r.remove, "")
-            rich_open(mut r, mut out, "a")
-            rich_text(mut r, mut out, value)
-            rich_close(mut r, mut out, attrs)
+            let attrs = rich_anchor(value, href, if r.exact { "" } else { md_prefix(r.tail) }, false, r.remove, "")
+            if !attrs.is_empty() { attrs.push(",\"autoLink\":true") }
+            rich_open(mut r, "a")
+            rich_text(mut r, value)
+            rich_close(mut r, attrs)
             r.tail.clear()
             r.run.push(md_unescaped(from_str(found, end)))
         }
-        .Link { dest, .. } => {
-            rich_open(mut r, mut out, "a")
-            r.prefix = md_prefix(r.tail)
-            r.href = std.text.from_utf8_lossy(dest)
-            r.label.clear()
+        .Link { dest, title, .. } => {
+            md_open(mut r, "a", "")
+            r.prefix = if r.exact { "" } else { md_prefix(r.tail) }
+            r.href = unmark(std.text.from_utf8_lossy(dest), r.marks, true)
+            r.title = md_title_text(title, r.marks)
+            r.label_at = r.tree.nodes.len()
             r.has_image = false
         }
         .EndLink => {
-            let attrs = rich_anchor(r.label, r.href, r.prefix, r.has_image, r.remove, "")
+            let label = rich_label(r.tree.nodes, r.label_at)
+            let attrs = rich_titled(rich_anchor(label, r.href, r.prefix, r.has_image, r.remove, ""), r.title)
             r.href.clear()
-            rich_close(mut r, mut out, attrs)
+            md_close(mut r, attrs)
         }
-        .Image { dest, .. } => {
-            r.image = std.text.from_utf8_lossy(dest)
+        .Image { dest, title, .. } => {
+            r.image = unmark(std.text.from_utf8_lossy(dest), r.marks, true)
+            r.caption = md_title_text(title, r.marks)
             r.in_image = true
             r.has_image = true
             r.alt.clear()
@@ -113,59 +120,18 @@ priv fn md_inline(ev: md.Inline, mut r: Rich, mut out: std.bytes.Bytes) {
     }
 }
 
-priv fn md_inlines(text: [u8], mut parser: md.Inlines, mut r: Rich, mut out: std.bytes.Bytes, cell: bool, trailing: bool) {
+priv fn md_title_text(title: Option<[u8]>, marks: [Mark]) -> str {
+    let .Some(raw) = title else { return "" }
+    unmark(std.text.from_utf8_lossy(raw), marks, true)
+}
+
+priv fn md_inlines(text: [u8], mut parser: md.Inlines, mut r: Rich, cell: bool) {
     r.tail.clear()
-    if cell { parser.parse_cell(text) { ev => md_inline(ev, mut r, mut out) } }
-    else if !r.limited && std.bytes.find_byte(text, 0, text.len(), 92) < text.len() {
-        let start: u64 = 0
-        parser.parse(text) { ev =>
-            if ev is .Break { kind: .Hard } {
-                let stop = std.bytes.find_byte(text, start, text.len(), 10)
-                let end = stop
-                while end > start && (text[end-1] == 32 || text[end-1] == 9) { end -= 1 }
-                let _ = md_escaped(text[start..end], mut r, mut out)
-                start = std.num.min(stop+1, text.len())
-            }
-            md_inline(ev, mut r, mut out)
-        }
-        if md_escaped(text[start..text.len()], mut r, mut out) { return }
-    } else { parser.parse(text) { ev => md_inline(ev, mut r, mut out) } }
-    if trailing { r.run.push(" ") }
-    md_flush(mut r, mut out)
-}
-
-// An escaped punctuation mark is its own text node. Retain the source
-// boundaries only when the run consists entirely of plain, escaped text.
-priv fn md_escaped(bytes: [u8], mut r: Rich, mut out: std.bytes.Bytes) -> bool {
-    if bytes.len() <= r.run.len() || bytes.len() == 0 { return false }
-    let text = std.text.from_utf8_slice(bytes) ?? return false
-    let escapes: Vec<u64> = []
-    let i: u64 = 0
-    let n: u64 = 0
-    while i < text.len() {
-        if n == r.run.len() { return false }
-        if text.byte(i) == 92 && i+1 < text.len() && text.byte(i+1) < 128 && r.run.byte(n) != 92 {
-            escapes.push(i)
-            i += 1
-        }
-        if text.byte(i) != r.run.byte(n) { return false }
-        i += 1
-        n += 1
-    }
-    if n != r.run.len() || escapes.is_empty() { return false }
-    let start: u64 = 0
-    for slash in escapes {
-        md_plain(mut r, mut out, sub_str(text, start, slash))
-        rich_text(mut r, mut out, sub_str(text, slash+1, slash+2))
-        start = slash+2
-    }
-    md_plain(mut r, mut out, from_str(text, start))
-    r.run.clear()
-    true
-}
-
-priv fn md_plain(mut r: Rich, mut out: std.bytes.Bytes, text: str) {
-    rich_text(mut r, mut out, rich_collapse(text))
+    let keep = r.dirs.len()
+    if cell { parser.parse_cell(text) { ev => md_inline(ev, mut r) } }
+    else { parser.parse(text) { ev => md_inline(ev, mut r) } }
+    md_flush(mut r)
+    md_settle(mut r, keep)
 }
 
 priv fn test_markdown_text(source: str) -> str {
@@ -174,14 +140,14 @@ priv fn test_markdown_text(source: str) -> str {
     std.text.from_utf8_slice(out.view_of()) ?? ""
 }
 
-test "original escaped punctuation before a hard break keeps text boundaries" {
+test "original escaped punctuation before a hard break stays literal text" {
     let s = test_markdown_text("Plan\\*\\*  \nDone")
-    assert s.contains("\"value\":\"*\"},{\"type\":\"text\",\"value\":\"*\"") && s.contains("\"tag\":\"br\"")
+    assert s.contains("\"value\":\"Plan**\"") && s.contains("\"tag\":\"br\"")
 }
 
 test "invariant escaped punctuation on both sides of a CRLF hard break" {
     let s = test_markdown_text("Status\\:  \r\nNext\\!")
-    assert s.contains("\"value\":\":\"") && s.contains("\"value\":\"!\"") && s.contains("\"tag\":\"br\"")
+    assert s.contains("\"value\":\"Status:\"") && s.contains("\"value\":\"Next!\"") && s.contains("\"tag\":\"br\"")
 }
 
 test "counterexample backslash inside code before a hard break is literal" {

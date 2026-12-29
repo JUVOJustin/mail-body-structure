@@ -130,6 +130,17 @@ priv fn md_objection(raw: str, owner: str) -> bool {
     false
 }
 
+// A delimiter starts a signature, not everything below it. A postscript or
+// another authored paragraph after the card ends it as in plain text.
+priv fn md_footer_end(source: str, from: u64, options: Options) -> u64 {
+    let doc = analyze_shared(source, options, [])
+    for i in from+1..doc.rows.len()-1 {
+        let row = doc.rows[i]
+        if row.kind == 1 && !row.blank && doc.rows[i-1].blank && doc.rows[from].kind == 3 { return row.start }
+    }
+    source.len()+1
+}
+
 priv fn md_footer(source: str, options: Options, mut r: Rich) {
     if starts_bytes(source, "-- \n") || has_bytes(source, "\n-- \n") || has_bytes(source, "-- \r") {
         let rows = rows_of(source)
@@ -138,6 +149,7 @@ priv fn md_footer(source: str, options: Options, mut r: Rich) {
             if (i == 0 || rows[i-1].blank) && eq_bytes(row_line(source, rows, i), "-- ") && rows[i].stop < source.len() {
                 r.foot = rows[i].start
                 r.explicit = true
+                r.foot_end = md_footer_end(source, i, options)
                 return
             }
         }
