@@ -1,4 +1,9 @@
-import { callHtmlHelper, callJson } from "./bridge.ts";
+import {
+  callHtmlHelper,
+  callJson,
+  hydrateSections,
+  OP_HTML_PARSE_LEAN,
+} from "./bridge.ts";
 import type {
   HtmlStructureOptions,
   MailDocument,
@@ -73,7 +78,8 @@ export const parseHtmlEmailBody = (
   html: string,
   context?: MailParseContext & HtmlStructureOptions
 ) => {
-  const result = callJson<HtmlParseResult>(2, html, context);
+  const result = callJson<HtmlParseResult>(OP_HTML_PARSE_LEAN, html, context);
+  hydrateSections(result.document.children, result.text);
 
   if (result.document.mentions) {
     result.document.mentions = result.mentions;

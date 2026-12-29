@@ -1,6 +1,6 @@
 import { mailModule } from "#mail-module";
 
-import type { MailThread } from "./types.ts";
+import type { MailDocument, MailSection, MailThread } from "./types.ts";
 
 interface WasmExports {
   memory: WebAssembly.Memory;
@@ -44,6 +44,8 @@ const maxLentBytes = 8 * 1024 * 1024;
 const maxLentIndexes = 4;
 const OP_THREAD_INDEX = 65_537;
 const OP_OBJECT_DOCUMENT = 65_539;
+const OP_OBJECT_DOCUMENT_LEAN = 65_540;
+export const OP_HTML_PARSE_LEAN = 65_541;
 
 const extractExports = (exports: WebAssembly.Exports) =>
   // SAFETY: Blood's Wasm cdylib always exports memory, blood_alloc, blood_free, and mail_parse.
@@ -540,12 +542,28 @@ const asJsonRecord = (node: JsonNode) =>
   // SAFETY: every non-leaf path segment in Blood's missing-fields list addresses an object or array.
   node as JsonRecord;
 
-export const callObjectDocument = <T, O = object>(
-  source: string,
-  options?: O
-) => {
+export const hydrateSections = (sections: MailSection[], text: string) => {
+  for (const section of sections) {
+    section.value = text.slice(section.start, section.end);
+
+    if (section.quoted) {
+      for (const mail of section.quoted) {
+        mail.value = text.slice(mail.start, mail.end);
+        hydrateSections(mail.children, text);
+      }
+    }
+  }
+};
+
+const asMailDocument = <T>(node: JsonNode) =>
+  // SAFETY: value is the root MailDocument emitted by OP_OBJECT_DOCUMENT(_LEAN).
+  node as T;
+
+export const callObjectDocument = <O = object>(source: string, options?: O) => {
+  const lean = source.isWellFormed();
+
   const [value, ...missing] = callJson<[JsonNode, ...(string | number)[][]], O>(
-    OP_OBJECT_DOCUMENT,
+    lean ? OP_OBJECT_DOCUMENT_LEAN : OP_OBJECT_DOCUMENT,
     source,
     options
   );
@@ -572,8 +590,13 @@ export const callObjectDocument = <T, O = object>(
     asJsonRecord(parent)[field] = undefined;
   }
 
-  // SAFETY: value is the root MailDocument emitted by OP_OBJECT_DOCUMENT.
-  return value as T;
+  const doc = asMailDocument<MailDocument>(value);
+
+  if (lean) {
+    hydrateSections(doc.children, source);
+  }
+
+  return doc;
 };
 
 export const callHelper = <T, A = object>(
