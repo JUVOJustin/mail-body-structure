@@ -198,8 +198,8 @@ priv fn invitation_at(nodes: [RenderNode], page: EventPage, facts: [EventFacts],
     let news = event_news(page, span.first, span.last)
     let told = !news.status.is_empty() || !news.response.is_empty()
     if google {
-        let answered = g.home && !news.response.is_empty() && agenda_below(page, news, span.last) <= span.last
-        if g.answers < 2 && known == facts.len() && !g.fenced && !answered && !(g.home && (g.views >= 2 || (told && g.views >= 1))) { return .None }
+        let dated = g.home && told && agenda_below(page, news, span.last) <= span.last
+        if g.answers < 2 && known == facts.len() && !g.fenced && !dated && !(g.home && (g.views >= 2 || (told && g.views >= 1))) { return .None }
     } else if g.answers < 2 { return .None }
     if table == 0 && g.home {
         // A short legal remark may follow the last address of the footer.

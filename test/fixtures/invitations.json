@@ -1121,5 +1121,42 @@
    }
   ],
   "outside": "Please read the notes of the last review before we meet, since we will decide about the new pumps and their delivery dates. ¦"
+ },
+ {
+  "name": "original: a Google cancellation stored as Markdown keeps its status",
+  "format": "markdown",
+  "source": "Dieser Termin wurde abgesagt.\n\n## Wann\n\nMittwoch 3. März 2027 ⋅ 16:30 – 20:15 (Mitteleuropäische Zeit - Berlin)\n\n## Gäste\n\n[Mara Beispiel](mailto:mara@example.com) - Organisator\n\nGesendet von [Google Kalender](https://calendar.google.com/calendar/)",
+  "elements": [
+   {
+    "tag": "invitation",
+    "provider": "google",
+    "status": "cancelled",
+    "when": "Mittwoch 3. März 2027 ⋅ 16:30 – 20:15 (Mitteleuropäische Zeit - Berlin)"
+   }
+  ],
+  "outside": "¦"
+ },
+ {
+  "name": "invariant: a cancelled Google event as Markdown names its meeting",
+  "format": "markdown",
+  "source": "This event has been canceled and removed from your calendar.\n\n[Join with Google Meet](https://meet.google.com/abc-defg-hij?hs=224)\n\n## When\n\nWednesday Mar 3, 2027 ⋅ 10am – 11am\n\n## Location\n\nRoom 4\n\nInvitation from [Google Calendar](https://calendar.google.com/calendar/)",
+  "elements": [
+   {
+    "tag": "invitation",
+    "provider": "google",
+    "status": "cancelled",
+    "when": "Wednesday Mar 3, 2027 ⋅ 10am – 11am",
+    "location": "Room 4",
+    "meetingUrl": "https://meet.google.com/abc-defg-hij?hs=224"
+   }
+  ],
+  "outside": "¦"
+ },
+ {
+  "name": "counterexample: a typed cancellation without the time of the calendar",
+  "format": "markdown",
+  "source": "This event has been canceled.\n\nPlease remove Wednesday Mar 3, 2027 from the [Google Calendar](https://calendar.google.com/calendar/).",
+  "elements": [],
+  "outside": "This event has been canceled. Please remove Wednesday Mar 3, 2027 from the Google Calendar."
  }
 ]
