@@ -701,7 +701,7 @@ test "threads fixture suite" {
 test "typed-text fixture suite" {
     provide { std.sys.Host } {
         let n = run_section_fixture("typed-text.json")
-        assert n == 984
+        assert n == 987
     }
 }
 

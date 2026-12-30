@@ -70,6 +70,31 @@
       }
     }
   },
+  "invitationPlace": {
+    "name": "invitationPlace",
+    "terms": {
+      "de": ["standort"],
+      "en": ["location"],
+      "es": {
+        "notApplicable": "No Spanish sample of the heading above the place is known yet"
+      },
+      "fr": {
+        "notApplicable": "No French sample of the heading above the place is known yet"
+      },
+      "it": {
+        "notApplicable": "No Italian sample of the heading above the place is known yet"
+      },
+      "nl": {
+        "notApplicable": "No Dutch sample of the heading above the place is known yet"
+      },
+      "pl": {
+        "notApplicable": "No Polish sample of the heading above the place is known yet"
+      },
+      "pt": {
+        "notApplicable": "No Portuguese sample of the heading above the place is known yet"
+      }
+    }
+  },
   "invitationReceived": {
     "name": "invitationReceived",
     "terms": {

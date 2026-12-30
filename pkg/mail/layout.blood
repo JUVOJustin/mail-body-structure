@@ -155,6 +155,8 @@ priv fn layout_objection(source: str, rows: [Row], first: u64, split: LayoutSpli
             if !rows[i].blank || (i > split.start && !rows[i-1].blank) { card.push(v.to_owned()) }
         }
         if rows[i].blank { continue }
+        // These addresses belong to an invitation, never to a signature.
+        if has_bytes(v, "://") && event_address_row(v) { return true }
         let plain = plain_line(v)
         if plain.is_empty() { continue }
         let kind = closing_kind(plain)

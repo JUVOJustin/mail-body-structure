@@ -80,7 +80,7 @@ test "invitation fixtures name the element, its facts and the text around it" {
                 if !shown.contains(words) { dbg("$name lost: $words"); assert false }
             }
         }
-        assert count >= 64
+        assert count >= 80
     }
 }
 
