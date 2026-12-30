@@ -366,7 +366,7 @@ priv fn closing_card(source: str, mut doc: Document, first: u64, limit: u64, own
         let row_phone = scan.row_phone || (scan.images != seen.images && labelled_phone(plain))
         // A second number below a gap needs its own reading. It can be a
         // reference that somebody typed under the finished card.
-        if gap > 0 && seen.phone && row_phone { break }
+        if gap > 0 && seen.phone && row_phone && !number_run(source,doc.rows,at,owner).closed { break }
         gap = 0
         at += 1
         if (scan.phone && !seen.phone) || (scan.site && !seen.site) || (scan.mail && !seen.mail) || row_phone { scan.end = at }

@@ -559,7 +559,7 @@ priv fn signatures(source: str, mut doc: Document, owner: str, layout: bool) {
             let after_card = (mailbox || phone || website) && doc.rows[end - 1].blank
             let address = has_at && !has_space
             let web = !address && !has_space && (starts_bytes(value, "www.") || starts_bytes(value, "https://") || starts_bytes(value, "http://"))
-            if after_card && number && phone { break }
+            if after_card && number && phone && !number_run(source, doc.rows, end, owner).closed { break }
             if number && !phone && !phone_label(value) && !has_bytes(value, "://") && !has_pipe {
                 protected = true
                 break
@@ -587,7 +587,7 @@ priv fn signatures(source: str, mut doc: Document, owner: str, layout: bool) {
             if has_digit && (phone || mailbox) && financial(value) { protected = true; break }
             let site = web && !has_question && (!after_card || (mailbox && !website))
             if !number && !address && !site && !dotted && !registration &&
-                (after_card || authored(value) || value.len() > 80 || (if speech_checked { speech_hit } else { speech(value) })) {
+                (after_card || authored(value) || (value.len() > 80 && (!has_link || plain_line(value).len() > 80)) || (if speech_checked { speech_hit } else { speech(value) })) {
                 if mailbox && phone && !separate_before && !spaced_suffix && notice(value) {
                     stop = end
                     end += 1
@@ -1012,6 +1012,7 @@ priv fn analyze_options(source: str, input: Options, ranges: [Range], allow_nest
     doc.layout = layout
     introductions(source, mut doc)
     history(mut doc, earlier)
+    let saved_history = !supplied.is_empty() && ranges.is_empty() && for r in supplied { if r.kind != 2 { break false } } else { true }
     for r in ranges { supplied.push(r) }
     for r in supplied { apply_range(source, mut doc, r) }
     if !options.is_empty() && (!doc.headers.is_empty() || has_byte(source, '>')) {
@@ -1062,19 +1063,31 @@ priv fn analyze_options(source: str, input: Options, ranges: [Range], allow_nest
         contact_context(source,mut doc)
         late_card(source,mut doc)
     }
-    if layout && supplied.is_empty() { layout_runs(source,mut doc,owner_address(owner)) }
-    if layout && !protected && supplied.is_empty() { signed_card(source,mut doc,owner) }
-    if layout && !protected && supplied.is_empty() && !owner.is_empty() {
-        unproven_card(source,mut doc)
-        closing_above_delimiter(source,mut doc)
-    }
-    if layout && !options.is_empty() && supplied.is_empty() {
-        if conversation is .Some(thread) {
+    // Stored history only says where the letter ends. The rules below read the
+    // text above it as they do when they find that history on their own.
+    if layout && (supplied.is_empty() || saved_history) {
+        let foot: Option<CompanyFooter> = .None
+        if !protected && !owner.is_empty() { foot = server_footer(source,mut doc,owner,conversation) }
+        layout_runs(source,mut doc,owner_address(owner))
+        if foot is .Some(found) { foot_rows(mut doc,found,1) }
+        if !protected {
+            signed_card(source,mut doc,owner)
+            trailing_numbers(source,mut doc,owner)
+            if !owner.is_empty() {
+                unproven_card(source,mut doc)
+                closing_above_delimiter(source,mut doc)
+            }
+        }
+        if !options.is_empty() && conversation is .Some(thread) {
             if !owner.is_empty() { shown_rows(source,mut doc,thread,owner_address(owner)) }
             repeated_name(source,mut doc,thread)
         }
+        if foot is .Some(found) {
+            if found.peer { for i in found.first..found.end { if doc.rows[i].proof == 1 { doc.rows[i].proof = 3 } } }
+        }
     }
     if doc.rows.len() > 5 { notice_below_history(source,mut doc) }
+    if doc.rows.len() > 3 { emphasis_gaps(source,mut doc) }
     fill_signature_gaps(mut doc)
     normalize_signature_gaps(mut doc)
     doc

@@ -101,7 +101,11 @@ priv fn notification_block(source: str, mut doc: Document, first: u64, limit: u6
     let previous = layout_trim(doc.rows,first,top)
     if previous > first {
         let v = trim_s(layout_text(source,doc.rows[previous-1]))
-        if v.len() <= 240 && closing_kind(v) != 0 { top = previous-1 }
+        let closing = if v.len() <= 240 { closing_kind(v) } else { 0 }
+        // Thanks in a paragraph of its own are as often the whole answer. They
+        // neither join the block below nor confirm it.
+        let answer = (closing == 3 || closing == 4) && !ends_byte(v, ',') && previous < top
+        if closing != 0 { if !answer { top = previous-1 } }
         else if personal_name(v) && line_features(v.to_owned(),previous-1).name_like {
             let at = layout_trim(doc.rows,first,previous-1)
             if at > first && closing_kind(trim_s(layout_text(source,doc.rows[at-1]))) != 0 { top = at-1 }

@@ -43,7 +43,7 @@ Every row that these rules keep out of the core stays in authored text, as messa
 
 A typed line is still hidden in these cases.
 
-- A line that is itself a closing row and stands directly below the card, without a blank line, reads like a row of it: a phone number, the sender's or a shared mailbox, a link into the sender's site including a deep link, a row of profile links, a register or tax number, or a postal row. A register or tax row closes the core in a paragraph of its own as well, so one typed there is hidden with the card too. A postal row is known by its shape, a number of four or five digits and a capitalized word, or a street with a number, so `2024 Budget`, `12345 Teile bestellt` and `20095 Hamburg bis Freitag` read like one. Such a line is hidden once the reader was shown it before, or at once when the card rules hide the card above it.
+- A line that is itself a closing row and stands directly below the card, without a blank line, reads like a row of it: a phone number, the sender's or a shared mailbox, a link into the sender's site including a deep link, however long its target is, a row of profile links, a register or tax number, or a postal row. A register or tax row closes the core in a paragraph of its own as well, so one typed there is hidden with the card too. A postal row is known by its shape, a number of four or five digits and a capitalized word, or a street with a number, so `2024 Budget`, `12345 Teile bestellt` and `20095 Hamburg bis Freitag` read like one. Such a line is hidden once the reader was shown it before, or at once when the card rules hide the card above it.
 - In an HTML mail, a paragraph that holds such a contact directly after the card's paragraph is hidden the same way, because the converted text has no blank line between them.
 - The same contact typed in a paragraph of its own is hidden when the card's rows stand in a paragraph each, or when the row above it is a closing row that starts a paragraph as well, as in a card, a phone number and a second number in three paragraphs.
 - A line typed between the sign-off or the name and the last closing row is inside the core: between the rows of the card, or between the card and a notice, a logo or a rule below it.
@@ -58,6 +58,7 @@ A typed line is still hidden in these cases.
 
 Real signatures that are not hidden any more, or never were:
 
+- A card without a closing stays message when the row above it is a question or a request, because contact details are often the answer that follows. Below a statement it is `layout`, and once the reader was shown it, it is hidden.
 - A sign-off that the parser does not know opens no core: a card below `Ahoi` reads like a card below `Contact`, and stays visible however often it repeats. A line that ends with a comma is no heading, so a card below `Keep digging,` is still hidden once the reader was shown it.
 - Rows below the core are folded as `layout` or `recurring` and not hidden: a slogan, a title in the last row, a campaign line, a row of links to other sites, a contact in a paragraph of its own.
 - A card that holds a request after a register label among its rows, as in `Geschäftsführung: Rückruf bis Freitag erbeten`, stays visible as a whole: a block with a request in it gets no signature. With the request below the card, a card with a sign-off or below a delimiter is hidden and the request stays visible; a card without a sign-off stays visible in a single message and is hidden only once the reader was shown it.
@@ -121,6 +122,21 @@ A dated absence row inside any hidden signature, such as `Urlaub vom 2. bis 9. A
 
 A card that names a different sender, and a card followed by more text that does not name the sender, gets no section at all.
 
+### Company footers from a mail server
+
+Some mail servers append the company's footer below whatever was typed, with or without a card: a newsletter row, icons that link to profiles, a register between two rules, and links to the terms and the privacy policy. The core is the ruled register, which has to open with the company's name. With `from`, the footer is a `layout` signature on first contact when two signals agree with it:
+
+- **At least two further blocks** stand around the register: the newsletter row, the icons or the notices.
+- **A link leads to the sender's own site.** A sender at a public mail provider has none.
+
+When another mail of the sender in the `thread` ends with the same register and notices below different text, one block is enough and the footer is `recurring`. A newsletter row that this mail words differently from that one stays message.
+
+The footer stays message in these cases: typed text stands below it or in one of its rows, a second sentence follows a linked notice, or the row above it asks for the footer, is a question on first contact, or ends with a colon. A mail that holds nothing but the footer keeps it as its content, like a mail that holds nothing but a card.
+
+### Numbers in paragraphs of their own
+
+In a card with a blank line between all rows, a second number continues the card when every number has a phone label that the card has not used yet and the sender's mailbox or site follows. Numbers that end the authored part instead are `layout`. A second number under the same label can correct the first one, and a number above a typed sentence or somebody else's mailbox belongs to the text, so both stay message.
+
 ### Recurring blocks
 
 With a `thread`, a recurrence pass reads what the layout pass leaves as message or marks `layout`. A block is recurring when the rows that end an authored part of this message, above its history or below it, also end an authored part of another message from the same sender. The comparison ignores case, ordinary link targets and message-specific image IDs. For a linked icon, the comparison keeps the web address so an icon inside a link matches the same icon beside its printed URL. Earlier and later messages both count, so the second mail of a conversation confirms the first one the next time it is parsed. The pass compares the eight nearest messages of the sender.
@@ -156,7 +172,7 @@ Recurrence alone never hides a row. For ordinary recurring blocks, a row is hidd
 
 A known card can also be the answer itself. Without a closing, below a heading, a colon or a request such as `Send it here.`, the repeated card stays readable and carries `recurring`. A short row below the last contact field, such as `Will do` or `1000 EUR`, stays `layout` even when the sender wrote the same words before.
 
-**Illustrated company templates** have a separate confirmation rule. A linked heading and small icons precede a ruled register with a bold company name, at least two register entries and multiple linked notices. A list of names can continue after a register entry. A question, request or ordinary sentence in that list vetoes confirmation. Two distinct words from the sender’s organization domain must match the company name, and the parser must recognize the legal notices. Another original from the same mailbox must end its authored part with the exact same template, including link targets and image identities after `normalizeLine`. This can confirm the first copy when the full thread is available. A match based only on the linked site stays `recurring` and remains in authored text.
+**Illustrated company templates** have a separate confirmation rule. A linked heading and small icons precede a ruled register with a bold company name, at least two register entries and multiple linked notices. A list of names can continue after a register entry. A question, request or ordinary sentence in that list vetoes confirmation. Two distinct words from the sender’s organization domain must match the company name, and the parser must recognize the legal notices. Another original from the same mailbox must end its authored part with the exact same template, including link targets and image identities after `normalizeLine`. This can confirm the first copy only when the full thread with that other original is available. Without it, see [Company footers from a mail server](#company-footers-from-a-mail-server). A match based only on the linked site stays `recurring` and remains in authored text.
 
 ## Nested history
 
@@ -277,6 +293,8 @@ When you store another rendering of the message, such as the plain-text alternat
 Since 0.7.0 the HTML text ends a `pre` element's last line when content follows it. Earlier versions joined that line with the next block, so `<pre>a</pre><h2>b</h2>` read `ab` and now reads `a\nb`. Where the source or a following block already broke the line, the text is unchanged, so `<div><pre>a</pre></div><div>b</div>` still reads `a\nb`. For a body with such a `pre`, `htmlMailText`, `htmlMailStructure` and `parseHtmlEmailBody` return a different text and checksum than 0.6.1, so a structure stored by 0.6.1 does not match the text 0.7.0 derives again from the same HTML and is ignored with it. Keep storing the text and its structure together, and use the stored pair; when you derive the text from the HTML again, derive the structure with it.
 
 Pass the message's own subject. After a reply prefix (`RE:`, `AW:`, `SV:`, `ODP:` and others), every Outlook header starts history, also one whose quoted subject is a forward. After a forward prefix (`FW:`, `WG:`, `TR:`, `I:`, `RV:`, `ENC:` and others), the first Outlook header introduces the forwarded message, which stays visible. Without a subject, the quoted subject decides. Outlook on iOS, Android and Mac writes the header rule as longhand `border-style: solid none none` with an `rgb()` colour; it is recognized like the desktop rule.
+
+A `structure` that holds only `history` ranges says where the authored text ends. The text above it is read by the same card, layout and recurrence rules as without a `structure`. A `structure` with a `signature` or `forward` range switches the layout and recurrence rules off, because the markup already decided.
 
 Client markup outranks the text heuristic in both directions. A heuristic history above the first marked history stays authored, for example a pasted header, unless the client quoted it with `>`; only an attribution line directly above, or an Outlook header up to eight lines above, joins the marked history. Signature containers are trusted with two limits. Some clients keep the signature class on every line typed below the signature, so a container needs authored text above it outside any signature container. Sentences, questions, requests and first-person lines at the top of a container, where the sender typed, stay authored, also as numbered or bulleted list items; legal disclaimers there stay in the signature.
 
