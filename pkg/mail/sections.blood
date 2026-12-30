@@ -587,7 +587,7 @@ priv fn signatures(source: str, mut doc: Document, owner: str, layout: bool) {
             if has_digit && (phone || mailbox) && financial(value) { protected = true; break }
             let site = web && !has_question && (!after_card || (mailbox && !website))
             if !number && !address && !site && !dotted && !registration &&
-                (after_card || authored(value) || (value.len() > 80 && !(has_link && homepage_label(value))) || (if speech_checked { speech_hit } else { speech(value) })) {
+                (after_card || authored(value) || (value.len() > 80 && (!has_link || plain_line(value).len() > 80)) || (if speech_checked { speech_hit } else { speech(value) })) {
                 if mailbox && phone && !separate_before && !spaced_suffix && notice(value) {
                     stop = end
                     end += 1
