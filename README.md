@@ -4,7 +4,7 @@ Find what someone wrote in an email. Quote it in a reply, with the old signature
 
 - **Split a message** into new text, earlier replies and signatures.
 - **Recognize unmarked signatures** from a closing, name and contact details. Pass the sender’s email to recognize a card without a closing.
-- **Check recurring footers** against the sender’s other messages. Possible signatures stay in the text. An exact match on a company template with icons, register entries and legal notices can confirm even its first copy. See [recurring blocks](docs/reference.md#recurring-blocks).
+- **Check recurring footers** against the sender’s other messages. Possible signatures stay in the text. With the full thread, an exact match in another original can confirm a company template with icons, register entries and legal notices even in its first copy. See [recurring blocks](docs/reference.md#recurring-blocks).
 - **Keep formatting** such as bold, italic, lists, links, inline images and tables.
 - **Flag misleading links** when a visible web address points to another host. Keep the link by default or remove its target.
 - **Find @mentions** in Gmail, Outlook and Zammad messages.

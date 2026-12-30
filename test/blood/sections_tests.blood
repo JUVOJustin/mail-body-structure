@@ -673,7 +673,7 @@ priv fn run_section_fixture(filename: str) -> u64 needs { std.sys.Fs } {
 test "cards fixture suite" {
     provide { std.sys.Host } {
         let n = run_section_fixture("cards.json")
-        assert n == 738
+        assert n == 753
     }
 }
 
@@ -694,14 +694,14 @@ test "quotes and malformed history fixture suites" {
 test "threads fixture suite" {
     provide { std.sys.Host } {
         let n = run_section_fixture("threads.json")
-        assert n == 1065
+        assert n == 1070
     }
 }
 
 test "typed-text fixture suite" {
     provide { std.sys.Host } {
         let n = run_section_fixture("typed-text.json")
-        assert n == 987
+        assert n == 1008
     }
 }
 

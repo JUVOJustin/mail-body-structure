@@ -1,0 +1,129 @@
+namespace mail
+
+// A mail server appends the company's footer below whatever was typed, with
+// or without a card. Its core is a ruled register that opens with the company.
+// Around it stand a newsletter row, icons that link to profiles and notices.
+// A ruled register alone can be an answer, so at least two of these blocks and
+// a link to the sender's own site have to agree. Every row has to fit.
+@derive(Copy)
+priv struct CompanyFooter {
+    first: u64
+    rule: u64
+    end: u64
+    blocks: u64 = 0
+    news: bool = false
+    peer: bool = false
+}
+
+// A standing invitation is one short row that opens with the newsletter and
+// ends in its link. A lead-in, a new address or a report about it is typed.
+priv fn newsletter_row(raw: str, sender: SenderIdentity) -> bool {
+    if raw.len() > 512 || !ends_byte(raw, ')') || !has_bytes(raw, "](") || has_bytes(raw, "![") || !objection_reason(raw).is_empty() { return false }
+    let f = line_features(raw.clone(),0)
+    let lower = lower_s(f.text)
+    if f.words > 10 || !(notice_contains(lower,NEWSLETTER,true) ||
+        (notice_contains(lower,COMPANYPOSSESSIVE,true) && notice_contains(lower,NEWSLETTER,false))) ||
+        notice_contains(lower,MARKETINGCHANGE,false) || notice_contains(lower,MARKETINGCORRECTION,false) ||
+        notice_contains(lower,EXAMPLEFRAMING,false) || notice_contains(lower,NEWOROLD,false) ||
+        has_term(LEADIN_WORDS,lower) || speech(f.text) { return false }
+    for host in f.hosts { if !on_domain(host,sender.site) { return false } }
+    !f.hosts.is_empty()
+}
+
+priv fn company_footer(source: str, rows: [Row], limit: u64, sender: SenderIdentity) -> Option<CompanyFooter> {
+    let floor = limit-std.num.min(limit,64)
+    let rule = limit
+    let frame: u64 = 0
+    while rule > floor && frame <= rule {
+        rule -= 1
+        if !notice_row(rows[rule]) { return .None }
+        if rows[rule].blank || !company_rule(trim_s(line(source,rows[rule]))) { frame = 0; continue }
+        frame = register_frame(source,rows,rule,limit)
+    }
+    if frame <= rule || rule == 0 { return .None }
+    let head = rule+1
+    while rows[head].blank { head += 1 }
+    if !company(plain_line(line(source,rows[head]))) { return .None }
+    let own = false
+    let notices = false
+    let end = frame
+    for i in frame..limit {
+        if rows[i].blank { continue }
+        let v = trim_s(line(source,rows[i]))
+        // A second sentence behind a linked notice can be a request.
+        if !standing_row(v) || !objection_reason(v).is_empty() || (has_bytes(v, "](") && has_bytes(plain_line(v), ". ")) { return .None }
+        if own_domain(line_features(v.to_owned(),i),sender) { own = true }
+        notices = true
+        end = i+1
+    }
+    let first = rule
+    let icons = false
+    let news = false
+    for _ in 0..2 {
+        let at = social_previous(rows,first)
+        if at >= first || !notice_row(rows[at]) { break }
+        let v = trim_s(line(source,rows[at]))
+        if !icons && !news && register_icons(v) { icons = true }
+        else if !news && newsletter_row(v,sender) { news = true; own = true }
+        else { break }
+        first = at
+    }
+    if !own { return .None }
+    let blocks: u64 = 0
+    for seen in [icons,news,notices] { if seen { blocks += 1 } }
+    .Some(CompanyFooter { first, rule, end, blocks, news })
+}
+
+// The row above asks for the block or hands it over.
+priv fn footer_introduced(lead: str) -> bool { !card_reason([],[lead.clone()],true).is_empty() }
+
+// Another mail of the sender ends with the same register and notices below
+// different text. It also has to rule out that both show the block on request.
+// A newsletter row that this mail words in its own way is not the template's.
+priv fn footer_peer(source: str, rows: [Row], mut foot: CompanyFooter, lead: str, thread: Thread, sender: SenderIdentity) {
+    let news = foot.news
+    let record = sub_str(source, rows[foot.rule].start, rows[foot.end-1].stop).trim_end_view()
+    for candidate in sender_peers(thread,sender.mailbox,false) {
+        let body = mail_body(candidate.mail)
+        if body.len() > 262144 || body == source { continue }
+        let cut = body.find(record) ?? continue
+        if cut == 0 || body.byte(cut-1) != 10 { continue }
+        let part = sub_str(body, 0, cut+record.len())
+        let old = rows_of(part)
+        let other = company_footer(part,old,old.len()-1,sender) ?? continue
+        if trim_s(sub_str(part, 0, old[other.first].start)) == trim_s(sub_str(source, 0, rows[foot.first].start)) { continue }
+        let above = social_previous(old,other.first)
+        if above < other.first && line_key(line(part,old[above])) == line_key(lead) && footer_introduced(lead) { continue }
+        foot.peer = true
+        foot.news = other.news && line_key(line(part,old[other.first])) == line_key(line(source,rows[foot.first]))
+        if foot.news || !news { return }
+    }
+    if news && !foot.news {
+        foot.first += 1
+        while rows[foot.first].blank { foot.first += 1 }
+    }
+}
+
+@inline(never)
+priv fn server_footer(source: str, mut doc: Document, owner: str, conversation: Option<Thread>) -> Option<CompanyFooter> {
+    if !has_bytes(source, "---") && !has_bytes(source, "___") && !has_bytes(source, "===") && !has_bytes(source, "──") { return .None }
+    let limit: u64 = 0
+    while limit < doc.rows.len()-1 && doc.rows[limit].kind != 2 && doc.rows[limit].level == 0 && !doc.rows[limit].opaque && doc.rows[limit].intro == 0 { limit += 1 }
+    if limit < 6 { return .None }
+    let sender = sender_identity(owner_address(owner),"")
+    if sender.site.is_empty() { return .None }
+    let foot = company_footer(source,doc.rows,limit,sender) ?? return .None
+    // A mail that holds nothing but the footer keeps it as its content.
+    let above = social_previous(doc.rows,foot.first)
+    if above >= foot.first { return .None }
+    let lead = trim_s(line(source,doc.rows[above]))
+    if ends_byte(lead, ':') || ends_bytes(lead, "：") { return .None }
+    if conversation is .Some(thread) { footer_peer(source,doc.rows,mut foot,lead,thread,sender) }
+    if !foot.peer && (foot.blocks < 2 || (doc.rows[above].kind != 3 && footer_introduced(lead))) { return .None }
+    foot_rows(mut doc,foot,0)
+    .Some(foot)
+}
+
+priv fn foot_rows(mut doc: Document, foot: CompanyFooter, proof: u32) {
+    for i in foot.first..foot.end { doc.rows[i].kind = 3; doc.rows[i].proof = proof; doc.rows[i].boundary = false }
+}

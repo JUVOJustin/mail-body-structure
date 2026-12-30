@@ -1,0 +1,93 @@
+namespace mail
+
+// Numbers in paragraphs of their own continue a card that is spaced the same
+// way. Every number needs a phone label that the run has not used yet, since a
+// second number under the same label can correct the first. The run is closed
+// by the sender's own mailbox or site, or it ends the authored part.
+@derive(Copy)
+priv struct NumberRun {
+    end: u64 = 0
+    closed: bool = false
+}
+
+priv fn number_label(source: str, row: Row) -> str {
+    if row.blank || row.opaque || row.level != 0 || row.intro != 0 || row.kind == 2 || row.stop-row.start > 400 { return "" }
+    let raw = trim_s(line(source,row))
+    let v = plain_line(raw)
+    if !telephone(v) || !phone_label(v) || misleading_channel(raw) { return "" }
+    let at: u64 = 0
+    while at < v.len() && v.byte(at) != '+' && v.byte(at) != '(' && !std.text.is_ascii_digit(v.byte(at)) { at += 1 }
+    lower_s(sub_str(v, 0, at)).trim().trim_matches(":").trim_matches(".").trim()
+}
+
+priv fn number_run(source: str, rows: [Row], at: u64, owner: str) -> NumberRun {
+    let none = NumberRun {}
+    let before = social_previous(rows,at)
+    if before+1 >= at || before == 0 || !rows[before-1].blank { return none }
+    let first = number_label(source,rows[before])
+    if first.is_empty() { return none }
+    let labels: Vec<str> = [first]
+    let n = rows.len()-1
+    let end = before
+    let i = at
+    while i < n && i-end <= 3 && labels.len() < 5 {
+        let label = number_label(source,rows[i])
+        if label.is_empty() { break }
+        for known in labels { if known == label { return none } }
+        labels.push(label)
+        end = i
+        i += 1
+        if i < n && !rows[i].blank && rows[i].kind == 1 && rows[i].intro == 0 { return none }
+        while i < n && rows[i].blank { i += 1 }
+    }
+    if end == before { return none }
+    if i < n && i-end <= 3 && rows[i].kind != 2 && rows[i].intro == 0 && !owner.is_empty() {
+        let raw = trim_s(line(source,rows[i]))
+        let mailbox = owner_address(owner)
+        if mail_row(plain_line(raw)) == mailbox ||
+            (site_row(raw) && own_domain(line_features(raw.to_owned(),i),sender_identity(mailbox,""))) { return NumberRun { end: end+1, closed: true } }
+    }
+    if i == n || rows[i].kind != 1 || rows[i].intro != 0 { NumberRun { end: end+1 } } else { none }
+}
+
+// Position alone confirms the numbers below the last row of a known card.
+@inline(never)
+priv fn trailing_numbers(source: str, mut doc: Document, owner: str) {
+    let n = doc.rows.len()-1
+    for i in 2..n {
+        if doc.rows[i].kind != 1 || doc.rows[i].blank || !doc.rows[i-1].blank { continue }
+        let before = social_previous(doc.rows,i)
+        if doc.rows[before].kind != 3 { continue }
+        let run = number_run(source,doc.rows,i,owner)
+        if run.end == 0 || run.closed { continue }
+        for j in before+1..run.end { doc.rows[j].kind = 3; doc.rows[j].proof = 1 }
+    }
+}
+
+// An empty emphasis is what a converter leaves of a blank formatted
+// paragraph. Below a signature it is a gap and no message.
+priv fn empty_emphasis(v: str) -> bool {
+    let marks: u64 = 0
+    let gap = false
+    for ch in v.chars() {
+        if ch == '*' || ch == '_' { marks += 1 }
+        else if std.text.is_whitespace(ch) { gap = true }
+        else { return false }
+    }
+    gap && marks == 2
+}
+
+@inline(never)
+priv fn emphasis_gaps(source: str, mut doc: Document) {
+    let n = doc.rows.len()-1
+    for i in 1..n {
+        let row = doc.rows[i]
+        if row.blank || row.kind != 1 || row.opaque || row.level != 0 || row.stop-row.start > 12 || !empty_emphasis(trim_s(line(source,row))) { continue }
+        let above = social_previous(doc.rows,i)
+        if doc.rows[above].kind != 3 { continue }
+        let below = i+1
+        while below < n && doc.rows[below].blank { below += 1 }
+        if below < n && doc.rows[below].kind == 1 { continue }
+        for j in above+1..i+1 { doc.rows[j].kind = 3; doc.rows[j].proof = doc.rows[above].proof }
+    }
+}

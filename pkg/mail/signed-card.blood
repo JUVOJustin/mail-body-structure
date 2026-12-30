@@ -80,6 +80,14 @@ priv fn site_row(raw: str) -> bool {
     slash+1 >= rest.len()
 }
 
+// A link that shows the root of a site. Mail gateways rewrite the target to a
+// long address of their own, which says nothing about the visible row.
+priv fn homepage_label(raw: str) -> bool {
+    if raw.len() > 4096 || !starts_byte(raw, '[') || !ends_byte(raw, ')') { return false }
+    let cut = find_bytes(raw, "](") ?? return false
+    (find_byte(raw, 41) ?? 0) == raw.len()-1 && site_row(sub_str(raw, 1, cut))
+}
+
 priv fn mail_row(plain: str) -> str {
     let v = plain.trim()
     let at = find_byte(v, '@') ?? return ""
@@ -366,7 +374,7 @@ priv fn closing_card(source: str, mut doc: Document, first: u64, limit: u64, own
         let row_phone = scan.row_phone || (scan.images != seen.images && labelled_phone(plain))
         // A second number below a gap needs its own reading. It can be a
         // reference that somebody typed under the finished card.
-        if gap > 0 && seen.phone && row_phone { break }
+        if gap > 0 && seen.phone && row_phone && !number_run(source,doc.rows,at,owner).closed { break }
         gap = 0
         at += 1
         if (scan.phone && !seen.phone) || (scan.site && !seen.site) || (scan.mail && !seen.mail) || row_phone { scan.end = at }
