@@ -81,10 +81,12 @@ priv fn envelope_field_kind(key: str, mut form: bool) -> u32 {
 
 priv fn read_envelope(source: str, rows: [Row], first: u64, forwarded: bool) -> Option<Heading> {
     let h = Heading { body: first, format: 3 }
-    let opening = row_line(source, rows, first)
+    // Markdown ends a row with two spaces or a backslash to keep its break.
+    let opening = row_line(source, rows, first).trim_end_view()
+    if ends_byte(opening, '\\') { opening = opening[0..opening.len()-1].trim_end_view() }
     let named = ends_byte(opening, ':') && opening.len() <= 120 && !has_byte(opening, '.') &&
         !has_byte(opening, '?') && !has_byte(opening, '!') && has_term(FORWARDED_WORDS, lower_s(opening))
-    let rule = eq_bytes(opening, "-- ") || eq_bytes(opening, "--") ||
+    let rule = eq_bytes(opening, "--") ||
         (starts_bytes(opening, "---") && all_dashes(opening))
     let banner = named || rule || (starts_bytes(opening, "--") && ends_bytes(opening, "--"))
     let form = false
@@ -556,4 +558,26 @@ test "envelope_field_kind matches every header catalog entry" {
     assert envelope_field_kind("https", mut form) == 0
     assert envelope_field_kind("Tel.", mut form) == 0
     assert envelope_field_kind("Absender", mut form) == 1 && form
+}
+
+test "original a forward whose rows end with Markdown breaks stays visible" {
+    let source = "For you.\n\n---------- Forwarded message ---------  \nVon: Ada <ada@dock.example>  \nDate: Mo., 1. März 2027 um 10:00  \nSubject: Test  \nTo: Bo <bo@dock.example>\n\nReady?"
+    let doc = analyze(source, "", [])
+    assert doc.rows[2].kind == 1 && doc.rows[3].kind == 1 && doc.rows[8].kind == 1
+    assert doc.headers.len() == 1 && doc.headers[0].forward && doc.headers[0].body == 7
+}
+
+test "invariant backslash breaks, CRLF and another client mark the same forward" {
+    let source = "For you.\r\n\r\n-------- Weitergeleitete Nachricht --------\\\r\nVon: Ada <ada@dock.example>\\\r\nDatum: 1.3.2027 10:00\\\r\nBetreff: Test\r\n\r\nReady?"
+    let doc = analyze(source, "", [])
+    assert doc.rows[2].kind == 1 && doc.rows[5].kind == 1 && doc.rows[7].kind == 1
+    assert doc.headers.len() == 1 && doc.headers[0].forward
+}
+
+test "counterexample breaks do not turn an answered message into a forward" {
+    let source = "Fine.\n\n-----Original Message-----  \nFrom: Ada <ada@dock.example>  \nSent: Monday, 1 March 2027 10:00  \nSubject: Test\n\nReady?"
+    let doc = analyze(source, "", [])
+    assert doc.rows[0].kind == 1 && doc.rows[2].kind == 2 && doc.rows[7].kind == 2 && !doc.headers[0].forward
+    let typed = analyze("See below.\n-- some notes --  \nFrom Monday on we start at ten.", "", [])
+    assert typed.headers.is_empty() && typed.rows[1].kind == 1
 }

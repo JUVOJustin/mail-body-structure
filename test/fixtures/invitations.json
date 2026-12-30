@@ -438,6 +438,7 @@
     "provider": "google",
     "status": "new",
     "when": "Wednesday Mar 3, 2027 ⋅ 10am – 11am (Central European Time - Berlin)",
+    "location": "Room 4",
     "url": "https://calendar.google.com/calendar/event?action=VIEW&eid=SYNTHEID&tok=SYNTHTOK",
     "accept": "https://calendar.google.com/calendar/event?action=RESPOND&eid=SYNTHEID&rst=1&tok=SYNTHTOK&ctz=Europe%2FBerlin&hl=en&es=0",
     "decline": "https://calendar.google.com/calendar/event?action=RESPOND&eid=SYNTHEID&rst=2&tok=SYNTHTOK&ctz=Europe%2FBerlin&hl=en&es=0",
@@ -918,5 +919,244 @@
   "source": "<div>________________________________________________________________________________</div><p>Der Link von gestern: <a href=\"https://teams.microsoft.com/l/meetup-join/19%3ameeting_U1lOVEhFVElD%40thread.v2/0?context=%7b%7d\">hier</a></p><div>________________________________________________________________________________</div>",
   "elements": [],
   "outside": "________________________________________________________________________________ Der Link von gestern: hier ________________________________________________________________________________"
+ },
+ {
+  "name": "original: a Google reply stored as Markdown names the answer and the time",
+  "format": "markdown",
+  "source": "Jo Muster has accepted this invitation.\n\n## When\n\nWednesday Mar 3, 2027 ⋅ 10am – 11am\n\nInvitation from [Google Calendar](https://calendar.google.com/calendar/)\n",
+  "elements": [
+   {
+    "tag": "rsvp",
+    "provider": "google",
+    "response": "accepted",
+    "attendee": "Jo Muster",
+    "when": "Wednesday Mar 3, 2027 ⋅ 10am – 11am"
+   }
+  ],
+  "outside": "¦"
+ },
+ {
+  "name": "invariant: a Google reply as Markdown proposes another time in its own row",
+  "format": "markdown",
+  "source": "Jo Muster has replied \"Maybe\" to this invitation and proposed a new time: Thursday Mar 4, 2027 ⋅ 10am – 11am\n\n## When\n\nWednesday Mar 3, 2027 ⋅ 10am – 11am\n\nInvitation from [Google Calendar](https://calendar.google.com/calendar/)\n",
+  "elements": [
+   {
+    "tag": "rsvp",
+    "provider": "google",
+    "response": "tentative",
+    "attendee": "Jo Muster",
+    "proposed": "Thursday Mar 4, 2027 ⋅ 10am – 11am",
+    "when": "Wednesday Mar 3, 2027 ⋅ 10am – 11am"
+   }
+  ],
+  "outside": "¦"
+ },
+ {
+  "name": "invariant: a Google reply as Markdown proposes another time in the next paragraph",
+  "format": "markdown",
+  "source": "Jo Muster has declined this invitation and proposed a new time:\n\nThursday Mar 4, 2027 ⋅ 10am – 11am\n\n## When\n\nWednesday Mar 3, 2027 ⋅ 10am – 11am\n\nInvitation from [Google Calendar](https://calendar.google.com/calendar/)\n",
+  "elements": [
+   {
+    "tag": "rsvp",
+    "provider": "google",
+    "response": "declined",
+    "attendee": "Jo Muster",
+    "proposed": "Thursday Mar 4, 2027 ⋅ 10am – 11am",
+    "when": "Wednesday Mar 3, 2027 ⋅ 10am – 11am"
+   }
+  ],
+  "outside": "¦"
+ },
+ {
+  "name": "counterexample: a typed sentence about an acceptance next to the calendar",
+  "format": "markdown",
+  "source": "Jo Muster has accepted this invitation.\n\nPlease enter the meeting on Wednesday Mar 3, 2027 into the [Google Calendar](https://calendar.google.com/calendar/).",
+  "elements": [],
+  "outside": "Jo Muster has accepted this invitation. Please enter the meeting on Wednesday Mar 3, 2027 into the Google Calendar."
+ },
+ {
+  "name": "counterexample: an acceptance without any address of the calendar",
+  "format": "markdown",
+  "source": "Jo Muster has accepted this invitation.\n\n## When\n\nWednesday Mar 3, 2027 ⋅ 10am – 11am\n\nSee you there.",
+  "elements": [],
+  "outside": "Jo Muster has accepted this invitation. When Wednesday Mar 3, 2027 ⋅ 10am – 11am See you there."
+ },
+ {
+  "name": "original: headings above the date and the place label the rows of a Google invitation",
+  "format": "markdown",
+  "source": "## Quarterly planning\n\n## When\n\nWednesday Mar 3, 2027 ⋅ 10am – 11am\n\n## Location\n\nRoom 4\n\n[Yes](https://calendar.google.com/calendar/event?action=RESPOND&eid=SYNTHEID&rst=1&tok=SYNTHTOK) [No](https://calendar.google.com/calendar/event?action=RESPOND&eid=SYNTHEID&rst=2&tok=SYNTHTOK) [Maybe](https://calendar.google.com/calendar/event?action=RESPOND&eid=SYNTHEID&rst=3&tok=SYNTHTOK)\n\nInvitation from [Google Calendar](https://calendar.google.com/calendar/)\n",
+  "elements": [
+   {
+    "tag": "invitation",
+    "provider": "google",
+    "status": "new",
+    "title": "Quarterly planning",
+    "when": "Wednesday Mar 3, 2027 ⋅ 10am – 11am",
+    "location": "Room 4",
+    "accept": "https://calendar.google.com/calendar/event?action=RESPOND&eid=SYNTHEID&rst=1&tok=SYNTHTOK",
+    "decline": "https://calendar.google.com/calendar/event?action=RESPOND&eid=SYNTHEID&rst=2&tok=SYNTHTOK",
+    "tentative": "https://calendar.google.com/calendar/event?action=RESPOND&eid=SYNTHEID&rst=3&tok=SYNTHTOK"
+   }
+  ],
+  "outside": "¦"
+ },
+ {
+  "name": "invariant: a German Google invitation as Markdown names its place above the map",
+  "format": "markdown",
+  "source": "Bitte die Zahlen mitbringen.\n\n## Wann\n\nMittwoch 3. März 2027 ⋅ 16:30 – 20:15 (Mitteleuropäische Zeit - Berlin)\n\n## Standort\n\nGasthaus Beispiel, Musterstraße 14, 40000 Musterstadt  \n[Karte anzeigen](https://www.google.com/maps/search/Gasthaus+Beispiel?hl=de)\n\n[Ja](https://calendar.google.com/calendar/event?action=RESPOND&eid=SYNTHEID&rst=1&tok=SYNTHTOK) [Nein](https://calendar.google.com/calendar/event?action=RESPOND&eid=SYNTHEID&rst=2&tok=SYNTHTOK) [Vielleicht](https://calendar.google.com/calendar/event?action=RESPOND&eid=SYNTHEID&rst=3&tok=SYNTHTOK)\n\nGesendet von [Google Kalender](https://calendar.google.com/calendar/)\n",
+  "elements": [
+   {
+    "tag": "invitation",
+    "provider": "google",
+    "status": "new",
+    "when": "Mittwoch 3. März 2027 ⋅ 16:30 – 20:15 (Mitteleuropäische Zeit - Berlin)",
+    "location": "Gasthaus Beispiel, Musterstraße 14, 40000 Musterstadt",
+    "accept": "https://calendar.google.com/calendar/event?action=RESPOND&eid=SYNTHEID&rst=1&tok=SYNTHTOK",
+    "decline": "https://calendar.google.com/calendar/event?action=RESPOND&eid=SYNTHEID&rst=2&tok=SYNTHTOK",
+    "tentative": "https://calendar.google.com/calendar/event?action=RESPOND&eid=SYNTHEID&rst=3&tok=SYNTHTOK"
+   }
+  ],
+  "outside": "¦"
+ },
+ {
+  "name": "invariant: a map names the place below a heading in any language",
+  "format": "markdown",
+  "source": "## Når\n\nonsdag 3. mars 2027 ⋅ 10:00 – 11:00\n\n## Sted\n\nRom 4, Eksempelgata 1  \n[Vis kart](https://www.google.com/maps/search/Eksempelgata+1?hl=no)\n\n[Ja](https://calendar.google.com/calendar/event?action=RESPOND&eid=SYNTHEID&rst=1&tok=SYNTHTOK) [Nei](https://calendar.google.com/calendar/event?action=RESPOND&eid=SYNTHEID&rst=2&tok=SYNTHTOK) [Kanskje](https://calendar.google.com/calendar/event?action=RESPOND&eid=SYNTHEID&rst=3&tok=SYNTHTOK)\n\n",
+  "elements": [
+   {
+    "tag": "invitation",
+    "provider": "google",
+    "status": "new",
+    "when": "onsdag 3. mars 2027 ⋅ 10:00 – 11:00",
+    "location": "Rom 4, Eksempelgata 1",
+    "accept": "https://calendar.google.com/calendar/event?action=RESPOND&eid=SYNTHEID&rst=1&tok=SYNTHTOK",
+    "decline": "https://calendar.google.com/calendar/event?action=RESPOND&eid=SYNTHEID&rst=2&tok=SYNTHTOK",
+    "tentative": "https://calendar.google.com/calendar/event?action=RESPOND&eid=SYNTHEID&rst=3&tok=SYNTHTOK"
+   }
+  ],
+  "outside": "¦"
+ },
+ {
+  "name": "counterexample: a later heading above the date is no title and typed words are no place",
+  "format": "markdown",
+  "source": "## Meeting link\n\n[meet.google.com/abc-defg-hij](https://meet.google.com/abc-defg-hij?hs=224)\n\n## Agenda\n\n## When\n\nWednesday Mar 3, 2027 ⋅ 10am – 11am\n\nLocation\n\nstill open\n\n[Yes](https://calendar.google.com/calendar/event?action=RESPOND&eid=SYNTHEID&rst=1&tok=SYNTHTOK) [No](https://calendar.google.com/calendar/event?action=RESPOND&eid=SYNTHEID&rst=2&tok=SYNTHTOK) [Maybe](https://calendar.google.com/calendar/event?action=RESPOND&eid=SYNTHEID&rst=3&tok=SYNTHTOK)\n\nInvitation from [Google Calendar](https://calendar.google.com/calendar/)\n",
+  "elements": [
+   {
+    "tag": "invitation",
+    "provider": "google",
+    "status": "new",
+    "when": "Wednesday Mar 3, 2027 ⋅ 10am – 11am",
+    "accept": "https://calendar.google.com/calendar/event?action=RESPOND&eid=SYNTHEID&rst=1&tok=SYNTHTOK",
+    "decline": "https://calendar.google.com/calendar/event?action=RESPOND&eid=SYNTHEID&rst=2&tok=SYNTHTOK",
+    "tentative": "https://calendar.google.com/calendar/event?action=RESPOND&eid=SYNTHEID&rst=3&tok=SYNTHTOK",
+    "meetingUrl": "https://meet.google.com/abc-defg-hij?hs=224"
+   }
+  ],
+  "outside": "¦"
+ },
+ {
+  "name": "original: a Gmail reaction stored as Markdown above its quotation",
+  "format": "markdown",
+  "source": "👍\n\nJo Muster reacted via [Gmail](https://www.google.com/gmail/about/?utm_source=gmail-in-product)\n\nOn Mon, Mar 1, 2027 at 9:12 AM Mara wrote:\n\n> See you on Wednesday.",
+  "elements": [
+   {
+    "tag": "reaction",
+    "provider": "gmail",
+    "emoji": "👍",
+    "by": "Jo Muster"
+   }
+  ],
+  "outside": "¦On Mon, Mar 1, 2027 at 9:12 AM Mara wrote: See you on Wednesday."
+ },
+ {
+  "name": "invariant: the introduction below a Gmail reaction takes two rows",
+  "format": "markdown",
+  "source": "❤️\n\nJo Muster hat über Gmail reagiert\n\nAm Mo., 1. März 2027 um 09:12 Uhr schrieb Mara Beispiel  \n<mara@example.com>:\n\n> Bis Mittwoch.",
+  "elements": [
+   {
+    "tag": "reaction",
+    "provider": "gmail",
+    "emoji": "❤️",
+    "by": "Jo Muster"
+   }
+  ],
+  "outside": "¦Am Mo., 1. März 2027 um 09:12 Uhr schrieb Mara Beispiel mara@example.com: Bis Mittwoch."
+ },
+ {
+  "name": "counterexample: a typed row above the quotation makes a reaction an ordinary answer",
+  "format": "markdown",
+  "source": "👍\n\nJo Muster reacted via [Gmail](https://www.google.com/gmail/about/?utm_source=gmail-in-product)\n\nOnly this part is still open:\n\n> See you on Wednesday.",
+  "elements": [],
+  "outside": "👍 Jo Muster reacted via Gmail Only this part is still open: See you on Wednesday."
+ },
+ {
+  "name": "original: a forwarded Google invitation whose rows end with Markdown breaks",
+  "format": "markdown",
+  "source": "Kannst du hin?\n\n---------- Forwarded message ---------  \nFrom: Mara Beispiel <mara@example.com>  \nDate: Mon, Mar 1, 2027 at 9:12 AM  \nSubject: Invitation: Quarterly planning  \nTo: <jo@example.com>\n\nThis event has been updated  \nChanged: time\n\nQuarterly planning  \nWednesday Mar 3, 2027 ⋅ 10am – 11am\n\n[Yes](https://calendar.google.com/calendar/event?action=RESPOND&eid=SYNTHEID&rst=1&tok=SYNTHTOK) [No](https://calendar.google.com/calendar/event?action=RESPOND&eid=SYNTHEID&rst=2&tok=SYNTHTOK) [Maybe](https://calendar.google.com/calendar/event?action=RESPOND&eid=SYNTHEID&rst=3&tok=SYNTHTOK)\n\nInvitation from [Google Calendar](https://calendar.google.com/calendar/)\n",
+  "elements": [
+   {
+    "tag": "invitation",
+    "provider": "google",
+    "status": "updated",
+    "title": "Quarterly planning",
+    "when": "Wednesday Mar 3, 2027 ⋅ 10am – 11am",
+    "accept": "https://calendar.google.com/calendar/event?action=RESPOND&eid=SYNTHEID&rst=1&tok=SYNTHTOK",
+    "decline": "https://calendar.google.com/calendar/event?action=RESPOND&eid=SYNTHEID&rst=2&tok=SYNTHTOK",
+    "tentative": "https://calendar.google.com/calendar/event?action=RESPOND&eid=SYNTHEID&rst=3&tok=SYNTHTOK"
+   }
+  ],
+  "outside": "Kannst du hin? ---------- Forwarded message --------- From: Mara Beispiel mara@example.com Date: Mon, Mar 1, 2027 at 9:12 AM Subject: Invitation: Quarterly planning To: jo@example.com ¦"
+ },
+ {
+  "name": "invariant: a long authored paragraph in Markdown stays outside the meeting below it",
+  "format": "markdown",
+  "source": "Please read the notes of the last review before we meet, since we will decide about the new pumps and their delivery dates.\n\n[Join](https://firma.webex.com/firma/j.php?MTID=m01)\n\nMeeting number: 2300 000 0001\n\nPassword: Synth3tic",
+  "elements": [
+   {
+    "tag": "meeting",
+    "provider": "webex",
+    "url": "https://firma.webex.com/firma/j.php?MTID=m01",
+    "meetingId": "23000000001",
+    "passcode": "Synth3tic"
+   }
+  ],
+  "outside": "Please read the notes of the last review before we meet, since we will decide about the new pumps and their delivery dates. ¦"
+ },
+ {
+  "name": "original: a Google cancellation stored as Markdown keeps its status",
+  "format": "markdown",
+  "source": "Dieser Termin wurde abgesagt.\n\n## Wann\n\nMittwoch 3. März 2027 ⋅ 16:30 – 20:15 (Mitteleuropäische Zeit - Berlin)\n\n## Gäste\n\n[Mara Beispiel](mailto:mara@example.com) - Organisator\n\nGesendet von [Google Kalender](https://calendar.google.com/calendar/)",
+  "elements": [
+   {
+    "tag": "invitation",
+    "provider": "google",
+    "status": "cancelled",
+    "when": "Mittwoch 3. März 2027 ⋅ 16:30 – 20:15 (Mitteleuropäische Zeit - Berlin)"
+   }
+  ],
+  "outside": "¦"
+ },
+ {
+  "name": "invariant: a cancelled Google event as Markdown names its meeting",
+  "format": "markdown",
+  "source": "This event has been canceled and removed from your calendar.\n\n[Join with Google Meet](https://meet.google.com/abc-defg-hij?hs=224)\n\n## When\n\nWednesday Mar 3, 2027 ⋅ 10am – 11am\n\n## Location\n\nRoom 4\n\nInvitation from [Google Calendar](https://calendar.google.com/calendar/)",
+  "elements": [
+   {
+    "tag": "invitation",
+    "provider": "google",
+    "status": "cancelled",
+    "when": "Wednesday Mar 3, 2027 ⋅ 10am – 11am",
+    "location": "Room 4",
+    "meetingUrl": "https://meet.google.com/abc-defg-hij?hs=224"
+   }
+  ],
+  "outside": "¦"
+ },
+ {
+  "name": "counterexample: a typed cancellation without the time of the calendar",
+  "format": "markdown",
+  "source": "This event has been canceled.\n\nPlease remove Wednesday Mar 3, 2027 from the [Google Calendar](https://calendar.google.com/calendar/).",
+  "elements": [],
+  "outside": "This event has been canceled. Please remove Wednesday Mar 3, 2027 from the Google Calendar."
  }
 ]

@@ -66,6 +66,6 @@ test "language catalogs cover every supported language with unique concept names
                 }
             }
         }
-        assert concepts == 189
+        assert concepts == 190
     }
 }

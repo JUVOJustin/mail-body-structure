@@ -22,6 +22,7 @@ priv struct EventNews {
     status: str = ""
     response: str = ""
     attendee: str = ""
+    proposed: str = ""
     row: u64 = 0
 }
 
@@ -30,8 +31,14 @@ priv struct EventNews {
 priv fn event_news(page: EventPage, first: u64, last: u64) -> EventNews {
     let news = EventNews {}
     for i in first..std.num.min(last+1, first+3) {
-        let text = page.rows[i].text
+        let text = page.rows[i].text.clone()
         news.row = i
+        let later = ""
+        // An answer may name another time in the same row.
+        if (try text.find(": ")) is .Ok(colon) {
+            let rest = trim_s(from_str(text, colon+1))
+            if rest.len() <= 160 && agenda_row(rest) { later = rest.to_owned(); text = sub_str(text, 0, colon+1).to_owned() }
+        }
         for n in 0..6 {
             let table = match n {
                 0 => INVITATIONTENTATIVE_WORDS.text
@@ -48,6 +55,7 @@ priv fn event_news(page: EventPage, first: u64, last: u64) -> EventNews {
             news.attendee = trim_s(sub_str(text, 0, at)).to_owned()
             if news.attendee.is_empty() || news.attendee.len() > 160 { continue }
             news.response = match n { 0 => "tentative", 1 => "declined", _ => "accepted" }
+            news.proposed = later
             return news
         }
     }
@@ -80,6 +88,14 @@ priv fn event_start(page: EventPage, at: u64, floor: u64) -> u64 {
 }
 
 priv fn agenda_row(text: str) -> bool { has_bytes(text, "⋅") && digit(text) }
+
+// The time of the event below the news. A proposed time stands above it.
+priv fn agenda_below(page: EventPage, news: EventNews, last: u64) -> u64 {
+    let i = news.row+1
+    if !news.response.is_empty() && ends_byte(page.rows[news.row].text, ':') { i += 1 }
+    while i <= last && !agenda_row(page.rows[i].text) { i += 1 }
+    i
+}
 
 priv struct EventGroup {
     provider: str = ""
@@ -134,12 +150,33 @@ priv fn booking_start(page: EventPage, at: u64, floor: u64) -> u64 {
     first
 }
 
+priv const MAP_SEARCH: str = "https://www.google.com/maps/search/"
+
+priv fn map_row(nodes: [RenderNode], page: EventPage, i: u64) -> bool {
+    if starts_bytes(page.rows[i].text, MAP_SEARCH) { return true }
+    let at = page.parents[page.rows[i].first]
+    eq_bytes(nodes[at].tag, "a") && starts_bytes(std.json.Cursor.new(nodes[at].attributes).str_or("href", "") ?? "", MAP_SEARCH)
+}
+
 // Google puts the address of its map below the place, in every language.
-priv fn mapped_place(page: EventPage, first: u64, last: u64) -> str {
+// Without a map only the heading above names the place.
+priv fn event_place(nodes: [RenderNode], page: EventPage, first: u64, last: u64) -> str {
     for i in first+1..last+1 {
-        if starts_bytes(page.rows[i].text, "https://www.google.com/maps/search/") { return page.rows[i-1].text.clone() }
+        let headed = heading_row(nodes, page, i-1)
+        if headed && !heading_row(nodes, page, i) && word(INVITATIONPLACE_WORDS, page.rows[i-1].text) { return page.rows[i].text.clone() }
+        if !headed && map_row(nodes, page, i) { return page.rows[i-1].text.clone() }
     }
     ""
+}
+
+// The heading above the date is the label of its row. The title is the first
+// heading of the invitation, if it stands directly above that label.
+priv fn event_title(nodes: [RenderNode], page: EventPage, first: u64, at: u64) -> str {
+    if at <= first { return "" }
+    if !heading_row(nodes, page, at-1) { return if agenda_row(page.rows[at-1].text) { "" } else { page.rows[at-1].text.clone() } }
+    if at < first+2 || !heading_row(nodes, page, at-2) { return "" }
+    for i in first..at-2 { if heading_row(nodes, page, i) { return "" } }
+    page.rows[at-2].text.clone()
 }
 
 priv fn invitation_at(nodes: [RenderNode], page: EventPage, facts: [EventFacts], g: EventGroup, from: u64, floor: u64) -> Option<EventSpan> {
@@ -161,7 +198,8 @@ priv fn invitation_at(nodes: [RenderNode], page: EventPage, facts: [EventFacts],
     let news = event_news(page, span.first, span.last)
     let told = !news.status.is_empty() || !news.response.is_empty()
     if google {
-        if g.answers < 2 && known == facts.len() && !g.fenced && !(g.home && (g.views >= 2 || (told && g.views >= 1))) { return .None }
+        let dated = g.home && told && agenda_below(page, news, span.last) <= span.last
+        if g.answers < 2 && known == facts.len() && !g.fenced && !dated && !(g.home && (g.views >= 2 || (told && g.views >= 1))) { return .None }
     } else if g.answers < 2 { return .None }
     if table == 0 && g.home {
         // A short legal remark may follow the last address of the footer.
@@ -179,12 +217,13 @@ priv fn invitation_at(nodes: [RenderNode], page: EventPage, facts: [EventFacts],
     let title = ""
     let when = ""
     if known < facts.len() { title = facts[known].title.clone() }
-    for i in span.first..std.num.min(span.last+1, span.first+40) {
+    let above = if google && !news.response.is_empty() { agenda_below(page, news, span.last) } else { span.first }
+    for i in above..std.num.min(span.last+1, span.first+40) {
         let text = page.rows[i].text
         if google && agenda_row(text) {
             when = text.clone()
             // In plain text the title is the line above the date.
-            if title.is_empty() && table == 0 && i > span.first && labelled(text) is .None { title = page.rows[i-1].text.clone() }
+            if title.is_empty() && table == 0 && labelled(text) is .None { title = event_title(nodes, page, if told { news.row+1 } else { span.first }, i) }
             break
         }
         if eq_bytes(g.provider, "icloud") && text.len() <= 2 && digit(text) && i+2 <= span.last && digit(page.rows[i+2].text) {
@@ -201,7 +240,7 @@ priv fn invitation_at(nodes: [RenderNode], page: EventPage, facts: [EventFacts],
     }
     prop(mut a, "when", when)
     let location = if known < facts.len() { facts[known].location.clone() } else { "" }
-    if google && location.is_empty() { location = mapped_place(page, span.first, span.last) }
+    if google && location.is_empty() { location = event_place(nodes, page, span.first, span.last) }
     prop(mut a, "location", location)
     let view = ""
     for i in from..g.last+1 { if page.links[i].kind == SHOWS && eq_bytes(page.links[i].provider, g.provider) { view = page.links[i].href.clone(); break } }
@@ -242,6 +281,7 @@ priv fn news_fields(page: EventPage, news: EventNews, status: str, last: u64, mu
     if news.response.is_empty() { prop(mut a, "status", status); return }
     prop(mut a, "response", news.response)
     prop(mut a, "attendee", news.attendee)
+    if !news.proposed.is_empty() && !eq_bytes(news.response, "accepted") { prop(mut a, "proposed", news.proposed); return }
     let next = news.row+1
     if next > last || !ends_byte(page.rows[news.row].text, ':') || eq_bytes(news.response, "accepted") { return }
     let text = page.rows[next].text

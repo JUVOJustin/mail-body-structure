@@ -188,6 +188,17 @@ priv fn dial_number(text: str) -> str {
     ""
 }
 
+// The heading element around the text of a row.
+priv fn heading_row(nodes: [RenderNode], page: EventPage, i: u64) -> bool {
+    let at = page.rows[i].first
+    while at > 0 {
+        match nodes[at].tag { "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => { return true }, _ => {} }
+        if !nodes[at].text && block_level(nodes[at].tag) { return false }
+        at = page.parents[at]
+    }
+    false
+}
+
 priv fn meet_fence(text: str) -> bool { starts_bytes(text, "-::~:~::") && ends_bytes(text, "::-") }
 
 test "original numbers of an identification row" {

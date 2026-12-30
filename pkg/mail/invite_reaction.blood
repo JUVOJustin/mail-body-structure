@@ -39,6 +39,15 @@ priv fn reaction_ends(page: EventPage, at: u64) -> bool {
     let ruled = false
     while i < page.rows.len() && page.rows[i].zone == 0 && page.rows[i].rule { i += 1; ruled = true }
     if i == page.rows.len() || page.rows[i].zone != 0 { return true }
+    // Markdown keeps the introduction of the quotation as ordinary rows.
+    let intro = ""
+    let next = i
+    while next < page.rows.len() && next-i < 3 && page.rows[next].zone == 0 {
+        if next > i { intro.push(" ") }
+        intro.push(page.rows[next].text)
+        next += 1
+    }
+    if next < page.rows.len() && page.rows[next].zone != 0 && attribution(intro, 0) is .Some(_) { return true }
     let text = page.rows[i].text
     let colon = find_byte(text, ':') ?? return false
     ruled && word(FROM_WORDS, trim_s(sub_str(text, 0, colon)))

@@ -410,16 +410,19 @@ An attribute is missing if the mail does not contain the fact. `startDate` and `
 What decides:
 
 - **A meeting** needs a join address, recognized by host and path, and a second fact of the same service beside it: the number of the address repeated in a row, an identification row followed by a password row, digits to dial such as `,,800000#`, a help or dial-in page of the service, the frame Google writes around its section, or the two long rules and the name around a Teams block. Microsoft Safe Links and Google's redirect are unwrapped. Permanent rooms, booking pages and help pages alone are links. A question or a sentence with a join address stays a sentence.
-- **An invitation** needs the answer addresses of one event, or Google's description of the event in the markup, or its footer together with an event address. `status` comes from that description, otherwise from the sentence above the event.
+- **An invitation** needs the answer addresses of one event, or Google's description of the event in the markup, or its footer together with an event address or with a known sentence and the event's time below it. `status` comes from that description, otherwise from the sentence above the event.
 - **The Exchange banner** needs a row with a label and a date above the line `*~*~*~*~*~*~*~*~*~*`.
-- **An answer** needs Google's template and the sentence that announces it. The same sentence typed by a person changes nothing.
+- **An answer** needs Google's template and the sentence that announces it. Without the answer addresses or the description, that sentence needs the event's time below it and Google's footer with its link. The same sentence typed by a person changes nothing.
 - **A reaction** is a mail that has only an emoji or a reaction picture and the generated sentence before the history.
+- **Title and place of a Google invitation** come from its description. Without it, the row above the date is the title. If that row is a heading such as `When`, it is a label, and only a first heading directly above it is the title. The place is the row above Google's map link or the row below a [known heading](../lexicon/calendar.json).
 - Quoted mails are searched as well. Their elements stay inside the quotation. A table or list is never divided: up to three short rows above the address, such as a heading, join the element. If the meeting shares the table with other text, no element is made.
 
 Known limits:
 
 - Outlook and Exchange put time, attendees, status and answers only into the calendar part (`text/calendar`), not into the body. If your application has that part, use it first. The body then adds the join details.
 - Without Google's HTML, an update or cancellation in a language without a [known sentence](../lexicon/calendar.json) is reported as `new`. Answers in such a language stay an `invitation`.
+- Google shows the title only in the description and in the subject. Markdown converted from Google's HTML therefore has no `title`. An answer without its footer has no trace of Google left and stays text.
+- Markdown does not keep the borders of a layout table. Long text above a meeting then stays outside the element, whereas the same table in HTML makes no element.
 - Gmail also sends a reaction as a part of type `text/vnd.google.email-reaction+json`. It is the safer source if your application has it.
 - Apple's and Outlook's own calendar answers, Cal.com, Zoho and Proton are not recognized.
 

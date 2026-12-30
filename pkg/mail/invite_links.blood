@@ -224,6 +224,22 @@ priv fn event_link(attributes: str) -> Option<EventLink> {
     .Some(link)
 }
 
+// Whether a source row holds an address of a calendar event or of the
+// calendar that sent it.
+priv fn event_address_row(row: str) -> bool {
+    let at: u64 = 0
+    while (try row.find_from("http", at)) is .Ok(from) {
+        let end = from
+        while end < row.len() && row.byte(end) > 32 && row.byte(end) != ')' && row.byte(end) != '>' && row.byte(end) != '"' { end += 1 }
+        if split_address(unwrap_address(sub_str(row, from, end).to_owned())) is .Some(a) {
+            let kind = calendar_link(a).kind
+            if kind == ANSWERS || kind == SHOWS || kind == CALENDAR_HOME { return true }
+        }
+        at = end
+    }
+    false
+}
+
 priv fn link_text_of(href: str) -> str {
     let a = std.bytes.Bytes.new()
     html_field(mut a, "href", href, false)
@@ -239,6 +255,20 @@ test "original join addresses name provider and number" {
     assert link_text_of("https://firma.webex.com/firma/j.php?MTID=m01") == "1 webex  "
     assert link_text_of("https://calendar.google.com/calendar/event?action=RESPOND&eid=E1&rst=3&tok=T") == "3 google E1 tentative"
     assert link_text_of("https://www.icloud.com/calendar/event/#t=T1&p=p00&reply=decline") == "3 icloud T1 decline"
+}
+
+test "original a row with the addresses of an invitation" {
+    assert event_address_row("[Yes](https://calendar.google.com/calendar/event?action=RESPOND&eid=E1&rst=1) [No](https://calendar.google.com/calendar/event?action=RESPOND&eid=E1&rst=2)")
+}
+
+test "invariant an event address behind another one or a mail gateway" {
+    assert event_address_row("Invitation from [Google Calendar](https://calendar.google.com/calendar/)")
+    assert event_address_row("Details <https://dock.example/a> or <https://www.icloud.com/calendar/event/#t=T1&p=p00&reply=decline>")
+    assert event_address_row("https://eur01.safelinks.protection.outlook.com/?url=https%3A%2F%2Fcalendar.google.com%2Fcalendar%2Fevent%3Faction%3DRESPOND%26eid%3DE1%26rst%3D1&data=1")
+}
+
+test "counterexample a booking page or a mail service belongs to no event" {
+    assert !event_address_row("[Book a call](https://calendly.com/mara/30min) http") && !event_address_row("https://www.google.com/gmail/about/") && !event_address_row("")
 }
 
 test "invariant wrapped, regional and older addresses mean the same" {
