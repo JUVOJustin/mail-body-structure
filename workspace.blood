@@ -1,4 +1,4 @@
 Workspace {
     members: ["pkg/mail", "pkg/mail-wasm", "test/blood"]
-    toolchain: "0.0.26"
+    toolchain: "0.0.27"
 }

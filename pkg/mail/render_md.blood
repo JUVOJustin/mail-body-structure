@@ -59,7 +59,7 @@ priv fn line_marker(value: str) -> u64 {
 }
 
 // Running text of a block. A signature delimiter needs no protection.
-priv fn md_lines(text: str) -> str {
+priv fn md_lines(text: view str) -> str {
     let result = ""
     let from: u64 = 0
     let at: u64 = 0
@@ -74,7 +74,7 @@ priv fn md_lines(text: str) -> str {
         }
         at = end+1
     }
-    if from == 0 && result.is_empty() { return text.clone() }
+    if from == 0 && result.is_empty() { return text.to_owned() }
     result.push(from_str(text, from))
     result
 }

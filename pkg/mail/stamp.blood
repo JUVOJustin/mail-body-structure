@@ -46,24 +46,10 @@ priv fn name_tokens(name: str) -> bool {
 priv fn same_mailbox(name: str, user: str) -> bool {
     let local = sub_str(user, 0, find_byte(user, '+') ?? user.len()).trim()
     if local.is_empty() || name.is_empty() || word(ROLEMAILBOX_WORDS, local) { return false }
-    let lower = lower_s(name)
-    let normalized = ""
-    // Latin mailbox local parts commonly drop combining accents.
-    for ch in lower.chars() {
-        if ch < 128 { normalized.push_char(ch); continue }
-        let token = ""
-        token.push_char(ch)
-        for group in ["aàáâãäå", "cç", "eèéêë", "iìíîï", "nñ", "oòóôõö", "uùúûü", "yýÿ"] {
-            if group.contains(token) {
-                token = sub_str(group, 0, 1).trim()
-                break
-            }
-        }
-        normalized.push(token)
-    }
+    let normalized = identity_fold(name)
     let first = sub_str(normalized, 0, find_byte(normalized, ' ') ?? normalized.len())
     let last = trim_s(normalized[(normalized.rfind(" ") ?? 0)..normalized.len()])
-    let tokens = lower_s(local).replace("-", ".").replace("_", ".")
+    let tokens = identity_fold(local).replace("-", ".").replace("_", ".")
     for item in tokens.split(".") {
         if item == first || item == last { return true }
     }

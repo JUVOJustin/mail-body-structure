@@ -52,6 +52,16 @@ const makeFaultyInstance = (mode: FaultMode, onCreate: () => void) =>
             throw new RangeError("Maximum call stack size exceeded");
           }
 
+          if (mode.parse === "trap") {
+            mode.parse = null;
+
+            try {
+              return origParse(1, 0xff_ff_00_00, 64, 0, 0, 0, 0);
+            } finally {
+              assert.throws(() => origAlloc(16, 16), WebAssembly.RuntimeError);
+            }
+          }
+
           return origParse.apply(raw, args);
         },
         blood_alloc(...args: number[]) {
@@ -119,10 +129,15 @@ describe("Wasm bridge trap recovery and lent thread indexes", () => {
       assert.equal(parseAlpha(), "Hello.");
       assert.equal(instances, 2);
 
+      mode.parse = "trap";
+      assert.throws(parseAlpha, WebAssembly.RuntimeError);
+      assert.equal(parseAlpha(), "Hello.");
+      assert.equal(instances, 3);
+
       mode.parse = "range";
       assert.throws(parseAlpha, RangeError);
       assert.equal(parseAlpha(), "Hello.");
-      assert.equal(instances, 3);
+      assert.equal(instances, 4);
 
       mode.parse = "runtime";
       assert.throws(
@@ -132,12 +147,12 @@ describe("Wasm bridge trap recovery and lent thread indexes", () => {
 
       const plain = parseDoc(api(1, "Recovered.", "{}"));
       assert.equal(plain.children[0]?.value, "Recovered.");
-      assert.equal(instances, 4);
+      assert.equal(instances, 5);
 
       mode.alloc = "trap";
       assert.throws(parseAlpha, WebAssembly.RuntimeError);
       assert.equal(parseAlpha(), "Hello.");
-      assert.equal(instances, 5);
+      assert.equal(instances, 6);
 
       const others = ["b", "c", "d", "e"].map((name) =>
         api.pack(thread(`${name}@example.test`, `Earlier ${name}.`))
@@ -153,7 +168,7 @@ describe("Wasm bridge trap recovery and lent thread indexes", () => {
         WebAssembly.RuntimeError
       );
       assert.equal(parseAlpha(), "Hello.");
-      assert.equal(instances, 6);
+      assert.equal(instances, 7);
     } finally {
       WebAssembly.Instance = OriginalInstance;
     }

@@ -65,15 +65,8 @@ priv fn lf_ascii_word(c: u8) -> bool {
     std.text.is_ascii_alpha(c) || std.text.is_ascii_digit(c) || c == '_'
 }
 
-priv fn lf_mark(c: std.text.Char) -> bool {
-    if c < 0x300 { return false }
-    combining_point(c) || (c >= 0x64b && c <= 0x65f) || (c >= 0x0900 && c <= 0x0903) || (c >= 0x093a && c <= 0x094f) ||
-        (c >= 0x0981 && c <= 0x0983) || c == 0x09bc || (c >= 0x09be && c <= 0x09cd) ||
-        c == 0x0e31 || (c >= 0x0e34 && c <= 0x0e3a) || (c >= 0x0e47 && c <= 0x0e4e) || (c >= 0xfe00 && c <= 0xfe0f)
-}
-
 priv fn lf_alpha(c: std.text.Char) -> bool {
-    std.text.is_alphabetic(c) || lf_mark(c)
+    std.text.is_alphabetic(c) || combining_point(c)
 }
 
 priv fn lf_profiles(m: FeatureMarkup) -> bool {
@@ -302,7 +295,7 @@ priv fn lf_word_count(text: str, mut f: LineFeatures, classify: bool) -> u64 {
         while i < text.len() {
             let d = std.text.decode_char(text,i)
             let ch = d.c
-            if !std.text.is_alphanumeric(ch) && !lf_mark(ch) && ch != 39 && ch != 8217 && ch != 45 { break }
+            if !std.text.is_alphanumeric(ch) && !combining_point(ch) && ch != 39 && ch != 8217 && ch != 45 { break }
             if classify && !lower { lower = lf_lower(ch) }
             i += d.len
         }
@@ -319,7 +312,7 @@ priv fn lf_word_count(text: str, mut f: LineFeatures, classify: bool) -> u64 {
         } else { f.caseless += 1 }
         if named && count <= 5 && !word(LAYOUTPARTICLES_WORDS,token) {
             names += 1
-            if !lf_upper(initial) && (lf_mark(initial) || lf_lower(initial) || size > 6 || suspended) { named = false }
+            if !lf_upper(initial) && (combining_point(initial) || lf_lower(initial) || size > 6 || suspended) { named = false }
         }
     }
     if classify {
@@ -393,7 +386,7 @@ priv fn lf_prose(f: LineFeatures) -> f64 {
     if f.question { return if f.words >= 3 { 1.0 } else { 0.7 } }
     if f.lower + f.capital + f.upper == 0 && f.caseless > 0 {
         let letters: u64 = 0
-        for c in f.text.chars() { if std.text.is_alphabetic(c) && !lf_mark(c) { letters += 1 } }
+        for c in f.text.chars() { if std.text.is_alphabetic(c) && !combining_point(c) { letters += 1 } }
         return (if letters >= 16 { 0.5 } else { 0.1 }) + (if f.ends_sentence { 0.4 } else { 0.0 })
     }
     if f.words < 3 { return if f.ends_sentence && f.lower > 0 { 0.3 } else { 0.05 } }
@@ -493,7 +486,7 @@ priv fn lf_mail(text: str, mut f: LineFeatures) -> str {
         while start > pos {
             let prev = std.text.char_start_before(text,start)
             let ch = std.text.decode_char(text,prev).c
-            if lf_mark(ch) || !std.text.is_alphanumeric(ch) && ch != 46 && ch != 95 && ch != 37 && ch != 43 && ch != 39 && ch != 45 { break }
+            if combining_point(ch) || !std.text.is_alphanumeric(ch) && ch != 46 && ch != 95 && ch != 37 && ch != 43 && ch != 39 && ch != 45 { break }
             start = prev
         }
         // An address touching the previous domain does not meet the
@@ -506,7 +499,7 @@ priv fn lf_mail(text: str, mut f: LineFeatures) -> str {
             let from = i
             while i < text.len() {
                 let d = std.text.decode_char(text,i)
-                if lf_mark(d.c) || d.c != 45 && !std.text.is_alphanumeric(d.c) { break }
+                if combining_point(d.c) || d.c != 45 && !std.text.is_alphanumeric(d.c) { break }
                 i += d.len
             }
             if i == from { break }
