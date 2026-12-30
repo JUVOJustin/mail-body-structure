@@ -23,19 +23,17 @@ priv fn on_domain(value: str, domain: str) -> bool {
     (cut == 0 || host.byte(cut-1) == '.') && std.text.eq_fold(from_str(host, cut),domain)
 }
 
+// Names and mailboxes agree without accents on Latin letters. Other scripts
+// decompose too, but there the mark or the final sound tells two names apart.
 priv fn identity_fold(value: str) -> str {
     let lower = lower_s(value)
     if std.text.is_ascii(lower) { return lower }
     let text = ""
     for ch in lower.chars() {
         if ch >= 768 && ch <= 879 { continue }
-        if ch < 128 || ch >= 592 { text.push_char(ch); continue }
-        let one = ""
-        one.push_char(ch)
-        for group in ["aàáâãäåāăą", "cçćĉċč", "dď", "eèéêëēĕėęě", "gĝğġģ", "hĥ", "iìíîïĩīĭį", "jĵ", "kķ", "lĺļľ", "nñńņň", "oòóôõöōŏő", "rŕŗř", "sśŝşš", "tţť", "uùúûüũūŭůűų", "wŵ", "yýÿŷ", "zźżž"] {
-            if group.contains(one) { one = sub_str(group, 0, 1).trim(); break }
-        }
-        text.push(one)
+        let base = ch
+        while std.text.decompose(base) is .Some(.Pair(first, _)) { base = first }
+        text.push_char(if base < 128 && std.text.is_ascii_alpha(base.to_u8()) { base } else { ch })
     }
     text
 }
@@ -99,4 +97,19 @@ priv fn own_domain(f: LineFeatures, sender: SenderIdentity) -> bool {
     for value in f.hosts { if on_domain(value,sender.site) { return true } }
     for value in f.mailboxes { if on_domain(value,sender.site) { return true } }
     false
+}
+
+test "original a mailbox drops the accents of a name" {
+    assert same_mailbox("Zoë Müller", "zoe.muller")
+    assert same_mailbox("Şule Çelik", "sule.celik")
+    assert same_mailbox("Nguyễn Thế", "the.nguyen")
+}
+test "invariant composed, decomposed and capital letters name the same mailbox" {
+    assert identity_fold("ZOË") == "zoe" && identity_fold("Zoe\u{0308}") == "zoe"
+    assert identity_fold("Thế") == "the" && identity_fold("The\u{0302}\u{0301}") == "the"
+    assert same_mailbox("Zoe\u{0308} Müller", "zoë.müller")
+}
+test "counterexample a different letter or script stays a different name" {
+    assert !same_mailbox("Jan Müller", "miller")
+    for name in ["øst", "김", "йод", "が", "≠"] { assert identity_fold(name) == name }
 }

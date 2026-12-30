@@ -128,8 +128,7 @@ priv fn warning(mut links: Links, label: str, href: str) {
 }
 
 priv fn combining_point(c: std.text.Char) -> bool {
-    (c >= 768 && c <= 879) || (c >= 6832 && c <= 6911) || (c >= 7616 && c <= 7679) ||
-        (c >= 8400 && c <= 8447) || (c >= 65056 && c <= 65071)
+    c >= 768 && std.text.mark_kind(c) is .Some
 }
 
 priv fn preview_links(mut links: Links, text: str, origin: u64) {
@@ -223,4 +222,16 @@ test "mailbox mention is bound to the label, not a second address" {
     let n = links.mentions.len()
     mention(mut links, "@b@dock.example", 0, "mailto:ada@dock.example", "")
     assert links.mentions.len() == n
+}
+
+test "original a preview mention keeps a Thai name with its marks" {
+    let links = Links {}
+    preview_links(mut links, "@สมศักดิ์<mailto:somsak@example.test>", 0)
+    assert links.mentions.contains("@สมศักดิ์")
+}
+test "invariant accents of every script are combining marks" {
+    for ch in "\u{0301}\u{05b8}\u{064e}\u{093f}\u{0e4c}\u{20dd}\u{fe0f}".chars() { assert combining_point(ch) }
+}
+test "counterexample letters, spacing accents and emoji are no marks" {
+    for ch in "aä`´^김ก🌻".chars() { assert !combining_point(ch) }
 }

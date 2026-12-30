@@ -18,11 +18,11 @@ const mdRenderer =
   /^(?:blood\$ansi_|blood\$md_md\.(?:Renderer\.|HtmlStream\.|to_ansi|to_html|ans_|htm_|rh_))/u;
 
 const compactTraps = (module) => {
-  const recorder = module.getFunction(".L__blood_wasm_record_trap_id");
+  const recorder = module.getFunction(".L__blood_wasm_record_trap");
   assert.ok(recorder, "Check the trap ABI after updating Blood");
   const { params, results } = binaryen.getFunctionInfo(recorder);
   const { i32, none } = binaryen.Type;
-  assert.deepEqual(binaryen.expandType(params), [i32, i32, i32]);
+  assert.deepEqual(binaryen.expandType(params), [i32, i32]);
   assert.equal(results, none);
   binaryen.Function.setBody(recorder, module.unreachable());
 

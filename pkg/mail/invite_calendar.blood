@@ -134,6 +134,14 @@ priv fn booking_start(page: EventPage, at: u64, floor: u64) -> u64 {
     first
 }
 
+// Google puts the address of its map below the place, in every language.
+priv fn mapped_place(page: EventPage, first: u64, last: u64) -> str {
+    for i in first+1..last+1 {
+        if starts_bytes(page.rows[i].text, "https://www.google.com/maps/search/") { return page.rows[i-1].text.clone() }
+    }
+    ""
+}
+
 priv fn invitation_at(nodes: [RenderNode], page: EventPage, facts: [EventFacts], g: EventGroup, from: u64, floor: u64) -> Option<EventSpan> {
     let first_row = page.links[from].row
     let zone = page.rows[first_row].zone
@@ -192,7 +200,9 @@ priv fn invitation_at(nodes: [RenderNode], page: EventPage, facts: [EventFacts],
         prop(mut a, "endDate", facts[known].stop)
     }
     prop(mut a, "when", when)
-    if known < facts.len() { prop(mut a, "location", facts[known].location) }
+    let location = if known < facts.len() { facts[known].location.clone() } else { "" }
+    if google && location.is_empty() { location = mapped_place(page, span.first, span.last) }
+    prop(mut a, "location", location)
     let view = ""
     for i in from..g.last+1 { if page.links[i].kind == SHOWS && eq_bytes(page.links[i].provider, g.provider) { view = page.links[i].href.clone(); break } }
     prop(mut a, "url", safe_link(view))

@@ -25,14 +25,24 @@ priv fn underscores(text: str) -> u64 {
     text.len()
 }
 
-priv fn row_flush(mut page: EventPage, mut row: EventRow, zone: u64, literal: bool) {
+priv fn row_flush(nodes: [RenderNode], at: u64, mut page: EventPage, mut row: EventRow, zone: u64, literal: bool) {
     let text = trim_s(rich_collapse(if has_bytes(row.text, "\u{a0}") { row.text.replace("\u{a0}", " ") } else { row.text.clone() })).to_owned()
     let used = row.last > 0 && (!text.is_empty() || row.image != 0)
     if used {
         let rule = row.rule || underscores(text) >= 20
         page.rows.push(EventRow { text, first: row.first, last: row.last, zone, links: row.links, links_end: page.links.len(), image: row.image, rule, literal })
-    } else { page.links.truncate(row.links) }
-    row = EventRow { links: page.links.len() }
+        row = EventRow { links: page.links.len() }
+        return
+    }
+    // A button is often a link around a table. Its text is still to come.
+    let links = row.links
+    let last = page.links.len()
+    if last > links && nodes[page.links[last-1].node].end > at {
+        page.links[links] = page.links[last-1].clone()
+        links += 1
+    }
+    page.links.truncate(links)
+    row = EventRow { links: row.links }
 }
 
 priv fn row_uses(mut row: EventRow, i: u64, end: u64) {
@@ -51,7 +61,7 @@ priv fn event_page(nodes: [RenderNode]) -> EventPage {
         while open.len() > 1 && nodes[open[open.len()-1]].end <= i {
             let at = open.pop() ?? break
             let zone = zones.pop() ?? 0
-            if block_level(nodes[at].tag) { row_flush(mut page, mut row, zone, at < literal) }
+            if block_level(nodes[at].tag) { row_flush(nodes, i, mut page, mut row, zone, at < literal) }
         }
         let parent = open[open.len()-1]
         let zone = zones[zones.len()-1]
@@ -62,14 +72,14 @@ priv fn event_page(nodes: [RenderNode]) -> EventPage {
             continue
         }
         let tag = nodes[i].tag
-        if eq_bytes(tag, "br") { row_flush(mut page, mut row, zone, i < literal); continue }
+        if eq_bytes(tag, "br") { row_flush(nodes, i, mut page, mut row, zone, i < literal); continue }
         if eq_bytes(tag, "img") { row.image = i; row_uses(mut row, i, i+1); continue }
-        if block_level(tag) { row_flush(mut page, mut row, zone, i < literal) }
+        if block_level(tag) { row_flush(nodes, i, mut page, mut row, zone, i < literal) }
         if eq_bytes(tag, "hr") {
             row.rule = true
             row.text = "_"
             row_uses(mut row, i, i+1)
-            row_flush(mut page, mut row, zone, false)
+            row_flush(nodes, i, mut page, mut row, zone, false)
             continue
         }
         if eq_bytes(tag, "a") && event_link(nodes[i].attributes) is .Some(link) {
@@ -81,7 +91,7 @@ priv fn event_page(nodes: [RenderNode]) -> EventPage {
         open.push(i)
         zones.push(if eq_bytes(tag, "blockquote") || eq_bytes(tag, "history") { i } else { zone })
     }
-    row_flush(mut page, mut row, zones[zones.len()-1], false)
+    row_flush(nodes, nodes.len(), mut page, mut row, zones[zones.len()-1], false)
     page
 }
 
