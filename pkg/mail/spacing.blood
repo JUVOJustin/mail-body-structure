@@ -1,0 +1,111 @@
+namespace mail
+
+// Every rule reads one spelling of white space. Mail clients write the same
+// row with a no-break space, two spaces, a tab, a trailing space, an invisible
+// mark or CRLF. The rows are compared in the uniform text and then get their
+// original offsets back, so the result still slices the untouched source.
+
+// Marks that no reader sees: soft hyphens, zero-width and direction marks.
+priv fn invisible_mark(c: u32) -> bool {
+    c == 173 || c == 8203 || c == 8206 || c == 8207 || (c >= 8234 && c <= 8238) || (c >= 8288 && c <= 8297) || c == 65279
+}
+
+// A joiner spells words of some scripts and joins emoji. Between other
+// characters it only fills space.
+priv fn joiner(c: u32) -> bool { c == 8204 || c == 8205 }
+
+// Whether a row is already written uniformly. A mail of such rows, which is
+// the usual one, is analyzed without a copy.
+priv fn uniform_row(source: str, row: Row) -> bool {
+    if row.opaque { return true }
+    if row.level == 0 && row.content != row.start { return false }
+    let space = true
+    let i = row.content
+    while i < row.stop {
+        let c = source.byte(i)
+        if c < 32 || (c == 32 && space) { return false }
+        space = c == 32
+        if c >= 194 && c <= 239 {
+            let d = std.text.decode_char(source,i)
+            if invisible_mark(d.c) || joiner(d.c) || std.text.is_whitespace(d.c) { return false }
+            i += d.len
+        } else { i += 1 }
+    }
+    row.stop == row.content || !space || eq_bytes(sub_str(source,row.content,row.stop), "-- ")
+}
+
+// Write one row with single spaces. An indent of four columns marks code in
+// Markdown and stays. So does the one space that ends the delimiter `-- `.
+priv fn put_uniform(value: str, quoted: bool, mut out: std.bytes.Bytes) {
+    let first = out.len()
+    let columns: u64 = 0
+    let gap: u64 = 0
+    let held: Option<std.text.Char> = .None
+    let wide = false
+    for c in value.chars() {
+        if invisible_mark(c) { continue }
+        if joiner(c) { if gap == 0 && wide { held = .Some(c) }; continue }
+        if c < 32 || std.text.is_whitespace(c) {
+            if out.len() == first { columns += if c == 9 { 4 } else if c == 32 { 1 } else { 0 } }
+            gap += 1
+            held = .None
+            continue
+        }
+        if out.len() == first { if columns > 0 && !quoted { out.push_bytes("    ") } }
+        else if gap > 0 { out.push_byte(32) }
+        else if held is .Some(mark) && c >= 128 { let _ = out.push_scalar(mark) }
+        gap = 0
+        held = .None
+        wide = c >= 128
+        let _ = out.push_scalar(c)
+    }
+    if gap == 1 && eq_bytes(out.view_of()[first..out.len()], "--") { out.push_byte(32) }
+}
+
+// The uniform text of a mail, unless the source already is uniform. Its rows
+// replace the given ones and keep quote depth, protection and UTF-16 offsets.
+priv fn uniform_text(source: str, mut rows: Vec<Row>) -> Option<str> {
+    let n = rows.len()-1
+    let same = true
+    for i in 0..n {
+        let row = rows[i]
+        if !uniform_row(source,row) || (row.stop < source.len() && source.byte(row.stop) == 13) { same = false; break }
+    }
+    if same { return .None }
+    let out = std.bytes.Bytes.with_capacity(source.len())
+    for i in 0..n {
+        let row = rows[i]
+        let start = out.len()
+        if row.opaque {
+            out.push_str(sub_str(source,row.start,row.stop))
+            rows[i].content = start+(row.content-row.start)
+        } else {
+            for _ in 0..row.level { out.push_bytes("> ") }
+            rows[i].content = out.len()
+            put_uniform(line(source,row),row.level > 0,mut out)
+            rows[i].blank = row.level == 0 && out.len() == rows[i].content
+        }
+        rows[i].start = start
+        rows[i].stop = out.len()
+        if row.stop < source.len() { out.push_byte(10) }
+    }
+    rows[n].start = out.len()
+    rows[n].stop = out.len()
+    rows[n].content = out.len()
+    .Some(out.to_str() ?? return .None)
+}
+
+// A text without rows of its own, such as the body of an earlier mail.
+priv fn uniform_body(source: str) -> str {
+    let rows = rows_of(source)
+    uniform_text(source,mut rows) ?? source.clone()
+}
+
+// Give the decisions back to the rows of the source.
+priv fn restore_rows(mut rows: Vec<Row>, own: [Row]) {
+    for i in 0..rows.len() {
+        rows[i].start = own[i].start
+        rows[i].stop = own[i].stop
+        rows[i].content = own[i].content
+    }
+}

@@ -119,7 +119,7 @@ priv fn pictured_register(source: str, mut doc: Document, first: u64, icons: u64
 
 @inline(never)
 priv fn stored_register(source: str, mut doc: Document, thread: Thread, owner: str) {
-    if owner.is_empty() || !has_bytes(source, "  \n") && !has_bytes(source, "  \r") { return }
+    if owner.is_empty() { return }
     let n = doc.rows.len()-1
     let lower = n-std.num.min(n,80)
     let end = n
@@ -130,31 +130,15 @@ priv fn stored_register(source: str, mut doc: Document, thread: Thread, owner: s
     let rule = end
     let close = end
     let sign = end
-    let marker = end
     for i in lower..end {
         let row = doc.rows[i]
         if row.blank { continue }
-        if row.opaque || row.level != 0 { rule = end; close = end; sign = end; marker = end; continue }
+        if row.opaque || row.level != 0 { rule = end; close = end; sign = end; continue }
         let v = trim_s(line(source,row))
-        if eq_bytes(v, "--") && eq_bytes(sub_str(source, row.start, row.stop), "--   ") { marker = i }
-        else if company_rule(v) {
+        if company_rule(v) {
             if rule == end { rule = i } else if close == end { close = i }
         }
         else if closing_kind(v) == 1 { sign = i }
-    }
-    if marker < end && sign < marker && sign > 0 {
-        let name = social_previous(doc.rows,marker)
-        if sign < name && social_previous(doc.rows,name) == sign && personal_name(trim_s(line(source,doc.rows[name]))) {
-            let contact = false
-            for i in marker+1..end {
-                let v = trim_s(line(source,doc.rows[i]))
-                if doc.rows[i].opaque || doc.rows[i].level > 0 || !objection_reason(v).is_empty() { return }
-                if telephone(v) || has_byte(v, '@') { contact = true }
-            }
-            if contact {
-                for i in sign..end { doc.rows[i].kind = 3; doc.rows[i].proof = if i < marker { 1 } else { 0 } }
-            }
-        }
     }
     if close == end || rule <= lower || close < rule+4 || close-rule > 48 || doc.rows[end].start-doc.rows[rule].start > 16384 { return }
     let title = trim_s(line(source,doc.rows[rule+1]))

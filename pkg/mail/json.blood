@@ -86,8 +86,9 @@ priv fn sender(mut out: std.bytes.Bytes, raw: str) {
     out.push_byte('}')
 }
 
-priv fn emit_part(source: str, rows: [Row], first: u64, end: u64, kind: u32, proof: u32, values: bool, mut out: std.bytes.Bytes) {
-    part_raw(mut out, kind, rows[first].unit, rows[end].unit, sub_str(source, rows[first].start, if values { rows[end].start } else { rows[first].start }), proof, values)
+// Slice the untouched source. All other text comes from the uniform rows.
+priv fn emit_part(whole: str, rows: [Row], first: u64, end: u64, kind: u32, proof: u32, values: bool, mut out: std.bytes.Bytes) {
+    part_raw(mut out, kind, rows[first].unit, rows[end].unit, sub_str(whole, rows[first].origin, if values { rows[end].origin } else { rows[first].origin }), proof, values)
 }
 
 priv fn reply_owner(value: str) -> str {
@@ -101,7 +102,7 @@ priv fn reply_owner(value: str) -> str {
 
 // Reuse signature detection over the mail's own rows. Only the small row
 // descriptors are copied. Source offsets stay absolute; no body is rebuilt.
-priv fn emit_own(source: str, doc: Document, first: u64, end: u64, owner: str, more: bool, isolated: bool, values: bool, mut out: std.bytes.Bytes) {
+priv fn emit_own(whole: str, source: str, doc: Document, first: u64, end: u64, owner: str, more: bool, isolated: bool, values: bool, mut out: std.bytes.Bytes) {
     let rows = doc.rows.view_of()
     let n = end - first
     let layout = doc.layout && !isolated
@@ -218,7 +219,7 @@ priv fn emit_own(source: str, doc: Document, first: u64, end: u64, owner: str, m
         let stop = at + 1
         while stop < n && body.rows[stop].kind == row.kind && body.rows[stop].proof == row.proof && !body.rows[stop].boundary { stop += 1 }
         if at != 0 { out.push_byte(',') }
-        emit_part(source, rows, first + at, first + stop, row.kind, row.proof, values, mut out)
+        emit_part(whole, rows, first + at, first + stop, row.kind, row.proof, values, mut out)
         out.push_byte('}')
         at = stop
     }
@@ -235,7 +236,7 @@ priv struct OpenMail {
     header: u64
 }
 
-priv fn emit_mail(source: str, doc: Document, first: u64, limit: u64, depth: u64, continuing: bool, mut chain: Vec<OpenMail>, mut budget: u64, values: bool, mut out: std.bytes.Bytes) -> u64 {
+priv fn emit_mail(whole: str, source: str, doc: Document, first: u64, limit: u64, depth: u64, continuing: bool, mut chain: Vec<OpenMail>, mut budget: u64, values: bool, mut out: std.bytes.Bytes) -> u64 {
     let rows = doc.rows.view_of()
     let more = continuing
     let head = first
@@ -276,7 +277,7 @@ priv fn emit_mail(source: str, doc: Document, first: u64, limit: u64, depth: u64
     let kept: u64 = if end < limit { 1 } else { 0 }
     budget -= kept
     let owner = ""
-    emit_part(source, rows, first, end, 4, 0, values, mut out)
+    emit_part(whole, rows, first, end, 4, 0, values, mut out)
     if id != 0 {
         let h = doc.headers[id - 1]
         if h.format != 0 {
@@ -326,7 +327,7 @@ priv fn emit_mail(source: str, doc: Document, first: u64, limit: u64, depth: u64
             // History on both sides makes this a middle run. The same
             // layout guard as layout_runs protects a possible inline answer.
             chain.truncate(depth)
-            emit_own(source, doc, at, next, owner, more, written && next < end, values, mut out)
+            emit_own(whole, source, doc, at, next, owner, more, written && next < end, values, mut out)
             if !written {
                 for i in at..next {
                     if !trim_s(line(source,rows[i])).is_empty() { written = true; break }
@@ -357,10 +358,10 @@ priv fn emit_mail(source: str, doc: Document, first: u64, limit: u64, depth: u64
                 break
             }
         }
-        emit_part(source, rows, next, stop, 2, 0, values, mut out)
+        emit_part(whole, rows, next, stop, 2, 0, values, mut out)
         if depth < doc.limit && budget > 0 {
             out.push_bytes(",\"quoted\":[")
-            emit_mails(source, doc, next, stop, depth + 1, false, mut chain, mut budget, values, mut out)
+            emit_mails(whole, source, doc, next, stop, depth + 1, false, mut chain, mut budget, values, mut out)
             out.push_byte(']')
         }
         out.push_byte('}')
@@ -371,15 +372,24 @@ priv fn emit_mail(source: str, doc: Document, first: u64, limit: u64, depth: u64
     end
 }
 
-priv fn emit_mails(source: str, doc: Document, first: u64, end: u64, depth: u64, more: bool, mut chain: Vec<OpenMail>, mut budget: u64, values: bool, mut out: std.bytes.Bytes) {
+priv fn emit_mails(whole: str, source: str, doc: Document, first: u64, end: u64, depth: u64, more: bool, mut chain: Vec<OpenMail>, mut budget: u64, values: bool, mut out: std.bytes.Bytes) {
     let at = first
     while at < end && budget > 0 {
         if at > first { out.push_byte(',') }
-        at = emit_mail(source, doc, at, end, depth, more && at == first, mut chain, mut budget, values, mut out)
+        at = emit_mail(whole, source, doc, at, end, depth, more && at == first, mut chain, mut budget, values, mut out)
     }
 }
 
 priv fn document(source: str, doc: Document, links: Links, mut out: std.bytes.Bytes, values: bool = true) {
+    let rows = doc.rows.clone()
+    if uniform_text(source,mut rows) is .Some(text) {
+        let same = doc.clone()
+        same.rows = move rows
+        document_tree(source, text, same, links, mut out, values)
+    } else { document_tree(source, source, doc, links, mut out, values) }
+}
+
+priv fn document_tree(whole: str, source: str, doc: Document, links: Links, mut out: std.bytes.Bytes, values: bool) {
     out.push_bytes("{\"type\":\"document\",\"children\":[")
     let rows = doc.rows.view_of()
     let n = rows.len() - 1
@@ -402,10 +412,10 @@ priv fn document(source: str, doc: Document, links: Links, mut out: std.bytes.By
             }
         }
         if at != 0 { out.push_byte(',') }
-        emit_part(source, rows, at, end, kind, rows[at].proof, values, mut out)
+        emit_part(whole, rows, at, end, kind, rows[at].proof, values, mut out)
         if doc.limit != 0 && budget > 0 && (kind == 2 || forward < end) {
             out.push_bytes(",\"quoted\":[")
-            emit_mails(source, doc, if kind == 2 { at } else { forward }, end, 1, quoted && kind == 2 && rows[at].intro == 0, mut chain, mut budget, values, mut out)
+            emit_mails(whole, source, doc, if kind == 2 { at } else { forward }, end, 1, quoted && kind == 2 && rows[at].intro == 0, mut chain, mut budget, values, mut out)
             out.push_byte(']')
             quoted = kind == 2
         }

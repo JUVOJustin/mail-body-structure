@@ -157,14 +157,14 @@ priv fn renamed_text(text: str, renamed: std.json.Cursor) -> str {
         let raw = from.as_str() ?? continue
         let key = to.as_str() ?? continue
         if has_byte(key, '\n') || has_byte(key, '\r') || inline_image(trim_s(raw)) { continue }
-        pairs.insert(raw,key)
+        pairs.insert(uniform_body(raw),key)
     }
     if pairs.len() == 0 { return text.clone() }
     let rows = rows_of(text)
     let out = std.bytes.Bytes.with_capacity(text.len())
     let at: u64 = 0
     for i in 0..rows.len()-1 {
-        let raw = sub_str(text, rows[i].start, rows[i].stop)
+        let raw = uniform_body(sub_str(text, rows[i].start, rows[i].stop).to_owned())
         if pairs.lookup(raw) is .Some(key) {
             out.push_str(sub_str(text, at, rows[i].start))
             out.push_str(key)

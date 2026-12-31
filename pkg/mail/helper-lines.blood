@@ -104,7 +104,8 @@ priv fn plain_line(s: str) -> str {
         if slash && (ch == 10 || ch == 13 || ch == 8232 || ch == 8233) { out.push_byte(92) }
         slash = false
         if ch == 42 || ch == 95 || ch == 96 { continue }
-        if ch == 65279 || std.text.is_whitespace(ch) { gap = !out.is_empty(); continue }
+        if invisible_mark(ch) { continue }
+        if std.text.is_whitespace(ch) { gap = !out.is_empty(); continue }
         if gap { out.push_byte(32); gap = false }
         let _ = out.push_scalar(ch)
     }

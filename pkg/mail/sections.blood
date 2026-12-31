@@ -14,6 +14,8 @@ priv struct Row {
     intro: u64 = 0
     boundary: bool = false
     client_start: bool = false
+    // Where the row starts in the source, also while rules read uniform text.
+    origin: u64
 }
 
 priv struct Heading {
@@ -267,9 +269,9 @@ priv fn rows_of(source: str) -> Vec<Row> {
             if content < stop && source.byte(content) == ' ' { content += 1 }
         }
         let blank = trim_s(sub_str(source, start, stop)).is_empty()
-        rows.push(Row { start, stop, unit: first, content, level, opaque, blank })
+        rows.push(Row { start, stop, unit: first, content, level, opaque, blank, origin: start })
     }
-    rows.push(Row { start: at, stop: at, unit, content: at, level: 0, opaque: true, blank: true })
+    rows.push(Row { start: at, stop: at, unit, content: at, level: 0, opaque: true, blank: true, origin: at })
     rows
 }
 
@@ -285,7 +287,7 @@ priv struct Attribution {
 
 priv fn authored(text: str) -> bool {
     ends_byte(text, '?') || ends_bytes(text, "？") || ends_byte(text, '!') ||
-        (ends_byte(text, '.') && has_byte(text, ' ') && !has_byte(text, '@')) ||
+        (ends_byte(text, '.') && has_byte(text, ' ') && !has_byte(text, '@') && !title_list(text)) ||
         (text.len() > 100 && !has_bytes(text, "://"))
 }
 
@@ -943,8 +945,19 @@ priv fn analyze_shared(source: str, options: Options, ranges: [Range]) -> Docume
 }
 
 priv fn analyze_options(source: str, input: Options, ranges: [Range], allow_nested: bool, allow_layout: bool) -> Document {
+    let own = rows_of(source)
+    let rows = own.clone()
+    let .Some(text) = uniform_text(source,mut rows) else { return analyze_rows(source, source, move rows, input, ranges, allow_nested, allow_layout) }
+    let doc = analyze_rows(source, text, move rows, input, ranges, allow_nested, allow_layout)
+    restore_rows(mut doc.rows,own)
+    doc
+}
+
+// Stored ranges carry the checksum of the original. All rules read `source`,
+// its uniform text.
+priv fn analyze_rows(original: str, source: str, move rows: Vec<Row>, input: Options, ranges: [Range], allow_nested: bool, allow_layout: bool) -> Document {
     let options = input.json
-    let doc = Document { rows: rows_of(source) }
+    let doc = Document { rows: move rows }
     let fields = parse_fields(std.json.Cursor.new(options))
     let packed = std.bytes.Bytes.new()
     let conversation: Option<Thread> = .None
@@ -978,7 +991,7 @@ priv fn analyze_options(source: str, input: Options, ranges: [Range], allow_nest
         }
         let structure_field = fields.structure ?? std.json.Cursor.new("{}")
         if saved_option(mut structure_field) is .Some(data) {
-            if (data.u64_or("version", 0) ?? 0) == 1 && (data.str_or("checksum", "") ?? "") == checksum(source) {
+            if (data.u64_or("version", 0) ?? 0) == 1 && (data.str_or("checksum", "") ?? "") == checksum(original) {
                 if (try data.field("ranges")) is .Ok(list_in) {
                     let list = list_in
                     while (list.next_elem() ?? .None) is .Some(r) {

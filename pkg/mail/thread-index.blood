@@ -244,7 +244,8 @@ priv fn pack_mails(thread: std.json.Cursor, messages: std.json.Cursor, mut out: 
     let stream = messages
     while (stream.next_elem() ?? .None) is .Some(item) {
         let from = item.str_or("from","") ?? ""
-        let body = item.str_or("body","") ?? ""
+        let written = item.str_or("body","") ?? ""
+        let body = uniform_body(written)
         put_field(mut out,mut table,item,"author")
         put_text(mut out,mut table,from)
         put_field(mut out,mut table,item,"id")
@@ -258,12 +259,17 @@ priv fn pack_mails(thread: std.json.Cursor, messages: std.json.Cursor, mut out: 
             names = std.text.from_utf8_slice(items.raw() ?? []) ?? ""
             known = true
         }
-        let named = if !renamed { "" } else if known && owner == count { renamed_text(body,std.json.Cursor.new(names)) } else { body.clone() }
+        let named = if !renamed { "" } else if known && owner == count { uniform_body(renamed_text(written,std.json.Cursor.new(names))) } else { body.clone() }
         if !renamed || named == body {
             table.push_u32_le(start.to_u32())
             table.push_u32_le(body.len().to_u32())
         } else { put_text(mut out,mut table,named) }
-        if (try item.field("structure")) is .Ok(value) { put_text(mut out,mut table,value.raw() ?? []) }
+        if (try item.field("structure")) is .Ok(value) {
+            // The stored ranges count rows, which the uniform body keeps.
+            let own = checksum(written)
+            if body == written || (value.str_or("checksum","") ?? "") != own { put_text(mut out,mut table,value.raw() ?? []) }
+            else { put_text(mut out,mut table,(std.text.from_utf8_slice(value.raw() ?? []) ?? "").replace("\"${own}\"","\"${checksum(body)}\"")) }
+        }
         else { put_text(mut out,mut table,"") }
         put_text(mut out,mut table,thread_address(from))
         let compared = if renamed { named.clone() } else { body.clone() }

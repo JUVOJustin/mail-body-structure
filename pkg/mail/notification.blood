@@ -1,5 +1,14 @@
 namespace mail
 
+// `[Company](site) street, place`: a linked company and its address in a row.
+priv fn linked_address(raw: str) -> bool {
+    if !starts_byte(raw, '[') || starts_bytes(raw, "[!") { return false }
+    let label = find_bytes(raw, "](") ?? return false
+    let close = raw.find_from(")", label) ?? return false
+    let rest = trim_s(from_str(raw, close+1))
+    company(sub_str(raw, 1, label)) && has_bytes(rest, ", ") && digit(rest) && objection_reason(rest).is_empty()
+}
+
 // A generated footer is corroborated by the sender's site, a branded
 // graphic, a physical address, or a team sign-off. Keep separate layout
 // boundaries for an explanation of delivery and its preference links.
@@ -13,7 +22,7 @@ priv fn notification_footer(source: str, mut doc: Document, owner: str, direct: 
     let split = find_byte(mailbox, '@') ?? mailbox.len()
     let host = if split < mailbox.len() { from_str(mailbox, split + 1).trim() } else { "" }
     if final.len() > 900 || (has_byte(final, '?') && (!has_bytes(final, "](") || has_byte(client_label(final), '?'))) { return }
-    let spaced = has_bytes(final, "   ") || has_bytes(final, "  ")
+    let addressed = linked_address(final)
     if !has_byte(final, ' ') && has_byte(final, '.') && !has_byte(final, '/') && !has_byte(final, '@') && final.len() < 100 {
         let who = trim_s(row_line(source, doc.rows, n - 2))
         let lead = trim_s(row_line(source, doc.rows, n - 3))
@@ -94,7 +103,7 @@ priv fn notification_footer(source: str, mut doc: Document, owner: str, direct: 
         else if postal_locality(v) { locality = i }
         else if company(v) && locality < n { first = i; break }
         else if registered_number(text) || (has_bytes(text, " | ") && digit(text) && has_term(PRIVACYWORD_WORDS, text)) { registry = true }
-        else if digit(text) && (has_bytes(text, ", ") || (i + 1 == n && has_bytes(text, "](") && spaced)) && !ends_byte(text, '.') { postal = i }
+        else if digit(text) && (has_bytes(text, ", ") || (i + 1 == n && addressed)) && !ends_byte(text, '.') { postal = i }
         else if has_bytes(text, "](") {
             let at: u64 = 0
             while at < text.len() {
@@ -123,7 +132,7 @@ priv fn notification_footer(source: str, mut doc: Document, owner: str, direct: 
         ((!host.is_empty() && row_line(source, doc.rows, logo).contains(host)) ||
         (notice_place(row_line(source, doc.rows, postal), true) && notice_contains(lower_s(line(source,doc.rows[copyright])), COPYRIGHT, false))) {
         first = closing
-    } else if icons >= 2 && networks < postal && postal + 1 == n && has_bytes(final, "](") && spaced {
+    } else if icons >= 2 && networks < postal && postal + 1 == n && addressed {
         first = networks
     } else if rule < postal && postal + 1 == n && starts_bytes(source, "![") &&
         (if host.is_empty() { links > 0 || has_bytes(source, "](https://") } else { source.contains(host) }) && rule + 1 < postal && company(trim_s(row_line(source, doc.rows, postal - 1))) {

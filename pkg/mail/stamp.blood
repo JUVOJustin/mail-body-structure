@@ -138,7 +138,7 @@ priv fn reply_header(source: str, rows: [Row], first: u64, limit: u64, marked: b
         while next < limit && (rows[next].blank ||
             (depth > 0 && rows[next].level == depth && trim_s(line(source,rows[next])).is_empty())) { next += 1 }
         if next >= limit { return .None }
-        let quoted = rows[next].level > depth || (depth > 0 && rows[next].level == depth && rows[first].start > 0 && ends_bytes(line(source,rows[first]), "  "))
+        let quoted = rows[next].level > depth || (depth > 0 && rows[next].level == depth && rows[first].start > 0)
         if !quoted && (!has_byte(candidate, '@') || stamped_time(candidate) == 0) { return .None }
         let owned = ""
         let value = if needs_header_text(candidate) {
