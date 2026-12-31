@@ -97,9 +97,11 @@ priv fn quoted_footers(source: str, mut doc: Document, owner: str) {
         let at = h.body
         while at < limit {
             let row = doc.rows[at]
-            if row.kind != 1 || row.blank || row.level != 0 || row.opaque || !quoted_company(trim_s(line(source,row)),sender.domain) { at += 1; continue }
+            if row.kind == 3 || row.blank || row.level != 0 || row.opaque || !quoted_company(trim_s(line(source,row)),sender.domain) { at += 1; continue }
             let end = quoted_footer(source,doc.rows,h.body,at,limit,sender)
             if end == 0 { at += 1; continue }
+            // The company itself can be known while later rows are wrapped differently.
+            if !(for i in at..end { if doc.rows[i].kind != 2 && !doc.rows[i].blank { break true } } else { false }) { at = end; continue }
             let first = at
             while first > h.body && doc.rows[first-1].kind != 2 {
                 let v = trim_s(line(source,doc.rows[first-1]))
