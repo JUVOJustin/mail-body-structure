@@ -1,0 +1,153 @@
+namespace mail
+
+// A mail server or ticket system appends the company footer on delivery, so
+// the stored original lacks it. Below the quoted copy it then looks like new
+// text. It belongs to the quoted mail when it opens with the company of the
+// quoted sender, holds a register or tax number and nothing but footer rows.
+
+// The row opens with the name that the quoted sender's domain carries.
+priv fn quoted_company(raw: str, domain: str) -> bool {
+    let v = plain_line(raw)
+    if domain.len() < 4 || raw.len() > 240 || !company(v) || !objection_reason(raw).is_empty() { return false }
+    letters_of(identity_fold(v)).starts_with(letters_of(domain))
+}
+
+priv fn letters_of(value: str) -> str {
+    let out = ""
+    for ch in value.chars() { if std.text.is_alphabetic(ch) || (ch >= '0' && ch <= '9') { out.push_char(ch) } }
+    out
+}
+
+priv fn space_count(value: str) -> u64 {
+    let count: u64 = 0
+    for i in 0..value.len() { if value.byte(i) == 32 { count += 1 } }
+    count
+}
+
+// Every field ends in its number or names a court. A word behind a number,
+// as in `HRB 1234 is wrong`, is typed.
+priv fn record_row(raw: str) -> bool {
+    let v = plain_line(raw)
+    if v.len() > 240 || !digit(v) || has_byte(v, '?') || has_byte(v, '!') || !objection_reason(raw).is_empty() { return false }
+    let known = false
+    for part in v.replace(" | "," - ").replace(" · "," - ").replace(" – "," - ").replace(", "," - ").split(" - ") {
+        let field = trim_s(part).to_owned()
+        if !digit(field) {
+            if field.is_empty() || !register_row(field) { return false }
+            continue
+        }
+        let last = from_str(field, if (try field.rfind(" ")) is .Ok(at) { at+1 } else { 0 })
+        if decimal_key(last).len() < 4 || space_count(field) > 4 { return false }
+        if registered_number(lower_s(field)) || numbered_tax(lower_s(field)) { known = true }
+    }
+    known
+}
+
+// A paragraph below the company holds only records, notices, images, rules or
+// contacts with a mailbox or link of the quoted company. Return its end.
+priv fn footer_paragraph(source: str, rows: [Row], first: u64, limit: u64, sender: SenderIdentity) -> u64 {
+    let anchor = false
+    let i = first
+    while i < limit && !rows[i].blank {
+        let v = trim_s(line(source,rows[i]))
+        let p = plain_line(v)
+        if rows[i].level != 0 || rows[i].opaque || rows[i].intro != 0 || misleading_channel(v) { return first }
+        let f = line_features(v.to_owned(),i)
+        if company_rule(v) || signature_delimiter(v) || inline_image(v) || register_icons(v) || record_row(v) || (!digit(v) && register_row(v)) { anchor = true }
+        else if !objection_reason(v).is_empty() || typed_clause(p) { return first }
+        else if own_domain(f,sender) && (!mail_row(p).is_empty() || site_row(v) || linked_pages(v,f,sender)) { anchor = true }
+        else if !telephone(p) { return first }
+        i += 1
+    }
+    if anchor { i } else { first }
+}
+
+// The privacy heading and its notice with a link to the company's own policy.
+priv fn privacy_paragraph(source: str, rows: [Row], first: u64, limit: u64, sender: SenderIdentity) -> u64 {
+    if !notice_exact(lower_s(plain_line(trim_s(line(source,rows[first])))), PRIVACYHEADING) { return first }
+    let text = first+1
+    while text < limit && rows[text].blank { text += 1 }
+    if text == limit || text-first > 3 || rows[text].level != 0 || rows[text].opaque || !delivery_policy(trim_s(line(source,rows[text])),sender.site) { return first }
+    text+1
+}
+
+// Short labels that all link to pages of the quoted company.
+priv fn linked_pages(raw: str, f: LineFeatures, sender: SenderIdentity) -> bool {
+    if !starts_byte(raw, '[') || !ends_byte(raw, ')') || f.words > 8 { return false }
+    for host in f.hosts { if !on_domain(host,sender.site) { return false } }
+    for part in raw.replace(" · "," | ").split(" | ") {
+        let link = trim_s(part)
+        if !starts_byte(link, '[') || !ends_byte(link, ')') { return false }
+    }
+    !f.hosts.is_empty()
+}
+
+@inline(never)
+priv fn quoted_footers(source: str, mut doc: Document, owner: str) {
+    if doc.headers.is_empty() { return }
+    let author = owner_address(owner)
+    if author.is_empty() { return }
+    let n = doc.rows.len()-1
+    for h in doc.headers.clone() {
+        if h.format != 3 || h.forward || h.body >= n { continue }
+        let sender = sender_identity(reply_owner(header_text(h.sender)),"")
+        if sender.site.is_empty() || on_domain(author,sender.site) { continue }
+        let limit = h.body
+        while limit < n && doc.rows[limit].intro == 0 { limit += 1 }
+        let at = h.body
+        while at < limit {
+            let row = doc.rows[at]
+            if row.kind != 1 || row.blank || row.level != 0 || row.opaque || !quoted_company(trim_s(line(source,row)),sender.domain) { at += 1; continue }
+            let end = quoted_footer(source,doc.rows,h.body,at,limit,sender)
+            if end == 0 { at += 1; continue }
+            let first = at
+            while first > h.body && doc.rows[first-1].kind != 2 {
+                let v = trim_s(line(source,doc.rows[first-1]))
+                if !doc.rows[first-1].blank && !company_rule(v) && !signature_delimiter(v) && !inline_image(v) { break }
+                first -= 1
+            }
+            for i in first..end { doc.rows[i].kind = 2; doc.rows[i].proof = 0; doc.rows[i].boundary = false }
+            at = end
+        }
+    }
+    // Nothing that is left below the copy needs the caller's evidence.
+    for from in [doc.unmatched,doc.review] {
+        if from == 0 { continue }
+        for i in from..n { if doc.rows[i].kind == 1 && !doc.rows[i].blank { return } }
+    }
+    doc.unmatched = 0
+    doc.review = 0
+}
+
+// Return the end of the footer that opens with the company at `at`, or 0.
+priv fn quoted_footer(source: str, rows: [Row], floor: u64, at: u64, limit: u64, sender: SenderIdentity) -> u64 {
+    let lead = at
+    while lead > floor {
+        lead -= 1
+        let v = trim_s(line(source,rows[lead]))
+        if !v.is_empty() && !company_rule(v) && !signature_delimiter(v) && !inline_image(v) {
+            if ends_byte(v, ':') || ends_bytes(v, "：") || footer_introduced(v) { return 0 }
+            break
+        }
+    }
+    let i = at+1
+    while i < limit && !rows[i].blank {
+        let v = trim_s(line(source,rows[i]))
+        let p = plain_line(v)
+        if rows[i].level != 0 || rows[i].opaque { return 0 }
+        let place = objection_reason(v).is_empty() && !typed_clause(p) && (lf_street(p) || postal_locality(p))
+        if !place && footer_paragraph(source,rows[i..i+1],0,1,sender) == 0 && !telephone(p) { return 0 }
+        i += 1
+    }
+    let end = i
+    while i < limit && i-end <= 3 {
+        if rows[i].blank { i += 1; continue }
+        let next = footer_paragraph(source,rows,i,limit,sender)
+        if next == i { next = privacy_paragraph(source,rows,i,limit,sender) }
+        if next == i { break }
+        i = next
+        end = next
+    }
+    for j in at+1..end { if record_row(trim_s(line(source,rows[j]))) { return end } }
+    0
+}

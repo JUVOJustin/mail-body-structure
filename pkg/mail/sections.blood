@@ -1016,7 +1016,10 @@ priv fn analyze_options(source: str, input: Options, ranges: [Range], allow_nest
     for r in ranges { supplied.push(r) }
     for r in supplied { apply_range(source, mut doc, r) }
     if !options.is_empty() && (!doc.headers.is_empty() || has_byte(source, '>')) {
-        if conversation is .Some(thread) { refine_thread(source, mut doc, thread) }
+        if conversation is .Some(thread) {
+            refine_thread(source, mut doc, thread)
+            quoted_footers(source, mut doc, owner)
+        }
     }
     signatures(source, mut doc, owner, layout)
     if layout || !owner.is_empty() { bare_card(source, mut doc, owner) }

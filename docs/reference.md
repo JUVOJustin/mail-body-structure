@@ -174,6 +174,16 @@ A known card can also be the answer itself. Without a closing, below a heading, 
 
 **Illustrated company templates** have a separate confirmation rule. A linked heading and small icons precede a ruled register with a bold company name, at least two register entries and multiple linked notices. A list of names can continue after a register entry. A question, request or ordinary sentence in that list vetoes confirmation. Two distinct words from the sender’s organization domain must match the company name, and the parser must recognize the legal notices. Another original from the same mailbox must end its authored part with the exact same template, including link targets and image identities after `normalizeLine`. This can confirm the first copy only when the full thread with that other original is available. Without it, see [Company footers from a mail server](#company-footers-from-a-mail-server). A match based only on the linked site stays `recurring` and remains in authored text.
 
+### Company footers in quoted mails
+
+A ticket system or mail server often adds the company footer on delivery, so the stored original in the `thread` lacks it. The quoted copy of that mail then holds rows that the original does not have, which otherwise count as answers typed into the quote. Such rows below an Outlook header stay history when all of this holds:
+
+- They open with the company of the quoted sender: its name starts with the name in the domain of the quoted mailbox and carries a legal form.
+- They hold at least one register or tax number, and every other row is a footer row as well: an officer, the address, contacts together with a mailbox or link of that company, its page links, a logo, a rule, or a privacy notice with a link to its site.
+- The author of the message writes from another domain.
+
+The footer stays message below a colon, a question or a request, and when a typed row stands between the company and its register numbers. Text typed above or below it stays message. Without `from`, the rule does not apply.
+
 ## Nested history
 
 Reply history is itself a stack of mails: the mail that was answered, and inside it the mail that this one answered. Since 0.8.0 every `quote` section carries those mails as `quoted`, and a `message` section that forwards a mail carries the forwarded mail the same way. The sections keep their ranges: `children` holds `message`, `quote` and `signature` sections that cover the body as before, and the tree hangs below them. A section without `quoted` has no tree; read its `value` as before.

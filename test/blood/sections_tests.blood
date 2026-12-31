@@ -694,7 +694,7 @@ test "quotes and malformed history fixture suites" {
 test "threads fixture suite" {
     provide { std.sys.Host } {
         let n = run_section_fixture("threads.json")
-        assert n == 1070
+        assert n == 1083
     }
 }
 
