@@ -80,6 +80,7 @@ priv fn copy_score(source: str, rows: [Row], header: Heading, owner: str, body: 
 }
 
 // A bare quote mark is as empty as a blank row and is never an answer.
+@inline(never)
 priv fn empty_row(source: str, row: Row) -> bool {
     row.blank || (row.level > 0 && !row.opaque && trim_s(line(source,row)).is_empty())
 }

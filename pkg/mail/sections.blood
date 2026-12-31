@@ -14,8 +14,6 @@ priv struct Row {
     intro: u64 = 0
     boundary: bool = false
     client_start: bool = false
-    // Where the row starts in the source, also while rules read uniform text.
-    origin: u64
 }
 
 priv struct Heading {
@@ -269,9 +267,9 @@ priv fn rows_of(source: str) -> Vec<Row> {
             if content < stop && source.byte(content) == ' ' { content += 1 }
         }
         let blank = trim_s(sub_str(source, start, stop)).is_empty()
-        rows.push(Row { start, stop, unit: first, content, level, opaque, blank, origin: start })
+        rows.push(Row { start, stop, unit: first, content, level, opaque, blank })
     }
-    rows.push(Row { start: at, stop: at, unit, content: at, level: 0, opaque: true, blank: true, origin: at })
+    rows.push(Row { start: at, stop: at, unit, content: at, level: 0, opaque: true, blank: true })
     rows
 }
 
@@ -949,7 +947,7 @@ priv fn analyze_shared(source: str, options: Options, ranges: [Range]) -> Docume
 
 priv fn analyze_options(source: str, input: Options, ranges: [Range], allow_nested: bool, allow_layout: bool) -> Document {
     let own = rows_of(source)
-    let rows = own.clone()
+    let rows = copy_rows(own)
     let text = uniform_text(source,mut rows)
     let from: Vec<u64> = []
     if ranges.is_empty() && blank_runs(rows) {
@@ -959,8 +957,8 @@ priv fn analyze_options(source: str, input: Options, ranges: [Range], allow_nest
             if squeeze_rows(if text is .Some(value) { value } else { source },mut rows,mut from) is .Some(short) { text = .Some(short) } else { from.clear() }
         }
     }
-    let .Some(uniform) = text else { return analyze_rows(source, source, move rows, input, ranges, allow_nested, allow_layout) }
-    let doc = analyze_rows(source, uniform, move rows, input, ranges, allow_nested, allow_layout)
+    let .Some(uniform) = text else { return analyze_rows(source, source, rows, input, ranges, allow_nested, allow_layout) }
+    let doc = analyze_rows(source, uniform, rows, input, ranges, allow_nested, allow_layout)
     if !from.is_empty() { spread_rows(mut doc,own,from) }
     restore_rows(mut doc.rows,own)
     doc
@@ -968,9 +966,10 @@ priv fn analyze_options(source: str, input: Options, ranges: [Range], allow_nest
 
 // Stored ranges carry the checksum of the original. All rules read `source`,
 // its uniform text.
-priv fn analyze_rows(original: str, source: str, move rows: Vec<Row>, input: Options, ranges: [Range], allow_nested: bool, allow_layout: bool) -> Document {
+@inline(never)
+priv fn analyze_rows(original: str, source: str, rows: [Row], input: Options, ranges: [Range], allow_nested: bool, allow_layout: bool) -> Document {
     let options = input.json
-    let doc = Document { rows: move rows }
+    let doc = Document { rows: copy_rows(rows) }
     let fields = parse_fields(std.json.Cursor.new(options))
     let packed = std.bytes.Bytes.new()
     let conversation: Option<Thread> = .None

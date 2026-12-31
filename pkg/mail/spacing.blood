@@ -16,6 +16,7 @@ priv fn joiner(c: u32) -> bool { c == 8204 || c == 8205 }
 
 // Whether a row is already written uniformly. A mail of such rows, which is
 // the usual one, is analyzed without a copy.
+@inline(never)
 priv fn uniform_row(source: str, row: Row) -> bool {
     if row.opaque { return true }
     if row.level == 0 && row.content != row.start { return false }
@@ -36,6 +37,7 @@ priv fn uniform_row(source: str, row: Row) -> bool {
 
 // Write one row with single spaces. An indent of four columns marks code in
 // Markdown and stays. So does the one space that ends the delimiter `-- `.
+@inline(never)
 priv fn put_uniform(value: str, quoted: bool, mut out: std.bytes.Bytes) {
     let first = out.len()
     let columns: u64 = 0
@@ -64,6 +66,7 @@ priv fn put_uniform(value: str, quoted: bool, mut out: std.bytes.Bytes) {
 
 // The uniform text of a mail, unless the source already is uniform. Its rows
 // replace the given ones and keep quote depth, protection and UTF-16 offsets.
+@inline(never)
 priv fn uniform_text(source: str, mut rows: Vec<Row>) -> Option<str> {
     let n = rows.len()-1
     let same = true
@@ -95,6 +98,16 @@ priv fn uniform_text(source: str, mut rows: Vec<Row>) -> Option<str> {
     .Some(out.to_str() ?? return .None)
 }
 
+// Rows of their own. A clone or a moved list may share its buffer. Blood then
+// adds a check for another owner wherever a rule changes a row.
+@inline(never)
+priv fn copy_rows(rows: [Row]) -> Vec<Row> {
+    let out = Vec.with_capacity<Row>(rows.len())
+    for row in rows { out.push(row) }
+    move out
+}
+
+@inline(never)
 priv fn blank_runs(rows: [Row]) -> bool {
     let n = rows.len()-1
     for i in 1..n { if rows[i].blank && !rows[i].opaque && (i+1 == n || (rows[i-1].blank && !rows[i-1].opaque)) { return true } }
@@ -103,6 +116,7 @@ priv fn blank_runs(rows: [Row]) -> bool {
 
 // Several blank rows separate paragraphs like one, and blank rows at the end
 // of a mail say nothing. Leave the others out and list the rows that remain.
+@inline(never)
 priv fn squeeze_rows(text: str, mut rows: Vec<Row>, mut from: Vec<u64>) -> Option<str> {
     let n = rows.len()-1
     let tail = n
@@ -136,6 +150,7 @@ priv fn squeeze_rows(text: str, mut rows: Vec<Row>, mut from: Vec<u64>) -> Optio
 
 // Give every row of the source the decision for the row that stood for it,
 // and turn row numbers back into those of the source.
+@inline(never)
 priv fn spread_rows(mut doc: Document, own: [Row], from: [u64]) {
     let rows = Vec.with_capacity<Row>(own.len())
     let k: u64 = 0
@@ -151,7 +166,6 @@ priv fn spread_rows(mut doc: Document, own: [Row], from: [u64]) {
             row.opaque = false
         }
         row.unit = own[i].unit
-        row.origin = own[i].origin
         rows.push(row)
     }
     doc.rows = move rows
@@ -169,6 +183,7 @@ priv fn spread_rows(mut doc: Document, own: [Row], from: [u64]) {
 
 // The body of an earlier mail. Stored ranges count its rows, so a body with
 // ranges keeps its blank ones.
+@inline(never)
 priv fn uniform_body(source: str, squeeze: bool = false) -> str {
     let rows = rows_of(source)
     let text = uniform_text(source,mut rows) ?? source.clone()
@@ -178,6 +193,7 @@ priv fn uniform_body(source: str, squeeze: bool = false) -> str {
 }
 
 // Give the decisions back to the rows of the source.
+@inline(never)
 priv fn restore_rows(mut rows: Vec<Row>, own: [Row]) {
     for i in 0..rows.len() {
         rows[i].start = own[i].start

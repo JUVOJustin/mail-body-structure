@@ -1,6 +1,7 @@
 namespace mail
 
 // `[Company](site) street, place`: a linked company and its address in a row.
+@inline(never)
 priv fn linked_address(raw: str) -> bool {
     if !starts_byte(raw, '[') || starts_bytes(raw, "[!") { return false }
     let label = find_bytes(raw, "](") ?? return false

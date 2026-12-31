@@ -376,6 +376,7 @@ priv fn notice_text(source: str, rows: [Row], first: u64, end: u64) -> str {
 // A client may break one notice into rows of its own width. Return the end of
 // the paragraph when it reads as one complete notice and its rows continue
 // each other. An unfinished notice may end above a typed row.
+@inline(never)
 priv fn wrapped_notice(source: str, rows: [Row], first: u64, limit: u64) -> u64 {
     let end = first+1
     if trim_s(row_line(source,rows,first)).len() < 40 { return first }
