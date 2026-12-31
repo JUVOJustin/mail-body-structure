@@ -149,13 +149,15 @@ priv fn confirmed_html_text(reference: str, thread: Thread, owner: str) -> bool 
     let count: u64 = 0
     for s in reference.split("\n") { if !trim_s(s).is_empty() { count += 1 } }
     if count < 3 || count > 24 { return false }
+    let shown = uniform_body(reference,true)
+    let sample = trim_s(shown)
     for k in 0..std.num.min(thread.at,128) {
         let prior = thread_mail(thread,k) ?? break
         if !std.text.eq_fold(owner_address(mail_from(prior)),owner) { continue }
         let body = mail_body(prior)
         let marker = body.rfind("\n-- \n") ?? continue
         if marker == 0 || ends_byte(trim_s(sub_str(body, 0, marker)), ':') { continue }
-        if trim_s(from_str(body, marker+5)) == reference { return true }
+        if trim_s(uniform_body(from_str(body, marker+5).to_owned(),true)) == sample { return true }
     }
     false
 }

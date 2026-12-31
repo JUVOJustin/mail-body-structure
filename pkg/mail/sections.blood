@@ -1012,7 +1012,7 @@ priv fn analyze_rows(original: str, source: str, move rows: Vec<Row>, input: Opt
                         let end = r.u64_or("end", 0) ?? 0
                         let label = r.str_or("kind", "") ?? ""
                         let kind: u32 = match label { "history" => 2, "signature" => 3, "forward" => 1, _ => 0 }
-                        let trailing = end == doc.rows.len() && (ends_byte(source, '\n') || ends_byte(source, '\r'))
+                        let trailing = end == doc.rows.len() && ends_byte(source, '\n')
                         if first < end && first < doc.rows.len() - 1 && (end < doc.rows.len() || trailing) && kind != 0 {
                             let origin: u32 = if kind == 2 && eq_bytes((r.str_or("source", "") ?? ""), "outlook-header") { 6 } else { 0 }
                             supplied.push(Range { first, end: std.num.min(end, doc.rows.len() - 1), kind, origin })

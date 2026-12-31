@@ -185,3 +185,21 @@ priv fn restore_rows(mut rows: Vec<Row>, own: [Row]) {
         rows[i].content = own[i].content
     }
 }
+
+test "original odd spaces and invisible marks become one spelling" {
+    assert uniform_body("Viele\u{a0}Grüße \nKim \t Lake\u{200b}\n\u{feff}Tel.:  123") == "Viele Grüße\nKim Lake\nTel.: 123"
+    assert uniform_body(">x\r\n> >  y", true) == "> x\n> > y"
+}
+
+test "invariant blank rows count once and not at the end" {
+    assert uniform_body("One\r\n\r\n\u{a0}\r\n\r\nTwo\r\n\r\n", true) == "One\n\nTwo\n"
+    let doc = analyze("One\n\n\n\nTwo\n\n","",[])
+    assert doc.rows.len() == 7 && doc.rows[4].start == 7 && doc.rows[6].start == 12
+}
+
+test "counterexample code, indents, delimiters and joiners keep their meaning" {
+    assert uniform_body("```\na  b\n\n\nc \n```", true) == "```\na  b\n\n\nc \n```"
+    assert uniform_body("\tx = 1\n     y  = 2") == "    x = 1\n    y = 2"
+    assert uniform_body("-- ") == "-- " && uniform_body("--\u{a0}") == "-- " && uniform_body("--   ") == "--"
+    assert uniform_body("می\u{200c}شود  a\u{200d}b") == "می\u{200c}شود ab"
+}

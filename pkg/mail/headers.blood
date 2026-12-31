@@ -415,7 +415,7 @@ priv fn card_question(above: str) -> bool {
             if pointer && word(TEXTNOUN_WORDS, item) { return true }
             pointer = word(TEXTPOINTER_WORDS, item)
         }
-        if i < above.len() && above.byte(i) != 32 && above.byte(i) != 9 { pointer = false }
+        if i < above.len() && above.byte(i) != 32 { pointer = false }
         i += 1
     }
     false

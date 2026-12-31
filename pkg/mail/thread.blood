@@ -14,11 +14,9 @@ priv fn inline_image(value: str) -> bool {
 }
 
 priv fn copy_markup(value: str) -> bool {
-    let prev: u8 = 0
     for i in 0..value.len() {
         let c = value.byte(i)
-        if c >= 128 || c == 9 || c == 92 || c == 96 || c == '*' || c == '_' || c == '[' || c == '@' || (c == 32 && prev == 32) { return true }
-        prev = c
+        if c >= 128 || c == 92 || c == 96 || c == '*' || c == '_' || c == '[' || c == '@' { return true }
     }
     false
 }
@@ -485,7 +483,7 @@ priv fn marked_copy(source: str, mut doc: Document, body: str, before: [Row], me
             }
             work += body.len()
             if work > 262144 { return }
-            hit = end > i + 1 && paragraph.len() >= 80 && body.replace("\r", "").replace("\n", " ").contains(paragraph)
+            hit = end > i + 1 && paragraph.len() >= 80 && body.replace("\n", " ").contains(paragraph)
             top = 2
         }
         if hit {
@@ -494,7 +492,7 @@ priv fn marked_copy(source: str, mut doc: Document, body: str, before: [Row], me
                 let next_matches = true
                 if end < n && doc.rows[end].level == row.level {
                     let sub = trim_s(row_line(source, doc.rows, end))
-                    if sub.len() >= 32 && !body.contains(sub) && body.replace("\r", "").replace("\n", " ").contains(sub) { next_matches = false }
+                    if sub.len() >= 32 && !body.contains(sub) && body.replace("\n", " ").contains(sub) { next_matches = false }
                 }
                 doc.headers.push(Heading { body: i, format: 0, message_id: if next_matches { message_id.clone() } else { "" } })
                 doc.rows[i].intro = doc.headers.len()

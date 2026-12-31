@@ -51,7 +51,7 @@ priv fn history_gap(source: str, row: Row) -> bool {
     for i in 0..v.len() {
         let c = v.byte(i)
         if c == 42 || c == 95 { continue }
-        if c != 96 && c != 32 && c != 9 { return false }
+        if c != 96 && c != 32 { return false }
         ruled = false
     }
     !ruled

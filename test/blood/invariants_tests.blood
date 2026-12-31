@@ -123,3 +123,63 @@ test "generated synthetic messages preserve tiling, tree, directive, and annotat
         }
     }
 }
+
+// The same row as other clients write it: with no-break or double spaces, an
+// invisible mark at the end and CRLF. Code and delimiters keep their spelling.
+priv fn respaced(body: str) -> str {
+    let out = ""
+    let odd = false
+    for part in body.split("\n") {
+        if !out.is_empty() { out.push("\r\n") }
+        odd = !odd
+        let text = part.trim()
+        if text.is_empty() || text == "--" || part.starts_with(" ") || part.starts_with(">") { out.push(part); continue }
+        out.push(text.replace(" ", if odd { "\u{a0}" } else { "  " }))
+        out.push("\u{200b}")
+    }
+    out
+}
+
+priv fn spacing_sweep(filename: str, stride: u64) needs { std.sys.Fs } {
+    let arr = std.json.Cursor.new(read_repo_file("test/fixtures/$filename"))
+    let index: u64 = 0
+    let checked: u64 = 0
+    while (arr.next_elem() ?? .None) is .Some(item) {
+        index += 1
+        if index % stride != 0 { continue }
+        let meta = parse_case_meta(item)
+        let given = false
+        for field in ["input", "structure", "protectedLines"] {
+            if (item.get_field(field) ?? .None) is .Some(_) { given = true }
+        }
+        if given || meta.body.starts_with("\n") || meta.body.contains("```") || meta.body.contains("~~~") { continue }
+        let opts = build_options_json(item, meta, "text", build_case_thread(item, meta, meta.body, "", false), "")
+        let plain = std.json.Cursor.new(parse_email_raw(meta.body, opts, meta.no_refinement))
+        let body = respaced(meta.body)
+        let other = std.json.Cursor.new(parse_email_raw(body, opts, meta.no_refinement))
+        let expected = text_codes_from_doc(meta.body, (plain.field("children") ?? plain).raw() ?? [])
+        let actual = text_codes_from_doc(body, (other.field("children") ?? other).raw() ?? [])
+        if !matches_codes(expected, actual) { dbg("Spacing changes ${meta.id}"); assert false }
+        checked += 1
+    }
+    assert checked >= 90
+}
+
+test "spacing sweep: cards and closings read alike with other white space" {
+    provide { std.sys.Host } {
+        spacing_sweep("cards.json", 5)
+        spacing_sweep("closings.json", 2)
+    }
+}
+
+test "spacing sweep: threads read alike with other white space" {
+    provide { std.sys.Host } { spacing_sweep("threads.json", 5) }
+}
+
+test "spacing sweep: quotes read alike with other white space" {
+    provide { std.sys.Host } { spacing_sweep("quotes.json", 1) }
+}
+
+test "spacing sweep: typed text reads alike with other white space" {
+    provide { std.sys.Host } { spacing_sweep("typed-text.json", 1) }
+}

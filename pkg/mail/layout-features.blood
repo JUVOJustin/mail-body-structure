@@ -825,7 +825,7 @@ priv fn lf_cells(text: str, rest: str, mut f: LineFeatures) {
     if (try find_bytes(row, " l ")) is .Ok(at) {
         if has_bytes(from_str(row, at+3), " l ") { row = row.replace(" l "," | ") }
     }
-    for sep in [" | "," │ "," ｜ "," · "," • "," ‣ "," ▪ "," ● "," // "," – "," — "," - ","   "] {
+    for sep in [" | "," │ "," ｜ "," · "," • "," ‣ "," ▪ "," ● "," // "," – "," — "," - "] {
         if row.contains(sep) { row = row.replace(sep,"\t") }
     }
     let location = false

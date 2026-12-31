@@ -13,7 +13,7 @@ priv fn extends_row(thread: Thread, key: str) -> bool {
         let end = at
         while end > 0 {
             let c = key.byte(end-1)
-            if c != 32 && c != 9 && c != ',' && c != ';' && c != ':' { break }
+            if c != 32 && c != ',' && c != ';' && c != ':' { break }
             end -= 1
         }
         if units(sub_str(key,0,at)) >= 12 && end > 0 && (row_before(thread,sub_str(key,0,end),thread.at) || row_before(thread,sub_str(key,0,at),thread.at)) { return true }

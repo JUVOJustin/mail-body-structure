@@ -95,15 +95,7 @@ priv fn layout_closing_kind(text: str) -> u32 {
     if text.is_empty() || text.len() > 640 || has_byte(text, '@') || has_byte(text, '?') || has_bytes(text, "？") ||
         has_byte(text, '|') || digit(text) { return 0 }
     let raw = trim_s(text)
-    let special = has_bytes(raw, "  ") || has_byte(raw, '\t')
-    if !special && !std.text.is_ascii(raw) {
-        for c in raw.chars() {
-            if c != 32 && std.text.is_whitespace(c) { special = true; break }
-        }
-    }
-    let spaced = if special { client_label(raw) } else { "" }
-    let value = if special { trim_s(spaced) } else { trim_s(raw) }
-    let v = sub_str(value, 0, closing_bare(value))
+    let v = sub_str(raw, 0, closing_bare(raw))
     if v.is_empty() || (v.len() > 80 && units(v) > 80) { return 0 }
     if v.byte(0) >= 224 && hangul_identity(v) { return 5 }
     // Every remaining form starts with a catalog phrase. Checking the

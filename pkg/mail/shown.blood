@@ -201,11 +201,11 @@ priv fn repeated_name(source: str, mut doc: Document, thread: Thread) {
             let v = plain_line(line(source,doc.rows[i]))
             if !personal_name(v) && !company(v) && !team_label(v) { return }
         }
-        let suffix = sub_str(source, doc.rows[start].start, doc.rows[end-1].stop).to_owned().replace("\r","")
+        let suffix = sub_str(source, doc.rows[start].start, doc.rows[end-1].stop)
         for peer in sender_peers(thread,"",false) {
             let body = mail_body(peer.mail)
             if body.len() > 262144 || body == source { continue }
-            let text = body.replace("\r","").trim()
+            let text = trim_s(body)
             if !text.ends_with(suffix) || text.len() == suffix.len() || text.byte(text.len()-suffix.len()-1) != 10 { continue }
             for i in start..end {
                 doc.rows[i].kind = 3
