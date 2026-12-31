@@ -373,6 +373,20 @@ priv fn notice_text(source: str, rows: [Row], first: u64, end: u64) -> str {
     lower_s(out)
 }
 
+// A client may break one notice into rows of its own width. Return the end of
+// the paragraph when it reads as one complete notice and its rows continue
+// each other. An unfinished notice may end above a typed row.
+priv fn wrapped_notice(source: str, rows: [Row], first: u64, limit: u64) -> u64 {
+    let end = first+1
+    if trim_s(row_line(source,rows,first)).len() < 40 { return first }
+    while end < limit && !rows[end].blank && notice_row(rows[end]) && end-first < 40 { end += 1 }
+    if end == first+1 || end-first == 40 { return first }
+    let last = trim_s(row_line(source,rows,end-1))
+    if !ends_byte(last, '.') && !ends_byte(last, ')') && !ends_byte(last, '*') { return first }
+    if !notice(notice_text(source,rows,first,end)) || !safe_disclaimer_rows(source,rows,first,end) { return first }
+    end
+}
+
 priv fn notice_closing(source: str, rows: [Row], end: u64) -> u64 {
     let identity = false
     let business = false

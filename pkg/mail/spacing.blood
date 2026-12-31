@@ -95,6 +95,12 @@ priv fn uniform_text(source: str, mut rows: Vec<Row>) -> Option<str> {
     .Some(out.to_str() ?? return .None)
 }
 
+priv fn blank_runs(rows: [Row]) -> bool {
+    let n = rows.len()-1
+    for i in 1..n { if rows[i].blank && !rows[i].opaque && (i+1 == n || (rows[i-1].blank && !rows[i-1].opaque)) { return true } }
+    false
+}
+
 // Several blank rows separate paragraphs like one, and blank rows at the end
 // of a mail say nothing. Leave the others out and list the rows that remain.
 priv fn squeeze_rows(text: str, mut rows: Vec<Row>, mut from: Vec<u64>) -> Option<str> {

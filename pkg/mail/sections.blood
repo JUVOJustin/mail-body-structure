@@ -588,11 +588,14 @@ priv fn signatures(source: str, mut doc: Document, owner: str, layout: bool) {
             }
             if has_digit && (phone || mailbox) && financial(value) { protected = true; break }
             let site = web && !has_question && (!after_card || (mailbox && !website))
+            let folded = if mailbox && phone && !separate_before && !spaced_suffix && !number && !address && !site && !dotted && !registration {
+                wrapped_notice(source,doc.rows,end,n)
+            } else { end }
             if !number && !address && !site && !dotted && !registration &&
-                (after_card || authored(value) || (value.len() > 80 && (!has_link || plain_line(value).len() > 80)) || (if speech_checked { speech_hit } else { speech(value) })) {
-                if mailbox && phone && !separate_before && !spaced_suffix && notice(value) {
+                (after_card || folded > end || authored(value) || (value.len() > 80 && (!has_link || plain_line(value).len() > 80)) || (if speech_checked { speech_hit } else { speech(value) })) {
+                if folded > end || (mailbox && phone && !separate_before && !spaced_suffix && notice(value)) {
                     stop = end
-                    end += 1
+                    end = std.num.max(folded,end+1)
                     let gap = end
                     while gap < n && doc.rows[gap].blank && notice_row(doc.rows[gap]) { gap += 1 }
                     if gap < n && doc.rows[gap].kind == 2 { end = gap }
@@ -948,11 +951,13 @@ priv fn analyze_options(source: str, input: Options, ranges: [Range], allow_nest
     let own = rows_of(source)
     let rows = own.clone()
     let text = uniform_text(source,mut rows)
-    // Ranges of the caller count the rows of the source.
-    let given = parse_fields(std.json.Cursor.new(input.json))
     let from: Vec<u64> = []
-    if ranges.is_empty() && given.structure is .None && given.protected is .None {
-        if squeeze_rows(if text is .Some(value) { value } else { source },mut rows,mut from) is .Some(short) { text = .Some(short) } else { from.clear() }
+    if ranges.is_empty() && blank_runs(rows) {
+        // Ranges of the caller count the rows of the source.
+        let given = parse_fields(std.json.Cursor.new(input.json))
+        if given.structure is .None && given.protected is .None {
+            if squeeze_rows(if text is .Some(value) { value } else { source },mut rows,mut from) is .Some(short) { text = .Some(short) } else { from.clear() }
+        }
     }
     let .Some(uniform) = text else { return analyze_rows(source, source, move rows, input, ranges, allow_nested, allow_layout) }
     let doc = analyze_rows(source, uniform, move rows, input, ranges, allow_nested, allow_layout)
