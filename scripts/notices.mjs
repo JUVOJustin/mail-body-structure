@@ -294,6 +294,7 @@ const concepts = [
   legal.policyPage,
   legal.policyLinkLead,
   legal.companyPossessive,
+  legal.companyVoice,
   legal.printNotice,
   legal.termsReference,
   notices.automatedNotice,

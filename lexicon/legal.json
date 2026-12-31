@@ -69,6 +69,19 @@
       "pt": ["(?:a |as |o |os )?noss[ao]s?"]
     }
   },
+  "companyVoice": {
+    "name": "companyVoice",
+    "terms": {
+      "de": ["wir"],
+      "en": ["we"],
+      "es": ["tratamos", "procesamos"],
+      "fr": ["nous"],
+      "it": ["trattiamo"],
+      "nl": ["wij", "we"],
+      "pl": ["przetwarzamy"],
+      "pt": ["tratamos", "processamos"]
+    }
+  },
   "confidentiality": {
     "name": "confidentiality",
     "terms": {

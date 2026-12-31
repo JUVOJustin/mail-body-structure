@@ -55,7 +55,7 @@ priv fn footer_paragraph(source: str, rows: [Row], first: u64, limit: u64, sende
         let f = line_features(v.to_owned(),i)
         if company_rule(v) || signature_delimiter(v) || inline_image(v) || register_icons(v) || record_row(v) || (!digit(v) && register_row(v)) { anchor = true }
         else if !objection_reason(v).is_empty() || typed_clause(p) { return first }
-        else if own_domain(f,sender) && (!mail_row(p).is_empty() || site_row(v) || linked_pages(v,f,sender)) { anchor = true }
+        else if own_domain(f,sender) && (!mail_row(line_key(v)).is_empty() || site_row(v) || linked_pages(v,f,sender)) { anchor = true }
         else if !telephone(p) { return first }
         i += 1
     }
@@ -67,8 +67,27 @@ priv fn privacy_paragraph(source: str, rows: [Row], first: u64, limit: u64, send
     if !notice_exact(lower_s(plain_line(trim_s(line(source,rows[first])))), PRIVACYHEADING) { return first }
     let text = first+1
     while text < limit && rows[text].blank { text += 1 }
-    if text == limit || text-first > 3 || rows[text].level != 0 || rows[text].opaque || !delivery_policy(trim_s(line(source,rows[text])),sender.site) { return first }
+    if text == limit || text-first > 3 || rows[text].level != 0 || rows[text].opaque || !own_policy(trim_s(line(source,rows[text])),sender.site) { return first }
     text+1
+}
+
+// The company itself speaks in its notice, cites the law and ends with a link
+// to its policy, also behind a link scanner. `Your policy` is a typed remark.
+priv fn own_policy(raw: str, site: str) -> bool {
+    if raw.len() > 4096 || !ends_bytes(raw, ").") { return false }
+    let s = lower_s(raw)
+    let label = find_byte(s, '[') ?? return false
+    let link = s.find_from("](https://", label) ?? return false
+    let target = sub_str(s, link+2, s.len()-2)
+    if has_byte(target, ' ') || has_byte(target, ')') || !has_bytes(target, "://${site}/") || !has_term(PRIVACYWORD_WORDS, target) { return false }
+    let prose = s[0..label].clone().replace("("," ")
+    if has_byte(prose, '?') || has_byte(prose, '!') { return false }
+    let last = prose.rfind(". ") ?? return false
+    let lead = trim_s(from_str(prose, last+2))
+    let voiced = if lead.is_empty() { notice_contains(prose, COMPANYVOICE, false) } else { lead.len() <= 80 && notice_contains(lead, COMPANYPOSSESSIVE, false) }
+    voiced && statute(prose) && notice_contains(prose, DATAPROTECTIONLAW, false) &&
+        has_term(PROCESSING_WORDS, prose) && has_term(PERSONALDATA_WORDS, prose) &&
+        !notice_contains(sub_str(prose, 0, last), NOTICEREQUESTS, false)
 }
 
 // Short labels that all link to pages of the quoted company.
@@ -128,7 +147,10 @@ priv fn quoted_footer(source: str, rows: [Row], floor: u64, at: u64, limit: u64,
         lead -= 1
         let v = trim_s(line(source,rows[lead]))
         if !v.is_empty() && !company_rule(v) && !signature_delimiter(v) && !inline_image(v) {
-            if ends_byte(v, ':') || ends_bytes(v, "：") || footer_introduced(v) { return 0 }
+            let p = plain_line(v)
+            if has_byte(p, '?') || has_bytes(p, "？") || ends_byte(p, ':') || ends_bytes(p, "：") || footer_introduced(v) { return 0 }
+            // The author did not type a labelled row of the stored original.
+            if rows[lead].kind != 2 && (has_byte(p, ':') || has_bytes(p, "：")) { return 0 }
             break
         }
     }

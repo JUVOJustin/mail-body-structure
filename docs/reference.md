@@ -179,10 +179,10 @@ A known card can also be the answer itself. Without a closing, below a heading, 
 A ticket system or mail server often adds the company footer on delivery, so the stored original in the `thread` lacks it. The quoted copy of that mail then holds rows that the original does not have, which otherwise count as answers typed into the quote. Such rows below an Outlook header stay history when all of this holds:
 
 - They open with the company of the quoted sender: its name starts with the name in the domain of the quoted mailbox and carries a legal form.
-- They hold at least one register or tax number, and every other row is a footer row as well: an officer, the address, contacts together with a mailbox or link of that company, its page links, a logo, a rule, or a privacy notice with a link to its site.
+- They hold at least one register or tax number, and every other row is a footer row as well: an officer, the address, contacts together with a mailbox or link of that company, its page links, a logo, a rule, or a privacy notice with a link to its site. The company itself has to speak in that notice (`we process …`, `our privacy policy`), it cites the law, and its link may be rewritten by a link scanner.
 - The author of the message writes from another domain.
 
-The footer stays message below a colon, a question or a request, and when a typed row stands between the company and its register numbers. Text typed above or below it stays message. Without `from`, the rule does not apply.
+The footer stays message below a colon, a question, a request or a typed row with a label such as `Imprint: …`, and when a typed row stands between the company and its register numbers. Text typed above or below it stays message. Without `from`, the rule does not apply.
 
 ## Nested history
 
