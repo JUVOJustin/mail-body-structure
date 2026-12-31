@@ -245,7 +245,8 @@ priv fn pack_mails(thread: std.json.Cursor, messages: std.json.Cursor, mut out: 
     while (stream.next_elem() ?? .None) is .Some(item) {
         let from = item.str_or("from","") ?? ""
         let written = item.str_or("body","") ?? ""
-        let body = uniform_body(written)
+        let plain = (try item.field("structure")).is_err()
+        let body = uniform_body(written,plain)
         put_field(mut out,mut table,item,"author")
         put_text(mut out,mut table,from)
         put_field(mut out,mut table,item,"id")
@@ -259,7 +260,7 @@ priv fn pack_mails(thread: std.json.Cursor, messages: std.json.Cursor, mut out: 
             names = std.text.from_utf8_slice(items.raw() ?? []) ?? ""
             known = true
         }
-        let named = if !renamed { "" } else if known && owner == count { uniform_body(renamed_text(written,std.json.Cursor.new(names))) } else { body.clone() }
+        let named = if !renamed { "" } else if known && owner == count { uniform_body(renamed_text(written,std.json.Cursor.new(names)),plain) } else { body.clone() }
         if !renamed || named == body {
             table.push_u32_le(start.to_u32())
             table.push_u32_le(body.len().to_u32())

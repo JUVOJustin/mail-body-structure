@@ -947,8 +947,16 @@ priv fn analyze_shared(source: str, options: Options, ranges: [Range]) -> Docume
 priv fn analyze_options(source: str, input: Options, ranges: [Range], allow_nested: bool, allow_layout: bool) -> Document {
     let own = rows_of(source)
     let rows = own.clone()
-    let .Some(text) = uniform_text(source,mut rows) else { return analyze_rows(source, source, move rows, input, ranges, allow_nested, allow_layout) }
-    let doc = analyze_rows(source, text, move rows, input, ranges, allow_nested, allow_layout)
+    let text = uniform_text(source,mut rows)
+    // Ranges of the caller count the rows of the source.
+    let given = parse_fields(std.json.Cursor.new(input.json))
+    let from: Vec<u64> = []
+    if ranges.is_empty() && given.structure is .None && given.protected is .None {
+        if squeeze_rows(if text is .Some(value) { value } else { source },mut rows,mut from) is .Some(short) { text = .Some(short) } else { from.clear() }
+    }
+    let .Some(uniform) = text else { return analyze_rows(source, source, move rows, input, ranges, allow_nested, allow_layout) }
+    let doc = analyze_rows(source, uniform, move rows, input, ranges, allow_nested, allow_layout)
+    if !from.is_empty() { spread_rows(mut doc,own,from) }
     restore_rows(mut doc.rows,own)
     doc
 }

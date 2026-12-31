@@ -95,10 +95,80 @@ priv fn uniform_text(source: str, mut rows: Vec<Row>) -> Option<str> {
     .Some(out.to_str() ?? return .None)
 }
 
-// A text without rows of its own, such as the body of an earlier mail.
-priv fn uniform_body(source: str) -> str {
+// Several blank rows separate paragraphs like one, and blank rows at the end
+// of a mail say nothing. Leave the others out and list the rows that remain.
+priv fn squeeze_rows(text: str, mut rows: Vec<Row>, mut from: Vec<u64>) -> Option<str> {
+    let n = rows.len()-1
+    let tail = n
+    while tail > 1 && rows[tail-1].blank && !rows[tail-1].opaque { tail -= 1 }
+    for i in 0..n {
+        let empty = rows[i].blank && !rows[i].opaque
+        if i > 0 && empty && (i >= tail || (rows[i-1].blank && !rows[i-1].opaque)) { continue }
+        from.push(i)
+    }
+    from.push(n)
+    if from.len() == rows.len() { return .None }
+    let out = std.bytes.Bytes.with_capacity(text.len())
+    for k in 0..from.len()-1 {
+        let row = rows[from[k]]
+        let start = out.len()
+        out.push_str(sub_str(text,row.start,row.stop))
+        if row.stop < text.len() { out.push_byte(10) }
+        row.content = start+(row.content-row.start)
+        row.stop = start+(row.stop-row.start)
+        row.start = start
+        rows[k] = row
+    }
+    let last = rows[n]
+    last.start = out.len()
+    last.stop = out.len()
+    last.content = out.len()
+    rows[from.len()-1] = last
+    rows.truncate(from.len())
+    .Some(out.to_str() ?? "")
+}
+
+// Give every row of the source the decision for the row that stood for it,
+// and turn row numbers back into those of the source.
+priv fn spread_rows(mut doc: Document, own: [Row], from: [u64]) {
+    let rows = Vec.with_capacity<Row>(own.len())
+    let k: u64 = 0
+    for i in 0..own.len() {
+        while k+1 < from.len() && from[k+1] <= i { k += 1 }
+        let row = doc.rows[k]
+        if from[k] != i {
+            row.intro = 0
+            row.boundary = false
+            row.client_start = false
+            row.level = own[i].level
+            row.blank = true
+            row.opaque = false
+        }
+        row.unit = own[i].unit
+        row.origin = own[i].origin
+        rows.push(row)
+    }
+    doc.rows = move rows
+    for h in 0..doc.headers.len() {
+        doc.headers[h].body = from[std.num.min(doc.headers[h].body,from.len()-1)]
+        doc.headers[h].outlook_end = from[std.num.min(doc.headers[h].outlook_end,from.len()-1)]
+    }
+    for c in 0..doc.copies.len() {
+        doc.copies[c].first = from[std.num.min(doc.copies[c].first,from.len()-1)]
+        doc.copies[c].end = from[std.num.min(doc.copies[c].end,from.len()-1)]
+    }
+    doc.unmatched = from[std.num.min(doc.unmatched,from.len()-1)]
+    doc.review = from[std.num.min(doc.review,from.len()-1)]
+}
+
+// The body of an earlier mail. Stored ranges count its rows, so a body with
+// ranges keeps its blank ones.
+priv fn uniform_body(source: str, squeeze: bool = false) -> str {
     let rows = rows_of(source)
-    uniform_text(source,mut rows) ?? source.clone()
+    let text = uniform_text(source,mut rows) ?? source.clone()
+    if !squeeze { return text }
+    let from: Vec<u64> = []
+    squeeze_rows(text,mut rows,mut from) ?? text
 }
 
 // Give the decisions back to the rows of the source.
