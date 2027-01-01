@@ -5,11 +5,7 @@ priv struct Links {
     warnings: str = ""
 }
 
-priv fn units(s: str) -> u64 {
-    let count: u64 = 0
-    for ch in s.chars() { count += if ch >= 65536 { 2 } else { 1 } }
-    count
-}
+priv fn units(s: str) -> u64 { std.text.utf16_count(s) }
 
 priv fn mention(mut links: Links, label: str, start: u64, href: str, marked: str) {
     if label.is_empty() || has_byte(label, '\n') || has_byte(label, '\r') || has_byte(href, '\\') { return }
