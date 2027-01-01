@@ -55,22 +55,23 @@ priv fn helper_call(source: str, args: std.json.Cursor, options: Options, mut ou
         "quotedContentLines" => quote_content(source,mut out)
         "singleSignatureSeparator" => std.json.push_str(mut out,single_separator(source))
         "withoutClosing" => std.json.push_str(mut out,without_closing(source))
-        "rowObjection" => optional_string(mut out,objection_reason(source))
+        "rowObjection" => optional_string(mut out,objection_reason(uniform_body(source)))
         "cardObjection" => optional_string(mut out,card_reason(get_lines(args,"rows"),get_lines(args,"above"),args.bool_or("owned",false)?))
         "inspectMailLink" => {
             let warning = inspect_link(source,args.str_or("href","")?)
             out.push_str(if warning.is_empty() { "null" } else { warning.clone() })
         }
         _ => {
+            let text = uniform_body(source)
             let answer = match helper {
-                "isMeetingLink" => service_link(source)
-                "isMobileClientLine" => mobile_line(source)
+                "isMeetingLink" => service_link(text)
+                "isMobileClientLine" => mobile_line(text)
                 "keepsAuthoredText" => keeps_authored(source)
-                "startsWithHistory" => starts_history(source)
-                "signatureDelimiter" => signature_delimiter(source)
+                "startsWithHistory" => starts_history(text)
+                "signatureDelimiter" => signature_delimiter(text)
                 "extendsEarlierLine" => {
                     let data = std.bytes.Bytes.new()
-                    if call_thread(options,mut data) is .Some(thread) { extends_prior(source,thread) } else { false }
+                    if call_thread(options,mut data) is .Some(thread) { extends_prior(text,thread) } else { false }
                 }
                 "isForwardHeader" => header_forward(source,args.field("mail")?)
                 _ => return

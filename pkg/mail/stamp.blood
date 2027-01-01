@@ -116,6 +116,16 @@ priv fn needs_header_text(raw: str) -> bool {
     false
 }
 
+// Mail clients write a time, or a weekday and a comma. A passage about someone
+// who wrote something has neither.
+priv fn dated(value: str) -> bool {
+    if stamped_time(value) != 0 { return true }
+    let comma = find_byte(value, ',') ?? return false
+    let day = comma
+    while day > 0 && value.byte(day-1) != 32 { day -= 1 }
+    word(WEEKDAY_WORDS, sub_str(value, day, comma))
+}
+
 priv fn reply_header(source: str, rows: [Row], first: u64, limit: u64, marked: bool) -> Option<Heading> {
     let depth = rows[first].level
     let joined = ""
@@ -138,7 +148,9 @@ priv fn reply_header(source: str, rows: [Row], first: u64, limit: u64, marked: b
         while next < limit && (rows[next].blank ||
             (depth > 0 && rows[next].level == depth && trim_s(line(source,rows[next])).is_empty())) { next += 1 }
         if next >= limit { return .None }
-        let quoted = rows[next].level > depth || (depth > 0 && rows[next].level == depth && rows[first].start > 0 && ends_bytes(line(source,rows[first]), "  "))
+        // Inside a quote the row below has the same depth, so the header has
+        // to show its date.
+        let quoted = rows[next].level > depth || (depth > 0 && rows[next].level == depth && rows[first].start > 0 && dated(candidate))
         if !quoted && (!has_byte(candidate, '@') || stamped_time(candidate) == 0) { return .None }
         let owned = ""
         let value = if needs_header_text(candidate) {

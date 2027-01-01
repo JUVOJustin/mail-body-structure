@@ -39,7 +39,7 @@ priv fn profile_row(s: str, images: bool) -> bool {
     let links: u64 = 0
     while at < s.len() {
         let c = s.byte(at)
-        if c == 32 || c == 9 || (!images && c == '|') { at += 1; continue }
+        if c == 32 || (!images && c == '|') { at += 1; continue }
         let wrapped = images && starts_bytes(from_str(s, at), "[![")
         if wrapped { at += 1 }
         if images {

@@ -182,15 +182,8 @@ priv fn client_label(value: str) -> str {
 
 priv fn mobile_line(value: str) -> bool {
     if value.len() > 1920 || value.len() < 5 || (value.len() > 480 && units(value) > 480) { return false }
-    let special = has_byte(value, '\t')
-    if !special && !std.text.is_ascii(value) {
-        for c in value.chars() {
-            if c != 32 && std.text.is_whitespace(c) { special = true; break }
-        }
-    }
-    if !special && !has_byte(value, ' ') { return false }
-    let formatted = special || has_byte(value, '[') || has_byte(value, '<') || has_byte(value, '*') ||
-        has_byte(value, '_') || has_bytes(value, "  ")
+    if !has_byte(value, ' ') { return false }
+    let formatted = has_byte(value, '[') || has_byte(value, '<') || has_byte(value, '*') || has_byte(value, '_')
     let label = if formatted { client_label(value) } else { "" }
     let raw = if formatted { trim_s(label) } else { trim_s(value) }
     if raw.is_empty() || has_byte(raw, '?') || (raw.len() > 120 && units(raw) > 120) { return false }
@@ -499,12 +492,12 @@ test "counterexample a job title is not a signer" {
 }
 
 test "original a device footer uses tab-separated words" {
-    assert mobile_line("Sent\tfrom\tmy\tiPhone")
-    assert mobile_line("Sent from my iPhone Pro")
+    assert mobile_line(uniform_body("Sent\tfrom\tmy\tiPhone"))
+    assert mobile_line(uniform_body("Sent from my iPhone Pro"))
 }
 
 test "invariant decomposed accented lead with a nonbreaking space" {
-    assert mobile_line("Envoyé de mon iPhone.")
+    assert mobile_line(uniform_body("Envoyé de mon iPhone."))
 }
 
 test "counterexample tabbed commentary after the device stays authored" {

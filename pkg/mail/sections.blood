@@ -285,7 +285,7 @@ priv struct Attribution {
 
 priv fn authored(text: str) -> bool {
     ends_byte(text, '?') || ends_bytes(text, "？") || ends_byte(text, '!') ||
-        (ends_byte(text, '.') && has_byte(text, ' ') && !has_byte(text, '@')) ||
+        (ends_byte(text, '.') && has_byte(text, ' ') && !has_byte(text, '@') && !title_list(text)) ||
         (text.len() > 100 && !has_bytes(text, "://"))
 }
 
@@ -586,11 +586,14 @@ priv fn signatures(source: str, mut doc: Document, owner: str, layout: bool) {
             }
             if has_digit && (phone || mailbox) && financial(value) { protected = true; break }
             let site = web && !has_question && (!after_card || (mailbox && !website))
+            let folded = if mailbox && phone && !separate_before && !spaced_suffix && !number && !address && !site && !dotted && !registration {
+                wrapped_notice(source,doc.rows,end,n)
+            } else { end }
             if !number && !address && !site && !dotted && !registration &&
-                (after_card || authored(value) || (value.len() > 80 && (!has_link || plain_line(value).len() > 80)) || (if speech_checked { speech_hit } else { speech(value) })) {
-                if mailbox && phone && !separate_before && !spaced_suffix && notice(value) {
+                (after_card || folded > end || authored(value) || (value.len() > 80 && (!has_link || plain_line(value).len() > 80)) || (if speech_checked { speech_hit } else { speech(value) })) {
+                if folded > end || (mailbox && phone && !separate_before && !spaced_suffix && notice(value)) {
                     stop = end
-                    end += 1
+                    end = std.num.max(folded,end+1)
                     let gap = end
                     while gap < n && doc.rows[gap].blank && notice_row(doc.rows[gap]) { gap += 1 }
                     if gap < n && doc.rows[gap].kind == 2 { end = gap }
@@ -943,8 +946,30 @@ priv fn analyze_shared(source: str, options: Options, ranges: [Range]) -> Docume
 }
 
 priv fn analyze_options(source: str, input: Options, ranges: [Range], allow_nested: bool, allow_layout: bool) -> Document {
+    let own = rows_of(source)
+    let rows = copy_rows(own)
+    let text = uniform_text(source,mut rows)
+    let from: Vec<u64> = []
+    if ranges.is_empty() && blank_runs(rows) {
+        // Ranges of the caller count the rows of the source.
+        let given = parse_fields(std.json.Cursor.new(input.json))
+        if given.structure is .None && given.protected is .None {
+            if squeeze_rows(if text is .Some(value) { value } else { source },mut rows,mut from) is .Some(short) { text = .Some(short) } else { from.clear() }
+        }
+    }
+    let .Some(uniform) = text else { return analyze_rows(source, source, rows, input, ranges, allow_nested, allow_layout) }
+    let doc = analyze_rows(source, uniform, rows, input, ranges, allow_nested, allow_layout)
+    if !from.is_empty() { spread_rows(mut doc,own,from) }
+    restore_rows(mut doc.rows,own)
+    doc
+}
+
+// Stored ranges carry the checksum of the original. All rules read `source`,
+// its uniform text.
+@inline(never)
+priv fn analyze_rows(original: str, source: str, rows: [Row], input: Options, ranges: [Range], allow_nested: bool, allow_layout: bool) -> Document {
     let options = input.json
-    let doc = Document { rows: rows_of(source) }
+    let doc = Document { rows: copy_rows(rows) }
     let fields = parse_fields(std.json.Cursor.new(options))
     let packed = std.bytes.Bytes.new()
     let conversation: Option<Thread> = .None
@@ -978,7 +1003,7 @@ priv fn analyze_options(source: str, input: Options, ranges: [Range], allow_nest
         }
         let structure_field = fields.structure ?? std.json.Cursor.new("{}")
         if saved_option(mut structure_field) is .Some(data) {
-            if (data.u64_or("version", 0) ?? 0) == 1 && (data.str_or("checksum", "") ?? "") == checksum(source) {
+            if (data.u64_or("version", 0) ?? 0) == 1 && (data.str_or("checksum", "") ?? "") == checksum(original) {
                 if (try data.field("ranges")) is .Ok(list_in) {
                     let list = list_in
                     while (list.next_elem() ?? .None) is .Some(r) {
@@ -986,7 +1011,7 @@ priv fn analyze_options(source: str, input: Options, ranges: [Range], allow_nest
                         let end = r.u64_or("end", 0) ?? 0
                         let label = r.str_or("kind", "") ?? ""
                         let kind: u32 = match label { "history" => 2, "signature" => 3, "forward" => 1, _ => 0 }
-                        let trailing = end == doc.rows.len() && (ends_byte(source, '\n') || ends_byte(source, '\r'))
+                        let trailing = end == doc.rows.len() && ends_byte(source, '\n')
                         if first < end && first < doc.rows.len() - 1 && (end < doc.rows.len() || trailing) && kind != 0 {
                             let origin: u32 = if kind == 2 && eq_bytes((r.str_or("source", "") ?? ""), "outlook-header") { 6 } else { 0 }
                             supplied.push(Range { first, end: std.num.min(end, doc.rows.len() - 1), kind, origin })

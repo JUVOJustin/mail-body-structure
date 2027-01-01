@@ -14,11 +14,9 @@ priv fn inline_image(value: str) -> bool {
 }
 
 priv fn copy_markup(value: str) -> bool {
-    let prev: u8 = 0
     for i in 0..value.len() {
         let c = value.byte(i)
-        if c >= 128 || c == 9 || c == 92 || c == 96 || c == '*' || c == '_' || c == '[' || c == '@' || (c == 32 && prev == 32) { return true }
-        prev = c
+        if c >= 128 || c == 92 || c == 96 || c == '*' || c == '_' || c == '[' || c == '@' { return true }
     }
     false
 }
@@ -81,6 +79,12 @@ priv fn copy_score(source: str, rows: [Row], header: Heading, owner: str, body: 
     score
 }
 
+// A bare quote mark is as empty as a blank row and is never an answer.
+@inline(never)
+priv fn empty_row(source: str, row: Row) -> bool {
+    row.blank || (row.level > 0 && !row.opaque && trim_s(line(source,row)).is_empty())
+}
+
 @inline(never)
 priv fn release_edits(source: str, mut doc: Document, first: u64, end: u64, owner: str, matched: [u64], trusted: bool, outlook_end: u64) {
     let m: u64 = 0
@@ -93,13 +97,14 @@ priv fn release_edits(source: str, mut doc: Document, first: u64, end: u64, owne
         } else {
             let value = trim_s(row_line(source, doc.rows, j))
             if !added && (inline_image(value) || (m == 0 && (identification(value, owner) || preview_of(source, doc.rows, j, matched)))) { continue }
-            if !doc.rows[j].blank { added = true }
-            if added && (!doc.rows[j].blank || (m < matched.len() && j + 1 < matched[m])) { doc.rows[j].kind = 1 }
+            let empty = empty_row(source,doc.rows[j])
+            if !empty { added = true }
+            if added && (!empty || (m < matched.len() && j + 1 < matched[m])) { doc.rows[j].kind = 1 }
         }
     }
     let n = doc.rows.len() - 1
     let k = std.num.max(end, outlook_end)
-    while k < n && doc.rows[k].blank { k += 1 }
+    while k < n && empty_row(source,doc.rows[k]) { k += 1 }
     if k < n && doc.rows[k].intro != 0 && doc.headers[doc.rows[k].intro - 1].format == 1 {
         k = doc.headers[doc.rows[k].intro - 1].body
         while k < n && (doc.rows[k].level > 0 || doc.rows[k].blank) { k += 1 }
@@ -157,14 +162,14 @@ priv fn renamed_text(text: str, renamed: std.json.Cursor) -> str {
         let raw = from.as_str() ?? continue
         let key = to.as_str() ?? continue
         if has_byte(key, '\n') || has_byte(key, '\r') || inline_image(trim_s(raw)) { continue }
-        pairs.insert(raw,key)
+        pairs.insert(uniform_body(raw),key)
     }
     if pairs.len() == 0 { return text.clone() }
     let rows = rows_of(text)
     let out = std.bytes.Bytes.with_capacity(text.len())
     let at: u64 = 0
     for i in 0..rows.len()-1 {
-        let raw = sub_str(text, rows[i].start, rows[i].stop)
+        let raw = uniform_body(sub_str(text, rows[i].start, rows[i].stop).to_owned())
         if pairs.lookup(raw) is .Some(key) {
             out.push_str(sub_str(text, at, rows[i].start))
             out.push_str(key)
@@ -479,7 +484,7 @@ priv fn marked_copy(source: str, mut doc: Document, body: str, before: [Row], me
             }
             work += body.len()
             if work > 262144 { return }
-            hit = end > i + 1 && paragraph.len() >= 80 && body.replace("\r", "").replace("\n", " ").contains(paragraph)
+            hit = end > i + 1 && paragraph.len() >= 80 && body.replace("\n", " ").contains(paragraph)
             top = 2
         }
         if hit {
@@ -488,7 +493,7 @@ priv fn marked_copy(source: str, mut doc: Document, body: str, before: [Row], me
                 let next_matches = true
                 if end < n && doc.rows[end].level == row.level {
                     let sub = trim_s(row_line(source, doc.rows, end))
-                    if sub.len() >= 32 && !body.contains(sub) && body.replace("\r", "").replace("\n", " ").contains(sub) { next_matches = false }
+                    if sub.len() >= 32 && !body.contains(sub) && body.replace("\n", " ").contains(sub) { next_matches = false }
                 }
                 doc.headers.push(Heading { body: i, format: 0, message_id: if next_matches { message_id.clone() } else { "" } })
                 doc.rows[i].intro = doc.headers.len()

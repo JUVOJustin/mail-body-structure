@@ -18,24 +18,11 @@ priv struct CardScan {
     images: u64 = 0
 }
 
+// Without markup, a trimmed row already is its plain text.
 priv fn plain_fast(s: str) -> bool {
-    let space = false
-    let i: u64 = 0
-    while i < s.len() {
+    for i in 0..s.len() {
         let c = s.byte(i)
-        if c < 128 {
-            if c == '\\' || c == '*' || c == '_' || c == '`' || c == '[' || c == ']' || c == '>' || c < 32 { return false }
-            if c == ' ' {
-                if space || i == 0 || i + 1 == s.len() { return false }
-                space = true
-            } else { space = false }
-            i += 1
-        } else {
-            let d = std.text.decode_char(s, i)
-            if d.c == 65279 || std.text.is_whitespace(d.c) { return false }
-            space = false
-            i += d.len
-        }
+        if c == '\\' || c == '*' || c == '_' || c == '`' || c == '[' || c == ']' || c == '>' { return false }
     }
     true
 }

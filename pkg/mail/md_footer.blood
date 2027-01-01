@@ -8,6 +8,8 @@ priv fn md_confirmed(source: str, rows: [Row], first: u64, end: u64, options: Op
     let thread = call_thread(options, mut data) ?? return false
     let at = thread.at
     if at == 0 || at > 1024 { return false }
+    let read = rows.to_vec()
+    let text = uniform_text(source,mut read) ?? source.clone()
     let checked: u64 = 0
     for k in 0..at {
         let peer = thread_mail(thread,k) ?? break
@@ -23,7 +25,7 @@ priv fn md_confirmed(source: str, rows: [Row], first: u64, end: u64, options: Op
         if !eq_bytes(row_line(body, prior, start-1), "-- ") || prior[start-1].level != 0 || prior[start-1].opaque { continue }
         let same = true
         for i in first..end {
-            if trim_s(row_line(body, prior, start+i-first)) != trim_s(row_line(source, rows, i)) { same = false; break }
+            if trim_s(row_line(body, prior, start+i-first)) != trim_s(row_line(text, read, i)) { same = false; break }
         }
         if same { return true }
     }

@@ -345,17 +345,19 @@ priv fn card_reason(rows: [str], above: [str], owned: bool) -> str {
 
 priv fn without_closing(source: str) -> str {
     let rows = rows_of(source)
+    let read = rows.clone()
+    let text = uniform_text(source,mut read) ?? source.clone()
     let n = rows.len()-1
     let at = n
     for i in n - std.num.min(n,10)..n {
-        let tier = closing_kind(source[rows[i].start..rows[i].stop].trim_view())
+        let tier = closing_kind(text[read[i].start..read[i].stop].trim_view())
         if tier != 0 && tier != 3 { at = i }
     }
     if at == n || (n-at == 10 && ends_byte(source, '\n')) { return source.clone() }
     let ps = n
     let card: Vec<str> = []
     for i in at+1..n {
-        let row = source[rows[i].start..rows[i].stop].trim()
+        let row = text[read[i].start..read[i].stop].trim()
         let lower = std.text.lower(row)
         if post_script(lower) { ps = i; break }
         if service_link(row) || (digit(row) && notice_contains(lower,REFLABELS,true)) { return source.clone() }

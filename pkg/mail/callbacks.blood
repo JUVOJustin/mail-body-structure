@@ -122,7 +122,12 @@ priv fn adapt_text(source: str, options: Options, mut out: std.bytes.Bytes) {
             doc.rows[i].boundary = false
         }
         let data = std.bytes.Bytes.new()
-        if call_thread(options,mut data) is .Some(thread) { identify_partial(source,mut doc,thread) }
+        if call_thread(options,mut data) is .Some(thread) {
+            let own = doc.rows.clone()
+            let text = uniform_text(source,mut doc.rows) ?? source.clone()
+            identify_partial(text,mut doc,thread)
+            restore_rows(mut doc.rows,own)
+        }
     } else if (opts.bool_or("refine",false) ?? false) && doc.unmatched+doc.review > 0 {
         adapter_rows(source,doc,"refineQuotedFooter",std.num.max(doc.unmatched,doc.review),images,state.view_of(),mut out)
         return

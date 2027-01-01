@@ -65,7 +65,7 @@ priv fn earlier_campaign(source: str, sample: str, thread: Thread, owner: str) -
         let found = body.find(sample) ?? continue
         if found == 0 || body.byte(found - 1) != 10 { continue }
         let after = found + sample.len()
-        if after < body.len() && body.byte(after) != 10 && body.byte(after) != 13 { continue }
+        if after < body.len() && body.byte(after) != 10 { continue }
         return true
     }
     false
