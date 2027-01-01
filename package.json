@@ -1,6 +1,6 @@
 {
   "name": "mail-body-structure",
-  "version": "0.19.1",
+  "version": "0.19.2",
   "description": "Find what someone actually wrote in an email. Separates the new text from signatures, legal notices and reply history, recognizes meetings, invitations and reactions, and turns any mail body into a clean structure to display, quote or store as HTML, plain text or Markdown.",
   "license": "MIT",
   "repository": {
